@@ -224,6 +224,7 @@ typedef struct PrismAstMetaEntry {
 
 /* Skeleton extraction option flags */
 #define PRISM_SKEL_OPT_COMPUTE_TERMS (1u << 0)
+#define PRISM_SKEL_OPT_LLM_BAND      (1u << 1) /* stores llm_band_id + 1 (1..12) in reserved[0], or 0 if deferred */
 
 typedef struct PrismAstTape {
     uint32_t struct_size;
@@ -304,7 +305,7 @@ typedef struct PrismSkelItem {
     uint32_t addr_tokens;
     uint32_t full_tokens;
     uint8_t band_id;
-    uint8_t reserved[3];
+    uint8_t reserved[3]; /* reserved[0]: llm_band_id + 1 (1..12) if PRISM_SKEL_OPT_LLM_BAND computed, else 0 */
     uint32_t event_id_off;
     uint32_t event_id_len;
     uint32_t kind_off;

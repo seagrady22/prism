@@ -234,6 +234,7 @@ TAPE_F_HAS_EXPLICIT_BAND = 1 << 5
 TAPE_F_NOT_IN_CORPUS = 1 << 6
 
 SKEL_OPT_COMPUTE_TERMS = 1 << 0
+SKEL_OPT_LLM_BAND = 1 << 1
 
 # Stage 4 raw-UTF-8 parse flags (must match native/common/ast_tape.h)
 PARSE_FLAG_DEFECTS = 1 << 0

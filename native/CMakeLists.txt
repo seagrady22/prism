@@ -106,13 +106,14 @@ if((PRISM_ENABLE_STAGE3 OR PRISM_ENABLE_STAGE4) AND EXISTS ${CMAKE_CURRENT_SOURC
 endif()
 
 if(PRISM_ENABLE_STAGE4 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stage4_py.cpp)
+    find_package(Threads REQUIRED)
     add_executable(test_stage4_py tests/test_stage4_py.cpp)
     target_include_directories(test_stage4_py PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/common
         ${CMAKE_CURRENT_SOURCE_DIR}/include
     )
     target_compile_options(test_stage4_py PRIVATE -UNDEBUG -ffp-contract=off -Wall -Wextra -Wpedantic -Werror)
-    target_link_libraries(test_stage4_py PRIVATE prism_native)
+    target_link_libraries(test_stage4_py PRIVATE prism_native Threads::Threads)
     add_test(NAME test_stage4_py COMMAND test_stage4_py)
 endif()
 
@@ -126,4 +127,20 @@ if((PRISM_ENABLE_STAGE3 OR PRISM_ENABLE_STAGE4) AND EXISTS ${CMAKE_CURRENT_SOURC
     target_compile_definitions(test_ast_tape_oom PRIVATE PRISM_TEST_OOM_HOOK=1)
     target_compile_options(test_ast_tape_oom PRIVATE -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti)
     add_test(NAME test_ast_tape_oom COMMAND test_ast_tape_oom)
+endif()
+
+if(PRISM_ENABLE_STAGE4 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_batch_cabi_oom.cpp)
+    add_executable(test_batch_cabi_oom src/prism_ast.cpp tests/test_batch_cabi_oom.cpp)
+    target_include_directories(test_batch_cabi_oom PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/common
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/kernels
+    )
+    target_compile_definitions(test_batch_cabi_oom PRIVATE
+        PRISM_BUILD_WITH_STAGE3=1
+        PRISM_BUILD_WITH_STAGE4=1
+        PRISM_TEST_OOM_HOOK=1
+    )
+    target_compile_options(test_batch_cabi_oom PRIVATE -UNDEBUG -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti)
+    add_test(NAME test_batch_cabi_oom COMMAND test_batch_cabi_oom)
 endif()

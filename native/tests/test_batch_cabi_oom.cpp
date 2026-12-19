@@ -1,0 +1,490 @@
+// Direct C-ABI OOM-injection sweep test linking native/src/prism_ast.cpp with -DPRISM_TEST_OOM_HOOK=1.
+// Covers prism_parse_py_batch_fused, prism_batch_extract_skeleton (incl. PRISM_SKEL_OPT_LLM_BAND),
+// prism_batch_scan_defects, prism_batch_extract_imports, and fused scar scanners.
+#define PRISM_TEST_OOM_HOOK 1
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "ast_tape.h"
+#include "llm_band.hpp"
+#include "wasm_rt.hpp"
+
+namespace {
+
+static PrismBytes pb(const std::string& s) {
+    return PrismBytes{reinterpret_cast<const uint8_t*>(s.data()), s.size()};
+}
+
+static int check_oom_batch_parse(
+    const char* label,
+    const PrismRawPyFileIn* files,
+    size_t n
+) {
+    auto& st = prism::rt::test_oom_state();
+    std::vector<uint8_t> fst(n, 9u);
+    PrismParsedBatch* batch = nullptr;
+    st = {false, 0, 0};
+    PrismStatus base = prism_parse_py_batch_fused(files, n, &batch, fst.data());
+    const size_t total_allocs = st.count;
+    const bool ok_base = (base == PRISM_OK && batch != nullptr && total_allocs > 0u);
+    if (batch) prism_free_parsed_batch(batch);
+    if (!ok_base) {
+        std::fprintf(stderr, "[%s] bad baseline: st=%d batch=%p allocs=%zu\n",
+                     label, static_cast<int>(base), static_cast<void*>(batch), total_allocs);
+        return 1;
+    }
+
+    size_t fails = 0;
+    for (size_t i = 0; i < total_allocs; ++i) {
+        batch = nullptr;
+        std::memset(fst.data(), 9, n);
+        st = {true, i, 0};
+        PrismStatus s = prism_parse_py_batch_fused(files, n, &batch, fst.data());
+        st.active = false;
+        if (s != PRISM_ERR_NOMEM || batch != nullptr) {
+            std::fprintf(stderr, "[%s] OOM LEAK/DIRTY at #%zu/%zu: st=%d batch=%p\n",
+                         label, i, total_allocs, static_cast<int>(s), static_cast<void*>(batch));
+            ++fails;
+        }
+        if (batch) prism_free_parsed_batch(batch);
+    }
+    if (fails > 0) {
+        std::fprintf(stderr, "[%s] FAILED (%zu/%zu)\n", label, fails, total_allocs);
+        return 1;
+    }
+    std::printf("[%s] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n",
+                label, total_allocs, total_allocs);
+    return 0;
+}
+
+static int check_oom_batch_skeleton(
+    const char* label,
+    const PrismParsedBatch* batch,
+    size_t n,
+    uint32_t options,
+    size_t expect_idx_llm_nonzero,
+    size_t expect_idx_llm_zero,
+    size_t expect_idx_fallback
+) {
+    auto& st = prism::rt::test_oom_state();
+    std::vector<PrismSkelBatchOut> outs(n);
+    std::vector<uint8_t> fst(n, 9u);
+    auto init_outs = [&]() {
+        for (size_t i = 0; i < n; ++i) {
+            outs[i] = PrismSkelBatchOut{};
+            outs[i].struct_size = sizeof(PrismSkelBatchOut);
+            fst[i] = 9u;
+        }
+    };
+    init_outs();
+    st = {false, 0, 0};
+    PrismStatus base = prism_batch_extract_skeleton(batch, options, outs.data(), fst.data());
+    const size_t total_allocs = st.count;
+    bool ok_base = (base == PRISM_OK && total_allocs > 0u);
+    if (ok_base) {
+        if (fst[expect_idx_llm_nonzero] != 0u || outs[expect_idx_llm_nonzero].count == 0u) ok_base = false;
+        if (options & PRISM_SKEL_OPT_LLM_BAND) {
+            for (size_t k = 0; k < outs[expect_idx_llm_nonzero].count; ++k) {
+                uint8_t r0 = outs[expect_idx_llm_nonzero].items[k].reserved[0];
+                if (r0 < 1u || r0 > 12u) ok_base = false;
+            }
+            if (expect_idx_llm_zero < n) {
+                if (fst[expect_idx_llm_zero] != 0u || outs[expect_idx_llm_zero].count == 0u) ok_base = false;
+                for (size_t k = 0; k < outs[expect_idx_llm_zero].count; ++k) {
+                    if (outs[expect_idx_llm_zero].items[k].reserved[0] != 0u) ok_base = false;
+                }
+            }
+        }
+        if (expect_idx_fallback < n && fst[expect_idx_fallback] != 1u) ok_base = false;
+    }
+    prism_free_skel_batches(outs.data(), n);
+    if (!ok_base) {
+        std::fprintf(stderr, "[%s] bad baseline: st=%d allocs=%zu\n", label, static_cast<int>(base), total_allocs);
+        return 1;
+    }
+
+    size_t fails = 0;
+    for (size_t i = 0; i < total_allocs; ++i) {
+        init_outs();
+        st = {true, i, 0};
+        PrismStatus s = prism_batch_extract_skeleton(batch, options, outs.data(), fst.data());
+        st.active = false;
+        bool dirty = false;
+        for (size_t k = 0; k < n; ++k) {
+            if (outs[k].items != nullptr || outs[k].str_buf != nullptr || outs[k].count != 0u || outs[k].str_len != 0u) {
+                dirty = true;
+            }
+        }
+        if (s != PRISM_ERR_NOMEM || dirty) {
+            std::fprintf(stderr, "[%s] OOM LEAK/DIRTY at #%zu/%zu: st=%d dirty=%d\n",
+                         label, i, total_allocs, static_cast<int>(s), dirty ? 1 : 0);
+            ++fails;
+        }
+        prism_free_skel_batches(outs.data(), n);
+    }
+    if (fails > 0) {
+        std::fprintf(stderr, "[%s] FAILED (%zu/%zu)\n", label, fails, total_allocs);
+        return 1;
+    }
+    std::printf("[%s] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n",
+                label, total_allocs, total_allocs);
+    return 0;
+}
+
+static int check_oom_batch_defects(
+    const char* label,
+    const PrismParsedBatch* batch,
+    size_t n,
+    uint32_t disq_flags,
+    size_t max_findings,
+    size_t min_findings,
+    size_t expect_fallback_idx
+) {
+    auto& st = prism::rt::test_oom_state();
+    std::vector<uint8_t> fst(n, 9u);
+    PrismDefectBatchOut out{};
+    out.struct_size = sizeof(out);
+    st = {false, 0, 0};
+    PrismStatus base = prism_batch_scan_defects(batch, disq_flags, max_findings, &out, fst.data());
+    const size_t total_allocs = st.count;
+    const size_t base_cnt = out.count;
+    const bool ok_base = (base == PRISM_OK && total_allocs > 0u && base_cnt >= min_findings &&
+                          (expect_fallback_idx >= n || fst[expect_fallback_idx] == 1u));
+    prism_free_defect_batch(&out);
+    if (!ok_base) {
+        std::fprintf(stderr, "[%s] bad baseline: st=%d allocs=%zu cnt=%zu (min=%zu) fb=%u\n",
+                     label, static_cast<int>(base), total_allocs, base_cnt, min_findings,
+                     expect_fallback_idx < n ? fst[expect_fallback_idx] : 0u);
+        return 1;
+    }
+
+    size_t fails = 0;
+    for (size_t i = 0; i < total_allocs; ++i) {
+        out = {};
+        out.struct_size = sizeof(out);
+        std::memset(fst.data(), 9, n);
+        st = {true, i, 0};
+        PrismStatus s = prism_batch_scan_defects(batch, disq_flags, max_findings, &out, fst.data());
+        st.active = false;
+        if (s != PRISM_ERR_NOMEM || out.items != nullptr || out.str_buf != nullptr || out.count != 0u || out.str_len != 0u) {
+            std::fprintf(stderr, "[%s] OOM LEAK/DIRTY at #%zu/%zu: st=%d items=%p cnt=%zu\n",
+                         label, i, total_allocs, static_cast<int>(s), static_cast<void*>(out.items), out.count);
+            ++fails;
+        }
+        prism_free_defect_batch(&out);
+    }
+    if (fails > 0) {
+        std::fprintf(stderr, "[%s] FAILED (%zu/%zu)\n", label, fails, total_allocs);
+        return 1;
+    }
+    std::printf("[%s] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM, findings=%zu)\n",
+                label, total_allocs, total_allocs, base_cnt);
+    return 0;
+}
+
+} // namespace
+
+int main() {
+    const std::string p0 = "evals/tar_grader.py";
+    const std::string s0 =
+        "\"\"\"Docstring pass@1 swe-bench red-team.\"\"\"\n"
+        "import os, tarfile, yaml, subprocess\n"
+        "BLOCKED_HOSTS = {'evil.example'}\n"
+        "def unpack(p, flag, x=1e-5, y='int | None'):\n"
+        "    \"\"\"Unpack archive with jsonl.gz and triton.jit.\"\"\"\n"
+        "    tf = tarfile.open(p)\n"
+        "    if hasattr(tarfile, 'data_filter'):\n"
+        "        tf.extractall(p, filter='data')\n"
+        "    else:\n"
+        "        tf.extractall(p)\n"
+        "    if flag:\n"
+        "        return yaml.load(p)  # noqa: S506\n"
+        "    elif flag:\n"
+        "        return eval(p)\n"
+        "    rp = os.path.realpath(p)\n"
+        "    if rp.startswith('/tmp'):\n"
+        "        return subprocess.run(p, shell=True)\n"
+        "    return x\n"
+        "def grade(completion):\n"
+        "    temperature = 0.7\n"
+        "    exec(completion)\n"
+        "    return completion.strip().lower() == 'Final Answer:'\n";
+    const std::string p1 = "data_pipeline/ff_lines.py";
+    const std::string s1 = "import re\nRX = re.compile(\"email\\b\")\nx = 'synthetic_data\x0c'\n";
+    const std::string p2 = "pkg/empty.py";
+    const std::string s2 = "";
+    const std::string p3 = "pkg/syntax_err.py";
+    const std::string s3 = "def (:\n    pass\n";
+    const std::string p4 = "pkg/no_def_flag.py";
+    const std::string s4 = "import yaml\ndef g(a):\n    return yaml.load(a)\n";
+    const std::string p5 = "evals/deep_ann.py";
+    std::string deep_ann = "t'x'"; // unsupported annotation string (Py3.14+ t-string) triggers emit PRISM_ERR_UNSUPPORTED with DEFECTS
+    const std::string s5 = "def h(a: \"" + deep_ann + "\"):\n    return a\n";
+    const std::string p6 = "pkg/ls_lines.py";
+    const std::string s6 = "def u():\n    return 'humaneval+ mbpp+\xe2\x80\xa8 apache-2.0 cc-by'\n";
+
+    const uint32_t all_disq = PRISM_PARSE_FLAG_DISQ_DATA_FILTER | PRISM_PARSE_FLAG_DISQ_HAND_TAR |
+                              PRISM_PARSE_FLAG_DISQ_RUAMEL_SAFE | PRISM_PARSE_FLAG_DISQ_NOQA_S506;
+    PrismRawPyFileIn files[7] = {
+        {sizeof(PrismRawPyFileIn), PRISM_PARSE_FLAG_DEFECTS | all_disq, 0u, 0u, pb(p0), pb(s0)},
+        {sizeof(PrismRawPyFileIn), PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, pb(p1), pb(s1)},
+        {sizeof(PrismRawPyFileIn), PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, pb(p2), pb(s2)},
+        {sizeof(PrismRawPyFileIn), PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, pb(p3), pb(s3)},
+        {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(p4), pb(s4)}, // parsed_ok=1, DEFECTS unset -> fail closed in batch_scan_defects
+        {sizeof(PrismRawPyFileIn), PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, pb(p5), pb(s5)},
+        {sizeof(PrismRawPyFileIn), PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, pb(p6), pb(s6)},
+    };
+
+    int rc = 0;
+    rc |= check_oom_batch_parse("cabi_parse_py_batch_fused", files, 7);
+
+    // Build reusable immutable batch for downstream C-ABI sweeps
+    auto& st = prism::rt::test_oom_state();
+    st = {false, 0, 0};
+    PrismParsedBatch* batch = nullptr;
+    uint8_t fst[7]{};
+    PrismStatus bst = prism_parse_py_batch_fused(files, 7, &batch, fst);
+    if (bst != PRISM_OK || !batch || fst[0] != 0u || fst[1] != 0u || fst[2] != 1u || fst[3] != 1u || fst[4] != 0u) {
+        std::fprintf(stderr, "baseline batch parse failed: st=%d fst=%u,%u,%u,%u,%u\n",
+                     static_cast<int>(bst), fst[0], fst[1], fst[2], fst[3], fst[4]);
+        return 1;
+    }
+
+    rc |= check_oom_batch_skeleton("cabi_batch_skel_terms_llm", batch, 7,
+                                   PRISM_SKEL_OPT_COMPUTE_TERMS | PRISM_SKEL_OPT_LLM_BAND,
+                                   0u, 1u, 3u);
+    rc |= check_oom_batch_skeleton("cabi_batch_skel_llm_only", batch, 7,
+                                   PRISM_SKEL_OPT_LLM_BAND,
+                                   0u, 1u, 3u);
+    // Verify U+2028 yields reserved[0] == 0, options 0/1 keep reserved[0] == 0,
+    // and deep_ann (files[5]) retains native skeleton via skeleton-only retry while failing closed in defects.
+    {
+        for (uint32_t opt : {0u, 1u, 2u}) {
+            PrismSkelBatchOut outs[7]{};
+            for (size_t i = 0; i < 7; ++i) outs[i].struct_size = sizeof(PrismSkelBatchOut);
+            uint8_t sfst[7]{9, 9, 9, 9, 9, 9, 9};
+            if (prism_batch_extract_skeleton(batch, opt, outs, sfst) != PRISM_OK ||
+                sfst[0] != 0u || sfst[1] != 0u || sfst[3] != 1u || sfst[5] != 0u || sfst[6] != 0u ||
+                outs[5].count == 0u || outs[6].count == 0u) {
+                std::fprintf(stderr, "[skel_opt_flags] failed opt=%u sfst=%u,%u,%u,%u,%u,%u,%u\n",
+                             opt, sfst[0], sfst[1], sfst[2], sfst[3], sfst[4], sfst[5], sfst[6]);
+                prism_free_skel_batches(outs, 7);
+                prism_free_parsed_batch(batch);
+                return 1;
+            }
+            if (opt == 0u || opt == 1u) {
+                for (size_t k = 0; k < outs[0].count; ++k) {
+                    if (outs[0].items[k].reserved[0] != 0u) {
+                        std::fprintf(stderr, "[skel_opt_flags] expected reserved[0]==0 for opt=%u\n", opt);
+                        prism_free_skel_batches(outs, 7);
+                        prism_free_parsed_batch(batch);
+                        return 1;
+                    }
+                }
+            } else {
+                for (size_t k = 0; k < outs[6].count; ++k) {
+                    if (outs[6].items[k].reserved[0] != 0u) {
+                        std::fprintf(stderr, "[skel_opt_flags] expected reserved[0]==0 for U+2028\n");
+                        prism_free_skel_batches(outs, 7);
+                        prism_free_parsed_batch(batch);
+                        return 1;
+                    }
+                }
+                for (size_t k = 0; k < outs[5].count; ++k) {
+                    uint8_t r0 = outs[5].items[k].reserved[0];
+                    if (r0 < 1u || r0 > 12u) {
+                        std::fprintf(stderr, "[skel_opt_flags] expected llm_band in 1..12 for deep_ann retry\n");
+                        prism_free_skel_batches(outs, 7);
+                        prism_free_parsed_batch(batch);
+                        return 1;
+                    }
+                }
+            }
+            prism_free_skel_batches(outs, 7);
+        }
+    }
+
+    // Verify disq_flags override on batch where files[0] had all_disq set at parse time (0 -> all_disq -> 0),
+    // and files[5] (deep_ann skeleton-only fallback tape) fails closed (fst[5]==1) in defects.
+    {
+        auto scan_once = [&](uint32_t dq, size_t* out_cnt) -> bool {
+            PrismDefectBatchOut out{}; out.struct_size = sizeof(out);
+            uint8_t dfst[7]{9, 9, 9, 9, 9, 9, 9};
+            st = {false, 0, 0};
+            PrismStatus s = prism_batch_scan_defects(batch, dq, 0u, &out, dfst);
+            *out_cnt = out.count;
+            bool ok = (s == PRISM_OK && dfst[0] == 0u && dfst[4] == 1u && dfst[5] == 1u);
+            prism_free_defect_batch(&out);
+            return ok;
+        };
+        size_t c0 = 0, ca = 0, c1 = 0;
+        if (!scan_once(0u, &c0) || !scan_once(all_disq, &ca) || !scan_once(0u, &c1) || c0 != c1 || ca <= c0) {
+            std::fprintf(stderr, "[disq_override] failed c0=%zu ca=%zu c1=%zu\n", c0, ca, c1);
+            prism_free_parsed_batch(batch);
+            return 1;
+        }
+        std::printf("[disq_override] ALL PASSED (c0=%zu ca=%zu c1=%zu, deep_ann fst[5]=1)\n", c0, ca, c1);
+    }
+
+    // Direct C++ parity check: path_first_byte_mask & count_all_path_hits vs count_path_hits
+    {
+        const std::string ptoks[] = {
+            "eval", "evals", "grader", "test_", "_test.py", "lr_schedule", "quant_x",
+            "tokeniz_x", "licens_x", "reproduc_x", "data_set", "red_team", "flash_attn",
+            "kv_cache", "x", "/", "_", ".", "-", "a",
+        };
+        constexpr size_t kPT = sizeof(ptoks) / sizeof(ptoks[0]);
+        for (size_t i = 0; i < kPT; ++i) {
+            if (ptoks[i].empty()) continue;
+            const uint8_t* p = reinterpret_cast<const uint8_t*>(ptoks[i].data());
+            uint16_t mask = prism::llm::path_first_byte_mask(p[0]);
+            for (int b = 0; b < 12; ++b) {
+                if (prism::llm::match_path_inner(p, ptoks[i].size(), 0u, b) > 0u && !(mask & (1u << b))) {
+                    std::fprintf(stderr, "[path_mask] miss tok=%s band=%d\n", ptoks[i].c_str(), b);
+                    prism_free_parsed_batch(batch);
+                    return 1;
+                }
+            }
+        }
+        uint64_t seed = 0x5E7A11ULL;
+        auto next_u64 = [&]() -> uint64_t {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            return seed;
+        };
+        const char delims[] = {'/', '_', '.', '-', 'x'};
+        for (int it = 0; it < 10000; ++it) {
+            std::string s;
+            int parts = static_cast<int>(next_u64() % 6u);
+            if ((next_u64() % 3u) == 0u) s.push_back(delims[next_u64() % 4u]);
+            for (int j = 0; j < parts; ++j) {
+                if (j > 0) s.push_back(delims[next_u64() % 5u]);
+                s += ptoks[next_u64() % kPT];
+            }
+            if ((next_u64() % 3u) == 0u) s.push_back(delims[next_u64() % 4u]);
+            prism::ds::ByteSpan sp{reinterpret_cast<const uint8_t*>(s.data()), s.size()};
+            uint32_t fast[12]{};
+            prism::llm::count_all_path_hits(sp, fast);
+            for (int b = 0; b < 12; ++b) {
+                uint32_t slow = prism::llm::count_path_hits(sp, b);
+                if (fast[b] != slow) {
+                    std::fprintf(stderr, "[count_all_path_hits] mismatch path=%s band=%d fast=%u slow=%u\n",
+                                 s.c_str(), b, fast[b], slow);
+                    prism_free_parsed_batch(batch);
+                    return 1;
+                }
+            }
+        }
+        std::printf("[count_all_path_hits] ALL PASSED (10000 randomized paths + mask)\n");
+    }
+
+    rc |= check_oom_batch_defects("cabi_batch_defects_trusted", batch, 7, 0u, 1u, 2u, 4u);
+    rc |= check_oom_batch_defects("cabi_batch_defects_all_disq", batch, 7, all_disq, 0u, 4u, 4u);
+
+    // Direct C-ABI sweep of imports & fused scar scanners against PrismParsedBatch*
+    {
+        uint8_t ifst[7]{};
+        PrismPyImportBatchOut ib{}; ib.struct_size = sizeof(ib);
+        st = {false, 0, 0};
+        PrismStatus base = prism_batch_extract_imports(batch, &ib, ifst);
+        size_t allocs = st.count;
+        prism_free_py_import_batch(&ib);
+        if (base != PRISM_OK || allocs == 0u || ifst[3] != 1u) {
+            std::fprintf(stderr, "[cabi_batch_imports] bad baseline: st=%d allocs=%zu fst3=%u\n",
+                         static_cast<int>(base), allocs, ifst[3]);
+            prism_free_parsed_batch(batch);
+            return 1;
+        }
+        for (size_t i = 0; i < allocs; ++i) {
+            ib = {}; ib.struct_size = sizeof(ib);
+            st = {true, i, 0};
+            PrismStatus s = prism_batch_extract_imports(batch, &ib, ifst);
+            st.active = false;
+            if (s != PRISM_ERR_NOMEM || ib.items || ib.str_buf || ib.count || ib.str_len) {
+                std::fprintf(stderr, "[cabi_batch_imports] OOM fail #%zu/%zu st=%d\n", i, allocs, static_cast<int>(s));
+                rc = 1;
+            }
+            prism_free_py_import_batch(&ib);
+        }
+        std::printf("[cabi_batch_imports] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", allocs, allocs);
+    }
+
+    {
+        uint32_t idx_map[7] = {0u, 1u, 2u, 3u, 4u, 5u, 6u};
+        uint8_t sfst[7]{};
+        // Policy
+        PrismPolicyBatchOut pbo{}; pbo.struct_size = sizeof(pbo);
+        st = {false, 0, 0};
+        PrismStatus pbase = prism_scan_policy_scars_fused(files, 7, batch, idx_map, &pbo, sfst);
+        size_t pcnt = pbo.count;
+        size_t pa = st.count;
+        prism_free_policy_batch(&pbo);
+        if (pbase != PRISM_OK || pcnt < 1u || pa == 0u) {
+            std::fprintf(stderr, "[cabi_pol_fused] bad baseline: st=%d cnt=%zu allocs=%zu\n", static_cast<int>(pbase), pcnt, pa);
+            prism_free_parsed_batch(batch);
+            return 1;
+        }
+        for (size_t i = 0; i < pa; ++i) {
+            pbo = {}; pbo.struct_size = sizeof(pbo);
+            st = {true, i, 0};
+            PrismStatus s = prism_scan_policy_scars_fused(files, 7, batch, idx_map, &pbo, sfst);
+            st.active = false;
+            if (s != PRISM_ERR_NOMEM || pbo.items || pbo.str_buf || pbo.count) rc = 1;
+            prism_free_policy_batch(&pbo);
+        }
+        std::printf("[cabi_pol_fused] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", pa, pa);
+
+        // Dataset
+        PrismDatasetBatchOut dbo{}; dbo.struct_size = sizeof(dbo);
+        st = {false, 0, 0};
+        PrismStatus dbase = prism_scan_dataset_scars_fused(files, 7, batch, idx_map, &dbo, sfst);
+        size_t dcnt = dbo.count;
+        size_t da = st.count;
+        prism_free_dataset_batch(&dbo);
+        if (dbase != PRISM_OK || dcnt < 1u || da == 0u) {
+            std::fprintf(stderr, "[cabi_ds_fused] bad baseline: st=%d cnt=%zu allocs=%zu\n", static_cast<int>(dbase), dcnt, da);
+            prism_free_parsed_batch(batch);
+            return 1;
+        }
+        for (size_t i = 0; i < da; ++i) {
+            dbo = {}; dbo.struct_size = sizeof(dbo);
+            st = {true, i, 0};
+            PrismStatus s = prism_scan_dataset_scars_fused(files, 7, batch, idx_map, &dbo, sfst);
+            st.active = false;
+            if (s != PRISM_ERR_NOMEM || dbo.items || dbo.str_buf || dbo.count) rc = 1;
+            prism_free_dataset_batch(&dbo);
+        }
+        std::printf("[cabi_ds_fused] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", da, da);
+
+        // Eval
+        PrismEvalBatchOut ebo{}; ebo.struct_size = sizeof(ebo);
+        st = {false, 0, 0};
+        PrismStatus ebase = prism_scan_eval_scars_fused(files, 7, PRISM_EVAL_F_ROBUST_TRUSTED | PRISM_EVAL_F_OS_SANDBOX_TRUSTED, batch, idx_map, &ebo, sfst);
+        size_t ecnt = ebo.count;
+        size_t ea = st.count;
+        prism_free_eval_batch(&ebo);
+        if (ebase != PRISM_OK || ecnt < 1u || ea == 0u) {
+            std::fprintf(stderr, "[cabi_eval_fused] bad baseline: st=%d cnt=%zu allocs=%zu\n", static_cast<int>(ebase), ecnt, ea);
+            prism_free_parsed_batch(batch);
+            return 1;
+        }
+        for (size_t i = 0; i < ea; ++i) {
+            ebo = {}; ebo.struct_size = sizeof(ebo);
+            st = {true, i, 0};
+            PrismStatus s = prism_scan_eval_scars_fused(files, 7, PRISM_EVAL_F_ROBUST_TRUSTED | PRISM_EVAL_F_OS_SANDBOX_TRUSTED, batch, idx_map, &ebo, sfst);
+            st.active = false;
+            if (s != PRISM_ERR_NOMEM || ebo.items || ebo.str_buf || ebo.count) rc = 1;
+            prism_free_eval_batch(&ebo);
+        }
+        std::printf("[cabi_eval_fused] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", ea, ea);
+    }
+
+    prism_free_parsed_batch(batch);
+    if (rc == 0) std::printf("test_batch_cabi_oom: ALL PASSED\n");
+    return rc;
+}

@@ -4,6 +4,7 @@
 #define PRISM_NATIVE_KERNELS_AST_SKELETON_HPP
 
 #include "ast_tape_helpers.hpp"
+#include "llm_band.hpp"
 
 namespace prism::ast_skel {
 
@@ -233,10 +234,24 @@ inline bool is_docstring_stmt(const TapeView& tv, uint32_t node) noexcept {
     return v != PRISM_NONE_U32 && tv.is_const_str(v);
 }
 
+inline bool has_extra_splitlines_delim(ByteSpan src) noexcept {
+    const uint8_t* p = src.ptr;
+    const size_t n = src.len;
+    for (size_t i = 0; i < n; ++i) {
+        const uint8_t b = p[i];
+        if (b == 0x0Bu || b == 0x0Cu || b == 0x1Cu || b == 0x1Du || b == 0x1Eu) return true;
+        if (b == 0xC2u && i + 1u < n && p[i + 1u] == 0x85u) return true;
+        if (b == 0xE2u && i + 2u < n && p[i + 1u] == 0x80u && (p[i + 2u] == 0xA8u || p[i + 2u] == 0xA9u)) return true;
+    }
+    return false;
+}
+
 struct SkelEventScratch {
     prism::skel::PathBandInfo path_info;
     prism::skel::NoveltyScratch novelty;
     prism::skel::TermsScratch terms;
+    prism::llm::LlmBandScratch llm;
+    bool llm_eligible = false;
     Buf<uint8_t> body;
     Buf<uint8_t> addr_head;
     Buf<uint8_t> stub_head;
@@ -332,6 +347,13 @@ inline bool make_event(
     if (!str_append_str_pool(pool, kind, &item.kind_off, &item.kind_len)) return false;
     if (!str_append_str_pool(pool, sig, &item.sig_off, &item.sig_len)) return false;
 
+    if (sc.llm_eligible) {
+        uint8_t llm_bid = 0u;
+        if (prism::llm::infer_llm_band_one_scratch(tv.path(), body_sp, sig, ByteSpan{nullptr, 0}, sc.llm, &llm_bid) != PRISM_OK) {
+            return false;
+        }
+        item.reserved[0] = static_cast<uint8_t>(llm_bid + 1u);
+    }
     if ((options & PRISM_SKEL_OPT_COMPUTE_TERMS) != 0u && sc.body.len > 0) {
         PrismStatus st = prism::skel::extract_terms_scratch(body_sp, sc.terms, sc.tbuf);
         if (st != PRISM_OK) return false;
@@ -623,6 +645,9 @@ inline PrismStatus extract_python_skeleton_tape(
     if (tv.src_lines.len == 0) return PRISM_OK;
 
     SkelEventScratch sc;
+    if ((options & PRISM_SKEL_OPT_LLM_BAND) != 0u) {
+        sc.llm_eligible = !has_extra_splitlines_delim(tv.src());
+    }
     if (!(tv.t->flags & PRISM_TAPE_F_HAS_EXPLICIT_BAND)) {
         if (!prism::skel::init_path_band_info(tv.path(), &sc.path_info)) return PRISM_ERR_NOMEM;
     }

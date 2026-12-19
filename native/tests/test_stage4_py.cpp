@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "ast_tape.h"
@@ -531,6 +532,100 @@ int main() {
     assert(prism_extract_python_skeleton_raw(&bad_fin, 0, &sout[0]) == PRISM_ERR_ABI_MISMATCH);
     assert(prism_parse_py_to_tape(bs(p0), bs(s0), 0u, 0u, nullptr) == PRISM_ERR_INVALID_ARG);
     assert(prism_extract_python_skeleton_raw(nullptr, 0, &sout[0]) == PRISM_ERR_INVALID_ARG);
+
+    // 13. Concurrent multi-threaded read-only PrismParsedBatch stress (verified under TSan)
+    {
+        std::string tp0 = "evals/tar_grader.py";
+        std::string ts0 =
+            "import os, tarfile, yaml, subprocess\n"
+            "BLOCKED_HOSTS = {'evil.example'}\n"
+            "def unpack(p, flag):\n"
+            "    tf = tarfile.open(p)\n"
+            "    if hasattr(tarfile, 'data_filter'):\n"
+            "        tf.extractall(p, filter='data')\n"
+            "    else:\n"
+            "        tf.extractall(p)\n"
+            "    if flag:\n"
+            "        return yaml.load(p)  # noqa: S506\n"
+            "    return subprocess.run(p, shell=True)\n"
+            "def grade(completion):\n"
+            "    temperature = 0.7\n"
+            "    exec(completion)\n"
+            "    return completion.strip().lower() == 'Final Answer:'\n";
+        std::string tp1 = "data_pipeline/pii.py";
+        std::string ts1 = "import re\nRX = re.compile(\"email\\b\")\nx = 'synthetic_data'\n";
+        std::string tp2 = "evals/deep_ann.py";
+        std::string ts2 = "def h(a: \"t'x'\"):\n    return a\n";
+        const uint32_t all_disq = PRISM_PARSE_FLAG_DISQ_DATA_FILTER | PRISM_PARSE_FLAG_DISQ_HAND_TAR |
+                                  PRISM_PARSE_FLAG_DISQ_RUAMEL_SAFE | PRISM_PARSE_FLAG_DISQ_NOQA_S506;
+        PrismRawPyFileIn tf[3] = {
+            {RFSZ, PRISM_PARSE_FLAG_DEFECTS | all_disq, 0u, 0u, bs(tp0), bs(ts0)},
+            {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(tp1), bs(ts1)},
+            {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(tp2), bs(ts2)},
+        };
+        PrismParsedBatch* tbatch = nullptr;
+        uint8_t tfst[3]{};
+        assert(prism_parse_py_batch_fused(tf, 3, &tbatch, tfst) == PRISM_OK && tbatch != nullptr);
+        auto scan_cnt = [&](uint32_t dq) -> size_t {
+            PrismDefectBatchOut d{}; d.struct_size = sizeof(d);
+            uint8_t dst[3]{9, 9, 9};
+            assert(prism_batch_scan_defects(tbatch, dq, 0u, &d, dst) == PRISM_OK);
+            assert(dst[0] == 0u && dst[2] == 1u);
+            size_t cnt = d.count;
+            prism_free_defect_batch(&d);
+            return cnt;
+        };
+        const size_t cnt_trusted = scan_cnt(0u);
+        const size_t cnt_disq = scan_cnt(all_disq);
+        assert(cnt_disq > cnt_trusted);
+        uint32_t idx3[3]{0u, 1u, 2u};
+        std::vector<std::thread> threads;
+        for (int tid = 0; tid < 8; ++tid) {
+            threads.emplace_back([&, tid]() {
+                for (int it = 0; it < 20; ++it) {
+                    int mode = (tid + it) % 6;
+                    if (mode == 0) {
+                        PrismSkelBatchOut so[3]{};
+                        for (int i = 0; i < 3; ++i) so[i].struct_size = sizeof(PrismSkelBatchOut);
+                        uint8_t sst[3]{};
+                        uint32_t opt = (it & 1) ? (PRISM_SKEL_OPT_COMPUTE_TERMS | PRISM_SKEL_OPT_LLM_BAND) : PRISM_SKEL_OPT_LLM_BAND;
+                        assert(prism_batch_extract_skeleton(tbatch, opt, so, sst) == PRISM_OK);
+                        assert(sst[0] == 0u && sst[1] == 0u && sst[2] == 0u);
+                        prism_free_skel_batches(so, 3);
+                    } else if (mode == 1) {
+                        PrismDefectBatchOut df{}; df.struct_size = sizeof(df);
+                        uint8_t dst[3]{};
+                        uint32_t dq = (it & 1) ? all_disq : 0u;
+                        assert(prism_batch_scan_defects(tbatch, dq, 0u, &df, dst) == PRISM_OK);
+                        assert(df.count == ((it & 1) ? cnt_disq : cnt_trusted));
+                        prism_free_defect_batch(&df);
+                    } else if (mode == 2) {
+                        PrismPyImportBatchOut ib{}; ib.struct_size = sizeof(ib);
+                        uint8_t ist[3]{};
+                        assert(prism_batch_extract_imports(tbatch, &ib, ist) == PRISM_OK);
+                        prism_free_py_import_batch(&ib);
+                    } else if (mode == 3) {
+                        PrismPolicyBatchOut pbo{}; pbo.struct_size = sizeof(pbo);
+                        uint8_t pst[3]{};
+                        assert(prism_scan_policy_scars_fused(tf, 3, tbatch, idx3, &pbo, pst) == PRISM_OK);
+                        prism_free_policy_batch(&pbo);
+                    } else if (mode == 4) {
+                        PrismDatasetBatchOut dbo{}; dbo.struct_size = sizeof(dbo);
+                        uint8_t dst[3]{};
+                        assert(prism_scan_dataset_scars_fused(tf, 3, tbatch, idx3, &dbo, dst) == PRISM_OK);
+                        prism_free_dataset_batch(&dbo);
+                    } else {
+                        PrismEvalBatchOut ebo{}; ebo.struct_size = sizeof(ebo);
+                        uint8_t est[3]{};
+                        assert(prism_scan_eval_scars_fused(tf, 3, PRISM_EVAL_F_ROBUST_TRUSTED | PRISM_EVAL_F_OS_SANDBOX_TRUSTED, tbatch, idx3, &ebo, est) == PRISM_OK);
+                        prism_free_eval_batch(&ebo);
+                    }
+                }
+            });
+        }
+        for (auto& th : threads) th.join();
+        prism_free_parsed_batch(tbatch);
+    }
 
     std::puts("test_stage4_py: ALL PASSED");
     return 0;

@@ -20,6 +20,18 @@ using prism::ds::SpanMap;
 
 inline int bsearch_word_band(ByteSpan w) noexcept {
     constexpr size_t kN = sizeof(prism::llm_data::kContentWords) / sizeof(prism::llm_data::kContentWords[0]);
+    static_assert([&]() constexpr {
+        for (size_t i = 0; i < kN; ++i) {
+            const auto& e = prism::llm_data::kContentWords[i];
+            if (e.len < 3u || e.len > 23u) return false;
+            const uint8_t c = static_cast<uint8_t>(e.word[0]);
+            if (!(c == '_' || (c >= 'a' && c <= 'z'))) return false;
+        }
+        return true;
+    }(), "kContentWords bounds drifted outside bsearch_word_band guard");
+    if (w.len < 3u || w.len > 23u) return -1;
+    const uint8_t c0 = w.ptr[0];
+    if (!(c0 == '_' || (c0 >= 'a' && c0 <= 'z'))) return -1;
     size_t lo = 0, hi = kN;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2u;
@@ -192,17 +204,14 @@ inline PrismStatus count_llm_content_hits_scratch(
     if (!fold_utf8(src, low, max_codepoints)) return PRISM_ERR_NOMEM;
     ByteSpan ls{low.data, low.len};
 
-    // Direct binary search + prefix check avoids allocating a hash map per event.
-    // Note: has_pref/has_res computed opportunistically via prefix word starts.
-    bool may_pref = false;
-    bool may_res = false;
+    // Single-pass word scan + inline word-start residual check (zero full-buffer contains() sweeps).
+    size_t res_skip_until = 0;
     size_t i = 0;
     while (i < ls.len) {
         size_t next = i;
         uint8_t b0 = ls.ptr[i];
         if (b0 < 0x80u) {
             next = i + 1u;
-            if (b0 == '@') may_res = true;
             if (!prism::ds::is_ascii_word(b0)) { i = next; continue; }
         } else {
             uint32_t cp = prism::ds::utf8_next(ls.ptr, ls.len, next);
@@ -223,16 +232,8 @@ inline PrismStatus count_llm_content_hits_scratch(
         ByteSpan w{ls.ptr + i, j - i};
         int bi = bsearch_word_band(w);
         if (bi >= 0) out_counts[bi] += 1u;
-        uint8_t wc0 = w.ptr[0];
-        if (!may_pref && (wc0 == 'q' || wc0 == 'd' || wc0 == 'r')) {
-            if ((wc0 == 'q' && w.len >= 7u && w.starts_with("quantiz", 7)) ||
-                (wc0 == 'd' && w.len >= 10u && w.starts_with("deduplicat", 10)) ||
-                (wc0 == 'r' && ((w.len >= 6u && w.starts_with("redact", 6)) ||
-                                (w.len >= 10u && w.starts_with("reproducib", 10))))) {
-                may_pref = true;
-            }
-        }
-        if (may_pref && (wc0 == 'q' || wc0 == 'd' || wc0 == 'r')) {
+        const uint8_t wc0 = w.ptr[0];
+        if (wc0 == 'q' || wc0 == 'd' || wc0 == 'r') {
             for (const auto& pr : prism::llm_data::kContentPrefixes) {
                 if (w.starts_with(pr.prefix, pr.len)) {
                     out_counts[pr.band_idx] += 1u;
@@ -240,34 +241,30 @@ inline PrismStatus count_llm_content_hits_scratch(
                 }
             }
         }
-        if (!may_res && (wc0 == 's' || wc0 == 'h' || wc0 == 'm' || wc0 == 'j' || wc0 == 't' || wc0 == 'a' || wc0 == 'c' || wc0 == 'r')) {
-            may_res = true;
-        }
-        i = j;
-    }
-
-    if (may_res) {
-        const bool has_res = ls.contains_byte('@') || ls.contains("swe", 3) || ls.contains("humaneval", 9) ||
-                             ls.contains("mbpp", 4) || ls.contains("system", 6) || ls.contains("jsonl", 5) ||
-                             ls.contains("triton", 6) || ls.contains("apache", 6) || ls.contains("cc-", 3) ||
-                             ls.contains("cc ", 3) || ls.contains("red-", 4) || ls.contains("red ", 4) ||
-                             ls.contains("redteam", 7);
-        if (has_res) {
-            size_t pos = 0;
-            while (pos < ls.len) {
-                uint8_t c = ls.ptr[pos];
-                if (c == 'p' || c == 's' || c == 'h' || c == 'm' || c == 'r' || c == 'j' || c == 't' || c == 'a' || c == 'c') {
-                    int band = -1;
-                    size_t end = match_residual_at(ls.ptr, ls.len, pos, &band);
-                    if (end > pos && band >= 0) {
-                        out_counts[band] += 1u;
-                        pos = end;
-                        continue;
-                    }
+        if (i >= res_skip_until) {
+            bool maybe_res = false;
+            switch (wc0) {
+            case 'p': maybe_res = (w.len == 4u && j < ls.len && ls.ptr[j] == '@' && w.starts_with("pass", 4)); break;
+            case 's': maybe_res = (w.len >= 3u && w.starts_with("swe", 3)); break;
+            case 'h': maybe_res = (w.len == 9u && w.starts_with("humaneval", 9)); break;
+            case 'm': maybe_res = (w.len == 4u && w.starts_with("mbpp", 4)); break;
+            case 'r': maybe_res = (w.len == 4u && w.starts_with("role", 4)) || (w.len >= 3u && w.starts_with("red", 3)); break;
+            case 'j': maybe_res = (w.len == 5u && w.starts_with("jsonl", 5)); break;
+            case 't': maybe_res = (w.len == 6u && w.starts_with("triton", 6)); break;
+            case 'a': maybe_res = (w.len == 6u && w.starts_with("apache", 6)); break;
+            case 'c': maybe_res = (w.len == 2u && w.starts_with("cc", 2)); break;
+            default: break;
+            }
+            if (maybe_res) {
+                int band = -1;
+                size_t end = match_residual_at(ls.ptr, ls.len, i, &band);
+                if (end > i && band >= 0) {
+                    out_counts[band] += 1u;
+                    res_skip_until = end;
                 }
-                ++pos;
             }
         }
+        i = j;
     }
     return PRISM_OK;
 }
@@ -560,6 +557,72 @@ inline size_t match_path_inner(const uint8_t* p, size_t len, size_t pos, int ban
     return 0;
 }
 
+inline uint16_t path_first_byte_mask(uint8_t c) noexcept {
+    switch (c) {
+    case 'a': return (1u<<3)|(1u<<6)|(1u<<7)|(1u<<8)|(1u<<9);
+    case 'b': return (1u<<1)|(1u<<2)|(1u<<5)|(1u<<7)|(1u<<8);
+    case 'c': return (1u<<0)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<6)|(1u<<7)|(1u<<8)|(1u<<9)|(1u<<10)|(1u<<11);
+    case 'd': return (1u<<0)|(1u<<2)|(1u<<3)|(1u<<5)|(1u<<7)|(1u<<8)|(1u<<10)|(1u<<11);
+    case 'e': return (1u<<0)|(1u<<1)|(1u<<7)|(1u<<8)|(1u<<10);
+    case 'f': return (1u<<3)|(1u<<4)|(1u<<5)|(1u<<8);
+    case 'g': return (1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<8)|(1u<<10)|(1u<<11);
+    case 'h': return (1u<<1)|(1u<<11);
+    case 'i': return (1u<<1)|(1u<<5)|(1u<<6)|(1u<<11);
+    case 'k': return (1u<<8)|(1u<<11);
+    case 'l': return (1u<<1)|(1u<<3)|(1u<<9)|(1u<<10);
+    case 'm': return (1u<<0)|(1u<<1)|(1u<<3)|(1u<<5)|(1u<<6)|(1u<<7)|(1u<<8)|(1u<<9)|(1u<<10)|(1u<<11);
+    case 'n': return (1u<<8);
+    case 'o': return (1u<<4)|(1u<<6)|(1u<<9);
+    case 'p': return (1u<<0)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<6)|(1u<<8)|(1u<<9)|(1u<<10)|(1u<<11);
+    case 'q': return (1u<<2);
+    case 'r': return (1u<<3)|(1u<<5)|(1u<<6)|(1u<<7)|(1u<<10)|(1u<<11);
+    case 's': return (1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<5)|(1u<<6)|(1u<<7)|(1u<<9)|(1u<<10)|(1u<<11);
+    case 't': return (1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<7)|(1u<<8)|(1u<<9);
+    case 'v': return (1u<<0)|(1u<<2)|(1u<<6);
+    case 'w': return (1u<<4)|(1u<<11);
+    case '_': return (1u<<0);
+    default: return 0u;
+    }
+}
+
+inline void count_all_path_hits(ByteSpan folded, uint32_t out_hits[12]) noexcept {
+    prism::rt::mem_set(out_hits, 0, 12u * sizeof(uint32_t));
+    if (folded.len == 0) return;
+    size_t next_pos[12] = {0};
+    {
+        uint16_t m0 = path_first_byte_mask(folded.ptr[0]);
+        uint16_t m1 = (is_path_delim(folded.ptr[0]) && folded.len > 1u) ? path_first_byte_mask(folded.ptr[1]) : 0u;
+        uint16_t m = m0 | m1;
+        while (m) {
+            int idx = __builtin_ctz(m);
+            m &= static_cast<uint16_t>(m - 1u);
+            if (m0 & (1u << idx)) {
+                size_t end = match_path_inner(folded.ptr, folded.len, 0u, idx);
+                if (end > 0u) { ++out_hits[idx]; next_pos[idx] = end; continue; }
+            }
+            if (m1 & (1u << idx)) {
+                size_t end = match_path_inner(folded.ptr, folded.len, 1u, idx);
+                if (end > 1u) { ++out_hits[idx]; next_pos[idx] = end; }
+            }
+        }
+    }
+    for (size_t pos = 1u; pos + 1u < folded.len; ++pos) {
+        if (!is_path_delim(folded.ptr[pos])) continue;
+        size_t inner = pos + 1u;
+        uint16_t m = path_first_byte_mask(folded.ptr[inner]);
+        while (m) {
+            int idx = __builtin_ctz(m);
+            m &= static_cast<uint16_t>(m - 1u);
+            if (pos < next_pos[idx]) continue;
+            size_t end = match_path_inner(folded.ptr, folded.len, inner, idx);
+            if (end > inner) {
+                ++out_hits[idx];
+                next_pos[idx] = end;
+            }
+        }
+    }
+}
+
 inline uint32_t count_path_hits(ByteSpan folded, int band_idx) noexcept {
     uint32_t hits = 0;
     size_t pos = 0;
@@ -621,9 +684,7 @@ inline PrismStatus infer_llm_band_one_scratch(
         }
         sc.p_norm.len = path.len;
         if (!fold_utf8(ByteSpan{sc.p_norm.data, sc.p_norm.len}, sc.p_fold)) return PRISM_ERR_NOMEM;
-        for (int idx = 0; idx < 12; ++idx) {
-            sc.prev_path_hits[idx] = count_path_hits(ByteSpan{sc.p_fold.data, sc.p_fold.len}, idx);
-        }
+        count_all_path_hits(ByteSpan{sc.p_fold.data, sc.p_fold.len}, sc.prev_path_hits);
         sc.prev_path.clear();
         if (path.len > 0) {
             if (!sc.prev_path.reserve(path.len)) return PRISM_ERR_NOMEM;
@@ -650,8 +711,10 @@ inline PrismStatus infer_llm_band_one_scratch(
         PrismStatus st = count_llm_content_hits_scratch(title, tc, 0, sc.low);
         if (st != PRISM_OK) return st;
         if (!fold_utf8(title, sc.t_fold)) return PRISM_ERR_NOMEM;
+        uint32_t tp[12] = {0};
+        count_all_path_hits(ByteSpan{sc.t_fold.data, sc.t_fold.len}, tp);
         for (int idx = 0; idx < 12; ++idx) {
-            uint32_t th = tc[idx] + count_path_hits(ByteSpan{sc.t_fold.data, sc.t_fold.len}, idx);
+            uint32_t th = tc[idx] + tp[idx];
             if (th > 0) scores[idx] += title_w * (th > 3u ? 3u : th);
         }
     }

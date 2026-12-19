@@ -145,4 +145,14 @@ if [ "$STAGE3_MODE" = "1" ] || [ "$STAGE4_MODE" = "1" ]; then
       -I"$ROOT/kernels" -DPRISM_TEST_OOM_HOOK=1 "$ROOT/tests/test_ast_tape_oom.cpp" -o "$BUILD/tests/test_ast_tape_oom_asan"
     "$BUILD/tests/test_ast_tape_oom_asan"
   fi
+  if [ "$STAGE4_MODE" = "1" ] && [ -f "$ROOT/tests/test_batch_cabi_oom.cpp" ]; then
+    "$CXX" "${TEST_COMMON[@]}" -O2 -fno-exceptions -fno-rtti -I"$ROOT/kernels" \
+      -DPRISM_BUILD_WITH_STAGE3=1 -DPRISM_BUILD_WITH_STAGE4=1 -DPRISM_TEST_OOM_HOOK=1 \
+      "$ROOT/src/prism_ast.cpp" "$ROOT/tests/test_batch_cabi_oom.cpp" -o "$BUILD/tests/test_batch_cabi_oom_release"
+    "$BUILD/tests/test_batch_cabi_oom_release"
+    "$CXX" "${TEST_COMMON[@]}" -O1 -g -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-omit-frame-pointer \
+      -I"$ROOT/kernels" -DPRISM_BUILD_WITH_STAGE3=1 -DPRISM_BUILD_WITH_STAGE4=1 -DPRISM_TEST_OOM_HOOK=1 \
+      "$ROOT/src/prism_ast.cpp" "$ROOT/tests/test_batch_cabi_oom.cpp" -o "$BUILD/tests/test_batch_cabi_oom_asan"
+    "$BUILD/tests/test_batch_cabi_oom_asan"
+  fi
 fi

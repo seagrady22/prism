@@ -253,7 +253,8 @@ def run_repo_xray(
 
     sources = _collect_xray_sources(root, max_files=max_files)
     ast_cache: dict[str, ast.Module | None] = {}
-    _fx_lib, _fx_batch, _fx_ctx, _fx_skl, _fx_imp = _init_xray_fused(sources)
+    _fx_llm: dict[str, tuple[str, ...]] = {}
+    _fx_lib, _fx_batch, _fx_ctx, _fx_skl, _fx_imp = _init_xray_fused(sources, out_llm_bands=_fx_llm)
     try:
         events_by_path = {
             p: (_fx_skl[p] if p in _fx_skl else extract_llm_skeleton(src, p, reclassify_bands=False, _ast_cache=ast_cache))
@@ -264,6 +265,7 @@ def run_repo_xray(
             hydrate_sample_n=12,
             raw_events_by_path=events_by_path,
             _ast_cache=ast_cache,
+            _precomputed_llm_bands=_fx_llm,
         )
         non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
         policy_scars = scan_policy_scars(sources, max_findings=10, _ast_cache=ast_cache, _fused_ctx=_fx_ctx)
@@ -374,6 +376,8 @@ def run_repo_xray(
 
 def _init_xray_fused(
     sources: dict[str, str],
+    *,
+    out_llm_bands: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[Any, Any, tuple[Any, list[str], dict[str, int]] | None, dict[str, Any], dict[str, Any] | None]:
     """Parse all non-BOM `.py` sources ONCE into a C++20 `PrismParsedBatch` for X-Ray passes."""
     import ctypes
@@ -415,11 +419,36 @@ def _init_xray_fused(
     try:
         py_idx_map = {p: i for i, p in enumerate(py_paths)}
         fused_ctx = (batch_ptr, py_paths, py_idx_map)
-        raw_skl = _extract_python_skeletons_from_fused(batch_ptr, py_paths, py_sources)
-        skl_map = {
-            p: _enforce_disjoint_events(evs, len(sources[p].splitlines()))
-            for p, evs in raw_skl.items()
-        }
+        raw_llm: dict[str, tuple[str, ...]] | None = {} if out_llm_bands is not None else None
+        raw_skl = _extract_python_skeletons_from_fused(
+            batch_ptr,
+            py_paths,
+            py_sources,
+            compute_terms=False,
+            want_llm_bands=(raw_llm is not None),
+            out_llm_bands=raw_llm,
+        )
+        skl_map: dict[str, Any] = {}
+        for p, evs in raw_skl.items():
+            total_ln = len(sources[p].splitlines())
+            clean = _enforce_disjoint_events(evs, total_ln)
+            skl_map[p] = clean
+            if out_llm_bands is not None and raw_llm is not None and p in raw_llm:
+                lb = raw_llm[p]
+                if len(clean) == len(evs) and clean == evs:
+                    out_llm_bands[p] = lb
+                else:
+                    kept_b: list[str] = []
+                    prev_end = 0
+                    for ev, b in sorted(zip(evs, lb), key=lambda pair: (pair[0].start_line, pair[0].end_line)):
+                        if ev.start_line < 1 or ev.end_line > total_ln or ev.start_line > ev.end_line:
+                            continue
+                        if ev.start_line <= prev_end or not ev.signature.strip():
+                            continue
+                        kept_b.append(b)
+                        prev_end = ev.end_line
+                    if len(kept_b) == len(clean):
+                        out_llm_bands[p] = tuple(kept_b)
         imp_map = _extract_py_imports_from_fused(batch_ptr, py_paths)
         return lib, batch_ptr, fused_ctx, skl_map, imp_map
     except BaseException:

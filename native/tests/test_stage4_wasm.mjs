@@ -159,12 +159,17 @@ ex.prism_free_owned_tape(owned);
   const idxMap = ex.prism_alloc(16);
   for (let i = 0; i < 4; i++) dv().setUint32(idxMap + i * 4, i, true);
 
-  // Batch skeleton
+  // Batch skeleton (incl. PRISM_SKEL_OPT_LLM_BAND = 1 << 1 -> reserved[0] in 1..12)
   const skArr = ex.prism_alloc(OUT_SZ * 4);
   mem().fill(0, skArr, skArr + OUT_SZ * 4);
   for (let i = 0; i < 4; i++) dv().setUint32(skArr + i * OUT_SZ, OUT_SZ, true);
-  assert.equal(ex.prism_batch_extract_skeleton(batchP, 1, skArr, st4), 0);
+  assert.equal(ex.prism_batch_extract_skeleton(batchP, 3, skArr, st4), 0);
   assert.equal(dv().getUint32(skArr + 12, true), 2);
+  const skItemsP = dv().getUint32(skArr + 8, true);
+  const r0_0 = mem()[skItemsP + 25]; // reserved[0] at offset 25 in 80-byte PrismSkelItem (8-byte double align)
+  const r0_1 = mem()[skItemsP + 80 + 25];
+  assert.ok(r0_0 >= 1 && r0_0 <= 12, `expected llm_band in 1..12, got ${r0_0}`);
+  assert.ok(r0_1 >= 1 && r0_1 <= 12, `expected llm_band in 1..12, got ${r0_1}`);
   ex.prism_free_skel_batches(skArr, 4);
 
   // Batch defects

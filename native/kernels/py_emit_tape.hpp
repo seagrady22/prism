@@ -1515,8 +1515,9 @@ struct TapeEmitter {
     }
 };
 
-// Emit OwnedPrismTape from an already-parsed PyAstArena (used by both one-shot & fused batch paths).
-inline PrismStatus emit_arena_to_owned_tape(
+// Emit OwnedPrismTape from an already-parsed PyAstArena.
+// When borrow_views=true, caller guarantees path/src/code_no_comments/noqa_lines outlive `out`.
+inline PrismStatus emit_arena_to_owned_tape_impl(
     ByteSpan path,
     ByteSpan src,
     const PyAstArena& arena,
@@ -1527,6 +1528,7 @@ inline PrismStatus emit_arena_to_owned_tape(
     size_t noqa_count,
     uint32_t parse_flags,
     uint32_t explicit_band_id,
+    bool borrow_views,
     OwnedPrismTape& out
 ) noexcept {
     const bool inc_defects = (parse_flags & PRISM_PARSE_F_DEFECTS) != 0u;
@@ -1536,25 +1538,27 @@ inline PrismStatus emit_arena_to_owned_tape(
     else if (parse_flags & PRISM_PARSE_F_MAX_PY311) max_py_minor = 11;
     else if (parse_flags & PRISM_PARSE_F_MAX_PY312) max_py_minor = 12;
 
-    if (path.len > 0) {
-        if (!out.path_buf.reserve(path.len)) return PRISM_ERR_NOMEM;
-        prism::rt::mem_copy(out.path_buf.data, path.ptr, path.len);
-        out.path_buf.len = path.len;
-    }
-    if (src.len > 0) {
-        if (!out.src_buf.reserve(src.len)) return PRISM_ERR_NOMEM;
-        prism::rt::mem_copy(out.src_buf.data, src.ptr, src.len);
-        out.src_buf.len = src.len;
-    }
-    if (has_code_no_comments && code_no_comments.len > 0) {
-        if (!out.code_no_comments.reserve(code_no_comments.len)) return PRISM_ERR_NOMEM;
-        prism::rt::mem_copy(out.code_no_comments.data, code_no_comments.ptr, code_no_comments.len);
-        out.code_no_comments.len = code_no_comments.len;
-    }
-    if (noqa_count > 0) {
-        if (!out.noqa_s506_lines.reserve(noqa_count)) return PRISM_ERR_NOMEM;
-        prism::rt::mem_copy(out.noqa_s506_lines.data, noqa_lines, noqa_count * sizeof(uint32_t));
-        out.noqa_s506_lines.len = noqa_count;
+    if (!borrow_views) {
+        if (path.len > 0) {
+            if (!out.path_buf.reserve(path.len)) return PRISM_ERR_NOMEM;
+            prism::rt::mem_copy(out.path_buf.data, path.ptr, path.len);
+            out.path_buf.len = path.len;
+        }
+        if (src.len > 0) {
+            if (!out.src_buf.reserve(src.len)) return PRISM_ERR_NOMEM;
+            prism::rt::mem_copy(out.src_buf.data, src.ptr, src.len);
+            out.src_buf.len = src.len;
+        }
+        if (has_code_no_comments && code_no_comments.len > 0) {
+            if (!out.code_no_comments.reserve(code_no_comments.len)) return PRISM_ERR_NOMEM;
+            prism::rt::mem_copy(out.code_no_comments.data, code_no_comments.ptr, code_no_comments.len);
+            out.code_no_comments.len = code_no_comments.len;
+        }
+        if (noqa_count > 0) {
+            if (!out.noqa_s506_lines.reserve(noqa_count)) return PRISM_ERR_NOMEM;
+            prism::rt::mem_copy(out.noqa_s506_lines.data, noqa_lines, noqa_count * sizeof(uint32_t));
+            out.noqa_s506_lines.len = noqa_count;
+        }
     }
 
     const bool py310_unparse = (parse_flags & PRISM_PARSE_F_PY310_UNPARSE) != 0u;
@@ -1573,7 +1577,55 @@ inline PrismStatus emit_arena_to_owned_tape(
     if (parse_flags & PRISM_PARSE_F_NOT_IN_CORPUS) tflags |= PRISM_TAPE_F_NOT_IN_CORPUS;
 
     out.finalize_views(tflags, tape_root, explicit_band_id);
+    if (borrow_views) {
+        out.tape.path = PrismBytes{path.ptr, path.len};
+        out.tape.src = PrismBytes{src.ptr, src.len};
+        out.tape.code_no_comments = PrismBytes{
+            has_code_no_comments ? code_no_comments.ptr : nullptr,
+            has_code_no_comments ? code_no_comments.len : 0u
+        };
+        out.tape.noqa_s506_lines = noqa_lines;
+        out.tape.noqa_s506_count = noqa_count;
+    }
     return PRISM_OK;
+}
+
+inline PrismStatus emit_arena_to_owned_tape(
+    ByteSpan path,
+    ByteSpan src,
+    const PyAstArena& arena,
+    uint32_t py_root,
+    bool has_code_no_comments,
+    ByteSpan code_no_comments,
+    const uint32_t* noqa_lines,
+    size_t noqa_count,
+    uint32_t parse_flags,
+    uint32_t explicit_band_id,
+    OwnedPrismTape& out
+) noexcept {
+    return emit_arena_to_owned_tape_impl(
+        path, src, arena, py_root, has_code_no_comments, code_no_comments,
+        noqa_lines, noqa_count, parse_flags, explicit_band_id, false, out
+    );
+}
+
+inline PrismStatus emit_arena_to_owned_tape_borrowed(
+    ByteSpan path,
+    ByteSpan src,
+    const PyAstArena& arena,
+    uint32_t py_root,
+    bool has_code_no_comments,
+    ByteSpan code_no_comments,
+    const uint32_t* noqa_lines,
+    size_t noqa_count,
+    uint32_t parse_flags,
+    uint32_t explicit_band_id,
+    OwnedPrismTape& out
+) noexcept {
+    return emit_arena_to_owned_tape_impl(
+        path, src, arena, py_root, has_code_no_comments, code_no_comments,
+        noqa_lines, noqa_count, parse_flags, explicit_band_id, true, out
+    );
 }
 
 // High-level one-shot: raw UTF-8 Python bytes -> OwnedPrismTape.

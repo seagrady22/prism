@@ -1071,7 +1071,7 @@ def _scan_eval_native(
                     ),
                 })
             else:
-                if p_norm.lower().endswith(".py"):
+                if Path(p_norm).suffix.lower() == ".py":
                     det = (
                         "Grader checks rigid prompt-wrapper formatting (e.g., 'Final Answer:', "
                         "'####', markdown fences, or XML tags) without semantic fallback" + rnote
@@ -2094,6 +2094,7 @@ def measure_compression_density(
     hydrate_sample_n: int = 12,
     raw_events_by_path: Mapping[str, Sequence[SkeletonEvent]] | None = None,
     _ast_cache: dict[str, ast.Module | None] | None = None,
+    _precomputed_llm_bands: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """Run Prism Skeleton Compression across LLM/Dataset/Eval files and verify lossless hydration.
 
@@ -2137,7 +2138,18 @@ def measure_compression_density(
         per_file_raw.append((path, src, evs_t))
 
     batch_bands: list[list[str] | None] = [None] * len(per_file_raw)
-    if per_file_raw:
+    need_native_idx: list[int] = []
+    if _precomputed_llm_bands is not None and not vertex_hint:
+        for fi, (path, _, evs_t) in enumerate(per_file_raw):
+            pre_b = _precomputed_llm_bands.get(path)
+            if pre_b is not None and len(pre_b) == len(evs_t) and all(pre_b):
+                batch_bands[fi] = list(pre_b)
+            else:
+                need_native_idx.append(fi)
+    else:
+        need_native_idx = list(range(len(per_file_raw)))
+
+    if need_native_idx:
         from prism._native_loader import (
             PRISM_OK,
             SE_BAND_NAMES,
@@ -2155,8 +2167,10 @@ def measure_compression_density(
                 vh_b = None
             vh_idx = arena.add(vh_b) if vh_b is not None else -1
             triples: list[tuple[int, int, int, int, int]] = []
+            packed_fis: set[int] = set()
             if vh_b is not None:
-                for fi, (path, src, evs_t) in enumerate(per_file_raw):
+                for fi in need_native_idx:
+                    path, src, evs_t = per_file_raw[fi]
                     lines = src.splitlines()
                     if not lines:
                         continue
@@ -2169,6 +2183,7 @@ def measure_compression_density(
                             t_idx = arena.add(ev.signature.encode("utf-8"))
                             f_triples.append((fi, ei, p_idx, b_idx, t_idx))
                         triples.extend(f_triples)
+                        packed_fis.add(fi)
                     except UnicodeEncodeError:
                         continue
             if triples:
@@ -2187,8 +2202,8 @@ def measure_compression_density(
                     vhints_a[k] = v_sp
                 if lib.prism_infer_llm_band_batch(paths_a, srcs_a, titles_a, vhints_a, m, out_ids) == PRISM_OK:
                     n_bands = len(SE_BAND_NAMES)
-                    for fi, (_, _, evs_t) in enumerate(per_file_raw):
-                        batch_bands[fi] = [""] * len(evs_t)
+                    for fi in packed_fis:
+                        batch_bands[fi] = [""] * len(per_file_raw[fi][2])
                     for k, (fi, ei, _, _, _) in enumerate(triples):
                         bid = int(out_ids[k])
                         if bid < n_bands:

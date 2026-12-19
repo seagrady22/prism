@@ -368,7 +368,11 @@ def _extract_python_skeleton_native(
     return tuple(evs)
 
 
-def _materialize_skel_batch(out: Any, path: str) -> tuple[SkeletonEvent, ...] | None:
+def _materialize_skel_batch(
+    out: Any,
+    path: str,
+    out_llm_bands: dict[str, tuple[str, ...]] | None = None,
+) -> tuple[SkeletonEvent, ...] | None:
     import ctypes
     from prism._native_loader import SE_BAND_NAMES
 
@@ -380,6 +384,8 @@ def _materialize_skel_batch(out: Any, path: str) -> tuple[SkeletonEvent, ...] | 
     raw = ctypes.string_at(sbuf_ptr, slen) if (sbuf_ptr and slen > 0) else b""
     items = out.items
     evs: list[SkeletonEvent] = []
+    llm_list: list[str] | None = [] if out_llm_bands is not None else None
+    llm_ok = True
     _ev_cls = SkeletonEvent
     _band_names = SE_BAND_NAMES
     _empty_fs: frozenset[str] = frozenset()
@@ -395,6 +401,12 @@ def _materialize_skel_batch(out: Any, path: str) -> tuple[SkeletonEvent, ...] | 
                 terms = frozenset(terms_s.split("\n"))
             else:
                 terms = _empty_fs
+            if llm_list is not None and llm_ok:
+                r0 = it.reserved[0]
+                if 1 <= r0 <= 12:
+                    llm_list.append(_band_names[r0 - 1])
+                else:
+                    llm_ok = False
             evs.append(
                 _ev_cls(
                     event_id=eid,
@@ -415,6 +427,8 @@ def _materialize_skel_batch(out: Any, path: str) -> tuple[SkeletonEvent, ...] | 
             )
     except (UnicodeDecodeError, IndexError):
         return None
+    if out_llm_bands is not None and llm_list is not None and llm_ok and len(llm_list) == cnt:
+        out_llm_bands[path] = tuple(llm_list)
     return tuple(evs)
 
 
@@ -478,15 +492,21 @@ def _extract_python_skeletons_from_fused(
     py_batch: Any,
     py_paths: list[str],
     py_sources: list[str],
+    *,
+    compute_terms: bool = True,
+    want_llm_bands: bool = False,
+    out_llm_bands: dict[str, tuple[str, ...]] | None = None,
 ) -> dict[str, tuple[SkeletonEvent, ...]]:
     import ctypes
     from prism._native_loader import (
         PRISM_OK,
         SKEL_OPT_COMPUTE_TERMS,
+        SKEL_OPT_LLM_BAND,
         PrismSkelBatchOut,
         get_stage4_lib,
     )
 
+    _ = py_sources
     lib = get_stage4_lib()
     m = len(py_paths)
     if lib is None or m == 0 or not hasattr(lib, "prism_batch_extract_skeleton"):
@@ -496,18 +516,24 @@ def _extract_python_skeletons_from_fused(
     for i in range(m):
         out_arr[i].struct_size = bsz
     status_arr = (ctypes.c_uint8 * m)()
-    st = lib.prism_batch_extract_skeleton(py_batch, SKEL_OPT_COMPUTE_TERMS, out_arr, status_arr)
+    opts = (SKEL_OPT_COMPUTE_TERMS if compute_terms else 0) | (SKEL_OPT_LLM_BAND if want_llm_bands else 0)
+    st = lib.prism_batch_extract_skeleton(py_batch, opts, out_arr, status_arr)
     if st != PRISM_OK:
         lib.prism_free_skel_batches(out_arr, m)
         return {}
     try:
         res: dict[str, tuple[SkeletonEvent, ...]] = {}
+        lmap = out_llm_bands if want_llm_bands else None
         for i in range(m):
             if status_arr[i] != 0:
                 continue
-            evs = _materialize_skel_batch(out_arr[i], py_paths[i])
+            if lmap is not None:
+                lmap.pop(py_paths[i], None)
+            evs = _materialize_skel_batch(out_arr[i], py_paths[i], out_llm_bands=lmap)
             if evs is not None and len(evs) > 0:
                 res[py_paths[i]] = evs
+            elif lmap is not None:
+                lmap.pop(py_paths[i], None)
     finally:
         lib.prism_free_skel_batches(out_arr, m)
     return res

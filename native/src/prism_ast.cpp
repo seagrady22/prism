@@ -424,6 +424,8 @@ extern "C" PRISM_API PrismStatus prism_extract_ast_seam_edges_raw(
 
 struct ParsedPyEntry {
     uint8_t parsed_ok = 0u;
+    uint8_t tape_ok = 0u;
+    uint8_t tape_defects_ok = 0u;
     uint32_t flags = 0u;
     uint32_t explicit_band_id = 0u;
     uint32_t py_root = PRISM_NONE_U32;
@@ -431,6 +433,7 @@ struct ParsedPyEntry {
     prism::ds::Buf<uint8_t> src_buf;
     prism::py::LexResult lex_res;
     prism::py::PyAstArena arena;
+    prism::py::OwnedPrismTape tape;
     static void* operator new(size_t, void* p) noexcept { return p; }
     static void operator delete(void*, void*) noexcept {}
 };
@@ -568,6 +571,51 @@ extern "C" PRISM_API PrismStatus prism_parse_py_batch_fused(
             continue;
         }
         e.parsed_ok = 1u;
+        uint32_t emit_pf = (f.flags & ~PRISM_PARSE_FLAG_SKIP_PARSE) | PRISM_PARSE_FLAG_SKELETON;
+        PrismStatus tst = prism::py::emit_arena_to_owned_tape_borrowed(
+            prism::ds::ByteSpan{e.path_buf.data, e.path_buf.len},
+            sspan,
+            e.arena, e.py_root,
+            e.lex_res.has_code_no_comments,
+            prism::ds::ByteSpan{e.lex_res.code_no_comments.data, e.lex_res.code_no_comments.len},
+            e.lex_res.noqa_s506_lines.data, e.lex_res.noqa_s506_lines.len,
+            emit_pf, e.explicit_band_id, e.tape
+        );
+        if (tst == PRISM_ERR_NOMEM || tst == PRISM_ERR_OVERFLOW || tst == PRISM_ERR_INVALID_ARG) {
+            destroy_parsed_batch(batch);
+            return tst;
+        }
+        if (tst == PRISM_OK) {
+            e.tape_ok = 1u;
+            e.tape_defects_ok = inc_defects ? 1u : 0u;
+        } else if (tst == PRISM_ERR_UNSUPPORTED && inc_defects) {
+            // Defect emission can reject files (e.g. forward-ref annotations) that skeleton-only emits cleanly.
+            e.tape = prism::py::OwnedPrismTape{};
+            uint32_t skel_pf = emit_pf & ~PRISM_PARSE_FLAG_DEFECTS;
+            PrismStatus sst = prism::py::emit_arena_to_owned_tape_borrowed(
+                prism::ds::ByteSpan{e.path_buf.data, e.path_buf.len},
+                sspan,
+                e.arena, e.py_root,
+                false, prism::ds::ByteSpan{nullptr, 0}, nullptr, 0u,
+                skel_pf, e.explicit_band_id, e.tape
+            );
+            if (sst == PRISM_ERR_NOMEM || sst == PRISM_ERR_OVERFLOW || sst == PRISM_ERR_INVALID_ARG) {
+                destroy_parsed_batch(batch);
+                return sst;
+            }
+            if (sst == PRISM_OK) {
+                e.tape_ok = 1u;
+                e.tape_defects_ok = 0u;
+            } else {
+                e.tape = prism::py::OwnedPrismTape{};
+                e.tape_ok = 0u;
+                e.tape_defects_ok = 0u;
+            }
+        } else {
+            e.tape = prism::py::OwnedPrismTape{};
+            e.tape_ok = 0u;
+            e.tape_defects_ok = 0u;
+        }
     }
     *out_batch = batch;
     return PRISM_OK;
@@ -595,35 +643,11 @@ extern "C" PRISM_API PrismStatus prism_batch_extract_skeleton(
     }
     for (size_t i = 0; i < batch->count; ++i) {
         const ParsedPyEntry& e = batch->entries[i];
-        if (!e.parsed_ok) {
+        if (!e.parsed_ok || !e.tape_ok) {
             out_file_status[i] = 1u;
             continue;
         }
-        PrismOwnedTape* ot = alloc_owned_tape();
-        if (!ot) {
-            prism_free_skel_batches(out_batches, batch->count);
-            return PRISM_ERR_NOMEM;
-        }
-        uint32_t pf = (e.flags & ~(PRISM_PARSE_FLAG_SKIP_PARSE | PRISM_PARSE_FLAG_DEFECTS)) | PRISM_PARSE_FLAG_SKELETON;
-        PrismStatus st = prism::py::emit_arena_to_owned_tape(
-            prism::ds::ByteSpan{e.path_buf.data, e.path_buf.len},
-            prism::ds::ByteSpan{e.src_buf.data, e.src_buf.len},
-            e.arena, e.py_root,
-            false, prism::ds::ByteSpan{nullptr, 0}, nullptr, 0u,
-            pf, e.explicit_band_id, ot->inner
-        );
-        if (st == PRISM_ERR_NOMEM || st == PRISM_ERR_OVERFLOW || st == PRISM_ERR_INVALID_ARG) {
-            destroy_owned_tape(ot);
-            prism_free_skel_batches(out_batches, batch->count);
-            return st;
-        }
-        if (st != PRISM_OK) {
-            destroy_owned_tape(ot);
-            out_file_status[i] = 1u;
-            continue;
-        }
-        st = prism::ast_skel::extract_python_skeleton_tape(&ot->inner.tape, options, &out_batches[i]);
-        destroy_owned_tape(ot);
+        PrismStatus st = prism::ast_skel::extract_python_skeleton_tape(&e.tape.tape, options, &out_batches[i]);
         if (st != PRISM_OK) {
             prism_free_skel_batches(out_batches, batch->count);
             return st;
@@ -647,27 +671,28 @@ extern "C" PRISM_API PrismStatus prism_batch_scan_defects(
     if (!out_file_status) return PRISM_ERR_INVALID_ARG;
     size_t n = batch->count;
     if (n > 0xFFFFFFFFu ||
-        n > static_cast<size_t>(-1) / sizeof(PrismOwnedTape*) ||
         n > static_cast<size_t>(-1) / sizeof(PrismAstTape) ||
         n > static_cast<size_t>(-1) / sizeof(uint32_t)) {
         return PRISM_ERR_OVERFLOW;
     }
     prism::rt::mem_set(out_file_status, 0, n);
-    PrismOwnedTape** owned = static_cast<PrismOwnedTape**>(prism::rt::alloc_bytes(n * sizeof(PrismOwnedTape*)));
     PrismAstTape* tapes = static_cast<PrismAstTape*>(prism::rt::alloc_bytes(n * sizeof(PrismAstTape)));
     uint32_t* orig_idx = static_cast<uint32_t*>(prism::rt::alloc_bytes(n * sizeof(uint32_t)));
-    if (!owned || !tapes || !orig_idx) {
-        if (owned) prism::rt::free_bytes(owned);
+    if (!tapes || !orig_idx) {
         if (tapes) prism::rt::free_bytes(tapes);
         if (orig_idx) prism::rt::free_bytes(orig_idx);
         return PRISM_ERR_NOMEM;
     }
-    prism::rt::mem_set(owned, 0, n * sizeof(PrismOwnedTape*));
 
     size_t taped_count = 0u;
     bool any_fallback = false;
-    const uint32_t disq_mask = PRISM_PARSE_FLAG_DISQ_DATA_FILTER | PRISM_PARSE_FLAG_DISQ_HAND_TAR |
-                               PRISM_PARSE_FLAG_DISQ_RUAMEL_SAFE | PRISM_PARSE_FLAG_DISQ_NOQA_S506;
+    constexpr uint32_t t_disq_mask = PRISM_TAPE_F_DISQ_DATA_FILTER_GUARD | PRISM_TAPE_F_DISQ_HAND_TAR_GUARD |
+                                     PRISM_TAPE_F_DISQ_RUAMEL_SAFE_GUARD | PRISM_TAPE_F_DISQ_NOQA_S506_GUARD;
+    uint32_t t_disq = 0u;
+    if (disq_flags & PRISM_PARSE_FLAG_DISQ_DATA_FILTER) t_disq |= PRISM_TAPE_F_DISQ_DATA_FILTER_GUARD;
+    if (disq_flags & PRISM_PARSE_FLAG_DISQ_HAND_TAR) t_disq |= PRISM_TAPE_F_DISQ_HAND_TAR_GUARD;
+    if (disq_flags & PRISM_PARSE_FLAG_DISQ_RUAMEL_SAFE) t_disq |= PRISM_TAPE_F_DISQ_RUAMEL_SAFE_GUARD;
+    if (disq_flags & PRISM_PARSE_FLAG_DISQ_NOQA_S506) t_disq |= PRISM_TAPE_F_DISQ_NOQA_S506_GUARD;
     for (size_t i = 0; i < n; ++i) {
         const ParsedPyEntry& e = batch->entries[i];
         if (!e.parsed_ok) {
@@ -675,45 +700,15 @@ extern "C" PRISM_API PrismStatus prism_batch_scan_defects(
             else { out_file_status[i] = 1u; any_fallback = true; }
             continue;
         }
-        // Fail closed per-file if fused parse skipped defect metadata (code_no_comments / noqa_s506_lines).
-        if ((e.flags & PRISM_PARSE_FLAG_DEFECTS) == 0u) {
+        // Fail closed per-file if fused parse skipped defect metadata or defect tape emission failed.
+        if (!e.tape_ok || !e.tape_defects_ok) {
             out_file_status[i] = 1u;
             any_fallback = true;
             continue;
         }
-        PrismOwnedTape* ot = alloc_owned_tape();
-        if (!ot) {
-            free_owned_tape_array(owned, n);
-            prism::rt::free_bytes(tapes);
-            prism::rt::free_bytes(orig_idx);
-            return PRISM_ERR_NOMEM;
-        }
-        uint32_t pf = (e.flags & ~(PRISM_PARSE_FLAG_SKIP_PARSE | PRISM_PARSE_FLAG_SKELETON | disq_mask)) |
-                      PRISM_PARSE_FLAG_DEFECTS | (disq_flags & disq_mask);
-        PrismStatus pst = prism::py::emit_arena_to_owned_tape(
-            prism::ds::ByteSpan{e.path_buf.data, e.path_buf.len},
-            prism::ds::ByteSpan{e.src_buf.data, e.src_buf.len},
-            e.arena, e.py_root,
-            e.lex_res.has_code_no_comments,
-            prism::ds::ByteSpan{e.lex_res.code_no_comments.data, e.lex_res.code_no_comments.len},
-            e.lex_res.noqa_s506_lines.data, e.lex_res.noqa_s506_lines.len,
-            pf, e.explicit_band_id, ot->inner
-        );
-        if (pst == PRISM_ERR_NOMEM || pst == PRISM_ERR_OVERFLOW || pst == PRISM_ERR_INVALID_ARG) {
-            destroy_owned_tape(ot);
-            free_owned_tape_array(owned, n);
-            prism::rt::free_bytes(tapes);
-            prism::rt::free_bytes(orig_idx);
-            return pst;
-        }
-        if (pst != PRISM_OK) {
-            destroy_owned_tape(ot);
-            out_file_status[i] = 1u;
-            any_fallback = true;
-            continue;
-        }
-        owned[i] = ot;
-        tapes[taped_count] = ot->inner.tape;
+        PrismAstTape tv = e.tape.tape;
+        tv.flags = (tv.flags & ~t_disq_mask) | t_disq;
+        tapes[taped_count] = tv;
         orig_idx[taped_count] = static_cast<uint32_t>(i);
         ++taped_count;
     }
@@ -722,7 +717,6 @@ extern "C" PRISM_API PrismStatus prism_batch_scan_defects(
     if (taped_count > 0u) {
         uint8_t* tstat = static_cast<uint8_t*>(prism::rt::alloc_bytes(taped_count));
         if (!tstat) {
-            free_owned_tape_array(owned, n);
             prism::rt::free_bytes(tapes);
             prism::rt::free_bytes(orig_idx);
             return PRISM_ERR_NOMEM;
@@ -740,7 +734,6 @@ extern "C" PRISM_API PrismStatus prism_batch_scan_defects(
         }
         prism::rt::free_bytes(tstat);
     }
-    free_owned_tape_array(owned, n);
     prism::rt::free_bytes(tapes);
     prism::rt::free_bytes(orig_idx);
     return st;
