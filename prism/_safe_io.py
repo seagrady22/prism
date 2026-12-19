@@ -390,13 +390,19 @@ def text_of(raw: bytes) -> str | None:
 _IN_FILE_NAME = r"-A-Za-z0-9_.\u00c0-\u052f"
 _NAMED_FILE_RX = re.compile(
     rf"(?<![{_IN_FILE_NAME}/\\])(?:[A-Za-z]:[\\/]+|/)?"
-    rf"[{_IN_FILE_NAME}]+(?:[\\/]+[{_IN_FILE_NAME}]+)+\.[A-Za-z0-9]{{1,8}}(?![A-Za-z0-9_])"
+    rf"[{_IN_FILE_NAME}]+(?:[\\/]+[{_IN_FILE_NAME}]+)+\.[A-Za-z0-9]{{1,8}}(?![A-Za-z0-9_\u00c0-\u052f])"
 )
 
 
 def files_named_in(text: str) -> list[str]:
     """The files that a text names together with their folder, with ``/`` on every system."""
-    return [re.sub(r"[\\/]+", "/", name).removeprefix("./") for name in _NAMED_FILE_RX.findall(text)]
+    out: list[str] = []
+    for name in _NAMED_FILE_RX.findall(text):
+        norm = re.sub(r"[\\/]+", "/", name)
+        while norm.startswith("./"):
+            norm = norm[2:]
+        out.append(norm)
+    return out
 
 
 def read_text_file(path: str | Path) -> str:

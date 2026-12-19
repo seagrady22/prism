@@ -942,13 +942,33 @@ def _parse_agy_stream_line(
     return False, ""
 
 
+_CODEX_SHELLS: frozenset[str] = frozenset(
+    {"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "pwsh", "powershell", "cmd"}
+)
+
+
+def _strip_outer_quotes(tok: str) -> str:
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("'", '"'):
+        return tok[1:-1]
+    return tok
+
+
 def _typed_command(command: str) -> str:
     """The command without the shell around it, with which Codex reports it. On Windows that is a path of about 60 characters."""
     try:
-        *_, switch, typed = shlex.split(command)
+        parts = shlex.split(command, posix=False)
     except ValueError:  # not a shell and its switch
         return command
-    return typed if switch in ("-Command", "/c", "-lc", "-c") else command
+    if len(parts) < 3:
+        return command
+    exe = re.split(r"[\\/]", _strip_outer_quotes(parts[0]))[-1].lower().removesuffix(".exe")
+    if exe not in _CODEX_SHELLS:
+        return command
+    for idx in range(1, len(parts) - 1):
+        if parts[idx].lower() in ("-command", "/c", "-lc", "-c"):
+            rest = parts[idx + 1 :]
+            return _strip_outer_quotes(rest[0]) if len(rest) == 1 else " ".join(rest)
+    return command
 
 
 def _parse_codex_stream_line(

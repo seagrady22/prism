@@ -537,8 +537,12 @@ def test_codex_commands_are_told_apart_by_what_was_typed(shell: str) -> None:
         _parse_codex_stream_line(json.dumps({"type": "item.completed", "item": item}), wd, "arm", {}, {}, verbose=False)
     verdict = wd.verdict()
     assert (verdict.stuck_tool_loops, verdict.touched_files) == (0, ("src/pay.py",))
-    for other in ("ls", "git log -1", "echo 'not closed"):
+    for other in ("ls", "git log -1", "echo 'not closed", "git commit -c HEAD", "pytest -c pyproject.toml", "wc -c file.py", "grep -c pat"):
         assert _typed_command(other) == other
+    assert _typed_command(r"'C:\WINDOWS\system32\cmd.exe' /C 'dir'") == "dir"
+    assert _typed_command(r"'C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe' -command 'ls'") == "ls"
+    assert _typed_command(r"cmd.exe /c .\run.cmd") == r".\run.cmd"
+    assert _typed_command(r"cmd.exe /c type src\pay.py") == r"type src\pay.py"
 
 
 def test_parse_codex_stream_line_tracks_usage_and_watchdog() -> None:

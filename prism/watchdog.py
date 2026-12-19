@@ -76,15 +76,19 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b)
 
 
-def _folder_rx(folder: str | Path) -> re.Pattern[str]:
+def _folder_rx(folder: str | Path) -> re.Pattern[str] | None:
     r"""Finds ``folder`` in front of a file, as a tool may write it: ``C:\wt\``, ``c:/wt/``, Git Bash's ``/c/wt/``, or doubled in JSON."""
     spellings: set[str] = set()
     for path in (os.path.abspath(folder), os.path.realpath(folder)):  # they differ for RUNNER~1 on Windows and /var on macOS
         drive, *parts = re.split(r"[\\/]+", path.rstrip("\\/"))
+        if not drive and not parts:
+            continue
         start = f"(?:{drive}|/{drive[0]})" if re.fullmatch("[A-Za-z]:", drive) else re.escape(drive)
         spellings.add(r"[\\/]+".join([start, *map(re.escape, parts), ""]))
+    if not spellings:
+        return None
     longest_first = sorted(spellings, key=len, reverse=True)
-    return re.compile(rf"(?<![\w.-])(?:{'|'.join(longest_first)})", re.IGNORECASE if os.name == "nt" else 0)
+    return re.compile(rf"(?<![\w.:/\\-])(?:{'|'.join(longest_first)})", re.IGNORECASE if os.name == "nt" else 0)
 
 
 @dataclass(frozen=True)
@@ -174,7 +178,11 @@ class TrajectoryWatchdog:
 
     def _files_in(self, text: str) -> list[str]:
         files = files_named_in(self.relative(text))
-        return [fp for fp in files if fp[0] != "/" and fp[1:2] != ":"] if self._folder_rx else files
+        return (
+            [fp for fp in files if fp[0] != "/" and fp[1:2] != ":" and ".." not in fp.split("/")]
+            if self._folder_rx
+            else files
+        )
 
     def observe(self, role: str, text: str) -> WatchdogVerdict:
         """Record one message (`user` | `assistant` | `tool` | `system`) and return live verdict."""

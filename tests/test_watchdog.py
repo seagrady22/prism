@@ -158,6 +158,8 @@ def test_watchdog_names_files_relative_to_the_agents_folder(tmp_path: Path) -> N
     try:
         link.symlink_to(folder, target_is_directory=True)
     except OSError:  # Windows without the right to make one
+        if os.name != "nt":
+            raise
         import _winapi
 
         _winapi.CreateJunction(str(folder), str(link))
@@ -173,3 +175,32 @@ def test_watchdog_names_files_relative_to_the_agents_folder(tmp_path: Path) -> N
             wd.observe("tool", r"See C:\Python\Lib\case.py and /usr/lib/python3/case.py")  # not in the folder
             packet = wd.state_packet_reset()
             assert f"3. Files: {expected}\n" in packet and f"Edited {expected} |" in packet, spelling
+
+
+def test_watchdog_folder_rx_is_linear_and_rejects_foreign_and_escape_paths(tmp_path: Path) -> None:
+    import time
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    wd = TrajectoryWatchdog(folder=wt)
+    t0 = time.perf_counter()
+    assert wd.relative("/" * 20000) == "/" * 20000
+    assert (time.perf_counter() - t0) < 0.5
+
+    # Foreign drive, URL, nested prefix, and parent escape paths must not register as touched in `wt`
+    wd.observe("tool", f"Edited C:{wt.as_posix()}/src/pay.py")
+    wd.observe("tool", f"Edited https:/{wt.as_posix()}/src/pay.py")
+    wd.observe("tool", f"Edited /other/{wt.as_posix()}/src/pay.py")
+    wd.observe("tool", f"Edited {wt.as_posix()}/../outside/secret.py")
+    assert wd.verdict().touched_files == ()
+
+    # Root folder does not corrupt URLs or operators
+    if os.name != "nt":
+        wd_root = TrajectoryWatchdog(folder="/")
+        assert wd_root.relative("https://example.com/a/b.py") == "https://example.com/a/b.py"
+        assert wd_root.relative("a / b") == "a / b"
+
+    # Repeated `./` collapses cleanly and accented trailing letter does not truncate extension
+    wd_plain = TrajectoryWatchdog()
+    wd_plain.observe("tool", r"Edited ././src/pay.py and .\.\pkg\mod.py and src/pay.pyé")
+    assert wd_plain.verdict().touched_files == ("src/pay.py", "pkg/mod.py")
