@@ -5,6 +5,9 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from unicodedata import category
+
+import pytest
 
 from prism import (
     alpha_normalize_source,
@@ -644,3 +647,34 @@ def test_neon_skeptic_regressions_p0_p1_p2(tmp_path: Path) -> None:
         {"paths": ["acme_vault.py", "zeta_vault.py"], "max_tokens": 64, "passthrough_below_tokens": 0, "blind": True}
     )
     assert sk64["ok"] is True and sk64["skeleton_tokens"] <= 64
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("a.py", "def {f}({a}):\n    {b} = {a} * 2\n    return f\"{{{b}:02d}} {{{a}!r}}\" + {f}({b})\n"),
+        ("cut.py", "def {f}({a}, {b},\n"),
+        ("a.js", "export function {f}({a}) {{\n  const {b} = {a} * 2;\n  return {f}({b}).{a};\n}}\n"),
+        ("a.ts", "export const {f} = async ({a}: number): Promise<{b}> => {a};\n"),
+        ("a.cs", "public int {f}(int {a}) {{ return {a} * {b}; }}\n"),
+        ("a.go", "func {f}({a} int) int {{ return {a} + {b} }}\n"),
+        ("a.rs", "fn {f}({a}: u32) -> u32 {{ {a} + {b} }}\n"),
+        ("a.ps1", "function Get-{f}(${a}) {{ ${b} = ${a} * 2; ${b} }}\n"),
+        ("a.bas", "Function {f}({a})\n    {b} = {a} * 2\nEnd Function\n"),
+        ("a.rb", "def {f}({a})\n  {b} = {a} * 2\nend\n"),
+        ("a.sql", "SELECT {a}, {b} FROM {f} WHERE {a} > 3\n"),
+        ("a.md", "## {f}\n\n`{a}` is not {b}.\n"),
+    ],
+)
+@pytest.mark.parametrize(
+    "names",
+    [("größe_lesen", "länge", "Überall"), ("合計", "注文", "金額"), ("итог", "заказ", "сумма"), ("जोड़", "संख्या", "मूल्य"), ("re\u0301sume\u0301", "caf\u00e9", "e\u0301te\u0301")],
+    ids=["German", "Japanese", "Russian", "Hindi", "accents of their own"],
+)
+def test_names_with_other_letters_are_hidden_like_any_other(path: str, source: str, names: tuple[str, str, str]) -> None:
+    f, a, b = names
+    if path == "a.py" and sys.version_info < (3, 12) and any(category(c) in ("Mn", "Mc") for c in "".join(names)):
+        pytest.skip("tokenize cuts a name at such a sign before Python 3.12")
+    norm = alpha_normalize_source(source.format(f=f, a=a, b=b), path)
+    assert norm.blind_source == alpha_normalize_source(source.format(f="read_size", a="length", b="all_of_it"), path).blind_source
+    assert set(names) <= set(norm.reverse_map)
