@@ -288,7 +288,7 @@ def get_core_extractor(name: str) -> Callable[..., Any] | None:
 
 _HASH_COMMENT_SUFFIXES: frozenset[str] = frozenset(
     {
-        ".py", ".pyi", ".sh", ".bash", ".zsh", ".rb", ".pl", ".r", ".yaml", ".yml",
+        ".py", ".pyw", ".pyi", ".sh", ".bash", ".zsh", ".rb", ".pl", ".r", ".yaml", ".yml",
         ".toml", ".mk", ".cmake", ".dockerfile", ".cfg", ".ini", ".tf", ".hcl",
     }
 )

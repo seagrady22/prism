@@ -621,7 +621,7 @@ def scan_eval_grader_scars(
     for path, src in sorted(sources_by_path.items()):
         p_norm = path.replace("\\", "/")
         suf = Path(p_norm).suffix.lower()
-        if suf not in (".py", ".yaml", ".yml", ".js", ".ts", ".mjs", ".sh"):
+        if suf not in (".py", ".pyw", ".yaml", ".yml", ".js", ".ts", ".mjs", ".sh"):
             continue
         is_eval_context = bool(_EVAL_FILE_HINT_RX.search(p_norm)) or (
             "lm_eval" in src[:1200] or "exact_match" in src[:2000] or "score(" in src[:2000]
@@ -634,7 +634,7 @@ def scan_eval_grader_scars(
             continue
 
         guard_src = src
-        if suf == ".py":
+        if suf in (".py", ".pyw"):
             from prism.skeleton_types import strip_py_comments as _strip_py_comments
 
             guard_src = _strip_py_comments(src)
@@ -664,7 +664,7 @@ def scan_eval_grader_scars(
             )
 
         # 2. AST-verified unsandboxed / monkeypatch-only execution of generated code
-        if suf == ".py":
+        if suf in (".py", ".pyw"):
             exec_hit = _scan_py_unsafe_exec(src)
             raw_os_sandbox = bool(_OS_SANDBOX_GUARD_RX.search(guard_src))
             has_os_sandbox = raw_os_sandbox and _guard_trusted("eval_os_sandbox_guard")
@@ -724,7 +724,7 @@ def scan_eval_grader_scars(
 
         # 4. Prompt-format trivia assertions (exclude Python docstrings!)
         if not has_robust:
-            if suf == ".py":
+            if suf in (".py", ".pyw"):
                 doc_lines = _py_docstring_lines(src)
                 for idx, ln in enumerate(src.splitlines(), start=1):
                     if idx in doc_lines or ln.lstrip().startswith("#"):
@@ -915,7 +915,7 @@ def scan_dataset_pipeline_scars(
                 )
 
             # Also flag non-raw Python regex strings with literal `\b` (compiled as ASCII backspace 0x08!)
-            if Path(p_norm).suffix.lower() == ".py":
+            if Path(p_norm).suffix.lower() in (".py", ".pyw"):
                 m_bs = _NONRAW_REGEX_BACKSPACE_RX.search(src)
                 if m_bs:
                     findings.append(
@@ -933,12 +933,12 @@ def scan_dataset_pipeline_scars(
                     )
 
         # File-level untracked synthetic-data feedback loop (code/config files only, not README links)
-        if Path(p_norm).suffix.lower() in (".py", ".rs", ".yaml", ".yml", ".json", ".sh", ".ts", ".js"):
+        if Path(p_norm).suffix.lower() in (".py", ".pyw", ".rs", ".yaml", ".yml", ".json", ".sh", ".ts", ".js"):
             m_synth = _SYNTHETIC_SIGNAL_RX.search(src)
             if m_synth and not _PROVENANCE_SIGNAL_RX.search(src):
                 match_ln = _first_match_line(src, m_synth)
                 skip_marker_const = False
-                if Path(p_norm).suffix.lower() == ".py":
+                if Path(p_norm).suffix.lower() in (".py", ".pyw"):
                     try:
                         import ast as _ast
 
@@ -1515,6 +1515,7 @@ def _language_bucket(path: str) -> str:
     suf = Path(path).suffix.lower()
     mapping = {
         ".py": "python(.py)",
+        ".pyw": "python(.py)",
         ".c": "c(.c)",
         ".h": "c/c++_header(.h/.hpp)",
         ".hpp": "c/c++_header(.h/.hpp)",

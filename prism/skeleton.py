@@ -692,6 +692,8 @@ def _match_py_corpus_path(
     cand_py = rel_prefix + ".py"
     if cand_py in known_paths_set:
         return cand_py
+    if cand_py + "w" in known_paths_set:  # on Windows, Python imports window.pyw too
+        return cand_py + "w"
     # Only fall back to suffix matching when non-stdlib (prevents `import json` matching `vendor/json.py`)
     if not is_relative and top_root and top_root in sys.stdlib_module_names:
         return None
@@ -701,7 +703,7 @@ def _match_py_corpus_path(
         if kp.endswith("/" + cand_init) or kp == cand_init:
             return kp
     for kp in sorted_known_paths:
-        if kp.endswith("/" + cand_py) or kp == cand_py:
+        if kp.endswith(("/" + cand_py, "/" + cand_py + "w")) or kp == cand_py:
             return kp
     return None
 
@@ -885,7 +887,7 @@ def extract_ast_seam_edges(
     for ev in sorted(events, key=lambda e: (e.path, e.start_line, e.event_id)):
         if ev.kind in callable_kinds:
             by_path_name[(ev.path, _seam_short_name(ev))] = ev.event_id
-        if Path(ev.path).suffix.lower() in (".py", ".pyi"):
+        if Path(ev.path).suffix.lower() in (".py", ".pyw", ".pyi"):
             py_events_by_path[ev.path].append(ev)
         else:
             non_py_events.append(ev)

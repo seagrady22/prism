@@ -753,7 +753,7 @@ def _extract_epitope_line_positions(source: str, path: str) -> dict[str, list[in
     positions: dict[str, list[int]] = {t: [] for t in _TAG_ORDER}
     ext = Path(path).suffix.lower()
 
-    if ext in (".py", ".pyi"):
+    if ext in (".py", ".pyw", ".pyi"):
         try:
             tree = ast.parse(source)
             stk: list[ast.AST] = [tree]
@@ -808,7 +808,7 @@ def _extract_epitope_line_positions(source: str, path: str) -> dict[str, list[in
 
     if ext == ".rs":
         cleaned = _RUST_STRIP_RX.sub(_keep_newlines, source)
-    elif ext in (".py", ".pyi", ".sh", ".rb", ".yaml", ".yml"):
+    elif ext in (".py", ".pyw", ".pyi", ".sh", ".rb", ".yaml", ".yml"):
         cleaned = _PY_FALLBACK_STRIP_RX.sub(_keep_newlines, source)
     else:
         cleaned = _C_JS_STRIP_RX.sub(_keep_newlines, source)
