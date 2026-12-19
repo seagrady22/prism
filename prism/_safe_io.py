@@ -211,8 +211,33 @@ def ends_quietly(command: Callable[..., int]) -> Callable[..., int]:
     return run
 
 
-# Python's rule (PEP 263), which editors and Ruby share: "coding: cp1252" in the first two lines
-_STATED_CHARSET_RX = re.compile(rb"coding[:=][ \t]*[\"']?([-\w.]+)", re.ASCII)
+# Python's rule (PEP 263), which editors, Ruby and XML share: a coding header in the first two lines
+_STATED_CHARSET_RX = re.compile(
+    rb"^[ \t\f]*(?:[#;]|//|/\*|--|<!--|<\?xml\b).*?(?<![A-Za-z0-9_])(?:(?:file)?en)?coding[:=][ \t]*[\"']?([-\w]+(?:\.[-\w]+)*)",
+    re.ASCII | re.IGNORECASE,
+)
+
+# Text codecs that are Unicode, escape transforms, or domain encodings rather than older byte-to-char sets
+_NOT_OLDER_CHARSETS = frozenset(
+    {
+        "utf-8",
+        "utf-8-sig",
+        "ascii",
+        "utf-7",
+        "utf-16",
+        "utf-16-le",
+        "utf-16-be",
+        "utf-32",
+        "utf-32-le",
+        "utf-32-be",
+        "unicode-escape",
+        "raw-unicode-escape",
+        "idna",
+        "punycode",
+        "charmap",
+        "undefined",
+    }
+)
 
 
 def _encoding_of(raw: bytes | bytearray) -> str:
@@ -231,6 +256,30 @@ def _own_charset() -> str:
     return locale.getencoding() if sys.version_info >= (3, 11) else locale.getpreferredencoding(False)
 
 
+def _older_charset_name(charset: str) -> str:
+    """Canonical name of an ASCII-compatible older text character set, or '' if unusable."""
+    if not charset:
+        return ""
+    try:
+        info = codecs.lookup(charset)
+        if not getattr(info, "_is_text_encoding", True) or info.name in _NOT_OLDER_CHARSETS:
+            return ""
+        if b"# coding: a\n".decode(info.name) != "# coding: a\n":
+            return ""
+        return info.name
+    except (LookupError, UnicodeError, TypeError):
+        return ""
+
+
+def _stated_charset(raw: bytes | bytearray) -> str:
+    """An older character set named in a coding header on the first two lines, or ''."""
+    for line in re.split(rb"\r\n|\r|\n", raw[:4096], maxsplit=2)[:2]:
+        match = _STATED_CHARSET_RX.search(line)
+        if match:
+            return _older_charset_name(match[1].decode("ascii"))
+    return ""
+
+
 def decoded(raw: bytes | bytearray) -> tuple[str, str]:
     """The text in ``raw`` with its own line endings, and its character set if that is an older one than Unicode.
 
@@ -239,20 +288,28 @@ def decoded(raw: bytes | bytearray) -> tuple[str, str]:
     with a damaged place.
     """
     encoding = _encoding_of(raw)
+    stated = _stated_charset(raw) if encoding == "utf-8" and not raw.isascii() else ""
+    if stated:
+        try:
+            return raw.decode(stated), stated
+        except UnicodeError:
+            pass
     try:
         return raw.decode(encoding), ""
     except UnicodeDecodeError:
         text = raw.decode(encoding, errors="replace")
     special = len(text) - len(text.encode("ascii", errors="ignore"))
-    if encoding != "utf-8" or 2 * text.count("\ufffd") <= special:
+    damaged = text.count("\ufffd") - (raw.count(b"\xef\xbf\xbd") if encoding == "utf-8" else 0)
+    if encoding != "utf-8" or 2 * damaged <= special:
         return text, ""
-    stated = _STATED_CHARSET_RX.search(b"\n".join(raw.split(b"\n", 2)[:2]))
-    for charset in (stated[1].decode() if stated else "", _own_charset()):
+    own = "" if stated else _older_charset_name(_own_charset())
+    if own:
         try:
-            return raw.decode(charset), codecs.lookup(charset).name
-        except (LookupError, UnicodeError):  # macOS and Linux name UTF-8 as their own
-            continue
-    return raw.decode("cp1252", errors="replace"), "cp1252"
+            return raw.decode(own), own
+        except UnicodeError:
+            pass
+    fallback = stated or "cp1252"
+    return raw.decode(fallback, errors="replace"), fallback
 
 
 def text_of(raw: bytes) -> str | None:

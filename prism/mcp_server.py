@@ -2164,6 +2164,7 @@ class PrismMCPServer:
         ambiguous_ids: dict[str, list[str]] = {}
         auto_corrected: dict[str, str] = {}
         neg_cache_hits: list[str] = []
+        charset_note = f"The file is in {fp.charset}, not UTF-8. Keep that when you write it." if fp.charset else ""
         if packed:
             # The caller's explicit path has already passed the ordinary root,
             # suffix and size checks. Never open a path decoded from a packet.
@@ -2177,7 +2178,10 @@ class PrismMCPServer:
                 if value != text:
                     raise ValueError("Packed fallback does not match the source")
                 if not raw_lines and not raw_ids:
-                    return _fallback_span(label, value, allow_large)
+                    res = _fallback_span(label, value, allow_large)
+                    if charset_note:
+                        res["note"] = charset_note
+                    return res
                 if raw_ids:
                     resolved_ids = _packed_selection(_packed_names(events), events, raw_ids)
             else:
@@ -2187,7 +2191,10 @@ class PrismMCPServer:
                 if names != value:
                     raise ValueError("Packed identifier list changed. Repack the file.")
                 if not raw_ids:
-                    return {"ok": True, "path": label, "event_ids": list(names)}
+                    res = {"ok": True, "path": label, "event_ids": list(names)}
+                    if charset_note:
+                        res["note"] = charset_note
+                    return res
                 resolved_ids = _packed_selection(names, events, raw_ids)
         elif raw_ids:
             # FreeBSD/OpenMatrix negative-lookup short-circuit for previously proved misses
@@ -2363,8 +2370,8 @@ class PrismMCPServer:
                 f"Guarded {len(guarded_containers)} large container(s) > {LARGE_CONTAINER_TOKENS:,} tok; "
                 "hydrate child_event_ids or pass allow_large=true."
             )
-        if fp.charset:
-            notes.append(f"The file is in {fp.charset}, not UTF-8. Keep that when you write it.")
+        if charset_note:
+            notes.append(charset_note)
         if notes:
             result["note"] = " ".join(notes)
         return result
