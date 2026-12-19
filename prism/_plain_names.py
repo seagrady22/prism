@@ -141,8 +141,8 @@ def _call_rx(language: str, marks: bool) -> re.Pattern[str]:
     word = f"[{ch}]+"
     if language == "powershell":  # `get-total` is a command wherever it stands, and `total` where one can begin
         pattern = (
-            rf"(?<![{ch}$.\\/-])(?P<sure>{word}(?:-{word})+)(?![{ch}.\\/!?-])"
-            rf"|(?:^|[|;&({{=])[ \t]*(?:return[ \t]+)?(?P<first>{word})(?![{ch}:.\\/(-])(?![ \t]*[=:,])"
+            rf"(?<![{ch}$.\\/:-])(?:[{ch}][{ch}.]*\\)?(?P<sure>{word}(?:-{word})+)(?![{ch}.\\/!?-])"
+            rf"|(?:^|[|;&(=]|(?<!\$)\{{|\bin\b)[ \t]*(?:(?:return|\.)[ \t]+)?(?:[{ch}][{ch}.]*\\)?(?P<first>{word})(?![{ch}:.\\/-])(?![ \t]*[=:,])"
         )
     else:  # VB: `total(5)`, `Call total`, `total 5`, but not `Dim total(5)` or `total = 5`
         pattern = (

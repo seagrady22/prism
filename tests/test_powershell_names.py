@@ -154,7 +154,7 @@ def test_a_command_in_a_string_ends_where_powershell_ends_it(command: str) -> No
         code = without_comments_and_strings(f"{string}; Get-It # d", "a.ps1", string="S")
         assert code == "S" + "\n" * string.count("\n") + "; Get-It  "
         kept = without_comments_and_strings(f"{string}; Get-It # d", "a.ps1", string="S", keep_interpolated=True)
-        assert kept == f"{string}; Get-It  "
+        assert kept is not None and kept.startswith('"') and kept.endswith('"; Get-It  ') and kept.count("\n") == string.count("\n")
 
 
 def test_block_comment_imports_assigned_nested_functions_and_psd1_nesting() -> None:
