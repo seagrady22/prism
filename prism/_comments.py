@@ -15,16 +15,14 @@ _ESCAPED = r'"(?:\\.|[^"\\\n])*"' + r"|'(?:\\.|[^'\\\n])*'"
 _ESCAPED_ANYWHERE = r'(?<!\\)"(?:\\.|[^"\\\n])*"' + r"|(?<!\\)'(?:\\.|[^'\\\n])*'"
 _DOUBLED = r'"(?:""|[^"\n])*"'
 _BLOCK = r"/\*[\s\S]*?(?:\*/|\Z)"
-# A PowerShell string may hold a command with strings of its own: "from $(Get-Date -Format "yyyy")"
-# Without an end it goes on to the end of the file, for PowerShell too
+# A PowerShell string may hold a command with strings of its own: "from $(Get-Date -Format "yyyy")". PowerShell finds its end by
+# counting round brackets, whatever quotes and comments are between them. Eight of them in one another are enough
+_IN_BRACKETS = functools.reduce(lambda inside, _: rf"[^()]*(?:\({inside}\)[^()]*)*", range(8), "[^()]*")
+_COMMAND = rf"\$\({_IN_BRACKETS}\)"
+# Without an end a here-string goes on to the end of the file, for PowerShell too
 _HERE_STRING = r"""@"[ \t\r]*\n(?:(?!"@)[^\n]*(?:\n|\Z))*(?:"@|\Z)|@'[ \t\r]*\n(?:(?!'@)[^\n]*(?:\n|\Z))*(?:'@|\Z)"""
-_IN_COMMAND = rf"""{_HERE_STRING}|@(?!["'][ \t\r]*\n)|(?<![\w$`])(?<!\$\{{)#[^\n]*(?=\n|\Z)|(?:(?<=[\w$`])|(?<=\$\{{))#|[^()"'`@#]|`[\s\S]|"(?:[^"`]|`[\s\S])*"|'[^']*'"""
-_COMMAND = rf"\$\((?:{_IN_COMMAND}|\((?:{_IN_COMMAND}|\((?:{_IN_COMMAND})*\))*\))*\)"
-# Also a here-string: `$(if ($new) { @"`. One that never ends is given up soon, or a file full of them would take minutes
 _HERE_STRING_WITH_COMMANDS = (
-    r"""@"[ \t\r]*\n(?:(?!"@)[^\n$`]*(?:(?:"""
-    + _COMMAND.removesuffix(r"*\)")
-    + r"""{0,400}\)|\$(?!\()|`(?:[^\n]|(?=\n|\Z)))[^\n$`]*)*(?:\n|\Z))*(?:"@|\Z)"""
+    rf"""@"[ \t\r]*\n(?:(?!"@)[^\n$`]*(?:(?:{_COMMAND}|\$(?!\()|`(?:[^\n]|(?=\n|\Z)))[^\n$`]*)*(?:\n|\Z))*(?:"@|\Z)"""
 )
 _PS_OPEN_DQ = r'(?:(?<!`)|(?<=[^`]``)|(?<=\A``))"'
 
