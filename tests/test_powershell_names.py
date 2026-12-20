@@ -145,6 +145,7 @@ def test_a_here_string_ends_where_powershell_ends_it() -> None:
         '\n" "\n',
         'if ($x) { @"\nb "c" $(5)\n"@ }',
         '1 + (2 * (3 + (4 - (5 + (6 * (7)))))) + " "',
+        'Write-Output "' + "(" * 20 + "#foo" + ")" * 20 + '"',
     ],
 )
 def test_a_command_in_a_string_ends_where_powershell_ends_it(command: str) -> None:
@@ -152,6 +153,8 @@ def test_a_command_in_a_string_ends_where_powershell_ends_it(command: str) -> No
     for string in (f'"a $({command}) b"', f'@"\na $({command}) b\n"@'):
         code = without_comments_and_strings(f"{string}; Get-It # d", "a.ps1", string="S")
         assert code == "S" + "\n" * string.count("\n") + "; Get-It  "
+        kept = without_comments_and_strings(f"{string}; Get-It # d", "a.ps1", string="S", keep_interpolated=True)
+        assert kept == f"{string}; Get-It  "
 
 
 def test_block_comment_imports_assigned_nested_functions_and_psd1_nesting() -> None:
@@ -176,11 +179,12 @@ def test_block_comment_imports_assigned_nested_functions_and_psd1_nesting() -> N
         ("${", "a"),
         ("$(", "`"),
         ('"$(', "()"),
-        *(("", part) for part in ('"$(', '"$(()', '@"\n$(\n"@\n')),
+        *(("", part) for part in ('"$(', '"$(()', '@"\n$(\n"@\n', '$("$("))', '@"\n$(\n"@\n)\n')),
     ],
 )
 def test_odd_code_is_read_once(start: str, part: str) -> None:
     """Some of these took four times as long for twice as much: over a minute for these 80,000 letters."""
     began = time.perf_counter()
-    extract_skeleton(start + part * (80_000 // len(part)), "a.ps1")
+    tail = "$(\n" if part == '@"\n$(\n"@\n)\n' else ""
+    extract_skeleton(start + part * (80_000 // len(part)) + tail, "a.ps1")
     assert time.perf_counter() - began < 8
