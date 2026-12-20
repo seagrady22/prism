@@ -36,6 +36,10 @@ _PS_TOKEN_RX = re.compile(
 _PS_PAREN_RX = re.compile(r"[()]")
 _PS_DQ_STEP_RX = re.compile(r'`[\s\S]|""|\$\(|"')
 _PS_HS_STEP_RX = re.compile(r'(?m)^"@|\$\(|`[^\r\n]?')
+# What PowerShell puts into a "...", and a command's name that is all of a string or the end of a path: 'Get-It', "$dir\Get-It.ps1"
+_FILLED_IN_RX = re.compile(r"`[\s\S]|(?P<filled>\$\(|\$\{[^{}\n]*\}|\$[^\s!-/;-@\[-^`{-~]+)")
+_COMMAND_NAME_RX = re.compile(r"(?:^|[\\/])([^\W\d]\w*(?:-\w+)+)(?:\.psm?1)?$")
+_MAX_STRINGS_IN_STRINGS = 12
 
 # Comment and string of each language. In PowerShell, VB, batch and SQL a backslash is a letter like any other: "C:\Temp\" ends there
 _SYNTAX: dict[str, tuple[str, str]] = {
@@ -150,12 +154,37 @@ def _scan_ps_here_string(text: str, pos: int) -> int:
     return n
 
 
-def _without_powershell_comments_and_strings(
-    text: str,
-    *,
-    string: str | None = " ",
-    keep_interpolated: bool = False,
-) -> str:
+def _used_in_string(string: str, depth: int) -> str:
+    kept, at, pos = [], 0, 0
+    while string.startswith(('"', '@"')) and depth and (m := _FILLED_IN_RX.search(string, pos)) is not None:
+        pos = m.end()
+        if m["filled"] is None:
+            continue
+        code = m[0]
+        if code == "$(":
+            pos = _scan_ps_subexpr(string, pos)
+            code = _without_powershell_comments_and_strings(string[m.start() : pos], keep_interpolated=depth - 1)
+        kept += ["\n" * string.count("\n", at, m.start()), code, " "]
+        at = pos
+    name = _COMMAND_NAME_RX.search(string.strip("@\"'")) if len(string) < 300 else None
+    tail = "\n" * string.count("\n", at)
+    if name:
+        hit = string.rfind(name[1], at)
+        if hit >= 0:
+            tail = "\n" * string.count("\n", at, hit) + f"\\{name[1]}" + "\n" * string.count("\n", hit)
+        else:
+            tail = f"\\{name[1]}" + tail
+    return '"' + "".join(kept) + tail + '"'
+
+
+def _without_powershell_comments_and_strings(text: str, *, string: str | None = " ", keep_interpolated: int = 0) -> str:
+    """`keep_interpolated` is how many strings in one another are looked into for what they use, and 0 for none of them."""
+
+    def instead_of(raw: str) -> str:
+        if string is None:
+            return raw
+        return _used_in_string(raw, keep_interpolated) if keep_interpolated else string + "\n" * raw.count("\n")
+
     out: list[str] = []
     pos = 0
     n = len(text)
@@ -173,13 +202,11 @@ def _without_powershell_comments_and_strings(
             out.append("\n" * nl if nl else " ")
             pos = end
         elif tok[0] == "'" or tok.startswith("@'"):
-            out.append(tok if string is None else string + "\n" * tok.count("\n"))
+            out.append(instead_of(tok))
             pos = end
         elif tok.startswith('@"'):
-            end = _scan_ps_here_string(text, end)
-            raw = text[start:end]
-            out.append(raw if string is None or keep_interpolated else string + "\n" * raw.count("\n"))
-            pos = end
+            pos = _scan_ps_here_string(text, end)
+            out.append(instead_of(text[start:pos]))
         else:
             k = start - 1
             while k >= 0 and text[k] == "`":
@@ -188,10 +215,8 @@ def _without_powershell_comments_and_strings(
                 out.append('"')
                 pos = end
             else:
-                end = _scan_ps_dq(text, end)
-                raw = text[start:end]
-                out.append(raw if string is None or keep_interpolated else string + "\n" * raw.count("\n"))
-                pos = end
+                pos = _scan_ps_dq(text, end)
+                out.append(instead_of(text[start:pos]))
     return "".join(out)
 
 
@@ -203,20 +228,19 @@ def without_comments_and_strings(
     keep_interpolated: bool = False,
 ) -> str | None:
     """`text` with the same number of lines, without comments and with `string` for each string, or with the strings
-    as they are if that is None. When `keep_interpolated` is True, double-quoted strings (which interpolate in
-    PowerShell) are kept while single-quoted verbatim strings are replaced by `string`. The result is None for a
-    language like C, Python or Rust."""
+    as they are if that is None. With `keep_interpolated`, `$total` and `$(Get-It)` in a PowerShell string are kept, and
+    `'Get-It'` becomes `"\\Get-It"`. The result is None for a language like C, Python or Rust."""
     language = language_of(path, text)
     if language is None:
         return None
     if language == "powershell":
-        return _without_powershell_comments_and_strings(text, string=string, keep_interpolated=keep_interpolated)
+        return _without_powershell_comments_and_strings(text, string=string, keep_interpolated=_MAX_STRINGS_IN_STRINGS if keep_interpolated else 0)
 
     def _repl(m: re.Match[str]) -> str:
         newlines = m.group().count("\n")
         if m.lastgroup == "comment":
             return "\n" * newlines if newlines else " "
-        if string is None or (keep_interpolated and m.group().startswith(('"', '@"'))):
+        if string is None:
             return m.group()
         return string + "\n" * newlines
 

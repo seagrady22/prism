@@ -40,9 +40,10 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from prism._comments import language_of, without_comments_and_strings
+from prism._powershell import PowerShellFile, names_in_powershell, type_in_powershell
 from prism._plain_names import _any_word_rx, calls_in_one_case, has_signed_names, in_one_case, name_in_code, names_in, names_with_signs
 from prism._safe_io import _first_names, _is_missing_path_error, _utf8_output, ends_quietly, files_below, read_text_file
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
@@ -401,7 +402,7 @@ _CALL_EDGE_DECL_RX = re.compile(
 
 
 _FILE_IDENT_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
-_CALLABLE_IN_ANY_CASE: Mapping[str, tuple[str, ...]] = MappingProxyType({"powershell": ("func",), "vb": ("func", "function", "method")})
+_CALLABLE_IN_VB = ("func", "function", "method")
 _PATH_PART_SPLIT_RX = re.compile(r"[-.]+")
 
 
@@ -505,6 +506,7 @@ def extract_call_edges(
     sym_by_path_methods: dict[tuple[str, str], list[tuple[str, str, str, bool]]] = {}
     sym_by_cls_leaf: dict[tuple[str, str], list[tuple[str, str, str, bool]]] = {}
     all_syms: set[str] = set()
+    languages = {path: language_of(path, src) for path, src in sources_by_path.items() if src}
 
     for ev in events:
         if "::" not in ev.event_id or ev.kind in ("doc", "imports", "block"):
@@ -518,13 +520,16 @@ def extract_call_edges(
         is_private = short_sym.startswith("_") and not (
             short_sym.startswith("__") and short_sym.endswith("__")
         )
-        for sym in {raw_sym, short_sym}:
+        names: Iterable[str] = {raw_sym, short_sym}
+        if languages.get(ev.path) == "powershell":
+            names, owner_cls = names_in_powershell(ev.kind, short_sym), type_in_powershell(owner_cls)
+        for sym in names:
             if len(sym) >= (3 if sym.isascii() else 2) and sym not in (
                 "imports", "__all__", "__doc__", "__main__", "__file__", "__init__",
                 "extern_c", "anonymous_namespace", "_fields", "static_assert", "using",
             ):
                 all_syms.add(sym)
-                if owner_cls and sym == short_sym:
+                if owner_cls and sym != raw_sym:
                     m_entry = (ev.event_id, ev.path, owner_cls, is_private)
                     sym_methods_all.setdefault(sym, []).append(m_entry)
                     sym_by_path_cls.setdefault((sym, ev.path, owner_cls), []).append(m_entry)
@@ -541,18 +546,24 @@ def extract_call_edges(
     if not all_syms:
         return {}
     with_signs = names_with_signs(all_syms)
-    # To PowerShell and VB `get-total` is `Get-Total`: how the functions of each are spelled, and which lines call one in whatever case
-    no_case = {path: lang for path, src in sources_by_path.items() if src and (lang := language_of(path, src)) in _CALLABLE_IN_ANY_CASE}
-    spellings: dict[tuple[str, str], set[str]] = defaultdict(set)
+    powershell = {path: PowerShellFile(sources_by_path[path], path) for path, lang in languages.items() if lang == "powershell"}
+    ps_scoped_spans: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for ev in events:
-        if ev.kind in _CALLABLE_IN_ANY_CASE.get(no_case.get(ev.path, ""), ()):
+        if ev.path in powershell and ev.kind in ("func", "method", "class"):
+            ps_scoped_spans[ev.path].append((ev.start_line, ev.container_end_line or ev.end_line))
+    ps_file_sets = {path: pf.file_names_set(ps_scoped_spans.get(path, ())) for path, pf in powershell.items()}
+    # To VB `gettotal` is `GetTotal`: how its functions are spelled, and which lines call one in whatever case
+    spellings: dict[str, set[str]] = defaultdict(set)
+    for ev in events:
+        if ev.kind in _CALLABLE_IN_VB and languages.get(ev.path) == "vb":
             sym = name_in_code(ev).rsplit(".", 1)[-1]
             if sym in all_syms:
-                spellings[no_case[ev.path], in_one_case(sym)].add(sym)
+                spellings[in_one_case(sym)].add(sym)
     calls_at: dict[str, list[tuple[int, str, bool]]] = {}
-    for path, lang in no_case.items():
-        code = without_comments_and_strings(sources_by_path[path], path, string=" ", keep_interpolated=(lang == "powershell"))
-        calls_at[path] = [(line, name, qualified) for line, name, qualified in calls_in_one_case(code or "", lang) if (lang, name) in spellings]
+    for path, lang in languages.items():
+        if lang == "vb":
+            code = without_comments_and_strings(sources_by_path[path], path) or ""
+            calls_at[path] = [call for call in calls_in_one_case(code, lang) if call[1] in spellings]
 
     lines_by_path: dict[str, list[str]] = {
         path: split_source_lines(src) for path, src in sources_by_path.items() if src
@@ -601,7 +612,8 @@ def extract_call_edges(
         own_syms = {s for s in (own_raw, own_short) if s}
         # `Write-Log` or `Function:LastRow` in another file is another function. A class can be in two: `Partial Class Form1`
         own_is_itself = own_short in with_signs or (ev.kind != "class" and f":{own_raw}" in ev.event_id.rsplit("::", 1)[-1])
-        ev_lines = file_lines[ev.start_line - 1 : ev.end_line]
+        ps_file = powershell.get(ev.path)
+        ev_lines = file_lines[ev.start_line - 1 : ev.end_line] if ps_file is None else []
         is_py_ev = ev.path.lower().endswith((".py", ".pyi", ".pyw"))
         ev_with_signs = with_signs if (with_signs and has_signed_names(ev.path)) else ()
         # Strip own declared symbol from its declaration line(s) and strip comments so
@@ -640,18 +652,26 @@ def extract_call_edges(
                 if declared or own_is_itself:
                     ln_toks -= own_syms
             tokens |= ln_toks
+        if ps_file is not None:
+            own_cls = type_in_powershell(own_cls)
+            used = ps_file.used_in(ev.start_line, ev.end_line, ev.kind, key_name=own_short) - set(
+                () if own_cls else names_in_powershell(ev.kind, own_short)
+            )
+            # A variable that the file sets at script scope is its own, not one of another file
+            file_own = ps_file_sets.get(ev.path, ())
+            tokens = {name for name in used if name not in file_own or (name, ev.path) in sym_by_path_nonmethod}
         calls = calls_at.get(ev.path, [])
         span_calls = calls[bisect_left(calls, (ev.start_line, "", False)) : bisect_left(calls, (ev.end_line + 1, "", False))]
         unqualified = {name for _line, name, qualified in span_calls if not qualified}
         qualified_names = {name for _line, name, qualified in span_calls if qualified}
         for called in unqualified:
-            spelled = spellings[no_case[ev.path], called]
+            spelled = spellings[called]
             here = {s for s in spelled if (s, ev.path) in sym_by_path_nonmethod or (s, ev.path) in sym_by_path_methods}
             tokens -= spelled
             if called != in_one_case(own_short):  # otherwise it calls itself
                 tokens |= here or spelled
         for called in qualified_names:
-            spelled = spellings[no_case[ev.path], called]
+            spelled = spellings[called]
             here = {s for s in spelled if (s, ev.path) in sym_by_path_nonmethod or (s, ev.path) in sym_by_path_methods}
             other = spelled - here
             tokens |= other or spelled
@@ -741,6 +761,8 @@ _SEAM_LANG_FAMILIES: Mapping[str, str] = MappingProxyType(
         ".js": "js_ts", ".jsx": "js_ts", ".mjs": "js_ts", ".cjs": "js_ts",
         ".ts": "js_ts", ".tsx": "js_ts", ".mts": "js_ts", ".cts": "js_ts",
         ".c": "c_cpp", ".h": "c_cpp", ".cc": "c_cpp", ".cpp": "c_cpp", ".cxx": "c_cpp", ".hh": "c_cpp", ".hpp": "c_cpp",
+        ".ps1": "powershell", ".psm1": "powershell", ".psd1": "powershell",
+        ".bas": "vb6", ".cls": "vb6", ".frm": "vb6", ".ctl": "vb6", ".vba": "vb6",
         ".rs": "rust", ".go": "go", ".java": "java", ".kt": "kotlin", ".swift": "swift", ".rb": "ruby", ".cs": "csharp",
     }
 )
