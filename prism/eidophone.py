@@ -1050,6 +1050,8 @@ def _resolve_rel_str_fast(
     has_dir_symlinks: bool,
 ) -> str:
     """Resolve `dir_real / raw_rel` with zero syscalls when guaranteed inside symlink-free walked tree."""
+    if "\x00" in raw_rel:
+        return ""
     if not has_dir_symlinks and os.name == "posix" and not os.path.isabs(raw_rel):
         depth = rel_dir_depth
         stayed_inside = True
@@ -1322,6 +1324,8 @@ def build_code_graph(
                         hits[j] += 1
             elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
                 for inc in g_entry.get(GRAPH_TOK_CPP_INCLUDE, ()):
+                    if "\x00" in inc:
+                        continue
                     cand = _resolve_rel_str_fast(dir_real, rel_dir_depth, inc, has_dir_symlinks=has_dir_symlinks)
                     j_hit = by_res_str.get(cand)
                     if j_hit is not None and j_hit != self_idx:
@@ -1366,6 +1370,8 @@ def build_code_graph(
         elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
             for m in _CPP_INCLUDE_RX.finditer(txt):
                 inc = m.group(1)
+                if "\x00" in inc:
+                    continue
                 cand = _resolve_rel_str_fast(dir_real, rel_dir_depth, inc, has_dir_symlinks=has_dir_symlinks)
                 j_hit = by_res_str.get(cand)
                 if j_hit is not None and j_hit != self_idx:
@@ -1619,7 +1625,7 @@ def _tridiag_ql_eigh(
     if n == 1:
         return [float(diag[0])], ([[Q_cols[0][0]]] if Q_cols is not None else [[1.0]])
 
-    if n >= 6 and n <= 4096 and max_iter > 0:
+    if n >= 6 and n <= 4096 and not isinstance(max_iter, bool) and 0 < max_iter <= 0x7FFFFFFF:
         from prism._native_loader import PRISM_OK, get_native_lib
         lib = get_native_lib()
         if lib is not None and hasattr(lib, "prism_tridiag_ql_eigh"):
@@ -2491,7 +2497,7 @@ def build_code_graph_from_sources(
                         graph_mem_in.append((rel, txt_m, GRAPH_LANG_GENERIC, want_syms_flag))
                 else:
                     lid = _GRAPH_NONPY_EXT_TO_LANG.get(suf_m)
-                    if lid is not None:
+                    if lid is not None and lid != 5:
                         fl = want_syms_flag
                         if lid == 1:  # JS/TS
                             fl |= GRAPH_F_JS_SPLIT
@@ -2602,6 +2608,8 @@ def build_code_graph_from_sources(
         elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
             if g_entry is not None:
                 for inc in g_entry.get(GRAPH_TOK_CPP_INCLUDE, ()):
+                    if "\x00" in inc:
+                        continue
                     bname = pathlib.PurePosixPath(inc).name
                     matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
                     if len(matches) == 1:
@@ -2609,6 +2617,8 @@ def build_code_graph_from_sources(
             else:
                 for m in _CPP_INCLUDE_RX.finditer(txt):
                     inc = m.group(1)
+                    if "\x00" in inc:
+                        continue
                     bname = pathlib.PurePosixPath(inc).name
                     matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
                     if len(matches) == 1:

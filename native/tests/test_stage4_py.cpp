@@ -1119,26 +1119,83 @@ int main() {
         bad_lang.lang_id = PRISM_GRAPH_LANG_COUNT;
         assert(prism_extract_graph_imports_batch(&bad_lang, 1u, &ok_out, gst) == PRISM_ERR_INVALID_ARG);
 
-        // Nested f-string format spec & starred comprehension target regressions
+        // Nested f-string format spec, starred comp, 4000/4001-digit int boundary, PEP 634 `_` target, & walrus regressions
         const std::string py_p = "spec_star.py";
         const std::string py_ok =
             "import os\n"
             "s1 = f'{x:{w}d}'\n"
             "s2 = f'{a:{b}}'\n"
-            "ys = [c for c, *rest in items]\n";
+            "ys = [c for c, *rest in items]\n"
+            "d_ok = {(k := 1): (v := 2)}\n"
+            "sl_ok = xs[(i := 0):1]\n"
+            "N4000 = " + std::string(4000, '9') + "\n";
         const std::string py_bad_spec = "import os\ns = f'{a:{b:d}}'\n";
         const std::string py_bad_star = "import os\nys = [c for *c in items]\n";
-        PrismRawPyFileIn pfs[3] = {
+        const std::string py_bigint = "import os\nN4001 = " + std::string(4001, '9') + "\n";
+        const std::string py_bad_as_wild = "import os\nmatch x:\n    case a as _:\n        pass\n";
+        const std::string py_bad_map_wild = "import os\nmatch x:\n    case {**_}:\n        pass\n";
+        const std::string py_bad_ret_walrus = "import os\ndef f() -> a := b: pass\n";
+        const std::string py_bad_dict_walrus = "import os\nd = {a := 1: 2}\n";
+        const std::string py_bad_slice_walrus = "import os\ny = xs[i := 0:1]\n";
+        const std::string py_bad_paren_dict = "import os\nd = {(x) := 1: 2}\n";
+        const std::string py_bad_paren_slice = "import os\ny = xs[(x) := 1:]\n";
+        PrismRawPyFileIn pfs[11] = {
             {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_ok)},
             {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_spec)},
             {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_star)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bigint)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_as_wild)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_map_wild)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_ret_walrus)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_dict_walrus)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_slice_walrus)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_paren_dict)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_paren_slice)},
         };
-        uint8_t pst[3]{9, 9, 9};
+        uint8_t pst[11]{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
         PrismPyImportBatchOut pout{}; pout.struct_size = sizeof(pout);
-        assert(prism_extract_py_imports_raw_batch(pfs, 3u, &pout, pst) == PRISM_OK);
-        assert(pst[0] == 0u && pst[1] == 1u && pst[2] == 1u);
+        PrismStatus py_rc = prism_extract_py_imports_raw_batch(pfs, 11u, &pout, pst);
+        assert(py_rc == PRISM_OK);
+        (void)py_rc;
+        assert(pst[0] == 0u);
+        for (int k = 1; k < 11; ++k) assert(pst[k] == 1u);
         assert(pout.count == 1u);
         prism_free_py_import_batch(&pout);
+
+        // Dotfile AUTO detection & Go scanner hardening regressions (\\\n, /* ) */, raw `)`, Unicode Nd/Nl alias)
+        const std::string dp0 = ".ts", ds0 = "import a from './hidden';\n";
+        const std::string dp1 = "dir/.cpp", ds1 = "#include \"hidden.h\"\n";
+        const std::string gp_adv = "pkg/adv.go";
+        const std::string gs_adv =
+            "\xEF\xBB\xBFpackage main\n"
+            "import \"bad\\\n"
+            "import \"after_esc_nl\"\n"
+            "import (\n"
+            "    123 /* ) */\n"
+            "    456 `)`\n"
+            "    \xD9\xA0 \"bad_uni_digit\"\n"
+            "    \xE2\x85\xA7 \"bad_uni_nl\"\n"
+            "    \"after_bad_specs\"\n"
+            ")\n";
+        PrismGraphFileIn hfiles[3] = {
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(dp0), bs(ds0)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(dp1), bs(ds1)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_adv), bs(gs_adv)},
+        };
+        uint8_t hst[3]{9, 9, 9};
+        PrismGraphImportBatchOut hout{}; hout.struct_size = sizeof(hout);
+        PrismStatus h_rc = prism_extract_graph_imports_batch(hfiles, 3u, &hout, hst);
+        assert(h_rc == PRISM_OK);
+        (void)h_rc;
+        assert(hst[0] == 0u && hst[1] == 0u && hst[2] == 0u);
+        std::vector<std::string> adv_go;
+        for (size_t k = 0; k < hout.count; ++k) {
+            const PrismGraphImportItem& it = hout.items[k];
+            assert(it.file_index == 2u && it.kind == PRISM_GRAPH_TOK_GO_IMPORT);
+            adv_go.emplace_back(reinterpret_cast<const char*>(hout.str_buf + it.str_off), it.str_len);
+        }
+        assert(adv_go == (std::vector<std::string>{"after_esc_nl", "after_bad_specs"}));
+        prism_free_graph_import_batch(&hout);
 
         // 8-thread concurrent graph import extraction (TSan clean)
         std::vector<std::thread> gthreads;

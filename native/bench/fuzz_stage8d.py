@@ -10,6 +10,7 @@ Verifies 0 diffs across:
 """
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 import random
@@ -31,6 +32,7 @@ from prism.eidophone import (
     _extract_js_imports_split,
     _extract_swift_declared_types,
     _strip_js_type_only_imports,
+    _tridiag_ql_eigh,
     build_code_graph,
     build_code_graph_from_sources,
 )
@@ -230,28 +232,39 @@ def _fuzz_random_extractors() -> None:
         _check(nat_d == py_d, f"Swift decl diff on {txt!r}: {nat_d} vs {py_d}")
         _check(nat_r == py_r, f"Swift ref diff on {txt!r}: {nat_r} vs {py_r}")
 
-    # 5. Go imports C-ABI sanity check (including Unicode `package πimport` + alias `import π "math"`)
+    # 5. Go imports C-ABI sanity check (including Unicode `package πimport`, alias `import π "math"`,
+    #    escaped newline in malformed string, `/* ) */` & raw `` `)` `` in group error recovery, Unicode digit alias)
     go_txt = (
-        'package πimport\n'
+        '\ufeffpackage πimport\n'
         '// import "fake/line"\n'
         '/* import "fake/block" */\n'
+        'import "bad\\\n'
         'import "fmt"\n'
         'import π "math"\n'
         'import alias "net/http"\n'
         'import (\n'
+        '    123 /* ) */\n'
+        '    456 `)`\n'
+        '    ٠ "bad/uni_digit"\n'
+        '    Ⅷ "bad/uni_nl"\n'
         '    "os"\n'
         '    . "pkg/dot"\n'
         '    _ `raw/pkg`\n'
         ')\n'
         'func main() { _ = "import \\"nope\\""; _ = π.Pi }\n'
     )
-    got_go = _extract_graph_imports_batch_stage8d([("main.go", go_txt, _native_loader.GRAPH_LANG_GO, 0)])
+    got_go = _extract_graph_imports_batch_stage8d([
+        ("main.go", go_txt, _native_loader.GRAPH_LANG_GO, 0),
+        (".ts", "import a from './dotfile';\n", _native_loader.GRAPH_LANG_AUTO, 0),
+        ("dir/.cpp", '#include "dotfile.h"\n', _native_loader.GRAPH_LANG_AUTO, 0),
+    ])
     _check(
         got_go is not None and got_go["main.go"][_native_loader.GRAPH_TOK_GO_IMPORT] == [
             "fmt", "math", "net/http", "os", "pkg/dot", "raw/pkg"
         ],
         f"Go imports mismatch: {got_go}",
     )
+    _check(got_go.get(".ts") == {} and got_go.get("dir/.cpp") == {}, f"Dotfile AUTO misclassified: {got_go}")
     # 6. Explicit Unicode boundary checks: leading/trailing non-ASCII fallback (JS/Rust/Swift)
     #    + multibyte `\s` (`\u2003`, `\u3000`) native acceptance + malformed UTF-8 native rejection
     edge_fb = _extract_graph_imports_batch_stage8d([
@@ -294,6 +307,13 @@ def _build_synthetic_polyglot_repo(root: Path) -> None:
     (root / "pkg" / "py2_legacy.py").write_text("import pkg.core\nprint 'hello py2'\n", encoding="utf-8")
     (root / "pkg" / "cookiecutter_tpl.py").write_text("import pkg.core\nNAME = '{{ cookiecutter.pkg }}'\n{{% if x %}}\n", encoding="utf-8")
     (root / "pkg" / "bad_utf8.py").write_bytes(b"from . import core\n# \xff\xfe bad bytes\nx = 1\n")
+    # Invalid Python cases (separate fixtures so none masks another) that must fail closed identically to ast.parse:
+    (root / "pkg" / "bigint_py.py").write_text("import pkg.core\nN = " + ("9" * 4500) + "\n", encoding="utf-8")
+    (root / "pkg" / "bad_match_py.py").write_text("import pkg.core\nmatch x:\n    case a as _:\n        pass\n", encoding="utf-8")
+    (root / "pkg" / "bad_ret_walrus_py.py").write_text("import pkg.core\ndef f() -> a := b: pass\n", encoding="utf-8")
+    (root / "pkg" / "bad_dict_walrus_py.py").write_text("import pkg.core\nd = {a := 1: 2}\n", encoding="utf-8")
+    (root / "pkg" / "bad_paren_walrus_py.py").write_text("import pkg.core\nd = {(x) := 1: 2}\n", encoding="utf-8")
+    (root / "pkg" / "bad_slice_walrus_py.py").write_text("import pkg.core\ny = xs[(x) := 1:]\n", encoding="utf-8")
     big_pad = "# " + ("a" * 98) + "\n"
     (root / "pkg" / "big_valid.py").write_text("from . import core\n" + (big_pad * 2700) + "X = 1\n", encoding="utf-8")
     (root / "pkg" / "big_broken.py").write_text("from . import core\n" + (big_pad * 2700) + "def oops(:\n", encoding="utf-8")
@@ -442,7 +462,68 @@ def _verify_synthetic_repo() -> None:
         v2 = g2_nat.nodes.index("web/runtime.ts")
         _check(any(u == u2 and v == v2 for u, v, _ in g2_nat.directed_edges), "isolated skipped-dir symlink edge missing")
 
-    print("[fuzz_synthetic_repo] PASS: disk + in-memory + symlink polyglot repos, 0 diffs")
+        # Embedded NUL in JS/C++ import specifiers must never crash or create spurious basename edges
+        (r2 / "web" / "nul_imp.ts").write_text("import { x } from './runtime';\nimport { y } from './bad\x00name';\n", encoding="utf-8")
+        (r2 / "cpp").mkdir()
+        (r2 / "cpp" / "a.hpp").write_text("#pragma once\n", encoding="utf-8")
+        (r2 / "cpp" / "b.cpp").write_text('#include "bad\x00/a.hpp"\n', encoding="utf-8")
+        for with_link in (False, True):
+            if with_link:
+                (r2 / "web" / "extra_link.txt").symlink_to(r2 / "web" / "runtime.ts")
+            os.environ.pop("PRISM_DISABLE_NATIVE", None)
+            gn_nul = build_code_graph(r2)
+            os.environ["PRISM_DISABLE_NATIVE"] = "1"
+            gp_nul = build_code_graph(r2)
+            os.environ.pop("PRISM_DISABLE_NATIVE", None)
+            _assert_graph_eq(f"synth-nul-imp-link={with_link}", gn_nul, gp_nul)
+            ub = gn_nul.nodes.index("cpp/b.cpp")
+            va = gn_nul.nodes.index("cpp/a.hpp")
+            _check(not any(u == ub and v == va for u, v, _ in gn_nul.directed_edges), "NUL C++ include created spurious basename edge")
+
+    # 4b. Case-folded `Build` skipped-dir fixture (exercises _SKIP_DIRS_LOWER guard on case-insensitive FS)
+    with tempfile.TemporaryDirectory() as td3:
+        r3 = Path(td3)
+        (r3 / "web").mkdir()
+        (r3 / "web" / "runtime.ts").write_text("export const x = 1;\n", encoding="utf-8")
+        (r3 / "build").mkdir()
+        (r3 / "build" / "b_alias").symlink_to(r3 / "web")
+        (r3 / "web" / "uses_b.ts").write_text("import { x } from '../Build/b_alias/runtime';\n", encoding="utf-8")
+        os.environ.pop("PRISM_DISABLE_NATIVE", None)
+        g3_nat = build_code_graph(r3)
+        os.environ["PRISM_DISABLE_NATIVE"] = "1"
+        g3_py = build_code_graph(r3)
+        os.environ.pop("PRISM_DISABLE_NATIVE", None)
+        _assert_graph_eq("synth-casefolded-build-skipped-dir", g3_nat, g3_py)
+
+    # 5. Native _tridiag_ql_eigh parity with non-symmetric orthogonal Q_cols & int32-overflowing max_iter
+    rng_ql = random.Random(99)
+    n_ql = 12
+    q_cols: list[list[float]] = []
+    for _ in range(n_ql):
+        v = [rng_ql.uniform(-1.0, 1.0) for _ in range(n_ql)]
+        for prev in q_cols:
+            dot = sum(a * b for a, b in zip(v, prev))
+            v = [a - dot * b for a, b in zip(v, prev)]
+        nrm = math.sqrt(sum(a * a for a in v))
+        q_cols.append([a / nrm for a in v])
+    d_ql = [rng_ql.uniform(-5.0, 5.0) for _ in range(n_ql)]
+    e_ql = [rng_ql.uniform(-3.0, 3.0) for _ in range(n_ql - 1)]
+    for mi in (60, (1 << 32) + 1):
+        os.environ.pop("PRISM_DISABLE_NATIVE", None)
+        ev_n, vec_n = _tridiag_ql_eigh(d_ql, e_ql, q_cols, max_iter=mi)
+        os.environ["PRISM_DISABLE_NATIVE"] = "1"
+        ev_p, vec_p = _tridiag_ql_eigh(d_ql, e_ql, q_cols, max_iter=mi)
+        os.environ.pop("PRISM_DISABLE_NATIVE", None)
+        _check(max(abs(a - b) for a, b in zip(ev_n, ev_p)) < 1e-11, f"QL eval diff for max_iter={mi}")
+        for c in range(n_ql):
+            vn = [vec_n[r][c] for r in range(n_ql)]
+            vp = [vec_p[r][c] for r in range(n_ql)]
+            _check(
+                min(max(abs(a - b) for a, b in zip(vn, vp)), max(abs(a + b) for a, b in zip(vn, vp))) < 1e-10,
+                f"QL evec diff col={c} max_iter={mi}",
+            )
+
+    print("[fuzz_synthetic_repo] PASS: disk + in-memory + symlink + NUL + QL-eigh polyglot repos, 0 diffs")
 
 
 def _verify_real_corpora() -> None:
@@ -490,7 +571,7 @@ def _verify_real_corpora() -> None:
 
 
 def main() -> None:
-    assert _native_loader.get_stage4_lib() is not None, "Stage 4/8d native library required"
+    _check(_native_loader.get_stage4_lib() is not None, "Stage 4/8d native library required")
     _fuzz_random_extractors()
     _verify_synthetic_repo()
     _verify_real_corpora()

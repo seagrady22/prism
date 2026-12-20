@@ -198,7 +198,9 @@ inline uint32_t detect_graph_lang(ByteSpan path) noexcept {
         if (c == '/' || c == '\\') break;
         if (c == '.') { dot = i - 1u; break; }
     }
-    if (dot >= path.len) return PRISM_GRAPH_LANG_GENERIC;
+    if (dot >= path.len || dot == 0u || path.ptr[dot - 1u] == '/' || path.ptr[dot - 1u] == '\\') {
+        return PRISM_GRAPH_LANG_GENERIC;
+    }
     size_t elen = path.len - dot;
     if (elen > 8u) return PRISM_GRAPH_LANG_GENERIC;
     uint8_t ext[8];
@@ -902,6 +904,47 @@ inline ScanRc scan_js_imports(
 
 // ---------------- Go (`import "pkg"` and grouped `import ( ... )`) ----------------
 
+// Exact non-ASCII Unicode Nl+No ranges inside Python `\w` (82 ranges, 0 mismatches over 0..0x10FFFF):
+// subtracting these from `is_py_word_cp` gives exact Go identifier continuation (`Lu|Ll|Lt|Lm|Lo|Nd`),
+// and further subtracting `is_py_decimal_cp` (`Nd`) gives exact Go `unicode_letter` (`Lu|Ll|Lt|Lm|Lo`).
+inline bool is_go_non_ident_word_cp(uint32_t cp) noexcept {
+    static constexpr prism::unicode_data::CpRange kNlNo[] = {
+        {0xB2u, 0xB3u}, {0xB9u, 0xB9u}, {0xBCu, 0xBEu}, {0x9F4u, 0x9F9u},
+        {0xB72u, 0xB77u}, {0xBF0u, 0xBF2u}, {0xC78u, 0xC7Eu}, {0xD58u, 0xD5Eu},
+        {0xD70u, 0xD78u}, {0xF2Au, 0xF33u}, {0x1369u, 0x137Cu}, {0x16EEu, 0x16F0u},
+        {0x17F0u, 0x17F9u}, {0x19DAu, 0x19DAu}, {0x2070u, 0x2070u}, {0x2074u, 0x2079u},
+        {0x2080u, 0x2089u}, {0x2150u, 0x2182u}, {0x2185u, 0x2189u}, {0x2460u, 0x249Bu},
+        {0x24EAu, 0x24FFu}, {0x2776u, 0x2793u}, {0x2CFDu, 0x2CFDu}, {0x3007u, 0x3007u},
+        {0x3021u, 0x3029u}, {0x3038u, 0x303Au}, {0x3192u, 0x3195u}, {0x3220u, 0x3229u},
+        {0x3248u, 0x324Fu}, {0x3251u, 0x325Fu}, {0x3280u, 0x3289u}, {0x32B1u, 0x32BFu},
+        {0xA6E6u, 0xA6EFu}, {0xA830u, 0xA835u}, {0x10107u, 0x10133u}, {0x10140u, 0x10178u},
+        {0x1018Au, 0x1018Bu}, {0x102E1u, 0x102FBu}, {0x10320u, 0x10323u}, {0x10341u, 0x10341u},
+        {0x1034Au, 0x1034Au}, {0x103D1u, 0x103D5u}, {0x10858u, 0x1085Fu}, {0x10879u, 0x1087Fu},
+        {0x108A7u, 0x108AFu}, {0x108FBu, 0x108FFu}, {0x10916u, 0x1091Bu}, {0x109BCu, 0x109BDu},
+        {0x109C0u, 0x109CFu}, {0x109D2u, 0x109FFu}, {0x10A40u, 0x10A48u}, {0x10A7Du, 0x10A7Eu},
+        {0x10A9Du, 0x10A9Fu}, {0x10AEBu, 0x10AEFu}, {0x10B58u, 0x10B5Fu}, {0x10B78u, 0x10B7Fu},
+        {0x10BA9u, 0x10BAFu}, {0x10CFAu, 0x10CFFu}, {0x10E60u, 0x10E7Eu}, {0x10F1Du, 0x10F26u},
+        {0x10F51u, 0x10F54u}, {0x10FC5u, 0x10FCBu}, {0x11052u, 0x11065u}, {0x111E1u, 0x111F4u},
+        {0x1173Au, 0x1173Bu}, {0x118EAu, 0x118F2u}, {0x11C5Au, 0x11C6Cu}, {0x11FC0u, 0x11FD4u},
+        {0x12400u, 0x1246Eu}, {0x16B5Bu, 0x16B61u}, {0x16E80u, 0x16E96u}, {0x16FF4u, 0x16FF6u},
+        {0x1D2C0u, 0x1D2D3u}, {0x1D2E0u, 0x1D2F3u}, {0x1D360u, 0x1D378u}, {0x1E8C7u, 0x1E8CFu},
+        {0x1EC71u, 0x1ECABu}, {0x1ECADu, 0x1ECAFu}, {0x1ECB1u, 0x1ECB4u}, {0x1ED01u, 0x1ED2Du},
+        {0x1ED2Fu, 0x1ED3Du}, {0x1F100u, 0x1F10Cu},
+    };
+    constexpr size_t kN = sizeof(kNlNo) / sizeof(kNlNo[0]);
+    return prism::unicode_data::cp_in_ranges(kNlNo, kN, cp);
+}
+
+inline bool is_go_ident_start_cp(uint32_t cp) noexcept {
+    if (cp < 0x80u) return cp == '_' || prism::ds::is_ascii_alpha(static_cast<uint8_t>(cp));
+    return prism::ds::is_py_word_cp(cp) && !is_go_non_ident_word_cp(cp) && !prism::ds::is_py_decimal_cp(cp);
+}
+
+inline bool is_go_ident_cont_cp(uint32_t cp) noexcept {
+    if (cp < 0x80u) return prism::ds::is_ascii_word(static_cast<uint8_t>(cp));
+    return prism::ds::is_py_word_cp(cp) && !is_go_non_ident_word_cp(cp);
+}
+
 inline void skip_go_ws_and_comments(const uint8_t* src, size_t n, size_t& pos) noexcept {
     while (pos < n) {
         uint8_t c = src[pos];
@@ -943,8 +986,7 @@ inline bool read_go_import_spec(
     } else if (prism::ds::is_ascii_alpha(src[pos]) || src[pos] == '_' || src[pos] >= 0x80u) {
         size_t probe = pos;
         uint32_t cp0 = prism::ds::utf8_next(src, n, probe);
-        if (cp0 == '_' || prism::ds::is_ascii_alpha(static_cast<uint8_t>(cp0 < 0x80u ? cp0 : 0u)) ||
-            (cp0 >= 0x80u && prism::ds::is_py_word_cp(cp0))) {
+        if (is_go_ident_start_cp(cp0)) {
             pos = probe;
             while (pos < n) {
                 if (src[pos] < 0x80u) {
@@ -953,7 +995,7 @@ inline bool read_go_import_spec(
                 } else {
                     size_t nxt = pos;
                     uint32_t cp = prism::ds::utf8_next(src, n, nxt);
-                    if (!prism::ds::is_py_word_cp(cp)) break;
+                    if (!is_go_ident_cont_cp(cp)) break;
                     pos = nxt;
                 }
             }
@@ -967,7 +1009,7 @@ inline bool read_go_import_spec(
     size_t s0 = pos;
     if (q == '"') {
         while (pos < n && src[pos] != '"' && src[pos] != '\n') {
-            if (src[pos] == '\\' && pos + 1u < n) pos += 2u;
+            if (src[pos] == '\\' && pos + 1u < n && src[pos + 1u] != '\n') pos += 2u;
             else ++pos;
         }
         if (pos >= n || src[pos] != '"') return false;
@@ -1007,7 +1049,7 @@ inline ScanRc scan_go_imports(
                 if (pos < n) ++pos;
             } else {
                 while (pos < n && src[pos] != c && src[pos] != '\n') {
-                    if (src[pos] == '\\' && pos + 1u < n) pos += 2u;
+                    if (src[pos] == '\\' && pos + 1u < n && src[pos + 1u] != '\n') pos += 2u;
                     else ++pos;
                 }
                 if (pos < n && src[pos] == c) ++pos;
@@ -1025,7 +1067,7 @@ inline ScanRc scan_go_imports(
             } else {
                 size_t probe = pos;
                 uint32_t cp0 = prism::ds::utf8_next(src, n, probe);
-                if (!prism::ds::is_py_word_cp(cp0)) {
+                if (!is_go_ident_start_cp(cp0)) {
                     pos = (probe > pos) ? probe : (pos + 1u);
                     continue;
                 }
@@ -1038,7 +1080,7 @@ inline ScanRc scan_go_imports(
                 } else {
                     size_t nxt = pos;
                     uint32_t cp = prism::ds::utf8_next(src, n, nxt);
-                    if (!prism::ds::is_py_word_cp(cp)) break;
+                    if (!is_go_ident_cont_cp(cp)) break;
                     pos = nxt;
                 }
             }
@@ -1055,8 +1097,39 @@ inline ScanRc scan_go_imports(
                         if (src[pos] == ';') { ++pos; continue; }
                         if (!read_go_import_spec(src, n, pos, file_index, items, pool, &err_rc)) {
                             if (err_rc != ScanRc::kOk) return err_rc;
-                            // Skip invalid token to next line or ')'
-                            while (pos < n && src[pos] != '\n' && src[pos] != ';' && src[pos] != ')') ++pos;
+                            // Skip invalid spec (comment/string-aware) to next line, ';', or unquoted ')'
+                            while (pos < n) {
+                                uint8_t ec = src[pos];
+                                if (ec == '\n' || ec == ';' || ec == ')') break;
+                                if (ec == '/' && pos + 1u < n && src[pos + 1u] == '/') {
+                                    pos += 2u;
+                                    while (pos < n && src[pos] != '\n') ++pos;
+                                    break;
+                                }
+                                if (ec == '/' && pos + 1u < n && src[pos + 1u] == '*') {
+                                    pos += 2u;
+                                    while (pos + 1u < n && !(src[pos] == '*' && src[pos + 1u] == '/')) ++pos;
+                                    if (pos + 1u < n) pos += 2u;
+                                    else pos = n;
+                                    continue;
+                                }
+                                if (ec == '`') {
+                                    ++pos;
+                                    while (pos < n && src[pos] != '`') ++pos;
+                                    if (pos < n) ++pos;
+                                    continue;
+                                }
+                                if (ec == '"' || ec == '\'') {
+                                    ++pos;
+                                    while (pos < n && src[pos] != ec && src[pos] != '\n') {
+                                        if (src[pos] == '\\' && pos + 1u < n && src[pos + 1u] != '\n') pos += 2u;
+                                        else ++pos;
+                                    }
+                                    if (pos < n && src[pos] == ec) ++pos;
+                                    continue;
+                                }
+                                ++pos;
+                            }
                         }
                     }
                 } else {

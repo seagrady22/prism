@@ -435,7 +435,8 @@ ex.prism_free_owned_tape(owned);
     ["b.cc", "#include \"core.h\"\n#include <vector>\n", 0, 0],
     ["c.rs", "pub mod net;\nuse crate::net::Sock;\n", 0, 0],
     ["d.swift", "@MainActor\npublic final class MyStore {\n  let x = MyStore()\n  // FakeType\n}\n", 0, 3], // SWIFT_DECLS|SWIFT_REFS
-    ["e.go", "package p\nimport (\n  \"fmt\"\n  _ `raw/p`\n)\nfunc main() {}\n", 0, 0],
+    ["e.go", "package p\nimport \"bad\\\nimport \"fmt\"\nimport (\n  123 /* ) */\n  _ `raw/p`\n)\nfunc main() {}\n", 0, 0],
+    [".ts", "import x from './hidden_dotfile';\n", 0, 0], // dotfile AUTO must classify as GENERIC (0 items)
   ];
   const GN = gCases.length + 1; // +1 invalid UTF-8
   const pGFiles = ex.prism_alloc(GN * GFILE_SZ);
@@ -453,12 +454,12 @@ ex.prism_free_owned_tape(owned);
     dv().setUint32(base + 24, sp, true);
     dv().setUint32(base + 28, sl, true);
   }
-  // File 5: invalid UTF-8
+  // File 6: invalid UTF-8
   const [bp, bpl] = writeBytes("bad.js");
   const pBadSrc = ex.prism_alloc(4);
   mem().set([0xFF, 0xFE, 0xFD, 0xFC], pBadSrc);
   {
-    const base = pGFiles + 5 * GFILE_SZ;
+    const base = pGFiles + 6 * GFILE_SZ;
     dv().setUint32(base + 0, GFILE_SZ, true);
     dv().setUint32(base + 4, 1, true);
     dv().setUint32(base + 8, 0, true);
@@ -473,8 +474,8 @@ ex.prism_free_owned_tape(owned);
   dv().setUint32(pGOut + 0, GOUT_SZ, true);
   const pGSt = ex.prism_alloc(GN);
   assert.equal(ex.prism_extract_graph_imports_batch(pGFiles, GN, pGOut, pGSt), 0);
-  for (let i = 0; i < 5; i++) assert.equal(mem()[pGSt + i], 0, `graph case ${i} failed`);
-  assert.equal(mem()[pGSt + 5], 1, "invalid UTF-8 graph file must fail closed");
+  for (let i = 0; i < 6; i++) assert.equal(mem()[pGSt + i], 0, `graph case ${i} failed`);
+  assert.equal(mem()[pGSt + 6], 1, "invalid UTF-8 graph file must fail closed");
   const gItemsPtr = dv().getUint32(pGOut + 8, true);
   const gCount = dv().getUint32(pGOut + 12, true);
   const gStrPtr = dv().getUint32(pGOut + 16, true);
@@ -516,7 +517,11 @@ ex.prism_free_owned_tape(owned);
   assert.ok(seen.includes("3:8:MyStore"), `missing Swift decl: ${seen}`);
   assert.ok(seen.includes("3:9:MyStore"), `missing Swift ref: ${seen}`);
   assert.ok(!seen.includes("3:9:FakeType"), `commented Swift type leaked: ${seen}`);
-  assert.ok(seen.includes("4:10:fmt") && seen.includes("4:10:raw/p"), `missing Go imports: ${seen}`);
+  assert.deepEqual(
+    seen.filter((s) => s.startsWith("4:")),
+    ["4:10:fmt", "4:10:raw/p"],
+    `unexpected Go imports: ${seen}`
+  );
   ex.prism_free_graph_import_batch(pGOut);
   assert.equal(dv().getUint32(pGOut + 8, true), 0);
 
