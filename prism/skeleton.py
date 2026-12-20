@@ -547,6 +547,11 @@ def extract_call_edges(
         return {}
     with_signs = names_with_signs(all_syms)
     powershell = {path: PowerShellFile(sources_by_path[path], path) for path, lang in languages.items() if lang == "powershell"}
+    ps_scoped_spans: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for ev in events:
+        if ev.path in powershell and ev.kind in ("func", "method", "class"):
+            ps_scoped_spans[ev.path].append((ev.start_line, ev.container_end_line or ev.end_line))
+    ps_file_sets = {path: pf.file_names_set(ps_scoped_spans.get(path, ())) for path, pf in powershell.items()}
     # To VB `gettotal` is `GetTotal`: how its functions are spelled, and which lines call one in whatever case
     spellings: dict[str, set[str]] = defaultdict(set)
     for ev in events:
@@ -649,9 +654,12 @@ def extract_call_edges(
             tokens |= ln_toks
         if ps_file is not None:
             own_cls = type_in_powershell(own_cls)
-            used = ps_file.used_in(ev.start_line, ev.end_line, ev.kind) - set(() if own_cls else names_in_powershell(ev.kind, own_short))
-            # A variable that the file sets somewhere is its own, not one of another file
-            tokens = {name for name in used if name not in ps_file.names_set or (name, ev.path) in sym_by_path_nonmethod}
+            used = ps_file.used_in(ev.start_line, ev.end_line, ev.kind, key_name=own_short) - set(
+                () if own_cls else names_in_powershell(ev.kind, own_short)
+            )
+            # A variable that the file sets at script scope is its own, not one of another file
+            file_own = ps_file_sets.get(ev.path, ())
+            tokens = {name for name in used if name not in file_own or (name, ev.path) in sym_by_path_nonmethod}
         calls = calls_at.get(ev.path, [])
         span_calls = calls[bisect_left(calls, (ev.start_line, "", False)) : bisect_left(calls, (ev.end_line + 1, "", False))]
         unqualified = {name for _line, name, qualified in span_calls if not qualified}

@@ -35,6 +35,8 @@ def _used(line: str, **more: str) -> set[str]:
     [
         ("Get-Total 5", "Get-Total"),
         ("Rates\\get-total 5", "Get-Total"),
+        ("My-Tools\\get-total 5", "Get-Total"),
+        ("My-Tools\\sum 5", "Sum"),
         ("Get-Item function:\\get-total", "Get-Total"),
         ("${function:Get-Total}", "Get-Total"),
         ("Mock 'Get-Total' { 5 }", "Get-Total"),
@@ -47,6 +49,9 @@ def _used(line: str, **more: str) -> set[str]:
         (". sum", "Sum"),
         ("Rates\\sum 5", "Sum"),
         ("foreach ($x in sum) { $x }", "Sum"),
+        ("foreach (\n        $x in sum\n    ) { $x }", "Sum"),
+        ("foreach (${item-name} in sum) { ${item-name} }", "Sum"),
+        ("foreach (${item name} in sum) { ${item name} }", "Sum"),
         ("Mock Sum { 5 }", "Sum"),
         ("$function:sum", "Sum"),
         ("$total", "Total"),
@@ -58,6 +63,8 @@ def _used(line: str, **more: str) -> set[str]:
         ('"$($total.Count)"', "Total"),
         ("$total += 5", "Total"),
         ("$total[0] = 5", "Total"),
+        ("$env:Total = 1; $total", "Total"),
+        ('"$(Write-Output ``$total)"', "Total"),
         ("[rates]::new()", "Rates"),
         ("[uint32][Rates]::One", "Rates"),
         ("$x = [Collections.Generic.Dictionary[string, Rates[]]]::new()", "Rates"),
@@ -79,6 +86,10 @@ def test_what_a_line_uses(line: str, used: str) -> None:
         "$x.Total + $x.Sum + $x.Get + $x.Rates",
         "@{ Total = 5; Sum = 5; Get = 5; Rates = 5 }",
         "$sum + ${sum} + $get + $rates + $env:Total",
+        "$local:Total + $private:Total + @local:Total",
+        "Write-Output in sum",
+        "Write-Output '\"$total\"'",
+        '"$(Write-Output `$total)"',
         "Get-Total! 5; Get-Total? 5",
         "Get-It sum.log, Sum.log, Sum\\x, Sum/x, Sum:x",
         "\"it is $(Write-It '$total' <# sum #>)\"",
@@ -139,6 +150,9 @@ def test_another_function_sets_its_own() -> None:
 def test_variables_of_a_script_and_of_a_class() -> None:
     block = "$Total = 5\nif ($x) {\n    $total = 6\n}\n"  # no scope of its own
     assert _links({"a.ps1": block}) == {("a.ps1::stmt_L2", "a.ps1::Total")}
+    top_local = "$Rates = 1\n$Total = $local:Rates * 2\n"
+    assert _links({"a.ps1": top_local}) == {("a.ps1::Total", "a.ps1::Rates")}
+    assert not _links({"a.ps1": "$Rates = 1\n", "b.ps1": "$Total = $local:Rates * 2\n"})
     inside = "$Total = 5\nclass Rates {\n    [int]$Total\n    [int] Get([int]$x) {\n        return $total + $x\n    }\n    [int] Set() {\n        return $script:total\n    }\n}\n"
     assert _links({"a.ps1": inside}) == {("a.ps1::Rates.Set", "a.ps1::Total")}
 
@@ -149,6 +163,13 @@ def test_a_variable_that_a_file_sets_is_not_the_one_of_another_file() -> None:
     assert _links({**texts, "b.psm1": use}) == {("b.psm1::Show-It", "a.psm1::Texts")}
     for own in ("Import-LocalizedData -BindingVariable Texts", "Import-LocalizedData texts -FileName a.psd1", "function Set-It {\n    $script:texts = 5\n}"):
         assert not {link for link in _links({**texts, "b.psm1": f"{own}\n{use}"}) if link[1].startswith("a.psm1")}
+    # A local variable inside another function in b.ps1 must not shadow a.ps1's script variable for Run-Test
+    assert _links(
+        {
+            "a.ps1": "$Value = 123\n",
+            "b.ps1": "function Other {\n    $Value = 7\n}\nfunction Run-Test {\n    $Value\n}\n",
+        }
+    ) == {("b.ps1::Run-Test", "a.ps1::Value")}
 
 
 def test_what_powershell_sets_itself_is_no_entry_to_use() -> None:
@@ -203,14 +224,26 @@ def test_a_use_in_a_long_string_keeps_its_line() -> None:
     text = '@"\na\n$total\nb $(Get-It `\n 5)\nc\n"@'
     script = f"$Total = 5\n$Other = 6\nfunction Show-It {{\n    {text}\n}}\nfunction Set-It {{\n    $other\n}}\n"
     assert _links({"a.ps1": script}) == {("a.ps1::Show-It", "a.ps1::Total"), ("a.ps1::Set-It", "a.ps1::Other")}
+    here_path = '& @"\n./Get-Total/\n./Get-Total.ps1\n"@'
+    path_script = f"function Show-It {{\n    {here_path}\n}}\n"
+    assert _links({"rates.ps1": RATES, "b.ps1": path_script}) == {("b.ps1::Show-It", "rates.ps1::Get-Total")}
+    from prism._comments import without_comments_and_strings
+
+    kept = without_comments_and_strings(here_path, "b.ps1", string=" ", keep_interpolated=True)
+    assert kept is not None and "\\Get-Total" not in kept.splitlines()[1] and "\\Get-Total" in kept.splitlines()[2]
 
 
 def test_a_manifest_names_functions_and_classes() -> None:
-    manifest = "@{\n# 'Sum'\nFunctionsToExport = @('Get-Total',\n    'Sum')\nDscResourcesToExport = 'Rates'\nDescription = 'Sum of all'\n}\n"
-    assert _links({"rates.psm1": RATES, "rates.psd1": manifest}) == {
+    manifest = (
+        "@{\n# 'Sum'\nFunctionsToExport = @('get-total',\n    'Sum')\n"
+        "DscResourcesToExport = 'rates'\nVariablesToExport = 'total'\n"
+        "Author = 'Get-Total'\nDescription = 'Sum of all'\n}\n"
+    )
+    assert _links({"rates.psm1": RATES, "other.psm1": "function Rates {\n    5\n}\n", "rates.psd1": manifest}) == {
         ("rates.psd1::key:FunctionsToExport", "rates.psm1::Get-Total"),
         ("rates.psd1::key:FunctionsToExport", "rates.psm1::Sum"),
         ("rates.psd1::key:DscResourcesToExport", "rates.psm1::Rates"),
+        ("rates.psd1::key:VariablesToExport", "rates.psm1::Total"),
     }
 
 
@@ -239,7 +272,10 @@ def test_the_files_of_one_project_are_one_family(sources: dict[str, str], link: 
     assert [target for target, _why in called[link[0]]] == [link[1]]
 
 
-@pytest.mark.parametrize("part", ["$a", "a-", "a\\", "[a", "[a][a", "$a, ", "param(", "param($a, ", '"$(', '"$a"', "${a", "-aVariable a ", "class a : ", "é", "e\u0301", "$e\u0301"])
+@pytest.mark.parametrize(
+    "part",
+    ["$a", "a-", "a\\", "[a", "[a][a", "$a, ", "param(", "param($a, ", '"$(', '"$a"', "${a", "-aVariable a ", "class a : ", "foreach (${a ", "é", "e\u0301", "$e\u0301"],
+)
 def test_odd_code_is_read_once(part: str) -> None:
     began = time.perf_counter()
     PowerShellFile(part * (80_000 // len(part)), "a.ps1")

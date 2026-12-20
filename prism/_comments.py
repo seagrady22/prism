@@ -156,7 +156,7 @@ def _scan_ps_here_string(text: str, pos: int) -> int:
 
 def _used_in_string(string: str, depth: int) -> str:
     kept, at, pos = [], 0, 0
-    while '"' in string[:2] and depth and (m := _FILLED_IN_RX.search(string, pos)) is not None:
+    while string.startswith(('"', '@"')) and depth and (m := _FILLED_IN_RX.search(string, pos)) is not None:
         pos = m.end()
         if m["filled"] is None:
             continue
@@ -167,7 +167,14 @@ def _used_in_string(string: str, depth: int) -> str:
         kept += ["\n" * string.count("\n", at, m.start()), code, " "]
         at = pos
     name = _COMMAND_NAME_RX.search(string.strip("@\"'")) if len(string) < 300 else None
-    return '"' + "".join(kept) + (f"\\{name[1]}" if name else "") + "\n" * string.count("\n", at) + '"'
+    tail = "\n" * string.count("\n", at)
+    if name:
+        hit = string.rfind(name[1], at)
+        if hit >= 0:
+            tail = "\n" * string.count("\n", at, hit) + f"\\{name[1]}" + "\n" * string.count("\n", hit)
+        else:
+            tail = f"\\{name[1]}" + tail
+    return '"' + "".join(kept) + tail + '"'
 
 
 def _without_powershell_comments_and_strings(text: str, *, string: str | None = " ", keep_interpolated: int = 0) -> str:

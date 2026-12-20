@@ -19,7 +19,19 @@ _AUTOMATIC_RX = re.compile(
     r"|psboundparameters|pscmdlet|pscommandpath|psitem|psscriptroot|psversiontable|pwd|sender|shellid|stacktrace|switch|this|true|\w+preference"
 )
 _QUOTED_WORD_RX = re.compile(r"""(?<=["'])[\w-]+(?=["'])""")
-_VARIABLE_SCOPES = frozenset({"", "script", "global", "local", "private", "using", "variable", "workflow"})
+_VARIABLE_SCOPES = frozenset({"", "script", "global", "using", "variable", "workflow"})
+_LOCAL_SCOPES = frozenset({"local", "private"})
+_PSD1_COMMAND_EXPORT_KEYS = frozenset({"functionstoexport", "cmdletstoexport", "aliasestoexport"})
+_PSD1_TYPE_EXPORT_KEYS = frozenset({"dscresourcestoexport"})
+_PSD1_VARIABLE_EXPORT_KEYS = frozenset({"variablestoexport"})
+
+
+def _escaped(code: str, pos: int) -> bool:
+    """Whether the token at ``pos`` is preceded by an odd run of PowerShell backtick escapes."""
+    back = pos - 1
+    while back >= 0 and code[back] == "`":
+        back -= 1
+    return (pos - 1 - back) % 2 == 1
 
 
 def type_in_powershell(name: str) -> str:
@@ -54,7 +66,7 @@ def _use_rx(marks: bool) -> re.Pattern[str]:
     types = rf"(?:{plain}|\[(?:{plain}|\[{plain}{{0,200}}\]){{0,200}}\]){{1,200}}"  # List[int], Dictionary[string, List[int]]
     return re.compile(
         rf"{variable}|@(?P<splat>(?:{word}:)?{word})|(?:\.|::)(?P<method>{word})\("
-        rf"|\[(?P<types>{types})\]|{_start}class[ \t]+{word}[ \t]*:(?P<bases>{types})|\bNew-Object[ \t]+(?:-TypeName[ \t]+)?(?P<made>[{ch}.]+)"
+        rf"|\[(?P<types>{types})\]|{_start}class[ \t]+(?P<declared_class>{word})(?:[ \t]*:(?P<bases>{types}))?|\bNew-Object[ \t]+(?:-TypeName[ \t]+)?(?P<made>[{ch}.]+)"
         rf"|\bfunction:\\?(?:(?:global|script|local|private):)?(?P<function>{word}(?:-{word})*)"
         rf"|(?<![{ch}$.:-])(?P<name>{word}(?:-{word})+)(?![{ch}!?-])(?!\.(?!ps[dm]?1\b)[{ch}])"
         rf"|(?<![{ch}$@.:\\/-])(?P<word>{word})(?![{ch}:.\\/(-])(?![ \t]*=(?!=))",
@@ -115,47 +127,107 @@ class PowerShellFile:
     """What the code of one file uses and what it sets, each with its line."""
 
     def __init__(self, text: str, path: str) -> None:
-        code = without_comments_and_strings(text, path, string=" ", keep_interpolated=True) or ""
+        is_psd1 = path.lower().endswith(".psd1")
+        code = without_comments_and_strings(text, path, string=" ", keep_interpolated=not is_psd1) or ""
         marks = not code.isascii() and _mark_rx().search(code) is not None
-        uses: set[tuple[int, str, bool]] = set()  # line, name, and whether it says `$script:`
+        uses: set[tuple[int, str, str]] = set()  # line, name, and scope kind ("", "script", or "local")
         for line, name, _qualified in calls_in_one_case(code, "powershell"):
-            uses |= {(line, f"&{name}", False), (line, f"[{name}", False)}  # `Rates pay { }` is a resource of the class `Rates`
+            uses |= {(line, f"&{name}", ""), (line, f"[{name}", "")}  # `Rates pay { }` is a resource of the class `Rates`
         for line, m in _with_lines(code, _use_rx(marks).finditer(code)):
             group = m.lastgroup or ""
             if group in ("braced", "variable", "splat"):
+                if _escaped(code, m.start()):
+                    continue
                 scope, _, name = in_one_case(m[group]).rpartition(":")
                 if scope == "function":
-                    uses.add((line, f"&{name}", False))
+                    uses.add((line, f"&{name}", ""))
                 elif scope in _VARIABLE_SCOPES:
-                    uses.add((line, f"${name}", scope in ("script", "global")))
+                    uses.add((line, f"${name}", "script" if scope in ("script", "global") else ""))
+                elif scope in _LOCAL_SCOPES:
+                    uses.add((line, f"${name}", "local"))
+            elif group == "declared_class":
+                continue
             elif group in ("types", "bases", "made"):
                 for name in re.split(r"[\[\], \t]+", m[group]):
                     name = name.rpartition(".")[2]
-                    uses |= {(line, type_in_powershell(name), False), (line, name, False)}  # the class may be in C#
+                    if name:
+                        uses |= {(line, type_in_powershell(name), ""), (line, name, "")}  # the class may be in C#
             elif group == "method":
-                uses |= {(line, f".{in_one_case(m[group])}", False), (line, m[group], False)}
+                uses |= {(line, f".{in_one_case(m[group])}", ""), (line, m[group], "")}
             elif group == "function":
-                uses.add((line, f"&{in_one_case(m[group])}", False))
+                uses.add((line, f"&{in_one_case(m[group])}", ""))
             else:
-                uses.add((line, f"={m[group]}", False))
-        if path.lower().endswith(".psd1"):  # FunctionsToExport = "Total" and DscResourcesToExport = "Rates"
+                uses.add((line, f"={m[group]}", ""))
+        psd1_words: list[tuple[int, str]] = []
+        if is_psd1:  # FunctionsToExport = "Total" and DscResourcesToExport = "Rates"
             listed = without_comments_and_strings(text, path, string=None) or ""
-            for line, m in _with_lines(listed, _QUOTED_WORD_RX.finditer(listed)):
-                uses |= {(line, f"={m[0]}", False), (line, type_in_powershell(m[0]), False)}
-        sets: set[tuple[int, str]] = set()
+            psd1_words = sorted({(line, m[0]) for line, m in _with_lines(listed, _QUOTED_WORD_RX.finditer(listed))})
+        sets: set[tuple[int, str, bool]] = set()  # line, name, and whether explicitly script/global-scoped
         for matches in (_set_rx(marks).finditer(code), _parameters(code, marks)):
             for line, m in _with_lines(code, matches):
                 group = m.lastgroup or ""
-                sets.add((line, ("&" if group == "function" else "$") + in_one_case(m[group]).rpartition(":")[2]))
-        self._uses, self._sets = sorted(uses), sorted(sets)
-        self.names_set = frozenset(name for _line, name in sets)
+                if group == "function":
+                    sets.add((line, f"&{in_one_case(m[group]).rpartition(':')[2]}", False))
+                elif group in ("braced", "variable"):
+                    if _escaped(code, m.start()):
+                        continue
+                    scope, _, name = in_one_case(m[group]).rpartition(":")
+                    if scope in _VARIABLE_SCOPES or scope in _LOCAL_SCOPES:
+                        sets.add((line, f"${name}", scope in ("script", "global")))
+                else:
+                    sets.add((line, f"${in_one_case(m[group]).rpartition(':')[2]}", False))
+        self._uses, self._sets, self._psd1_words = sorted(uses), sorted(sets), psd1_words
+        self.names_set = frozenset(name for _line, name, _file_scoped in sets)
 
-    def used_in(self, first: int, last: int, kind: str) -> set[str]:
+    def file_names_set(self, scoped_spans: Iterable[tuple[int, int]] = ()) -> frozenset[str]:
+        """Names set at script/global scope (not solely inside a function, method, or class body)."""
+        spans = sorted(scoped_spans)
+        if not spans:
+            return self.names_set
+        merged: list[tuple[int, int]] = []
+        for start, end in spans:
+            if merged and start <= merged[-1][1] + 1:
+                if end > merged[-1][1]:
+                    merged[-1] = (merged[-1][0], end)
+            else:
+                merged.append((start, end))
+        result: set[str] = set()
+        idx, n = 0, len(merged)
+        for line, name, file_scoped in self._sets:
+            if file_scoped:
+                result.add(name)
+                continue
+            while idx < n and merged[idx][1] < line:
+                idx += 1
+            if idx == n or line < merged[idx][0]:
+                result.add(name)
+        return frozenset(result)
+
+    def used_in(self, first: int, last: int, kind: str, *, key_name: str = "") -> set[str]:
         """What these lines use that stands elsewhere: not what they set themselves, and in a class only `$script:total` is outside."""
-        uses = self._uses[bisect_left(self._uses, (first, "", False)) : bisect_left(self._uses, (last + 1, "", False))]
-        sets = self._sets[bisect_left(self._sets, (first, "")) : bisect_left(self._sets, (last + 1, ""))]
+        uses = self._uses[bisect_left(self._uses, (first, "", "")) : bisect_left(self._uses, (last + 1, "", ""))]
+        sets = self._sets[bisect_left(self._sets, (first, "", False)) : bisect_left(self._sets, (last + 1, "", False))]
         commands = {name for _line, name, _scoped in uses if name[:1] == "&"}
-        own = {name for _line, name in sets if kind != "block"}  # what a block sets is the script's
+        own = {name for _line, name, _file_scoped in sets if kind != "block"}  # what a block sets is the script's
         own |= {name for _line, name, _scoped in uses if name[:1] == "=" and (f"&{in_one_case(name[1:])}" in commands)}
         in_class = kind in ("class", "method")
-        return {name for _line, name, scoped in uses if scoped or not (name in own or (in_class and name[:1] == "$"))}
+        in_scope = kind in ("func", "method", "class")
+        out = {
+            name
+            for _line, name, scope_kind in uses
+            if scope_kind == "script"
+            or (scope_kind == "local" and not in_scope and name in self.names_set and name not in own)
+            or (scope_kind == "" and not (name in own or (in_class and name[:1] == "$")))
+        }
+        if self._psd1_words and key_name:
+            key = in_one_case(key_name.rpartition(":")[2])
+            if key in _PSD1_COMMAND_EXPORT_KEYS or key in _PSD1_TYPE_EXPORT_KEYS or key in _PSD1_VARIABLE_EXPORT_KEYS:
+                words = self._psd1_words[bisect_left(self._psd1_words, (first, "")) : bisect_left(self._psd1_words, (last + 1, ""))]
+                for _line, word in words:
+                    if key in _PSD1_COMMAND_EXPORT_KEYS:
+                        out.add(f"&{in_one_case(word)}")
+                    elif key in _PSD1_TYPE_EXPORT_KEYS:
+                        out.add(type_in_powershell(word))
+                    else:
+                        out.add(f"${in_one_case(word)}")
+        return out
