@@ -15,25 +15,33 @@ _ESCAPED = r'"(?:\\.|[^"\\\n])*"' + r"|'(?:\\.|[^'\\\n])*'"
 _ESCAPED_ANYWHERE = r'(?<!\\)"(?:\\.|[^"\\\n])*"' + r"|(?<!\\)'(?:\\.|[^'\\\n])*'"
 _DOUBLED = r'"(?:""|[^"\n])*"'
 _BLOCK = r"/\*[\s\S]*?(?:\*/|\Z)"
-# A PowerShell string may hold a command with strings of its own: "from $(Get-Date -Format "yyyy")"
-# Without an end it goes on to the end of the file, for PowerShell too
-_HERE_STRING = r"""@"[ \t\r]*\n(?:(?!"@)[^\n]*(?:\n|\Z))*(?:"@|\Z)|@'[ \t\r]*\n(?:(?!'@)[^\n]*(?:\n|\Z))*(?:'@|\Z)"""
-_IN_COMMAND = rf"""{_HERE_STRING}|@(?!["'][ \t\r]*\n)|(?<![\w$`])(?<!\$\{{)#[^\n]*(?=\n|\Z)|(?:(?<=[\w$`])|(?<=\$\{{))#|[^()"'`@#]|`[\s\S]|"(?:[^"`]|`[\s\S])*"|'[^']*'"""
-_COMMAND = rf"\$\((?:{_IN_COMMAND}|\((?:{_IN_COMMAND}|\((?:{_IN_COMMAND})*\))*\))*\)"
-# Also a here-string: `$(if ($new) { @"`. One that never ends is given up soon, or a file full of them would take minutes
-_HERE_STRING_WITH_COMMANDS = (
-    r"""@"[ \t\r]*\n(?:(?!"@)[^\n$`]*(?:(?:"""
-    + _COMMAND.removesuffix(r"*\)")
-    + r"""{0,400}\)|\$(?!\()|`(?:[^\n]|(?=\n|\Z)))[^\n$`]*)*(?:\n|\Z))*(?:"@|\Z)"""
+# A PowerShell string may hold a command with strings of its own: "from $(Get-Date -Format "yyyy")". PowerShell finds its end by
+# counting round brackets, whatever quotes and comments are between them. Without a closing `)` or quote it runs to the end of the file
+_IN_BRACKETS = functools.reduce(lambda inside, _: rf"[^()]*(?:\({inside}\)[^()]*)*", range(24), "[^()]*")
+_COMMAND = rf"\$\((?:{_IN_BRACKETS}\)|[\s\S]*\Z)"
+# Without an end a here-string goes on to the end of the file, for PowerShell too
+_HERE_STRING = (
+    rf"""@"[ \t\r]*\n(?:(?!"@)[^\n$`]*(?:(?:{_COMMAND}|\$(?!\()|`(?:[^\n]|(?=\n|\Z)))[^\n$`]*)*(?:\n|\Z))*(?:"@|\Z)"""
+    r"""|@'[ \t\r]*\n(?:(?!'@)[^\n]*(?:\n|\Z))*(?:'@|\Z)"""
 )
 _PS_OPEN_DQ = r'(?:(?<!`)|(?<=[^`]``)|(?<=\A``))"'
+_PS_TOKEN_RX = re.compile(
+    r"<#[\s\S]*?(?:#>|\Z)"
+    r"|(?<![\w$`])(?<!\$\{)#[^\n]*"
+    r"|@'[ \t\r]*\n(?:(?!'@)[^\n]*(?:\n|\Z))*(?:'@|\Z)"
+    r"|'(?:''|[^'])*(?:'|\Z)"
+    r'|@"[ \t\r]*\n'
+    r'|"'
+)
+_PS_PAREN_RX = re.compile(r"[()]")
+_PS_DQ_STEP_RX = re.compile(r'`[\s\S]|""|\$\(|"')
+_PS_HS_STEP_RX = re.compile(r'(?m)^"@|\$\(|`[^\r\n]?')
 
 # Comment and string of each language. In PowerShell, VB, batch and SQL a backslash is a letter like any other: "C:\Temp\" ends there
 _SYNTAX: dict[str, tuple[str, str]] = {
     "powershell": (
         r"<#[\s\S]*?(?:#>|\Z)|(?<![\w$`])(?<!\$\{)#[^\n]*",
-        rf"""{_HERE_STRING_WITH_COMMANDS}|{_HERE_STRING}|'(?:''|[^'])*'"""
-        rf"""|{_PS_OPEN_DQ}(?:`[\s\S]|""|{_COMMAND}|\$(?!\()|[^"`$])*"|{_PS_OPEN_DQ}(?:`[\s\S]|""|[^"`])*\"""",
+        rf"""{_HERE_STRING}|'(?:''|[^'])*(?:'|\Z)|{_PS_OPEN_DQ}(?:`(?:[\s\S]|(?=\Z))|""|{_COMMAND}|\$(?!\()|[^"`$])*(?:"|\Z)""",
     ),
     "vb": (r"'[^\n]*|(?<![^\s:])(?i:rem)\b[^\n]*", _DOUBLED),
     "batch": (r"(?im:^[ \t@]*(?:rem\b|::)[^\n]*)|(?<!\^[&|(])(?<=[&|(])[ \t]*(?i:rem)\b[^\n]*", r'"[^"\n]*"'),
@@ -107,6 +115,86 @@ def is_comment_only(stripped_line: str, comment_pattern: str) -> bool:
     return bool(stripped_line.strip()) and not _comment_rx(comment_pattern).sub("", stripped_line).strip()
 
 
+def _scan_ps_subexpr(text: str, pos: int) -> int:
+    depth = 1
+    for m in _PS_PAREN_RX.finditer(text, pos):
+        depth += 1 if m.group() == "(" else -1
+        if depth == 0:
+            return m.end()
+    return len(text)
+
+
+def _scan_ps_dq(text: str, pos: int) -> int:
+    n = len(text)
+    while pos < n:
+        m = _PS_DQ_STEP_RX.search(text, pos)
+        if m is None:
+            return n
+        tok = m.group()
+        if tok == '"':
+            return m.end()
+        pos = _scan_ps_subexpr(text, m.end()) if tok == "$(" else m.end()
+    return n
+
+
+def _scan_ps_here_string(text: str, pos: int) -> int:
+    n = len(text)
+    while pos < n:
+        m = _PS_HS_STEP_RX.search(text, pos)
+        if m is None:
+            return n
+        tok = m.group()
+        if tok == '"@':
+            return m.end()
+        pos = _scan_ps_subexpr(text, m.end()) if tok == "$(" else m.end()
+    return n
+
+
+def _without_powershell_comments_and_strings(
+    text: str,
+    *,
+    string: str | None = " ",
+    keep_interpolated: bool = False,
+) -> str:
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = _PS_TOKEN_RX.search(text, pos)
+        if m is None:
+            out.append(text[pos:])
+            break
+        start, end = m.span()
+        if start > pos:
+            out.append(text[pos:start])
+        tok = m.group()
+        if tok[0] in ("<", "#"):
+            nl = tok.count("\n")
+            out.append("\n" * nl if nl else " ")
+            pos = end
+        elif tok[0] == "'" or tok.startswith("@'"):
+            out.append(tok if string is None else string + "\n" * tok.count("\n"))
+            pos = end
+        elif tok.startswith('@"'):
+            end = _scan_ps_here_string(text, end)
+            raw = text[start:end]
+            out.append(raw if string is None or keep_interpolated else string + "\n" * raw.count("\n"))
+            pos = end
+        else:
+            k = start - 1
+            while k >= 0 and text[k] == "`":
+                k -= 1
+            if (start - 1 - k) % 2:
+                out.append('"')
+                pos = end
+            else:
+                end = _scan_ps_dq(text, end)
+                raw = text[start:end]
+                out.append(raw if string is None or keep_interpolated else string + "\n" * raw.count("\n"))
+                pos = end
+    return "".join(out)
+
+
 def without_comments_and_strings(
     text: str,
     path: str,
@@ -118,9 +206,11 @@ def without_comments_and_strings(
     as they are if that is None. When `keep_interpolated` is True, double-quoted strings (which interpolate in
     PowerShell) are kept while single-quoted verbatim strings are replaced by `string`. The result is None for a
     language like C, Python or Rust."""
-    found = comment_and_string(path, text)
-    if found is None:
+    language = language_of(path, text)
+    if language is None:
         return None
+    if language == "powershell":
+        return _without_powershell_comments_and_strings(text, string=string, keep_interpolated=keep_interpolated)
 
     def _repl(m: re.Match[str]) -> str:
         newlines = m.group().count("\n")
@@ -130,4 +220,4 @@ def without_comments_and_strings(
             return m.group()
         return string + "\n" * newlines
 
-    return _either_rx(*found).sub(_repl, text)
+    return _either_rx(*_SYNTAX[language]).sub(_repl, text)
