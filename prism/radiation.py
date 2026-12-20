@@ -214,7 +214,7 @@ def strip_comments_and_strings(body: str, path: str = "") -> str:
             strip_types = {tokenize.COMMENT, tokenize.STRING}
             if _FSTRING_MIDDLE is not None:
                 strip_types.add(_FSTRING_MIDDLE)
-            for tok in tokenize.generate_tokens(io.StringIO(body).readline):
+            for tok in tokenize.generate_tokens(io.StringIO(body, newline=None).readline):
                 if tok.type in strip_types:
                     srow, scol = tok.start
                     erow, ecol = tok.end
@@ -235,9 +235,9 @@ def strip_comments_and_strings(body: str, path: str = "") -> str:
                     prev_end = tok.end
             return "".join(out)
         except (tokenize.TokenError, IndentationError):
-            cleaned = re.sub(r"#[^\n]*", "", body)
+            cleaned = re.sub(r"#[^\r\n]*", lambda m: " " * len(m.group(0)), body)
             return re.sub(
-                r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'',
+                r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'',
                 '""',
                 cleaned,
             )

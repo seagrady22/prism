@@ -1037,7 +1037,7 @@ def splice_mixed_source(source: str, path: str = "") -> dict[str, Any]:
 
     # Python files: use exact stdlib `tokenize.generate_tokens` so we NEVER match across two short docstrings!
     if suf in (".py", ".pyw", ""):
-        lines_list = source.splitlines(keepends=True)
+        lines_list = split_source_lines(source, keepends=True)
         # Compute character offsets for each 1-indexed line
         line_offsets = [0]
         for raw_ln in lines_list:
@@ -1045,10 +1045,14 @@ def splice_mixed_source(source: str, path: str = "") -> dict[str, Any]:
 
         intron_spans: list[tuple[int, int, str, int, int, str]] = []
         try:
-            for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            for tok in tokenize.generate_tokens(io.StringIO(source, newline=None).readline):
                 if tok.type != tokenize.STRING:
                     continue
-                val = tok.string
+                s_ln, s_col = tok.start
+                e_ln, e_col = tok.end
+                s_off = line_offsets[s_ln - 1] + s_col
+                e_off = line_offsets[e_ln - 1] + e_col
+                val = source[s_off:e_off]
                 if len(val) < 120:
                     continue
                 stripped_prefix = val.lstrip("rRbBuUfF")
@@ -1061,10 +1065,6 @@ def splice_mixed_source(source: str, path: str = "") -> dict[str, Any]:
                     ikind = "embedded_html"
                 else:
                     ikind = "embedded_doc"
-                s_ln, s_col = tok.start
-                e_ln, e_col = tok.end
-                s_off = line_offsets[s_ln - 1] + s_col
-                e_off = line_offsets[e_ln - 1] + e_col
                 intron_spans.append((s_off, e_off, ikind, s_ln, e_ln, inner))
         except (tokenize.TokenError, IndentationError):
             intron_spans = []
