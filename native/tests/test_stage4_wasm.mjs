@@ -417,5 +417,157 @@ ex.prism_free_owned_tape(owned);
   ex.prism_free_skel_batch(pOut2);
 }
 
+// --- Stage 8d: Polyglot graph import & reference batch extractor on wasm32 ---
+{
+  assert.equal(typeof ex.prism_extract_graph_imports_batch, "function");
+  assert.equal(typeof ex.prism_free_graph_import_batch, "function");
+
+  ex.prism_wasm_reset_arena();
+  // wasm32 layouts:
+  // PrismGraphFileIn: struct_size(0), lang_id(4), flags(8), reserved(12), path(16:8B), src(24:8B) = 32B
+  // PrismGraphImportItem: file_index(0), kind(4), res[3](5), str_off(8), str_len(12) = 16B
+  // PrismGraphImportBatchOut: struct_size(0), reserved(4), items(8), count(12), str_buf(16), str_len(20) = 24B
+  const GFILE_SZ = 32;
+  const GITEM_SZ = 16;
+  const GOUT_SZ = 24;
+  const gCases = [
+    ["a.tsx", "import x from './rt';\nimport type { FooType } from './tp';\nconst y = FooType + CallSym;\n", 0, 12], // JS_SPLIT|SYM_WORDS
+    ["b.cc", "#include \"core.h\"\n#include <vector>\n", 0, 0],
+    ["c.rs", "pub mod net;\nuse crate::net::Sock;\n", 0, 0],
+    ["d.swift", "@MainActor\npublic final class MyStore {\n  let x = MyStore()\n  // FakeType\n}\n", 0, 3], // SWIFT_DECLS|SWIFT_REFS
+    ["e.go", "package p\nimport (\n  \"fmt\"\n  _ `raw/p`\n)\nfunc main() {}\n", 0, 0],
+  ];
+  const GN = gCases.length + 1; // +1 invalid UTF-8
+  const pGFiles = ex.prism_alloc(GN * GFILE_SZ);
+  for (let i = 0; i < gCases.length; i++) {
+    const [p, s, lid, fl] = gCases[i];
+    const [pp, pl] = writeBytes(p);
+    const [sp, sl] = writeBytes(s);
+    const base = pGFiles + i * GFILE_SZ;
+    dv().setUint32(base + 0, GFILE_SZ, true);
+    dv().setUint32(base + 4, lid, true);
+    dv().setUint32(base + 8, fl, true);
+    dv().setUint32(base + 12, 0, true);
+    dv().setUint32(base + 16, pp, true);
+    dv().setUint32(base + 20, pl, true);
+    dv().setUint32(base + 24, sp, true);
+    dv().setUint32(base + 28, sl, true);
+  }
+  // File 5: invalid UTF-8
+  const [bp, bpl] = writeBytes("bad.js");
+  const pBadSrc = ex.prism_alloc(4);
+  mem().set([0xFF, 0xFE, 0xFD, 0xFC], pBadSrc);
+  {
+    const base = pGFiles + 5 * GFILE_SZ;
+    dv().setUint32(base + 0, GFILE_SZ, true);
+    dv().setUint32(base + 4, 1, true);
+    dv().setUint32(base + 8, 0, true);
+    dv().setUint32(base + 12, 0, true);
+    dv().setUint32(base + 16, bp, true);
+    dv().setUint32(base + 20, bpl, true);
+    dv().setUint32(base + 24, pBadSrc, true);
+    dv().setUint32(base + 28, 4, true);
+  }
+  const pGOut = ex.prism_alloc(GOUT_SZ);
+  mem().fill(0, pGOut, pGOut + GOUT_SZ);
+  dv().setUint32(pGOut + 0, GOUT_SZ, true);
+  const pGSt = ex.prism_alloc(GN);
+  assert.equal(ex.prism_extract_graph_imports_batch(pGFiles, GN, pGOut, pGSt), 0);
+  for (let i = 0; i < 5; i++) assert.equal(mem()[pGSt + i], 0, `graph case ${i} failed`);
+  assert.equal(mem()[pGSt + 5], 1, "invalid UTF-8 graph file must fail closed");
+  const gItemsPtr = dv().getUint32(pGOut + 8, true);
+  const gCount = dv().getUint32(pGOut + 12, true);
+  const gStrPtr = dv().getUint32(pGOut + 16, true);
+  const gStrLen = dv().getUint32(pGOut + 20, true);
+  assert.ok(gCount >= 10 && gStrLen > 0);
+  const dec8d = new TextDecoder();
+  const seen = [];
+  const jsSrcBytes = new TextEncoder().encode(gCases[0][1]);
+  let jsTypeSpanCount = 0;
+  for (let k = 0; k < gCount; k++) {
+    const it = gItemsPtr + k * GITEM_SZ;
+    const fidx = dv().getUint32(it + 0, true);
+    const kind = mem()[it + 4];
+    const off = dv().getUint32(it + 8, true);
+    const len = dv().getUint32(it + 12, true);
+    assert.ok(fidx < 5, `fallback file leaked item fidx=${fidx}`);
+    if (kind === 4) { // JS_TYPE_SPAN
+      assert.equal(fidx, 0, `unexpected type span file ${fidx}`);
+      assert.ok(off <= jsSrcBytes.length && len <= jsSrcBytes.length - off, `span OOB: ${off}+${len} > ${jsSrcBytes.length}`);
+      const spanTxt = dec8d.decode(jsSrcBytes.subarray(off, off + len));
+      assert.equal(spanTxt, "\nimport type { FooType } from './tp'");
+      jsTypeSpanCount++;
+      seen.push(`${fidx}:SPAN:${off}:${len}`);
+    } else {
+      assert.ok(off <= gStrLen && len <= gStrLen - off, `str OOB: ${off}+${len} > ${gStrLen}`);
+      const s = dec8d.decode(mem().subarray(gStrPtr + off, gStrPtr + off + len));
+      seen.push(`${fidx}:${kind}:${s}`);
+    }
+  }
+  assert.equal(jsTypeSpanCount, 1, `expected 1 JS type span, got ${jsTypeSpanCount}`);
+  assert.ok(seen.includes("0:1:./rt"), `missing JS runtime spec: ${seen}`);
+  assert.ok(seen.includes("0:2:./tp"), `missing JS type spec: ${seen}`);
+  assert.ok(seen.includes("0:3:FooType"), `missing JS type sym: ${seen}`);
+  assert.ok(seen.includes("0:11:CallSym"), `missing JS sym word: ${seen}`);
+  assert.ok(!seen.includes("0:11:FooType"), `type sym leaked into sym words: ${seen}`);
+  assert.ok(seen.includes("1:5:core.h"), `missing C++ include: ${seen}`);
+  assert.ok(seen.includes("2:6:net"), `missing Rust mod: ${seen}`);
+  assert.ok(seen.includes("2:7:net"), `missing Rust use: ${seen}`);
+  assert.ok(seen.includes("3:8:MyStore"), `missing Swift decl: ${seen}`);
+  assert.ok(seen.includes("3:9:MyStore"), `missing Swift ref: ${seen}`);
+  assert.ok(!seen.includes("3:9:FakeType"), `commented Swift type leaked: ${seen}`);
+  assert.ok(seen.includes("4:10:fmt") && seen.includes("4:10:raw/p"), `missing Go imports: ${seen}`);
+  ex.prism_free_graph_import_batch(pGOut);
+  assert.equal(dv().getUint32(pGOut + 8, true), 0);
+
+  // 2MB invalid-UTF-8 zero-growth & 2MB C++ comment bounded-memory WASM guards
+  ex.prism_wasm_reset_arena();
+  const SZ = 2 * 1024 * 1024;
+  const pBad2M = ex.prism_alloc(SZ);
+  mem().fill(0xFF, pBad2M, pBad2M + SZ);
+  const [bp2, bp2l] = writeBytes("bad2m.ts");
+  const pGF1 = ex.prism_alloc(GFILE_SZ);
+  dv().setUint32(pGF1 + 0, GFILE_SZ, true);
+  dv().setUint32(pGF1 + 4, 1, true);
+  dv().setUint32(pGF1 + 8, 12, true);
+  dv().setUint32(pGF1 + 12, 0, true);
+  dv().setUint32(pGF1 + 16, bp2, true);
+  dv().setUint32(pGF1 + 20, bp2l, true);
+  dv().setUint32(pGF1 + 24, pBad2M, true);
+  dv().setUint32(pGF1 + 28, SZ, true);
+  const pGO1 = ex.prism_alloc(GOUT_SZ);
+  mem().fill(0, pGO1, pGO1 + GOUT_SZ);
+  dv().setUint32(pGO1, GOUT_SZ, true);
+  const pGS1 = ex.prism_alloc(1);
+  const pg0 = ex.memory.buffer.byteLength / 65536;
+  assert.equal(ex.prism_extract_graph_imports_batch(pGF1, 1, pGO1, pGS1), 0);
+  assert.equal(mem()[pGS1], 1);
+  assert.equal(ex.memory.buffer.byteLength / 65536, pg0, "WASM grew on 2MB invalid UTF-8 graph input");
+
+  ex.prism_wasm_reset_arena();
+  const pCmt2M = ex.prism_alloc(SZ);
+  mem().fill(0x61, pCmt2M, pCmt2M + SZ);
+  mem()[pCmt2M] = 0x2F; mem()[pCmt2M + 1] = 0x2A;
+  mem()[pCmt2M + SZ - 2] = 0x2A; mem()[pCmt2M + SZ - 1] = 0x2F;
+  const [cp2, cp2l] = writeBytes("cmt2m.cpp");
+  const pGF2 = ex.prism_alloc(GFILE_SZ);
+  dv().setUint32(pGF2 + 0, GFILE_SZ, true);
+  dv().setUint32(pGF2 + 4, 2, true);
+  dv().setUint32(pGF2 + 8, 0, true);
+  dv().setUint32(pGF2 + 12, 0, true);
+  dv().setUint32(pGF2 + 16, cp2, true);
+  dv().setUint32(pGF2 + 20, cp2l, true);
+  dv().setUint32(pGF2 + 24, pCmt2M, true);
+  dv().setUint32(pGF2 + 28, SZ, true);
+  const pGO2 = ex.prism_alloc(GOUT_SZ);
+  mem().fill(0, pGO2, pGO2 + GOUT_SZ);
+  dv().setUint32(pGO2, GOUT_SZ, true);
+  const pGS2 = ex.prism_alloc(1);
+  const pg1 = ex.memory.buffer.byteLength / 65536;
+  assert.equal(ex.prism_extract_graph_imports_batch(pGF2, 1, pGO2, pGS2), 0);
+  assert.equal(mem()[pGS2], 0);
+  assert.equal(ex.memory.buffer.byteLength / 65536, pg1, "WASM grew on 2MB C++ comment graph input");
+}
+
 ex.prism_wasm_reset_arena();
 console.log(`test_stage4_wasm: ALL PASSED (${bytes.length} bytes, 0 imports)`);

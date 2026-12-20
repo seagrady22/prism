@@ -347,11 +347,12 @@ struct Lexer {
     bool eval_seen_first_tok = false;
     bool allow_pep701 = true;
     bool has_bare_cr = false;
+    bool skip_str_decode = false;
     LexResult& out;
 
-    Lexer(ByteSpan s, bool eval_mode, bool w_noqa, bool w_strip, LexResult& r, bool pep701 = true) noexcept
+    Lexer(ByteSpan s, bool eval_mode, bool w_noqa, bool w_strip, LexResult& r, bool pep701 = true, bool skip_decode = false) noexcept
         : src(s.ptr), len(s.len), want_noqa(w_noqa), want_strip_comments(w_strip),
-          is_eval_mode(eval_mode), allow_pep701(pep701), out(r) {}
+          is_eval_mode(eval_mode), allow_pep701(pep701), skip_str_decode(skip_decode), out(r) {}
 
     bool append_pool(const uint8_t* p, size_t n, uint32_t* off, uint32_t* olen) noexcept {
         if (out.str_pool.len > 0xFFFFFFFFu || n > 0xFFFFFFFFu || out.str_pool.len + n > 0xFFFFFFFFu) {
@@ -419,7 +420,7 @@ struct Lexer {
         ++line;
     }
 
-    PrismStatus decode_escape(bool is_bytes, Buf<uint8_t>& dst) noexcept {
+    PrismStatus decode_escape(bool is_bytes, Buf<uint8_t>* dst, bool* emitted_any = nullptr) noexcept {
         if (pos >= len) return PRISM_ERR_UNSUPPORTED;
         uint8_t c = src[pos];
         if (c == '\r' || c == '\n') {
@@ -427,31 +428,43 @@ struct Lexer {
             return PRISM_OK;
         }
         ++pos;
+        auto put1 = [&](uint8_t b) noexcept -> PrismStatus {
+            if (emitted_any) *emitted_any = true;
+            if (!dst) return PRISM_OK;
+            return dst->push(b) ? PRISM_OK : PRISM_ERR_NOMEM;
+        };
+        auto put2 = [&](uint8_t b0, uint8_t b1) noexcept -> PrismStatus {
+            if (emitted_any) *emitted_any = true;
+            if (!dst) return PRISM_OK;
+            return (dst->push(b0) && dst->push(b1)) ? PRISM_OK : PRISM_ERR_NOMEM;
+        };
+        auto put_cp = [&](uint32_t cp) noexcept -> PrismStatus {
+            if (emitted_any) *emitted_any = true;
+            if (!dst) return PRISM_OK;
+            return append_utf8_cp(*dst, cp) ? PRISM_OK : PRISM_ERR_NOMEM;
+        };
         switch (c) {
-            case '\\': return dst.push('\\') ? PRISM_OK : PRISM_ERR_NOMEM;
-            case '\'': return dst.push('\'') ? PRISM_OK : PRISM_ERR_NOMEM;
-            case '"':  return dst.push('"') ? PRISM_OK : PRISM_ERR_NOMEM;
-            case 'a':  return dst.push('\a') ? PRISM_OK : PRISM_ERR_NOMEM;
-            case 'b':  return dst.push('\b') ? PRISM_OK : PRISM_ERR_NOMEM;
-            case 'f':  return dst.push('\f') ? PRISM_OK : PRISM_ERR_NOMEM;
-            case 'n':  return dst.push('\n') ? PRISM_OK : PRISM_ERR_NOMEM;
-            case 'r':  return dst.push('\r') ? PRISM_OK : PRISM_ERR_NOMEM;
-            case 't':  return dst.push('\t') ? PRISM_OK : PRISM_ERR_NOMEM;
-            case 'v':  return dst.push('\v') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case '\\': return put1('\\');
+            case '\'': return put1('\'');
+            case '"':  return put1('"');
+            case 'a':  return put1('\a');
+            case 'b':  return put1('\b');
+            case 'f':  return put1('\f');
+            case 'n':  return put1('\n');
+            case 'r':  return put1('\r');
+            case 't':  return put1('\t');
+            case 'v':  return put1('\v');
             case 'x': {
                 if (pos + 2u > len) return PRISM_ERR_UNSUPPORTED;
                 int h1 = hex_val(src[pos]), h2 = hex_val(src[pos + 1u]);
                 if (h1 < 0 || h2 < 0) return PRISM_ERR_UNSUPPORTED;
                 pos += 2u;
                 uint32_t v = static_cast<uint32_t>((h1 << 4) | h2);
-                if (is_bytes) return dst.push(static_cast<uint8_t>(v)) ? PRISM_OK : PRISM_ERR_NOMEM;
-                return append_utf8_cp(dst, v) ? PRISM_OK : PRISM_ERR_NOMEM;
+                if (is_bytes) return put1(static_cast<uint8_t>(v));
+                return put_cp(v);
             }
             case 'u': {
-                if (is_bytes) {
-                    if (!dst.push('\\') || !dst.push('u')) return PRISM_ERR_NOMEM;
-                    return PRISM_OK;
-                }
+                if (is_bytes) return put2('\\', 'u');
                 if (pos + 4u > len) return PRISM_ERR_UNSUPPORTED;
                 uint32_t v = 0;
                 for (int k = 0; k < 4; ++k) {
@@ -461,13 +474,10 @@ struct Lexer {
                 }
                 if (v >= 0xD800u && v <= 0xDFFFu) return PRISM_ERR_UNSUPPORTED; // lone surrogate
                 pos += 4u;
-                return append_utf8_cp(dst, v) ? PRISM_OK : PRISM_ERR_NOMEM;
+                return put_cp(v);
             }
             case 'U': {
-                if (is_bytes) {
-                    if (!dst.push('\\') || !dst.push('U')) return PRISM_ERR_NOMEM;
-                    return PRISM_OK;
-                }
+                if (is_bytes) return put2('\\', 'U');
                 if (pos + 8u > len) return PRISM_ERR_UNSUPPORTED;
                 uint32_t v = 0;
                 for (int k = 0; k < 8; ++k) {
@@ -477,36 +487,41 @@ struct Lexer {
                 }
                 if (v > 0x10FFFFu || (v >= 0xD800u && v <= 0xDFFFu)) return PRISM_ERR_UNSUPPORTED;
                 pos += 8u;
-                return append_utf8_cp(dst, v) ? PRISM_OK : PRISM_ERR_NOMEM;
+                return put_cp(v);
             }
             case 'N':
                 if (!is_bytes) return PRISM_ERR_UNSUPPORTED; // \N{name} fallback
-                if (!dst.push('\\') || !dst.push('N')) return PRISM_ERR_NOMEM;
-                return PRISM_OK;
+                return put2('\\', 'N');
             default:
                 if (is_oct_digit(c)) {
                     uint32_t v = static_cast<uint32_t>(c - '0');
                     for (int k = 0; k < 2 && pos < len && is_oct_digit(src[pos]); ++k) {
                         v = (v << 3) | static_cast<uint32_t>(src[pos++] - '0');
                     }
-                    if (is_bytes) return dst.push(static_cast<uint8_t>(v & 0xFFu)) ? PRISM_OK : PRISM_ERR_NOMEM;
-                    return append_utf8_cp(dst, v) ? PRISM_OK : PRISM_ERR_NOMEM;
+                    if (is_bytes) return put1(static_cast<uint8_t>(v & 0xFFu));
+                    return put_cp(v);
                 }
-                if (!dst.push('\\') || !dst.push(c)) return PRISM_ERR_NOMEM;
-                return PRISM_OK;
+                if (is_bytes && c >= 0x80u) return PRISM_ERR_UNSUPPORTED;
+                return put2('\\', c);
         }
     }
 
     PrismStatus scan_normal_string(uint32_t s0, uint32_t l0, uint8_t q, bool is_triple, bool is_raw, bool is_bytes, bool is_lower_u = false) noexcept {
-        Buf<uint8_t> buf;
+        Buf<uint8_t>* dst = skip_str_decode ? nullptr : &out.str_pool;
+        const size_t start_off = out.str_pool.len;
+        if (dst && start_off > 0xFFFFFFFFu) return PRISM_ERR_NOMEM;
         const uint16_t u_fl = is_lower_u ? 8u : 0u;
         while (pos < len) {
             uint8_t c = src[pos];
             if (is_triple) {
                 if (c == q && pos + 2u < len && src[pos + 1u] == q && src[pos + 2u] == q) {
                     pos += 3u;
-                    uint32_t voff = 0, vlen = 0;
-                    if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
+                    uint32_t voff = 0u, vlen = 0u;
+                    if (dst) {
+                        if (out.str_pool.len > 0xFFFFFFFFu) return PRISM_ERR_NOMEM;
+                        voff = static_cast<uint32_t>(start_off);
+                        vlen = static_cast<uint32_t>(out.str_pool.len - start_off);
+                    }
                     uint16_t fl = static_cast<uint16_t>((is_triple ? 2u : 0u) | (is_raw ? 4u : 0u) | u_fl);
                     return emit(is_bytes ? TokKind::BYTES : TokKind::STRING, s0, static_cast<uint32_t>(pos), l0, line, 0, fl, voff, vlen)
                         ? PRISM_OK : PRISM_ERR_NOMEM;
@@ -514,14 +529,18 @@ struct Lexer {
                 if (c == '\r' || c == '\n') {
                     if (fstr_stack.len > 0 && !allow_pep701) return PRISM_ERR_UNSUPPORTED;
                     advance_newline();
-                    if (!buf.push('\n')) return PRISM_ERR_NOMEM;
+                    if (dst && !dst->push('\n')) return PRISM_ERR_NOMEM;
                     continue;
                 }
             } else {
                 if (c == q) {
                     ++pos;
-                    uint32_t voff = 0, vlen = 0;
-                    if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
+                    uint32_t voff = 0u, vlen = 0u;
+                    if (dst) {
+                        if (out.str_pool.len > 0xFFFFFFFFu) return PRISM_ERR_NOMEM;
+                        voff = static_cast<uint32_t>(start_off);
+                        vlen = static_cast<uint32_t>(out.str_pool.len - start_off);
+                    }
                     uint16_t fl = static_cast<uint16_t>((is_raw ? 4u : 0u) | u_fl);
                     return emit(is_bytes ? TokKind::BYTES : TokKind::STRING, s0, static_cast<uint32_t>(pos), l0, line, 0, fl, voff, vlen)
                         ? PRISM_OK : PRISM_ERR_NOMEM;
@@ -534,21 +553,49 @@ struct Lexer {
                 if (pos >= len) return PRISM_ERR_UNSUPPORTED;
                 if (is_raw) {
                     if (src[pos] == '\r' || src[pos] == '\n') {
-                        if (!buf.push('\\')) return PRISM_ERR_NOMEM;
+                        if (dst && !dst->push('\\')) return PRISM_ERR_NOMEM;
                         advance_newline();
-                        if (!buf.push('\n')) return PRISM_ERR_NOMEM;
+                        if (dst && !dst->push('\n')) return PRISM_ERR_NOMEM;
                     } else {
-                        if (!buf.push('\\') || !buf.push(src[pos])) return PRISM_ERR_NOMEM;
+                        if (is_bytes && src[pos] >= 0x80u) return PRISM_ERR_UNSUPPORTED;
+                        if (dst && (!dst->push('\\') || !dst->push(src[pos]))) return PRISM_ERR_NOMEM;
                         ++pos;
                     }
                 } else {
-                    PrismStatus st = decode_escape(is_bytes, buf);
+                    PrismStatus st = decode_escape(is_bytes, dst);
                     if (st != PRISM_OK) return st;
                 }
-            } else {
-                if (is_bytes && c >= 0x80u) return PRISM_ERR_UNSUPPORTED;
-                if (!buf.push(c)) return PRISM_ERR_NOMEM;
+            } else if (c == q) {
+                // Single/double quote inside triple-quoted string (not closing triple)
+                if (dst && !dst->push(c)) return PRISM_ERR_NOMEM;
                 ++pos;
+            } else {
+                size_t run = pos;
+                if (is_bytes) {
+                    while (run < len) {
+                        uint8_t rc = src[run];
+                        if (rc == q || rc == '\\' || rc == '\r' || rc == '\n') break;
+                        if (rc >= 0x80u) return PRISM_ERR_UNSUPPORTED;
+                        ++run;
+                    }
+                } else {
+                    while (run < len) {
+                        uint8_t rc = src[run];
+                        if (rc == q || rc == '\\' || rc == '\r' || rc == '\n') break;
+                        ++run;
+                    }
+                }
+                size_t rlen = run - pos;
+                if (dst && rlen > 0u) {
+                    if (dst->len > 0xFFFFFFFFu || rlen > 0xFFFFFFFFu || dst->len + rlen > 0xFFFFFFFFu) {
+                        return PRISM_ERR_NOMEM;
+                    }
+                    size_t old = dst->len;
+                    if (!dst->reserve(old + rlen)) return PRISM_ERR_NOMEM;
+                    prism::rt::mem_copy(dst->data + old, src + pos, rlen);
+                    dst->len = old + rlen;
+                }
+                pos = run;
             }
         }
         return PRISM_ERR_UNSUPPORTED; // unterminated string
@@ -564,19 +611,27 @@ struct Lexer {
 
         uint32_t s0 = static_cast<uint32_t>(pos);
         uint32_t l0 = line;
-        Buf<uint8_t> buf;
+        Buf<uint8_t>* dst = skip_str_decode ? nullptr : &out.str_pool;
+        const size_t start_off = out.str_pool.len;
+        if (dst && start_off > 0xFFFFFFFFu) return PRISM_ERR_NOMEM;
+        bool has_content = false;
+
+        auto flush_mid = [&](uint32_t end_pos) noexcept -> bool {
+            if (!has_content) return true;
+            uint32_t voff = 0u, vlen = 0u;
+            if (dst) {
+                if (out.str_pool.len > 0xFFFFFFFFu) return false;
+                voff = static_cast<uint32_t>(start_off);
+                vlen = static_cast<uint32_t>(out.str_pool.len - start_off);
+            }
+            return emit(TokKind::FSTRING_MIDDLE, s0, end_pos, l0, line, 0, 0, voff, vlen);
+        };
 
         while (pos < len) {
             uint8_t c = src[pos];
             if (is_triple) {
                 if (c == q && pos + 2u < len && src[pos + 1u] == q && src[pos + 2u] == q) {
-                    if (buf.len > 0) {
-                        uint32_t voff = 0, vlen = 0;
-                        if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
-                        if (!emit(TokKind::FSTRING_MIDDLE, s0, static_cast<uint32_t>(pos), l0, line, 0, 0, voff, vlen)) {
-                            return PRISM_ERR_NOMEM;
-                        }
-                    }
+                    if (!flush_mid(static_cast<uint32_t>(pos))) return PRISM_ERR_NOMEM;
                     uint32_t es = static_cast<uint32_t>(pos);
                     pos += 3u;
                     bool was_spec = in_spec;
@@ -591,19 +646,14 @@ struct Lexer {
                 if (c == '\r' || c == '\n') {
                     if (fstr_stack.len > 1u && !allow_pep701) return PRISM_ERR_UNSUPPORTED;
                     advance_newline();
-                    if (!buf.push('\n')) return PRISM_ERR_NOMEM;
+                    has_content = true;
+                    if (dst && !dst->push('\n')) return PRISM_ERR_NOMEM;
                     continue;
                 }
             } else {
                 if (c == q) {
                     if (in_spec) return PRISM_ERR_UNSUPPORTED;
-                    if (buf.len > 0) {
-                        uint32_t voff = 0, vlen = 0;
-                        if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
-                        if (!emit(TokKind::FSTRING_MIDDLE, s0, static_cast<uint32_t>(pos), l0, line, 0, 0, voff, vlen)) {
-                            return PRISM_ERR_NOMEM;
-                        }
-                    }
+                    if (!flush_mid(static_cast<uint32_t>(pos))) return PRISM_ERR_NOMEM;
                     uint32_t es = static_cast<uint32_t>(pos);
                     ++pos;
                     fstr_stack.len -= 1u;
@@ -614,17 +664,12 @@ struct Lexer {
             }
             if (c == '{') {
                 if (!in_spec && pos + 1u < len && src[pos + 1u] == '{') {
-                    if (!buf.push('{')) return PRISM_ERR_NOMEM;
+                    has_content = true;
+                    if (dst && !dst->push('{')) return PRISM_ERR_NOMEM;
                     pos += 2u;
                     continue;
                 }
-                if (buf.len > 0) {
-                    uint32_t voff = 0, vlen = 0;
-                    if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
-                    if (!emit(TokKind::FSTRING_MIDDLE, s0, static_cast<uint32_t>(pos), l0, line, 0, 0, voff, vlen)) {
-                        return PRISM_ERR_NOMEM;
-                    }
-                }
+                if (!flush_mid(static_cast<uint32_t>(pos))) return PRISM_ERR_NOMEM;
                 uint32_t bs = static_cast<uint32_t>(pos);
                 ++pos;
                 st.in_expr = 1u;
@@ -635,13 +680,7 @@ struct Lexer {
             if (c == '}') {
                 if (in_spec) {
                     // Ends enclosing format spec!
-                    if (buf.len > 0) {
-                        uint32_t voff = 0, vlen = 0;
-                        if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
-                        if (!emit(TokKind::FSTRING_MIDDLE, s0, static_cast<uint32_t>(pos), l0, line, 0, 0, voff, vlen)) {
-                            return PRISM_ERR_NOMEM;
-                        }
-                    }
+                    if (!flush_mid(static_cast<uint32_t>(pos))) return PRISM_ERR_NOMEM;
                     uint32_t bs = static_cast<uint32_t>(pos);
                     ++pos;
                     st.in_format_spec = 0u;
@@ -649,7 +688,8 @@ struct Lexer {
                     return emit(TokKind::RBRACE, bs, bs + 1u, line, line) ? PRISM_OK : PRISM_ERR_NOMEM;
                 }
                 if (pos + 1u < len && src[pos + 1u] == '}') {
-                    if (!buf.push('}')) return PRISM_ERR_NOMEM;
+                    has_content = true;
+                    if (dst && !dst->push('}')) return PRISM_ERR_NOMEM;
                     pos += 2u;
                     continue;
                 }
@@ -662,24 +702,27 @@ struct Lexer {
                 // In Python f-strings (raw & non-raw, Py3.10-3.15), `\` never escapes `{` or `}`:
                 // emit literal `\` and leave `{` or `}` for the next iteration (`{{`/`}}`/`{expr}`).
                 if (src[pos] == '{' || src[pos] == '}') {
-                    if (!buf.push('\\')) return PRISM_ERR_NOMEM;
+                    has_content = true;
+                    if (dst && !dst->push('\\')) return PRISM_ERR_NOMEM;
                     continue;
                 }
                 if (is_raw) {
+                    has_content = true;
                     if (src[pos] == '\r' || src[pos] == '\n') {
-                        if (!buf.push('\\')) return PRISM_ERR_NOMEM;
+                        if (dst && !dst->push('\\')) return PRISM_ERR_NOMEM;
                         advance_newline();
-                        if (!buf.push('\n')) return PRISM_ERR_NOMEM;
+                        if (dst && !dst->push('\n')) return PRISM_ERR_NOMEM;
                     } else {
-                        if (!buf.push('\\') || !buf.push(src[pos])) return PRISM_ERR_NOMEM;
+                        if (dst && (!dst->push('\\') || !dst->push(src[pos]))) return PRISM_ERR_NOMEM;
                         ++pos;
                     }
                 } else {
-                    PrismStatus dst_st = decode_escape(false, buf);
+                    PrismStatus dst_st = decode_escape(false, dst, &has_content);
                     if (dst_st != PRISM_OK) return dst_st;
                 }
             } else {
-                if (!buf.push(c)) return PRISM_ERR_NOMEM;
+                has_content = true;
+                if (dst && !dst->push(c)) return PRISM_ERR_NOMEM;
                 ++pos;
             }
         }
@@ -1017,6 +1060,7 @@ struct Lexer {
                 FStrState& fs = fstr_stack.data[fstr_stack.len - 1u];
                 if (paren_depth == fs.outer_paren_depth) {
                     if (c == ':') {
+                        if (fs.in_format_spec != 0u) return PRISM_ERR_UNSUPPORTED; // nested format spec in format spec
                         ++pos;
                         fs.in_expr = 0u;
                         fs.in_format_spec = 1u;
@@ -1026,7 +1070,7 @@ struct Lexer {
                     if (c == '}') {
                         ++pos;
                         fs.in_expr = 0u;
-                        fs.in_format_spec = 0u;
+                        // Keep fs.in_format_spec intact when closing a nested `{width}` inside `:spec`
                         if (!emit(TokKind::RBRACE, s0, s0 + 1u, l0, l0)) return PRISM_ERR_NOMEM;
                         continue;
                     }

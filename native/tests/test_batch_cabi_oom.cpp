@@ -819,6 +819,184 @@ int main() {
         std::printf("[stage8c_poly_guards] ALL PASSED (2MB invalid-UTF8 zero-alloc + 2MB comment bounded reserve)\n");
     }
 
+    // --- Stage 8d: Graph import & reference batch OOM sweeps + 2MB guards ---
+    if (rc == 0) {
+        auto pb = [](const std::string& s) -> PrismBytes {
+            return PrismBytes{reinterpret_cast<const uint8_t*>(s.data()), s.size()};
+        };
+        const uint32_t GFSZ = sizeof(PrismGraphFileIn);
+        std::string g_p0 = "src/app.tsx", g_s0 =
+            "import a from './a';\nimport type { FooType, BarType } from './t';\n"
+            "const v = RuntimeSym + FooType;\nrequire('./req');\n";
+        std::string g_p1 = "src/core.cc", g_s1 = "#include \"core.h\"\n#include \"util.hpp\"\nint CoreFunc() { return 1; }\n";
+        std::string g_p2 = "src/lib.rs", g_s2 = "pub mod engine;\nuse crate::engine::Run;\nfn RunEngine() {}\n";
+        std::string g_p3 = "src/View.swift", g_s3 = "@MainActor\npublic final class MainController {\n let e = NetEngine()\n}\n";
+        std::string g_p4 = "pkg/a.go", g_s4 = "package a\nimport (\n \"fmt\"\n _ \"os\"\n)\nfunc DoWork() {}\n";
+        PrismGraphFileIn gfiles[5] = {
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_JS_SPLIT | PRISM_GRAPH_F_SYM_WORDS, 0u, pb(g_p0), pb(g_s0)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_SYM_WORDS, 0u, pb(g_p1), pb(g_s1)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_SYM_WORDS, 0u, pb(g_p2), pb(g_s2)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_SWIFT_DECLS | PRISM_GRAPH_F_SWIFT_REFS, 0u, pb(g_p3), pb(g_s3)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_SYM_WORDS, 0u, pb(g_p4), pb(g_s4)},
+        };
+
+        auto run_g_oom = [&]() -> int {
+            auto& st = prism::rt::test_oom_state();
+            st = {false, 0, 0};
+            uint8_t fst[5]{};
+            PrismGraphImportBatchOut base{};
+            base.struct_size = sizeof(base);
+            PrismStatus bs_st = prism_extract_graph_imports_batch(gfiles, 5u, &base, fst);
+            if (bs_st != PRISM_OK || base.count == 0u) {
+                std::fprintf(stderr, "[cabi_graph_imports] baseline failed st=%d cnt=%zu\n", static_cast<int>(bs_st), base.count);
+                prism_free_graph_import_batch(&base);
+                return 1;
+            }
+            size_t nalloc = st.count;
+            prism_free_graph_import_batch(&base);
+            if (nalloc == 0u) {
+                std::fprintf(stderr, "[cabi_graph_imports] expected >0 allocations\n");
+                return 1;
+            }
+            for (size_t a = 0; a < nalloc; ++a) {
+                st = {true, a, 0};
+                PrismGraphImportBatchOut ob{};
+                ob.struct_size = sizeof(ob);
+                uint8_t st2[5]{};
+                PrismStatus s = prism_extract_graph_imports_batch(gfiles, 5u, &ob, st2);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM || ob.items != nullptr || ob.str_buf != nullptr || ob.count != 0u || ob.str_len != 0u) {
+                    std::fprintf(stderr, "[cabi_graph_imports] OOM fail #%zu/%zu st=%d\n", a, nalloc, static_cast<int>(s));
+                    prism_free_graph_import_batch(&ob);
+                    return 1;
+                }
+            }
+            std::printf("[cabi_graph_imports] ALL %zu/%zu injected OOMs returned PRISM_ERR_NOMEM cleanly\n", nalloc, nalloc);
+            return 0;
+        };
+        if (run_g_oom() != 0) rc = 1;
+
+        // OOM sweep for Stage 8d optimized prism_extract_py_imports_raw_batch (scratch reuse + f-spec + star comp + dicts)
+        auto run_py_imp_oom = [&]() -> int {
+            std::string p0 = "pkg/a.py", s0 =
+                "import os, sys\nfrom . import b\n"
+                "D = {'k1': 'v1', 'k2': 'v2', **other}\n"
+                "def fn(x, w, xs):\n    s = f'{x:{w}d}'\n    return [a for a, *rest in xs]\n";
+            std::string p1 = "pkg/b.py", s1 =
+                "from .a import fn\nT = (1, 'two', True, None, False)\n";
+            PrismRawPyFileIn pfiles[2] = {
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(p0), pb(s0)},
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(p1), pb(s1)},
+            };
+            auto& st = prism::rt::test_oom_state();
+            st = {false, 0, 0};
+            uint8_t fst[2]{};
+            PrismPyImportBatchOut base{}; base.struct_size = sizeof(base);
+            PrismStatus bs_st = prism_extract_py_imports_raw_batch(pfiles, 2u, &base, fst);
+            if (bs_st != PRISM_OK || fst[0] != 0u || fst[1] != 0u || base.count != 4u) {
+                std::fprintf(stderr, "[cabi_py_imports_raw] baseline failed st=%d cnt=%zu fst=%u,%u\n",
+                             static_cast<int>(bs_st), base.count, fst[0], fst[1]);
+                prism_free_py_import_batch(&base);
+                return 1;
+            }
+            size_t nalloc = st.count;
+            prism_free_py_import_batch(&base);
+            if (nalloc == 0u) {
+                std::fprintf(stderr, "[cabi_py_imports_raw] expected >0 allocations\n");
+                return 1;
+            }
+            for (size_t a = 0; a < nalloc; ++a) {
+                st = {true, a, 0};
+                PrismPyImportBatchOut ob{}; ob.struct_size = sizeof(ob);
+                uint8_t st2[2]{};
+                PrismStatus s = prism_extract_py_imports_raw_batch(pfiles, 2u, &ob, st2);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM || ob.items != nullptr || ob.str_buf != nullptr || ob.count != 0u || ob.str_len != 0u) {
+                    std::fprintf(stderr, "[cabi_py_imports_raw] OOM fail #%zu/%zu st=%d\n", a, nalloc, static_cast<int>(s));
+                    prism_free_py_import_batch(&ob);
+                    return 1;
+                }
+            }
+            std::printf("[cabi_py_imports_raw] ALL %zu/%zu injected OOMs returned PRISM_ERR_NOMEM cleanly\n", nalloc, nalloc);
+            return 0;
+        };
+        if (run_py_imp_oom() != 0) rc = 1;
+
+        // 2MB invalid-UTF-8 zero-allocation guard across all PrismGraphLang values
+        std::vector<uint8_t> bad_u8(2u * 1024u * 1024u, 0xFFu);
+        std::string gp_bad = "bad2m.ts";
+        for (uint32_t lid = PRISM_GRAPH_LANG_JS; lid < PRISM_GRAPH_LANG_COUNT; ++lid) {
+            PrismGraphFileIn bf{GFSZ, lid, PRISM_GRAPH_F_JS_SPLIT | PRISM_GRAPH_F_SWIFT_DECLS | PRISM_GRAPH_F_SWIFT_REFS | PRISM_GRAPH_F_SYM_WORDS, 0u, pb(gp_bad), PrismBytes{bad_u8.data(), bad_u8.size()}};
+            PrismGraphImportBatchOut ob{}; ob.struct_size = sizeof(ob);
+            uint8_t fst[1]{9};
+            auto& ost = prism::rt::test_oom_state();
+            ost = {false, 0, 0};
+            PrismStatus s = prism_extract_graph_imports_batch(&bf, 1u, &ob, fst);
+            if (s != PRISM_OK || fst[0] != 1u || ost.count != 0u || ob.items != nullptr || ob.str_buf != nullptr || ob.count != 0u || ob.str_len != 0u) {
+                std::fprintf(stderr, "[stage8d_utf8_guard] lid=%u allocated on 2MB invalid UTF-8: st=%d fst=%u allocs=%zu\n",
+                             lid, static_cast<int>(s), fst[0], ost.count);
+                prism_free_graph_import_batch(&ob);
+                return 1;
+            }
+        }
+
+        // 2MB giant C++ comment + 2MB adversarial JS `import a\n` + 2MB Swift `@Attr\n` zero-alloc O(N) guards
+        std::vector<uint8_t> big_cmt(2u * 1024u * 1024u, static_cast<uint8_t>('a'));
+        big_cmt[0] = '/'; big_cmt[1] = '*';
+        big_cmt[big_cmt.size() - 2u] = '*'; big_cmt[big_cmt.size() - 1u] = '/';
+        std::string gp_cmt = "cmt2m.cpp";
+        {
+            PrismGraphFileIn cf{GFSZ, PRISM_GRAPH_LANG_CPP, 0u, 0u, pb(gp_cmt), PrismBytes{big_cmt.data(), big_cmt.size()}};
+            PrismGraphImportBatchOut ob{}; ob.struct_size = sizeof(ob);
+            uint8_t fst[1]{9};
+            auto& ost = prism::rt::test_oom_state();
+            ost = {false, 0, 0};
+            PrismStatus s = prism_extract_graph_imports_batch(&cf, 1u, &ob, fst);
+            if (s != PRISM_OK || fst[0] != 0u || ost.count != 0u || ob.count != 0u) {
+                std::fprintf(stderr, "[stage8d_cmt_guard] 2MB comment bloated allocs=%zu\n", ost.count);
+                prism_free_graph_import_batch(&ob);
+                return 1;
+            }
+        }
+        std::string adv_js;
+        adv_js.reserve(250000u * 9u);
+        for (size_t k = 0; k < 250000u; ++k) adv_js.append("import a\n");
+        if (adv_js.size() < 2u * 1024u * 1024u) return 1;
+        std::string gp_ajs = "adv.ts";
+        {
+            PrismGraphFileIn jf{GFSZ, PRISM_GRAPH_LANG_JS, PRISM_GRAPH_F_JS_SPLIT, 0u, pb(gp_ajs), pb(adv_js)};
+            PrismGraphImportBatchOut ob{}; ob.struct_size = sizeof(ob);
+            uint8_t fst[1]{9};
+            auto& ost = prism::rt::test_oom_state();
+            ost = {false, 0, 0};
+            PrismStatus s = prism_extract_graph_imports_batch(&jf, 1u, &ob, fst);
+            if (s != PRISM_OK || fst[0] != 0u || ost.count != 0u || ob.count != 0u) {
+                std::fprintf(stderr, "[stage8d_adv_js] adversarial JS bloated allocs=%zu\n", ost.count);
+                prism_free_graph_import_batch(&ob);
+                return 1;
+            }
+        }
+        std::string adv_sw;
+        adv_sw.reserve(360000u * 6u);
+        for (size_t k = 0; k < 360000u; ++k) adv_sw.append("@Attr\n");
+        if (adv_sw.size() < 2u * 1024u * 1024u) return 1;
+        std::string gp_asw = "adv.swift";
+        {
+            PrismGraphFileIn sf{GFSZ, PRISM_GRAPH_LANG_SWIFT, PRISM_GRAPH_F_SWIFT_DECLS, 0u, pb(gp_asw), pb(adv_sw)};
+            PrismGraphImportBatchOut ob{}; ob.struct_size = sizeof(ob);
+            uint8_t fst[1]{9};
+            auto& ost = prism::rt::test_oom_state();
+            ost = {false, 0, 0};
+            PrismStatus s = prism_extract_graph_imports_batch(&sf, 1u, &ob, fst);
+            if (s != PRISM_OK || fst[0] != 0u || ost.count != 0u || ob.count != 0u) {
+                std::fprintf(stderr, "[stage8d_adv_sw] adversarial Swift bloated allocs=%zu\n", ost.count);
+                prism_free_graph_import_batch(&ob);
+                return 1;
+            }
+        }
+        std::printf("[stage8d_graph_guards] ALL PASSED (2MB invalid-UTF8 + 2MB comment + 2MB adversarial JS/Swift zero-alloc O(N))\n");
+    }
+
     if (rc == 0) std::printf("test_batch_cabi_oom: ALL PASSED\n");
     return rc;
 }

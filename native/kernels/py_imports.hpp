@@ -209,6 +209,8 @@ inline PrismStatus extract_py_imports_raw_batch(
     prism::rt::mem_set(out_file_status, 0, file_count);
     prism::ds::Buf<PrismPyImportItem> items;
     prism::ds::Buf<uint8_t> pool;
+    LexResult lex_res;
+    PyAstArena arena;
     for (size_t i = 0; i < file_count; ++i) {
         const PrismRawPyFileIn& f = files[i];
         if (f.src.len == 0) continue;
@@ -218,12 +220,12 @@ inline PrismStatus extract_py_imports_raw_batch(
         if (f.flags & PRISM_PARSE_FLAG_MAX_PY310) max_py_minor = 10;
         else if (f.flags & PRISM_PARSE_FLAG_MAX_PY311) max_py_minor = 11;
         else if (f.flags & PRISM_PARSE_FLAG_MAX_PY312) max_py_minor = 12;
-        LexResult lex_res;
-        PyAstArena arena;
+        lex_res.clear_for_reuse();
+        arena.clear_for_reuse();
         uint32_t py_root = PRISM_NONE_U32;
         PrismStatus pst = parse_py_source(
             prism::ds::ByteSpan{f.src.ptr, f.src.len},
-            false, false, false, lex_res, arena, &py_root, max_py_minor
+            false, false, false, lex_res, arena, &py_root, max_py_minor, true
         );
         if (pst == PRISM_ERR_NOMEM || pst == PRISM_ERR_OVERFLOW || pst == PRISM_ERR_INVALID_ARG) {
             return pst;

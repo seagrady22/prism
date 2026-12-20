@@ -5,6 +5,7 @@
 #include "ast_defects.hpp"
 #include "ast_skeleton.hpp"
 #if defined(PRISM_BUILD_WITH_STAGE4)
+#  include "graph_imports.hpp"
 #  include "poly_skeleton.hpp"
 #  include "py_emit_tape.hpp"
 #  include "py_imports.hpp"
@@ -912,6 +913,25 @@ extern "C" PRISM_API PrismStatus prism_extract_poly_skeleton_raw_batch(
     return prism::poly_skel::extract_poly_skeleton_raw_batch(
         files, file_count, options, out_batches, out_file_status
     );
+}
+
+extern "C" PRISM_API PrismStatus prism_extract_graph_imports_batch(
+    const PrismGraphFileIn* files,
+    size_t file_count,
+    PrismGraphImportBatchOut* out,
+    uint8_t* out_file_status
+) {
+    return prism::graph::extract_graph_imports_batch(files, file_count, out, out_file_status);
+}
+
+extern "C" PRISM_API void prism_free_graph_import_batch(PrismGraphImportBatchOut* out) {
+    if (!out) return;
+    if (out->items) prism::rt::free_bytes(out->items);
+    if (out->str_buf) prism::rt::free_bytes(out->str_buf);
+    out->items = nullptr;
+    out->count = 0u;
+    out->str_buf = nullptr;
+    out->str_len = 0u;
 }
 
 #endif // PRISM_BUILD_WITH_STAGE4

@@ -245,6 +245,32 @@ POLY_LANG_GO = 4
 POLY_LANG_ZIG = 5
 POLY_LANG_MD = 6
 
+# Stage 8d polyglot graph import/reference constants (must match native/common/ast_tape.h)
+GRAPH_LANG_AUTO = 0
+GRAPH_LANG_JS = 1
+GRAPH_LANG_CPP = 2
+GRAPH_LANG_RUST = 3
+GRAPH_LANG_SWIFT = 4
+GRAPH_LANG_GO = 5
+GRAPH_LANG_GENERIC = 6
+
+GRAPH_F_SWIFT_DECLS = 1 << 0
+GRAPH_F_SWIFT_REFS = 1 << 1
+GRAPH_F_JS_SPLIT = 1 << 2
+GRAPH_F_SYM_WORDS = 1 << 3
+
+GRAPH_TOK_JS_RUNTIME_SPEC = 1
+GRAPH_TOK_JS_TYPE_SPEC = 2
+GRAPH_TOK_JS_TYPE_SYM = 3
+GRAPH_TOK_JS_TYPE_SPAN = 4
+GRAPH_TOK_CPP_INCLUDE = 5
+GRAPH_TOK_RUST_MOD = 6
+GRAPH_TOK_RUST_USE_TOP = 7
+GRAPH_TOK_SWIFT_DECL = 8
+GRAPH_TOK_SWIFT_REF = 9
+GRAPH_TOK_GO_IMPORT = 10
+GRAPH_TOK_SYM_WORD = 11
+
 # Stage 4 raw-UTF-8 parse flags (must match native/common/ast_tape.h)
 PARSE_FLAG_DEFECTS = 1 << 0
 PARSE_FLAG_SKELETON = 1 << 1
@@ -679,6 +705,38 @@ class PrismEvalBatchOut(ctypes.Structure):
     ]
 
 
+class PrismGraphFileIn(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("lang_id", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("path", PrismBytes),
+        ("src", PrismBytes),
+    ]
+
+
+class PrismGraphImportItem(ctypes.Structure):
+    _fields_ = [
+        ("file_index", ctypes.c_uint32),
+        ("kind", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 3),
+        ("str_off", ctypes.c_uint32),
+        ("str_len", ctypes.c_uint32),
+    ]
+
+
+class PrismGraphImportBatchOut(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("items", ctypes.POINTER(PrismGraphImportItem)),
+        ("count", ctypes.c_size_t),
+        ("str_buf", ctypes.c_void_p),
+        ("str_len", ctypes.c_size_t),
+    ]
+
+
 _load_lock = threading.Lock()
 _cached_attempted = False
 _cached_kern_lib: Optional[ctypes.CDLL] = None
@@ -735,6 +793,18 @@ def _bind_signatures(lib: ctypes.CDLL, flags: int) -> None:
             ctypes.POINTER(ctypes.c_double),
         ]
         lib.prism_eigh.restype = ctypes.c_int
+
+        if hasattr(lib, "prism_tridiag_ql_eigh"):
+            lib.prism_tridiag_ql_eigh.argtypes = [
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            lib.prism_tridiag_ql_eigh.restype = ctypes.c_int
 
         lib.prism_tarjan_sccs.argtypes = [
             ctypes.c_size_t,
@@ -961,6 +1031,17 @@ def _bind_signatures(lib: ctypes.CDLL, flags: int) -> None:
             ]
             lib.prism_extract_poly_skeleton_raw_batch.restype = ctypes.c_int
 
+        if hasattr(lib, "prism_extract_graph_imports_batch") and hasattr(lib, "prism_free_graph_import_batch"):
+            lib.prism_extract_graph_imports_batch.argtypes = [
+                ctypes.POINTER(PrismGraphFileIn),
+                ctypes.c_size_t,
+                ctypes.POINTER(PrismGraphImportBatchOut),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_extract_graph_imports_batch.restype = ctypes.c_int
+            lib.prism_free_graph_import_batch.argtypes = [ctypes.POINTER(PrismGraphImportBatchOut)]
+            lib.prism_free_graph_import_batch.restype = None
+
 
 def _load_once() -> tuple[Optional[ctypes.CDLL], Optional[ctypes.CDLL], Optional[ctypes.CDLL]]:
     global _cached_attempted, _cached_kern_lib, _cached_stage3_lib, _cached_stage4_lib
@@ -1067,8 +1148,7 @@ class PackedBytesArena:
     def finalize(self) -> tuple[list[PrismBytes], Optional[ctypes.Array]]:
         if not self._buf:
             return [PrismBytes(None, 0) for _ in self._spans], None
-        raw = bytes(self._buf)
-        cbuf = ctypes.create_string_buffer(raw, len(raw))
+        cbuf = (ctypes.c_char * len(self._buf)).from_buffer(self._buf)
         base = ctypes.addressof(cbuf)
         self._keep = cbuf
         self._base = base
@@ -1077,11 +1157,11 @@ class PackedBytesArena:
 
 
 def pack_raw_py_files(
-    items: list[tuple[str, str]],
+    items: list[tuple[str, str | bytes]],
     flags: int,
     explicit_band_id: int = 0,
 ) -> tuple[ctypes.Array, Optional[ctypes.Array], list[int], list[int]]:
-    """Encode `(path, src)` pairs into a single-buffer `PrismRawPyFileIn[]` array.
+    """Encode `(path, src)` pairs (`src` may be `str` or UTF-8 `bytes`) into a single-buffer `PrismRawPyFileIn[]` array.
 
     Returns `(files_arr, keepalive, ok_orig_indices, failed_orig_indices)`.
     """
@@ -1092,7 +1172,7 @@ def pack_raw_py_files(
     for i, (p, s) in enumerate(items):
         try:
             pb = p.encode("utf-8")
-            sb = s.encode("utf-8")
+            sb = s if isinstance(s, bytes) else s.encode("utf-8")
         except UnicodeEncodeError:
             fail_idx.append(i)
             continue
@@ -1109,6 +1189,47 @@ def pack_raw_py_files(
             struct_size=rsz,
             flags=flags,
             explicit_band_id=explicit_band_id,
+            reserved=0,
+            path=spans[pi],
+            src=spans[si],
+        )
+    return arr, keep, ok_idx, fail_idx
+
+
+def pack_graph_files(
+    items: list[tuple[str, str | bytes, int, int]],
+) -> tuple[ctypes.Array, Optional[ctypes.Array], list[int], list[int]]:
+    """Encode `(path, src, lang_id, flags)` tuples into a single-buffer `PrismGraphFileIn[]` array."""
+    arena = PackedBytesArena()
+    ok_idx: list[int] = []
+    fail_idx: list[int] = []
+    entries: list[tuple[int, int, int, int]] = []
+    for i, (p, s, lid, fl) in enumerate(items):
+        if (
+            isinstance(lid, bool) or not isinstance(lid, int) or lid < 0 or lid > 0xFFFFFFFF
+            or isinstance(fl, bool) or not isinstance(fl, int) or fl < 0 or fl > 0xFFFFFFFF
+        ):
+            fail_idx.append(i)
+            continue
+        try:
+            pb = p.encode("utf-8")
+            sb = s if isinstance(s, bytes) else s.encode("utf-8")
+        except UnicodeEncodeError:
+            fail_idx.append(i)
+            continue
+        entries.append((arena.add(pb), arena.add(sb), lid, fl))
+        ok_idx.append(i)
+    m = len(ok_idx)
+    if m == 0:
+        return (PrismGraphFileIn * 0)(), None, ok_idx, fail_idx
+    spans, keep = arena.finalize()
+    arr = (PrismGraphFileIn * m)()
+    rsz = ctypes.sizeof(PrismGraphFileIn)
+    for k, (pi, si, lid, fl) in enumerate(entries):
+        arr[k] = PrismGraphFileIn(
+            struct_size=rsz,
+            lang_id=lid,
+            flags=fl,
             reserved=0,
             path=spans[pi],
             src=spans[si],

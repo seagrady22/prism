@@ -691,6 +691,73 @@ PRISM_API PrismStatus prism_extract_poly_skeleton_raw_batch(
     uint8_t* out_file_status
 );
 
+/* --- Stage 8d: Polyglot graph import & reference extraction (JS/TS, C/C++, Rust, Swift, Go) --- */
+
+enum PrismGraphLang {
+    PRISM_GRAPH_LANG_AUTO    = 0,
+    PRISM_GRAPH_LANG_JS      = 1, /* .mjs .cjs .js .jsx .ts .tsx */
+    PRISM_GRAPH_LANG_CPP     = 2, /* .c .cc .cpp .cxx .h .hpp */
+    PRISM_GRAPH_LANG_RUST    = 3, /* .rs */
+    PRISM_GRAPH_LANG_SWIFT   = 4, /* .swift */
+    PRISM_GRAPH_LANG_GO      = 5, /* .go */
+    PRISM_GRAPH_LANG_GENERIC = 6, /* symbol-word scan only when PRISM_GRAPH_F_SYM_WORDS is set */
+    PRISM_GRAPH_LANG_COUNT   = 7
+};
+
+#define PRISM_GRAPH_F_SWIFT_DECLS  (1u << 0) /* emit SWIFT_DECL items (for source files) */
+#define PRISM_GRAPH_F_SWIFT_REFS   (1u << 1) /* emit unique SWIFT_REF items */
+#define PRISM_GRAPH_F_JS_SPLIT     (1u << 2) /* also emit JS_TYPE_SPEC, JS_TYPE_SYM, JS_TYPE_SPAN */
+#define PRISM_GRAPH_F_SYM_WORDS    (1u << 3) /* also emit unique _SYM_WORD_RX words (post-TS-strip) */
+
+enum PrismGraphItemKind {
+    PRISM_GRAPH_TOK_JS_RUNTIME_SPEC = 1,
+    PRISM_GRAPH_TOK_JS_TYPE_SPEC    = 2,
+    PRISM_GRAPH_TOK_JS_TYPE_SYM     = 3,
+    PRISM_GRAPH_TOK_JS_TYPE_SPAN    = 4, /* str_off=byte_start, str_len=byte_len in input src */
+    PRISM_GRAPH_TOK_CPP_INCLUDE     = 5,
+    PRISM_GRAPH_TOK_RUST_MOD        = 6,
+    PRISM_GRAPH_TOK_RUST_USE_TOP    = 7,
+    PRISM_GRAPH_TOK_SWIFT_DECL      = 8,
+    PRISM_GRAPH_TOK_SWIFT_REF       = 9,
+    PRISM_GRAPH_TOK_GO_IMPORT       = 10,
+    PRISM_GRAPH_TOK_SYM_WORD        = 11
+};
+
+typedef struct PrismGraphFileIn {
+    uint32_t struct_size;
+    uint32_t lang_id; /* PrismGraphLang (0=auto by path suffix) */
+    uint32_t flags;   /* PRISM_GRAPH_F_* bitmask */
+    uint32_t reserved;
+    PrismBytes path;
+    PrismBytes src;
+} PrismGraphFileIn;
+
+typedef struct PrismGraphImportItem {
+    uint32_t file_index;
+    uint8_t kind;     /* PrismGraphItemKind */
+    uint8_t reserved[3];
+    uint32_t str_off; /* offset in str_buf (or byte start in input src for JS_TYPE_SPAN) */
+    uint32_t str_len; /* length in str_buf (or byte len in input src for JS_TYPE_SPAN) */
+} PrismGraphImportItem;
+
+typedef struct PrismGraphImportBatchOut {
+    uint32_t struct_size;
+    uint32_t reserved;
+    PrismGraphImportItem* items;
+    size_t count;
+    uint8_t* str_buf;
+    size_t str_len;
+} PrismGraphImportBatchOut;
+
+PRISM_API PrismStatus prism_extract_graph_imports_batch(
+    const PrismGraphFileIn* files,
+    size_t file_count,
+    PrismGraphImportBatchOut* out,
+    uint8_t* out_file_status
+);
+
+PRISM_API void prism_free_graph_import_batch(PrismGraphImportBatchOut* out);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

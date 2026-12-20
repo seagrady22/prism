@@ -959,6 +959,206 @@ int main() {
         for (auto& th : pthreads) th.join();
     }
 
+    // --- Stage 8d: Polyglot graph import & reference extraction + f-string spec & star-comp fixes ---
+    {
+        auto bs = [](const std::string& s) -> PrismBytes {
+            return PrismBytes{reinterpret_cast<const uint8_t*>(s.data()), s.size()};
+        };
+        const uint32_t GFSZ = sizeof(PrismGraphFileIn);
+        const std::string gp_js = "src/app.tsx";
+        const std::string gs_js =
+            "import a from './rt_a';\n"
+            "import './side_effect';\n"
+            "export { x } from './rt_b';\n"
+            "const c = require('./rt_c');\n"
+            "import type from './rt_type_kw';\n"
+            "import { , } from './rt_comma';\n"
+            "import   from './rt_ws';\n"
+            "import { type MixedA, MixedB } from './rt_mixed';\n"
+            "import type { AlphaType, BetaType } from './t_only1';\n"
+            "export type * from './t_only2';\n"
+            "import { type GammaType, type DeltaType } from './t_only3';\n"
+            "import {} from './t_empty';\n"
+            "const keep = AlphaType + RuntimeCall();\n";
+        const std::string gp_cpp = "src/core.cc";
+        const std::string gs_cpp =
+            "// UTF-8 comment: café 🚀\n"
+            "#include <vector>\n"
+            "  #  include \"local.h\"\n"
+            "#\n#include \"after_hash.hpp\"\n"
+            "#\ninclude\n\"multiline.h\"\n";
+        const std::string gp_rs = "src/lib.rs";
+        const std::string gs_rs =
+            "pub mod engine;\n"
+            "mod helper;\n"
+            "pub\nmod multi_mod;\n"
+            "use crate::engine::Runner;\n"
+            "use super::helper::util;\n"
+            "use crate::::empty_top;\n"
+            "let my_use = 1; // my_use crate::nope\n";
+        const std::string gp_sw = "Sources/Engine.swift";
+        const std::string gs_sw =
+            "@MainActor\npublic final class MyViewModel {\n"
+            "  let x = NetworkEngine()\n"
+            "  // CommentedType should not appear\n"
+            "}\n"
+            "private struct SecretType {}\n"
+            "fileprivate enum LocalHidden {}\n"
+            "struct View {}\n"
+            "open actor NetworkEngine {}\n";
+        const std::string gp_go = "pkg/main.go";
+        const std::string gs_go =
+            "package main\n"
+            "// import \"commented/out\"\n"
+            "import \"fmt\"\n"
+            "import \xCF\x80 \"math\"\n"
+            "import alias \"net/http\"\n"
+            "import (\n"
+            "    \"os\"\n"
+            "    /* block */ . \"pkg/dot\"\n"
+            "    _ `raw/pkg`\n"
+            ")\n"
+            "func main() { _ = \"import \\\"fake\\\"\" }\n";
+        const std::string gp_bad = "bad.js";
+        const std::string gs_bad = std::string("import a from './ok';\n") + std::string("\xFF\xFE", 2);
+        const std::string gp_uni = "uni.swift";
+        const std::string gs_uni = "let x = MyType\xC3\xA9()\n"; // non-ASCII touching \b -> fail-closed
+        const std::string gp_gou = "pkg/uni.go";
+        const std::string gs_gou = "package \xCF\x80import\nimport \xCF\x80 \"fmt\"\n";
+
+        PrismGraphFileIn gfiles[8] = {
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_JS_SPLIT | PRISM_GRAPH_F_SYM_WORDS, 0u, bs(gp_js), bs(gs_js)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_cpp), bs(gs_cpp)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_rs), bs(gs_rs)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_SWIFT_DECLS | PRISM_GRAPH_F_SWIFT_REFS, 0u, bs(gp_sw), bs(gs_sw)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_SYM_WORDS, 0u, bs(gp_go), bs(gs_go)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_bad), bs(gs_bad)},
+            {GFSZ, PRISM_GRAPH_LANG_SWIFT, PRISM_GRAPH_F_SWIFT_REFS, 0u, bs(gp_uni), bs(gs_uni)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_gou), bs(gs_gou)},
+        };
+        uint8_t gst[8]{9, 9, 9, 9, 9, 9, 9, 9};
+        PrismGraphImportBatchOut gout{};
+        gout.struct_size = sizeof(gout);
+        PrismStatus gres = prism_extract_graph_imports_batch(gfiles, 8u, &gout, gst);
+        assert(gres == PRISM_OK);
+        (void)gres;
+        for (int i = 0; i < 5; ++i) assert(gst[i] == 0u);
+        assert(gst[5] == 1u); // invalid UTF-8 fail-closed
+        assert(gst[6] == 1u); // non-ASCII touching \b fail-closed
+        assert(gst[7] == 0u); // Unicode Go pkg `πimport` does not swallow `import π "fmt"`
+
+        std::vector<std::string> js_rt, js_tp, js_tsym, js_sw, cpp_inc, rs_mod, rs_use, sw_decl, sw_ref, go_imp, go_uni_imp;
+        size_t js_spans = 0;
+        for (size_t i = 0; i < gout.count; ++i) {
+            const PrismGraphImportItem& it = gout.items[i];
+            assert(it.file_index < 5u || it.file_index == 7u); // fallback files 5 & 6 must NOT leak any items!
+            if (it.kind == PRISM_GRAPH_TOK_JS_TYPE_SPAN) {
+                assert(it.file_index == 0u);
+                ++js_spans;
+                assert(static_cast<size_t>(it.str_off) <= gs_js.size() &&
+                       static_cast<size_t>(it.str_len) <= gs_js.size() - static_cast<size_t>(it.str_off));
+                continue;
+            }
+            assert(static_cast<size_t>(it.str_off) <= gout.str_len &&
+                   static_cast<size_t>(it.str_len) <= gout.str_len - static_cast<size_t>(it.str_off));
+            std::string val(reinterpret_cast<const char*>(gout.str_buf + it.str_off), it.str_len);
+            switch (it.kind) {
+                case PRISM_GRAPH_TOK_JS_RUNTIME_SPEC: assert(it.file_index == 0u); js_rt.push_back(val); break;
+                case PRISM_GRAPH_TOK_JS_TYPE_SPEC: assert(it.file_index == 0u); js_tp.push_back(val); break;
+                case PRISM_GRAPH_TOK_JS_TYPE_SYM: assert(it.file_index == 0u); js_tsym.push_back(val); break;
+                case PRISM_GRAPH_TOK_SYM_WORD: if (it.file_index == 0u) js_sw.push_back(val); break;
+                case PRISM_GRAPH_TOK_CPP_INCLUDE: assert(it.file_index == 1u); cpp_inc.push_back(val); break;
+                case PRISM_GRAPH_TOK_RUST_MOD: assert(it.file_index == 2u); rs_mod.push_back(val); break;
+                case PRISM_GRAPH_TOK_RUST_USE_TOP: assert(it.file_index == 2u); rs_use.push_back(val); break;
+                case PRISM_GRAPH_TOK_SWIFT_DECL: assert(it.file_index == 3u); sw_decl.push_back(val); break;
+                case PRISM_GRAPH_TOK_SWIFT_REF: assert(it.file_index == 3u); sw_ref.push_back(val); break;
+                case PRISM_GRAPH_TOK_GO_IMPORT:
+                    if (it.file_index == 4u) go_imp.push_back(val);
+                    else { assert(it.file_index == 7u); go_uni_imp.push_back(val); }
+                    break;
+                default: assert(false); break;
+            }
+        }
+        assert(js_rt == (std::vector<std::string>{"./rt_a", "./side_effect", "./rt_b", "./rt_c", "./rt_type_kw", "./rt_comma", "./rt_ws", "./rt_mixed"}));
+        assert(js_tp == (std::vector<std::string>{"./t_only1", "./t_only2", "./t_only3", "./t_empty"}));
+        assert(js_spans == 4u);
+        assert(js_tsym.size() == 4u); // AlphaType, BetaType, GammaType, DeltaType
+        // AlphaType must be excluded from JS sym words; RuntimeCall must be present
+        bool found_alpha = false, found_rtcall = false;
+        for (const auto& w : js_sw) {
+            if (w == "AlphaType") found_alpha = true;
+            if (w == "RuntimeCall") found_rtcall = true;
+        }
+        assert(!found_alpha && found_rtcall);
+        (void)found_alpha; (void)found_rtcall;
+        assert(cpp_inc == (std::vector<std::string>{"local.h", "after_hash.hpp", "multiline.h"}));
+        assert(rs_mod == (std::vector<std::string>{"engine", "helper", "multi_mod"}));
+        assert(rs_use == (std::vector<std::string>{"engine", "helper", ""}));
+        assert(sw_decl == (std::vector<std::string>{"MyViewModel", "NetworkEngine"}));
+        bool found_cmt_type = false, found_vm = false;
+        for (const auto& r : sw_ref) {
+            if (r == "CommentedType") found_cmt_type = true;
+            if (r == "MyViewModel") found_vm = true;
+        }
+        assert(!found_cmt_type && found_vm);
+        (void)found_cmt_type; (void)found_vm;
+        assert(go_imp == (std::vector<std::string>{"fmt", "math", "net/http", "os", "pkg/dot", "raw/pkg"}));
+        assert(go_uni_imp == (std::vector<std::string>{"fmt"}));
+        prism_free_graph_import_batch(&gout);
+        assert(gout.items == nullptr && gout.str_buf == nullptr && gout.count == 0u);
+
+        // ABI / arg validation
+        PrismGraphImportBatchOut bad_out{};
+        bad_out.struct_size = 4u;
+        assert(prism_extract_graph_imports_batch(gfiles, 1u, &bad_out, gst) == PRISM_ERR_ABI_MISMATCH);
+        assert(prism_extract_graph_imports_batch(gfiles, 1u, nullptr, gst) == PRISM_ERR_INVALID_ARG);
+        PrismGraphImportBatchOut ok_out{}; ok_out.struct_size = sizeof(ok_out);
+        assert(prism_extract_graph_imports_batch(nullptr, 0u, &ok_out, nullptr) == PRISM_OK);
+        assert(prism_extract_graph_imports_batch(nullptr, 1u, &ok_out, gst) == PRISM_ERR_INVALID_ARG);
+        PrismGraphFileIn bad_lang = gfiles[0];
+        bad_lang.lang_id = PRISM_GRAPH_LANG_COUNT;
+        assert(prism_extract_graph_imports_batch(&bad_lang, 1u, &ok_out, gst) == PRISM_ERR_INVALID_ARG);
+
+        // Nested f-string format spec & starred comprehension target regressions
+        const std::string py_p = "spec_star.py";
+        const std::string py_ok =
+            "import os\n"
+            "s1 = f'{x:{w}d}'\n"
+            "s2 = f'{a:{b}}'\n"
+            "ys = [c for c, *rest in items]\n";
+        const std::string py_bad_spec = "import os\ns = f'{a:{b:d}}'\n";
+        const std::string py_bad_star = "import os\nys = [c for *c in items]\n";
+        PrismRawPyFileIn pfs[3] = {
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_ok)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_spec)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(py_p), bs(py_bad_star)},
+        };
+        uint8_t pst[3]{9, 9, 9};
+        PrismPyImportBatchOut pout{}; pout.struct_size = sizeof(pout);
+        assert(prism_extract_py_imports_raw_batch(pfs, 3u, &pout, pst) == PRISM_OK);
+        assert(pst[0] == 0u && pst[1] == 1u && pst[2] == 1u);
+        assert(pout.count == 1u);
+        prism_free_py_import_batch(&pout);
+
+        // 8-thread concurrent graph import extraction (TSan clean)
+        std::vector<std::thread> gthreads;
+        for (int tid = 0; tid < 8; ++tid) {
+            gthreads.emplace_back([&]() {
+                for (int it = 0; it < 30; ++it) {
+                    PrismGraphImportBatchOut to{};
+                    to.struct_size = sizeof(to);
+                    uint8_t tst[7]{};
+                    PrismStatus th_st = prism_extract_graph_imports_batch(gfiles, 7u, &to, tst);
+                    assert(th_st == PRISM_OK && to.count > 0u);
+                    (void)th_st;
+                    assert(tst[0] == 0u && tst[5] == 1u && tst[6] == 1u);
+                    prism_free_graph_import_batch(&to);
+                }
+            });
+        }
+        for (auto& th : gthreads) th.join();
+    }
+
     std::puts("test_stage4_py: ALL PASSED");
     return 0;
 }

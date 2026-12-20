@@ -75,6 +75,12 @@ struct PyAstArena {
     Buf<PyEdge> edges;
     Buf<uint8_t> str_pool;
 
+    void clear_for_reuse() noexcept {
+        nodes.clear();
+        edges.clear();
+        str_pool.clear();
+    }
+
     uint32_t add_str(ByteSpan s) noexcept {
         if (s.len == 0) return 0u;
         if (str_pool.len > 0xFFFFFFFFu || s.len > 0xFFFFFFFFu || str_pool.len + s.len > 0xFFFFFFFFu) {
@@ -162,6 +168,7 @@ struct Parser {
     int block_depth = 0;
     int func_depth = 0;
     int max_py_minor = 15;
+    bool imports_only = false;
     Buf<PyEdge> edge_stack;
     static constexpr int kMaxDepth = 180;
     static constexpr int kMaxBlockDepth = 95;
@@ -175,8 +182,8 @@ struct Parser {
         const PyEdge* ptr() const noexcept { return s.data + base; }
     };
 
-    Parser(const LexResult& l, ByteSpan s, PyAstArena& a, int py_minor = 15) noexcept
-        : lex(l), src(s), A(a), max_py_minor(py_minor) {}
+    Parser(const LexResult& l, ByteSpan s, PyAstArena& a, int py_minor = 15, bool imp_only = false) noexcept
+        : lex(l), src(s), A(a), max_py_minor(py_minor), imports_only(imp_only) {}
 
     bool ok() const noexcept { return err == PRISM_OK; }
     PrismStatus fail(PrismStatus s = PRISM_ERR_UNSUPPORTED) noexcept {
@@ -241,6 +248,11 @@ struct Parser {
     // Recursive Load/Store/Del context setter (bounded by kMaxDepth + valid tree)
     bool set_target_ctx(uint32_t nid, uint8_t ctx) noexcept {
         if (nid == PRISM_NONE_U32) return false;
+        PyNode& n0 = A.nodes.data[nid];
+        if (n0.kind == PRISM_AST_NAME || n0.kind == PRISM_AST_ATTRIBUTE || n0.kind == PRISM_AST_SUBSCRIPT) {
+            n0.ctx = ctx;
+            return true;
+        }
         Buf<uint32_t> stk;
         if (!stk.push(nid)) { fail(PRISM_ERR_NOMEM); return false; }
         while (stk.len > 0) {
@@ -1532,8 +1544,8 @@ struct Parser {
             }
             return first;
         }
-        Buf<PyEdge> elts;
-        if (!push_edge(elts, first, PRISM_ROLE_ELTS)) return PRISM_NONE_U32;
+        EdgeFrame ef(edge_stack);
+        if (!push_edge(edge_stack, first, PRISM_ROLE_ELTS)) return PRISM_NONE_U32;
         while (accept(TokKind::COMMA)) {
             if (at(TokKind::NEWLINE) || at(TokKind::SEMI) || at(TokKind::ENDMARKER) ||
                 at(TokKind::EQ) || at(TokKind::COLON) || at(TokKind::RPAR) ||
@@ -1541,10 +1553,10 @@ struct Parser {
                 break;
             }
             uint32_t nx = parse_star_or_named_expr();
-            if (!ok() || !push_edge(elts, nx, PRISM_ROLE_ELTS)) return PRISM_NONE_U32;
+            if (!ok() || !push_edge(edge_stack, nx, PRISM_ROLE_ELTS)) return PRISM_NONE_U32;
         }
         uint32_t tup = new_node(PRISM_AST_TUPLE, ln, prev().end_line);
-        if (!ok() || !A.set_edges(tup, elts)) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
+        if (!ok() || !A.set_edges_arr(tup, ef.ptr(), ef.count())) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
         A.nodes.data[tup].ctx = PY_CTX_LOAD;
         return tup;
     }
@@ -1573,15 +1585,15 @@ struct Parser {
             }
             return first;
         }
-        Buf<PyEdge> elts;
-        if (!push_edge(elts, first, PRISM_ROLE_ELTS)) return PRISM_NONE_U32;
+        EdgeFrame ef(edge_stack);
+        if (!push_edge(edge_stack, first, PRISM_ROLE_ELTS)) return PRISM_NONE_U32;
         while (accept(TokKind::COMMA)) {
             if (at(TokKind::KW_IN)) break;
             uint32_t nx = one();
-            if (!ok() || !push_edge(elts, nx, PRISM_ROLE_ELTS)) return PRISM_NONE_U32;
+            if (!ok() || !push_edge(edge_stack, nx, PRISM_ROLE_ELTS)) return PRISM_NONE_U32;
         }
         uint32_t tup = new_node(PRISM_AST_TUPLE, ln, prev().end_line);
-        if (!ok() || !A.set_edges(tup, elts)) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
+        if (!ok() || !A.set_edges_arr(tup, ef.ptr(), ef.count())) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
         return tup;
     }
 
@@ -1624,7 +1636,53 @@ struct Parser {
         return nid;
     }
 
+    static bool is_expr_terminator(TokKind k) noexcept {
+        return k == TokKind::COMMA || k == TokKind::RPAR || k == TokKind::RSQB ||
+               k == TokKind::RBRACE || k == TokKind::COLON || k == TokKind::NEWLINE ||
+               k == TokKind::SEMI || k == TokKind::ENDMARKER;
+    }
+
+    uint32_t try_fast_leaf_expr() noexcept {
+        if (depth + 3 > kMaxDepth) return PRISM_NONE_U32;
+        const Token& t = cur();
+        TokKind k = t.kind;
+        if (k != TokKind::STRING && k != TokKind::NAME && k != TokKind::NUMBER &&
+            k != TokKind::BYTES && k != TokKind::KW_NONE && k != TokKind::KW_TRUE &&
+            k != TokKind::KW_FALSE) {
+            return PRISM_NONE_U32;
+        }
+        if (!is_expr_terminator(peek().kind)) return PRISM_NONE_U32;
+        if (k == TokKind::NUMBER) return parse_number_const();
+        advance();
+        if (k == TokKind::NAME) {
+            uint32_t r = new_node(PRISM_AST_NAME, t.line, t.end_line);
+            if (ok()) {
+                A.nodes.data[r].ctx = PY_CTX_LOAD;
+                if (!imports_only && !A.set_s1(r, tok_src(t))) fail(PRISM_ERR_NOMEM);
+            }
+            return r;
+        }
+        uint32_t c = new_node(PRISM_AST_CONSTANT, t.line, t.end_line);
+        if (!ok()) return PRISM_NONE_U32;
+        if (k == TokKind::STRING || k == TokKind::BYTES) {
+            if (!imports_only && !A.set_s1(c, tok_val(t))) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
+            bool first_is_u = (k == TokKind::STRING && (t.flags & 8u) != 0u);
+            A.nodes.data[c].flags |= (k == TokKind::BYTES)
+                ? PYF_CONST_BYTES
+                : static_cast<uint16_t>(PYF_CONST_STR | (first_is_u ? PYF_CONST_U_PREFIX : 0u));
+        } else if (k == TokKind::KW_NONE) {
+            A.nodes.data[c].flags |= PYF_CONST_NONE;
+        } else if (k == TokKind::KW_TRUE) {
+            A.nodes.data[c].flags |= PYF_CONST_TRUE;
+        } else {
+            A.nodes.data[c].flags |= PYF_CONST_FALSE;
+        }
+        return c;
+    }
+
     uint32_t parse_named_expr() noexcept {
+        uint32_t fast = try_fast_leaf_expr();
+        if (fast != PRISM_NONE_U32 || !ok()) return fast;
         if (!enter()) return PRISM_NONE_U32;
         uint32_t e = parse_expr_no_walrus();
         if (ok() && accept(TokKind::COLONEQ)) {
@@ -2039,7 +2097,7 @@ struct Parser {
                 break;
             }
             const Token& ft = advance();
-            uint32_t tgt = parse_target_list(false);
+            uint32_t tgt = parse_target_list(true);
             if (!ok() || !set_target_ctx(tgt, PY_CTX_STORE)) return PRISM_NONE_U32;
             if (!expect(TokKind::KW_IN)) return PRISM_NONE_U32;
             uint32_t it = parse_or();
@@ -2064,6 +2122,7 @@ struct Parser {
         const Token& t = advance();
         uint32_t c = new_node(PRISM_AST_CONSTANT, t.line, t.end_line);
         if (!ok()) return PRISM_NONE_U32;
+        if (imports_only) return c;
         ByteSpan raw = tok_src(t);
         if (!A.set_s1(c, raw)) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
         if (t.num_kind == NUM_INT) {
@@ -2211,6 +2270,17 @@ struct Parser {
         uint32_t ln = cur().line, eln = cur().end_line;
         bool is_bytes = (cur().kind == TokKind::BYTES);
         bool first_is_u = (cur().kind == TokKind::STRING && (cur().flags & 8u) != 0u);
+        if (cur().kind != TokKind::FSTRING_START) {
+            TokKind nk = peek().kind;
+            if (nk != TokKind::STRING && nk != TokKind::BYTES && nk != TokKind::FSTRING_START) {
+                const Token& t = advance();
+                uint32_t c = new_node(PRISM_AST_CONSTANT, ln, t.end_line);
+                if (!ok()) return PRISM_NONE_U32;
+                if (!imports_only && !A.set_s1(c, tok_val(t))) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
+                A.nodes.data[c].flags |= is_bytes ? PYF_CONST_BYTES : static_cast<uint16_t>(PYF_CONST_STR | (first_is_u ? PYF_CONST_U_PREFIX : 0u));
+                return c;
+            }
+        }
         bool has_fstr = false;
         Buf<uint8_t> flat;
         Buf<PyEdge> jparts;
@@ -2277,7 +2347,7 @@ struct Parser {
                 res = new_node(PRISM_AST_NAME, t.line, t.end_line);
                 if (ok()) {
                     A.nodes.data[res].ctx = PY_CTX_LOAD;
-                    if (!A.set_s1(res, tok_src(t))) fail(PRISM_ERR_NOMEM);
+                    if (!imports_only && !A.set_s1(res, tok_src(t))) fail(PRISM_ERR_NOMEM);
                 }
                 break;
             case TokKind::NUMBER:
@@ -2378,6 +2448,30 @@ struct Parser {
                     res = new_node(PRISM_AST_DICT, t.line, prev().end_line);
                     break;
                 }
+                auto emit_dict_pairs = [&](const PyEdge* pairs, size_t cnt, uint32_t end_ln) noexcept -> uint32_t {
+                    uint32_t dnode = new_node(PRISM_AST_DICT, t.line, end_ln);
+                    if (!ok()) return PRISM_NONE_U32;
+                    if (A.edges.len > 0xFFFFFFFFu || cnt > 0xFFFFFFFFu || A.edges.len + cnt > 0xFFFFFFFFu) {
+                        fail(PRISM_ERR_NOMEM);
+                        return PRISM_NONE_U32;
+                    }
+                    uint32_t fc = static_cast<uint32_t>(A.edges.len);
+                    if (cnt > 0u) {
+                        size_t old = A.edges.len;
+                        if (!A.edges.reserve(old + cnt)) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
+                        size_t npairs = cnt / 2u;
+                        for (size_t i = 0; i < npairs; ++i) {
+                            A.edges.data[old + i] = pairs[2u * i];
+                        }
+                        for (size_t i = 0; i < npairs; ++i) {
+                            A.edges.data[old + npairs + i] = pairs[2u * i + 1u];
+                        }
+                        A.edges.len = old + cnt;
+                    }
+                    A.nodes.data[dnode].first_edge = fc;
+                    A.nodes.data[dnode].edge_count = static_cast<uint32_t>(cnt);
+                    return dnode;
+                };
                 if (accept(TokKind::DOUBLESTAR)) {
                     uint32_t v0 = parse_bitor();
                     if (!ok()) break;
@@ -2386,28 +2480,24 @@ struct Parser {
                     if (at(TokKind::KW_FOR) || (at(TokKind::KW_ASYNC) && peek().kind == TokKind::KW_FOR)) {
                         fail(PRISM_ERR_UNSUPPORTED); break;
                     }
-                    Buf<PyEdge> keys, vals;
-                    if (!push_edge(keys, ns, PRISM_ROLE_KEYS) || !push_edge(vals, v0, PRISM_ROLE_VALUES)) break;
+                    EdgeFrame ef(edge_stack);
+                    if (!push_edge(edge_stack, ns, PRISM_ROLE_KEYS) || !push_edge(edge_stack, v0, PRISM_ROLE_VALUES)) break;
                     while (accept(TokKind::COMMA)) {
                         if (at(TokKind::RBRACE)) break;
                         if (accept(TokKind::DOUBLESTAR)) {
                             uint32_t v = parse_bitor();
                             if (!ok()) break;
                             uint32_t ns2 = new_node(PRISM_AST_NONE_SLOT, prev().line, A.nodes.data[v].end_line);
-                            if (!ok() || !push_edge(keys, ns2, PRISM_ROLE_KEYS) || !push_edge(vals, v, PRISM_ROLE_VALUES)) break;
+                            if (!ok() || !push_edge(edge_stack, ns2, PRISM_ROLE_KEYS) || !push_edge(edge_stack, v, PRISM_ROLE_VALUES)) break;
                         } else {
                             uint32_t k = parse_named_expr();
                             if (!ok() || !expect(TokKind::COLON)) break;
                             uint32_t v = parse_named_expr();
-                            if (!ok() || !push_edge(keys, k, PRISM_ROLE_KEYS) || !push_edge(vals, v, PRISM_ROLE_VALUES)) break;
+                            if (!ok() || !push_edge(edge_stack, k, PRISM_ROLE_KEYS) || !push_edge(edge_stack, v, PRISM_ROLE_VALUES)) break;
                         }
                     }
                     if (ok() && expect(TokKind::RBRACE)) {
-                        Buf<PyEdge> es;
-                        for (size_t i = 0; i < keys.len; ++i) if (!push_edge(es, keys.data[i].child, PRISM_ROLE_KEYS)) break;
-                        for (size_t i = 0; i < vals.len; ++i) if (!push_edge(es, vals.data[i].child, PRISM_ROLE_VALUES)) break;
-                        res = new_node(PRISM_AST_DICT, t.line, prev().end_line);
-                        if (ok() && !A.set_edges(res, es)) fail(PRISM_ERR_NOMEM);
+                        res = emit_dict_pairs(ef.ptr(), ef.count(), prev().end_line);
                     }
                     break;
                 }
@@ -2421,28 +2511,24 @@ struct Parser {
                         res = parse_comp_tail(PRISM_AST_DICT_COMP, first, t.line, true, v0);
                         if (ok() && expect(TokKind::RBRACE)) A.nodes.data[res].end_line = prev().end_line;
                     } else {
-                        Buf<PyEdge> keys, vals;
-                        if (!push_edge(keys, first, PRISM_ROLE_KEYS) || !push_edge(vals, v0, PRISM_ROLE_VALUES)) break;
+                        EdgeFrame ef(edge_stack);
+                        if (!push_edge(edge_stack, first, PRISM_ROLE_KEYS) || !push_edge(edge_stack, v0, PRISM_ROLE_VALUES)) break;
                         while (accept(TokKind::COMMA)) {
                             if (at(TokKind::RBRACE)) break;
                             if (accept(TokKind::DOUBLESTAR)) {
                                 uint32_t v = parse_bitor();
                                 if (!ok()) break;
                                 uint32_t ns2 = new_node(PRISM_AST_NONE_SLOT, prev().line, A.nodes.data[v].end_line);
-                                if (!ok() || !push_edge(keys, ns2, PRISM_ROLE_KEYS) || !push_edge(vals, v, PRISM_ROLE_VALUES)) break;
+                                if (!ok() || !push_edge(edge_stack, ns2, PRISM_ROLE_KEYS) || !push_edge(edge_stack, v, PRISM_ROLE_VALUES)) break;
                             } else {
                                 uint32_t k = parse_named_expr();
                                 if (!ok() || !expect(TokKind::COLON)) break;
                                 uint32_t v = parse_named_expr();
-                                if (!ok() || !push_edge(keys, k, PRISM_ROLE_KEYS) || !push_edge(vals, v, PRISM_ROLE_VALUES)) break;
+                                if (!ok() || !push_edge(edge_stack, k, PRISM_ROLE_KEYS) || !push_edge(edge_stack, v, PRISM_ROLE_VALUES)) break;
                             }
                         }
                         if (ok() && expect(TokKind::RBRACE)) {
-                            Buf<PyEdge> es;
-                            for (size_t i = 0; i < keys.len; ++i) if (!push_edge(es, keys.data[i].child, PRISM_ROLE_KEYS)) break;
-                            for (size_t i = 0; i < vals.len; ++i) if (!push_edge(es, vals.data[i].child, PRISM_ROLE_VALUES)) break;
-                            res = new_node(PRISM_AST_DICT, t.line, prev().end_line);
-                            if (ok() && !A.set_edges(res, es)) fail(PRISM_ERR_NOMEM);
+                            res = emit_dict_pairs(ef.ptr(), ef.count(), prev().end_line);
                         }
                     }
                 } else if (at(TokKind::KW_FOR) || (at(TokKind::KW_ASYNC) && peek().kind == TokKind::KW_FOR)) {
@@ -2480,16 +2566,17 @@ inline PrismStatus parse_py_source(
     LexResult& lex_out,
     PyAstArena& arena,
     uint32_t* out_root,
-    int max_py_minor = 15
+    int max_py_minor = 15,
+    bool imports_only = false
 ) noexcept {
-    Lexer lexer(src, eval_mode, want_noqa, want_strip_comments, lex_out, max_py_minor >= 12);
+    Lexer lexer(src, eval_mode, want_noqa, want_strip_comments, lex_out, max_py_minor >= 12, imports_only);
     PrismStatus st = lexer.lex();
     if (st != PRISM_OK) return st;
     if (lex_out.tokens.len >= 32u) {
         size_t est = lex_out.tokens.len / 2u + 16u;
         if (!arena.nodes.reserve(est) || !arena.edges.reserve(est)) return PRISM_ERR_NOMEM;
     }
-    Parser parser(lex_out, src, arena, max_py_minor);
+    Parser parser(lex_out, src, arena, max_py_minor, imports_only);
     if (!parser.edge_stack.reserve(128u)) return PRISM_ERR_NOMEM;
     uint32_t root = eval_mode ? parser.parse_eval() : parser.parse_module();
     if (parser.err != PRISM_OK) return parser.err;
