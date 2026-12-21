@@ -1,0 +1,137 @@
+"""`prism_spectrum` links files by what they import, not by the words in them."""
+from __future__ import annotations
+
+import pytest
+
+from prism.eidophone import _build_symbol_graph, build_code_graph_from_sources, compute_graph_spectrum
+from prism.skeleton import extract_skeleton
+
+
+def _entries(sources: dict[str, str]) -> dict[str, tuple]:
+    return {path: extract_skeleton(source, path) for path, source in sources.items()}
+
+
+def _links(sources: dict[str, str]) -> set[tuple[str, str]]:
+    graph = build_code_graph_from_sources(sources, events_by_path=_entries(sources))
+    return {(graph.nodes[a], graph.nodes[b]) for a, b, _weight in graph.directed_edges}
+
+
+def _calls(sources: dict[str, str]) -> set[tuple[str, str]]:
+    graph = _build_symbol_graph(sources, _entries(sources))
+    return {(graph.nodes[a], graph.nodes[b]) for a, b, _weight in graph.directed_edges}
+
+
+# `only` and `when` are functions of the gate, and everyday words everywhere else
+PYTHON = {
+    "app/gate.py": "class Gate:\n    def only(self, x):\n        return x\n\n\ndef when(x):\n    return x\n",
+    "app/clock.py": "def local(x):\n    return x\n",
+    "app/pay.py": '"""Pays only when it is due."""\nfrom app.clock import local\n\n\ndef pay(x):\n    # only when it is due\n    only = local(x)\n    return only\n',
+    "app/mail.py": 'from app import clock\n\n\ndef send(x):\n    """Only when asked."""\n    when = clock.local(x)\n    return when, "only when asked"\n',
+    "app/night.py": "from .clock import local\n\n\ndef night(when):\n    return local(when)\n",
+}
+PAGES = {
+    "web/gate.ts": "export function only(x: number) {\n  return x;\n}\n\nexport function when(x: number) {\n  return x;\n}\n",
+    "web/clock.ts": "export function local(x: number) {\n  return x;\n}\n",
+    "web/pay.ts": "import { local } from './clock';\n\n// only when it is due\nexport function pay(x: number) {\n  const only = local(x);\n  return only;\n}\n",
+    "web/mail.tsx": "import * as clock from '@/clock';\n\nexport function Mail(props: { when: number }) {\n  return <p>Only when asked {clock.local(props.when)}</p>;\n}\n",
+    "web/night.ts": "export const night = { when: 1, only: 2 };\n",  # it imports nothing, so it uses nothing of the others
+}
+
+
+@pytest.mark.parametrize(
+    ("sources", "expected"),
+    [
+        (PYTHON, {("app/pay.py", "app/clock.py"), ("app/mail.py", "app/clock.py"), ("app/night.py", "app/clock.py")}),
+        (PAGES, {("web/pay.ts", "web/clock.ts"), ("web/mail.tsx", "web/clock.ts")}),
+        ({**PYTHON, **PAGES}, {("app/pay.py", "app/clock.py"), ("app/mail.py", "app/clock.py"), ("app/night.py", "app/clock.py"), ("web/pay.ts", "web/clock.ts"), ("web/mail.tsx", "web/clock.ts")}),
+    ],
+    ids=["Python", "TypeScript", "both in one project"],
+)
+def test_a_word_is_no_link_where_a_file_has_to_import(sources: dict[str, str], expected: set[tuple[str, str]]) -> None:
+    assert _links(sources) == expected
+
+
+@pytest.mark.parametrize(("sources", "hub"), [(PYTHON, "app/clock.py"), (PAGES, "web/clock.ts")], ids=["Python", "TypeScript"])
+def test_the_hub_is_the_file_that_the_others_import(sources: dict[str, str], hub: str) -> None:
+    spectrum = compute_graph_spectrum(sources, _entries(sources))
+    assert spectrum["primary_oscillator"]["path"] == hub
+    assert spectrum["untested_hubs"][0]["file"] == hub
+    assert "gate" not in str(spectrum["untested_hubs"])
+    assert spectrum["dependency_cycles_count"] == 0
+
+
+def test_a_file_counts_as_tested_if_a_test_imports_it() -> None:
+    test = 'from app.pay import pay\n\n\ndef test_pay():\n    """Only when it is due."""\n    assert pay(1) == 1\n'
+    graph = build_code_graph_from_sources({**PYTHON, "tests/test_pay.py": test}, events_by_path=_entries(PYTHON))
+    assert graph.test_to_src == {"tests/test_pay.py": ("app/pay.py",)}
+
+
+GO = {
+    "pay.go": "package pay\n\nfunc NightRate(x int) int {\n\treturn x\n}\n",
+    "crew.go": "package pay\n\nfunc Crew(x int) int {\n\treturn NightRate(x)\n}\n",
+    "mail.go": "package pay\n\n// Mail doesn't use NightRate.\nfunc Mail(x int) int {\n\t/* nor does\n\t   NightRate use it */\n\treturn x\n}\n",
+}
+
+
+def test_where_no_import_is_needed_a_name_in_the_code_counts_and_one_in_a_comment_does_not() -> None:
+    assert _links(GO) == {("crew.go", "pay.go")}
+    assert _links({"README.md": "# Pay\n\n`NightRate` is for the night.\n", **GO}) == {("crew.go", "pay.go")}
+
+
+def test_scripts_of_one_page_use_each_other_by_name() -> None:
+    page = {
+        "rates.js": "/*\n  import this one with a script tag\n*/\nfunction nightRate(x) {\n  return x;\n}\n",
+        "pay.js": "function pay(x) {\n  return nightRate(x);\n}\n",
+    }
+    assert _links(page) == {("pay.js", "rates.js")}
+
+
+def test_a_call_in_a_string_counts() -> None:
+    shell = {"lib.sh": "get_total() {\n  echo 1\n}\n", "report.sh": '# get_total is in lib.sh\nshow() {\n  echo "$(get_total)"\n}\n', "other.sh": "# get_total\nother() {\n  echo 2\n}\n"}
+    assert _links(shell) == {("report.sh", "lib.sh")}
+
+
+def test_a_program_reaches_native_code_by_a_name_that_is_no_everyday_word() -> None:
+    native = "int pay_night_cents(int x) {\n    return x;\n}\n\nint total(int x) {\n    return x;\n}\n"
+    wrapper = "import ctypes\n\nlib = ctypes.CDLL('pay.so')\n\n\ndef night(x):\n    return lib.pay_night_cents(x)\n"
+    other = "def shown(rows):\n    total = len(rows)\n    return total\n"
+    assert _links({"native/pay.c": native, "pay.py": wrapper, "shown.py": other}) == {("pay.py", "native/pay.c")}
+
+
+def test_a_package_of_the_same_project_is_found_by_its_name_and_what_is_imported_from_it() -> None:
+    pages = {
+        "packages/rates/src/index.ts": "export function nightRate(x: number) {\n  return x;\n}\n",
+        "packages/pages/src/Card.tsx": "function Link() {\n  return <a />;\n}\n\nexport function Card() {\n  return <Link />;\n}\n",
+        "apps/web/pay.ts": "import { nightRate } from '@acme/rates';\n\nexport const pay = (x: number) => nightRate(x);\n",
+        "apps/web/home.tsx": "import Link from 'next/link';\n\nexport const Home = () => <Link />;\n",  # another Link than the one in Card.tsx
+        "apps/web/lost.ts": "import { nightRate } from './rates';\n\nexport const lost = nightRate;\n",  # that file isn't here
+    }
+    assert _links(pages) == {("apps/web/pay.ts", "packages/rates/src/index.ts")}
+    python = {
+        "rates.py": "def night_rate(x):\n    return x\n\n\ndef Series(x):\n    return x\n",  # as seen from the folder that is the package
+        "pay.py": "from acme.shop.rates import night_rate\n\n\ndef pay(x):\n    return night_rate(x)\n",
+        "crew.py": "from openpyxl.chart import Series\n\nCREW = Series\n",
+    }
+    assert _links(python) == {("pay.py", "rates.py")}
+
+
+@pytest.mark.parametrize("name", ["App.vue", "App.svelte", "App.astro"])
+def test_the_script_of_a_component_goes_by_its_imports(name: str) -> None:
+    fence = ("---\n", "---\n") if name.endswith("astro") else ("<script>\n", "</script>\n")
+    app = f"{fence[0]}import {{ local }} from './clock'\nconst only = local(1)\nfunction loadRates() {{\n  return only\n}}\n{fence[1]}<p>only when asked</p>\n"
+    pages = {path.removeprefix("web/"): text for path, text in PAGES.items()}
+    main = f"import App from './{name}';\n\nexport const boot = (loadRates: number) => [App, loadRates];\n"
+    other = "export const other = (loadRates: number) => loadRates;\n"
+    assert _links({**pages, name: app, "main.ts": main, "other.ts": other}) == {
+        ("pay.ts", "clock.ts"), ("mail.tsx", "clock.ts"), (name, "clock.ts"), ("main.ts", name)
+    }
+
+
+def test_functions_are_linked_by_the_same_rule() -> None:
+    assert _calls(PYTHON) == {
+        ("app/pay.py::pay", "app/clock.py::local"),
+        ("app/mail.py::send", "app/clock.py::local"),
+        ("app/night.py::night", "app/clock.py::local"),
+    }
+    one_file = {"a.py": 'def rate(x):\n    return x\n\n\ndef pay(x):\n    return f"{rate(x)} due"\n\n\ndef mail(x):\n    """Not a rate."""\n    return x  # nor a rate\n'}
+    assert _calls(one_file) == {("a.py::pay", "a.py::rate")}

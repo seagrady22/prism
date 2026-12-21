@@ -167,9 +167,11 @@ def _split_physical_lines(src: str) -> list[str]:
     return lines
 
 
-def _strip_comments_and_strings(text: str, *, path: str = "snippet.py") -> str:
-    """Language-aware comment & literal stripping preserving physical newlines and Rust lifetimes."""
-    cleaned = without_comments_and_strings(text, path, string='""')
+def _strip_comments_and_strings(text: str, *, path: str = "snippet.py", keep_strings: bool = False) -> str:
+    """Language-aware comment & literal stripping preserving physical newlines and Rust lifetimes.
+
+    With ``keep_strings`` a string stays, since `"$(get_total)"` is a call. A docstring goes all the same: it is a comment too."""
+    cleaned = without_comments_and_strings(text, path, string=None if keep_strings else '""')
     if cleaned is not None:
         return cleaned
     suffix = Path(path).suffix.lower()
@@ -191,6 +193,8 @@ def _strip_comments_and_strings(text: str, *, path: str = "snippet.py") -> str:
         stripped = s.lstrip()
         if stripped.startswith(("#", "//", "/*")):
             return "\n" * nl_cnt
+        if keep_strings and not (suffix in _PY_SUFFIXES and s.startswith(('"""', "'''")) and "f" not in text[max(0, m.start() - 2) : m.start()].lower()):
+            return s
         if suffix in _JS_SUFFIXES and stripped.startswith("/"):
             return '""' + ("\n" * nl_cnt)
         return '""' + ("\n" * nl_cnt)
