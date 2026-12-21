@@ -118,7 +118,7 @@ All 7 tool schemas fit under 1,000 tokens, and [CI](https://github.com/seagrady2
 | `prism_hydrate` | Exact source lines by `event_ids`, line ranges (`["10-45"]`), or constants |
 | `prism_session` | Byte-frozen prompt prefix, with hydrated spans appended at the tail |
 | `prism_packet` | Budget-capped task packet (5 modes + `blind=True`) that protects call-graph neighbors |
-| `prism_spectrum` | Token and risk profile, plus `audit="xray"`, `audit="llm"`, and `audit="phase_delta"` scanners |
+| `prism_spectrum` | Token and risk profile, plus `audit="xray"`, `audit="llm"`, and `audit="phase_delta"` scanners. The first two also give the hubs, the dependency cycles, and `hidden_contracts`: files that keep changing together in git though neither imports the other |
 | `prism_log` | Shorter `pytest`, compiler, `git diff`, and bash logs that keep the errors |
 | `prism_binary` | Inspection of `.wasm`, `.dylib`, `.so`, and `.o` files |
 

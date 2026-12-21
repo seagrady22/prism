@@ -19,7 +19,7 @@ Keep context lean across **Claude Code** and **Antigravity** (model-agnostic; ne
   - `prism_hydrate(path, event_ids?, lines?, include_constants=false, allow_large=false)` — **mandatory before ANY edit**; exact spans, line ranges (`["10-45"]`), or constants.
   - `prism_session(op="start"|"delta"|"status"|"close", ...)` — frozen-prefix session; `delta` returns `delta_text` + `stale_files`.
   - `prism_packet(paths, task, budget_tokens=4000, sidechain_key_ids?)` — task-ranked packet + `omitted_event_ids`.
-  - `prism_spectrum(paths)` — doc/context metrics (`BND%`, `H_lex`, `R`, ratio).
+  - `prism_spectrum(paths, audit?)` — doc/context metrics (`BND%`, `H_lex`, `R`, ratio); `audit="xray"`: hubs, cycles, `hidden_contracts`.
   - `prism_log(text?|path?, kind="auto", max_tokens=1200)` — compress pytest/compiler/diff/bash logs `10-40x` (CLI: `python3 -m prism.log_filter`).
   - `prism_binary(path, k=6, top_n=5)` — Binary Prism X-Ray (`.wasm`/`.dylib`/`.so`/`.o`): lane entropy & masked composites.
 - **Zero `lab.knobs` ceremony:** never run `python -m lab.knobs` mid-ticket.

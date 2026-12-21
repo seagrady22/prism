@@ -1,9 +1,14 @@
-"""`prism_spectrum` links files by what they import, not by the words in them."""
+"""`prism_spectrum` links files by what they import, not by the words in them, and lists files that keep changing together without a link."""
 from __future__ import annotations
+
+import subprocess
+from pathlib import Path
 
 import pytest
 
 from prism.eidophone import _build_symbol_graph, build_code_graph_from_sources, compute_graph_spectrum
+from prism.lambdaphone import build_git_cochange
+from prism.mcp_server import PrismMCPServer
 from prism.skeleton import extract_skeleton
 
 
@@ -135,3 +140,73 @@ def test_functions_are_linked_by_the_same_rule() -> None:
     }
     one_file = {"a.py": 'def rate(x):\n    return x\n\n\ndef pay(x):\n    return f"{rate(x)} due"\n\n\ndef mail(x):\n    """Not a rate."""\n    return x  # nor a rate\n'}
     assert _calls(one_file) == {("a.py::pay", "a.py::rate")}
+
+
+# --- files that keep changing together ---------------------------------------------------------------------------------
+
+
+def _git(folder: Path, *args: str) -> str:
+    cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@t.local", "-C", str(folder), *args]
+    return subprocess.run(cmd, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+
+
+def _commit(folder: Path, step: int, *names: str) -> str:
+    for name in names:
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        head = {"pay.py": "import clock\n\n\n", "page.ts": "import type { Row } from './rows';\n"}.get(name, "")
+        path.write_text(f"{head}def {path.stem}(x):\n    return x + {step}\n" if path.suffix == ".py" else f"{head}export const n = {step};\n", encoding="utf-8")
+    _git(folder, "add", "-A")
+    _git(folder, "commit", "-qm", f"step {step}")
+    return _git(folder, "rev-parse", "--short=9", "HEAD")
+
+
+@pytest.fixture(params=[".", "services/café"], ids=["a repository", "a folder of one"])
+def shop(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """`crew.py` and `[id].ts` change together and neither imports the other. `pay.py` imports `clock.py`, and `page.ts` the types of `rows.ts`."""
+    folder = tmp_path / request.param
+    folder.mkdir(parents=True, exist_ok=True)
+    _git(tmp_path, "init", "-q")
+    for step in range(4):
+        _commit(folder, step, "crew.py", "[id].ts")
+        _commit(folder, step, "clock.py", "pay.py")
+        _commit(folder, step, "rows.ts", "page.ts")
+    _commit(folder, 9, "crew.py", "secret.py")
+    return folder
+
+
+def _spectrum(folder: Path, *names: str) -> dict:
+    server = PrismMCPServer(allowed_roots=[str(folder)])
+    return server.tool_prism_spectrum({"paths": list(names), "audit": "xray"})["audit"]["graph_spectrum"]
+
+
+def test_files_that_keep_changing_together_without_an_import_are_listed(shop: Path) -> None:
+    spectrum = _spectrum(shop, "crew.py", "[id].ts", "clock.py", "pay.py", "rows.ts", "page.ts")
+    [pair] = spectrum["hidden_contracts"]
+    assert {pair["file_a"].rpartition("/")[2], pair["file_b"].rpartition("/")[2]} == {"crew.py", "[id].ts"}
+    assert pair["cochanges"] == 4
+    newest = _git(shop, "log", "-3", "--format=%H", "--", ":(literal)[id].ts").split()
+    assert [sha.startswith(short) for sha, short in zip(newest, pair["commits"], strict=True)] == [True] * 3
+    assert "secret" not in str(spectrum)  # it changed with crew.py too, but nobody asked about it
+
+
+def test_one_file_or_none_in_git_says_so(shop: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    assert "hidden_contracts" not in _spectrum(shop, "crew.py")
+    outside = tmp_path_factory.mktemp("outside")
+    for name in ("a.py", "b.py"):
+        (outside / name).write_text("X = 1\n", encoding="utf-8")
+    spectrum = _spectrum(outside, "a.py", "b.py")
+    assert "hidden_contracts" not in spectrum
+    assert "not a git repository" in spectrum["cochange_error"]
+
+
+def test_the_limit_counts_only_commits_that_touch_these_files(shop: Path) -> None:
+    for step in range(20, 26):
+        _commit(shop, step, "noise.py")
+    names = frozenset({"crew.py", "[id].ts"})
+    assert build_git_cochange(shop, max_commits=5, allowed_paths=names).commits_scanned == 0
+    found = build_git_cochange(shop, max_commits=5, allowed_paths=names, touching_only=True)
+    assert found.commits_scanned == 5 and found.pair_cochanges["crew.py"] == {"[id].ts": 4}
+    # a change of many files says nothing about two of them, and is still seen as one
+    _commit(shop, 30, "crew.py", "[id].ts", *(f"n{n}.py" for n in range(20)))
+    assert build_git_cochange(shop, allowed_paths=names, touching_only=True).pair_cochanges["crew.py"] == {"[id].ts": 4}

@@ -142,6 +142,7 @@ class CodeGraph:
     test_to_src: Mapping[str, tuple[str, ...]]  # test_rel -> directly imported/referenced src_rels
     components: tuple[tuple[int, ...], ...]  # connected components of `nodes` sorted desc by size
     isolated_indices: tuple[int, ...]  # zero-degree source nodes
+    type_links: frozenset[tuple[int, int]] = frozenset()  # (src_idx, dep_idx) where only types are imported, so no edge
 
 
 #: Languages whose test files end in CamelCase Test/Tests (PowerShell also uses .Tests.ps1 / .tests.ps1).
@@ -1245,14 +1246,6 @@ def analyze_modal_mismatch(
     imports (L_code) to detect invisible implicit contracts (co-edited files with 0 static edge)."""
     root_p = pathlib.Path(root).resolve()
     node_set = set(graph.nodes)
-    node_idx = {fn: i for i, fn in enumerate(graph.nodes)}
-
-    # Precompute 1-hop static neighbors
-    static_edges: set[tuple[int, int]] = set()
-    for u, nbrs in enumerate(graph.undirected_adj):
-        for v, _ in nbrs:
-            if u < v:
-                static_edges.add((u, v))
 
     try:
         proc = subprocess.run(
@@ -1293,11 +1286,37 @@ def analyze_modal_mismatch(
         elif line.strip():
             cur_files.append(line.strip())
     _flush(cur_files)
+    return {
+        "commits_scanned": commits_scanned,
+        "hidden_contracts": _hidden_contracts(graph, file_commits, pair_cochanges, eidophone_result, min_cochanges, top_n),
+    }
+
+
+def _hidden_contracts(
+    graph: CodeGraph,
+    file_commits: Mapping[str, int],
+    pair_cochanges: Mapping[tuple[str, str], int],
+    eidophone_result: Mapping[str, Any] | None,
+    min_cochanges: int = 3,
+    top_n: int = 15,
+    linked: frozenset[tuple[int, int]] = frozenset(),
+) -> list[dict[str, Any]]:
+    """The files that changed together at least ``min_cochanges`` times though neither imports the other, the closest first.
+
+    ``linked`` are the pairs that have an import and no edge in ``graph``, since it brings in types only."""
+    node_idx = {fn: i for i, fn in enumerate(graph.nodes)}
+
+    # Precompute 1-hop static neighbors
+    static_edges = {(min(link), max(link)) for link in linked}
+    for u, nbrs in enumerate(graph.undirected_adj):
+        for v, _ in nbrs:
+            if u < v:
+                static_edges.add((u, v))
 
     cells = (eidophone_result or {}).get("spectral_cells", {})
     hidden: list[dict[str, Any]] = []
     for (fa, fb), co in pair_cochanges.items():
-        if co < min_cochanges:
+        if co < min_cochanges or fa not in node_idx or fb not in node_idx:
             continue
         ia, ib = node_idx[fa], node_idx[fb]
         pair_key = (ia, ib) if ia < ib else (ib, ia)
@@ -1322,10 +1341,7 @@ def analyze_modal_mismatch(
             }
         )
     hidden.sort(key=lambda r: (-r["mismatch_score"], -r["cochanges"], r["file_a"]))
-    return {
-        "commits_scanned": commits_scanned,
-        "hidden_contracts": hidden[:top_n],
-    }
+    return hidden[:top_n]
 
 
 _SYM_WORD_RX = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{3,63}\b")
@@ -1350,6 +1366,7 @@ def _finalize_code_graph(
     test_nodes: tuple[str, ...],
     dir_weights: Mapping[tuple[int, int], float],
     test_to_src: dict[str, tuple[str, ...]],
+    type_links: frozenset[tuple[int, int]] = frozenset(),
 ) -> CodeGraph:
     n = len(nodes)
     undir_weights: dict[tuple[int, int], float] = defaultdict(float)
@@ -1397,6 +1414,7 @@ def _finalize_code_graph(
         test_to_src=test_to_src,
         components=tuple(comps),
         isolated_indices=tuple(isolated),
+        type_links=type_links,
     )
 
 
@@ -1492,6 +1510,7 @@ def build_code_graph_from_sources(
         for rel, family in zip(nodes, families)
     ]
     places = [frozenset(pathlib.PurePosixPath(_plain_rel(rel)).with_suffix("").parts) for rel in nodes]
+    type_links: set[tuple[int, int]] = set()
 
     def _find_targets_in_memory(rel: str, txt: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
@@ -1522,6 +1541,8 @@ def build_code_graph_from_sources(
                 j = files.script(plain, raw_imp, self_idx)
                 if j is not None:
                     type_only_js_targets.add(j)
+            if self_idx is not None:
+                type_links.update((self_idx, j) for j in type_only_js_targets - runtime_js_targets)
             for m in _JS_PACKAGE_IMPORT_RX.finditer(txt):
                 if m["clause"] and not _is_type_only_js_clause(m["clause"]):
                     from_package.update(dict.fromkeys(names_in(m["clause"], _SYM_WORD_RX), posixpath.splitext(posixpath.basename(m["spec"]))[0]))
@@ -1596,7 +1617,7 @@ def build_code_graph_from_sources(
                     break
         test_to_src[trel] = tuple(sorted(nodes[j] for j in hits))
 
-    return _finalize_code_graph(root, nodes, test_nodes, dir_weights, test_to_src)
+    return _finalize_code_graph(root, nodes, test_nodes, dir_weights, test_to_src, frozenset(type_links))
 
 
 def _build_symbol_graph(
@@ -1667,8 +1688,12 @@ def compute_graph_spectrum(
     events_by_path: Mapping[str, Sequence[Any]] | None = None,
     *,
     max_modes: int = 6,
+    cochange: Any = None,
 ) -> dict[str, Any]:
     """Compute compact Eidophone graph spectrum (Fiedler lambda_1, eigengap K*, cycles, untested hubs).
+
+    With ``cochange``, the `lambdaphone.CochangeHistory` of these files, also the `hidden_contracts`: files that keep
+    changing together though neither imports the other, each with the newest commits that may say why.
 
     Uses file-level dependency/call graph when ``lcc_size >= 2``; automatically falls back
     to the intra-corpus symbol call graph (tagged ``graph_basis="symbols"``) for single-file
@@ -1772,6 +1797,21 @@ def compute_graph_spectrum(
     }
     if len(file_graph.test_nodes) == 0 and untested_hubs:
         out["untested_hubs_note"] = "no test files were included in paths; hubs reflect degree >= 2 with 0 test coverage in slice"
+    if cochange is not None and cochange.error:
+        out["cochange_error"] = cochange.error
+    elif cochange is not None:
+        pairs = {(a, b): n for a, near in cochange.pair_cochanges.items() for b, n in near.items() if a < b}
+        out["cochange_commits"] = cochange.commits_scanned
+        out["hidden_contracts"] = [
+            {
+                "file_a": r["file_a"],
+                "file_b": r["file_b"],
+                "cochanges": r["cochanges"],
+                "changes": [cochange.file_commits[r["file_a"]], cochange.file_commits[r["file_b"]]],
+                "commits": [sha[:10] for sha in cochange.latest.get((r["file_a"], r["file_b"]), ())],
+            }
+            for r in _hidden_contracts(file_graph, cochange.file_commits, pairs, file_eido, top_n=8, linked=file_graph.type_links)
+        ]
     return out
 
 
