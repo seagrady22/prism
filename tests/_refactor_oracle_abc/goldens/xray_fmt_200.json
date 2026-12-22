@@ -5,25 +5,44 @@
     "architecture": {
       "cycle_nodes": 3,
       "dependency_cycles": 1,
-      "fiedler_value": 0.38066,
-      "lcc_size": 18,
+      "fiedler_value": 0.16978,
+      "languages_not_read": {
+        ".cmake": 2,
+        ".gradle": 1,
+        ".sh": 1
+      },
+      "lcc_size": 20,
       "load_bearing_core": [
-        {
-          "degree": 15,
-          "file": "include/fmt/format.h",
-          "hub_role": "core_module_hub",
-          "nodal_modes": 4,
-          "spine_score": 15.0
-        },
         {
           "degree": 14,
           "file": "src/fmt.cc",
           "hub_role": "core_module_hub",
           "nodal_modes": 4,
           "spine_score": 14.0
+        },
+        {
+          "degree": 15,
+          "file": "include/fmt/format.h",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 3,
+          "spine_score": 11.25
+        },
+        {
+          "degree": 3,
+          "file": "include/fmt/color.h",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 3,
+          "spine_score": 2.25
+        },
+        {
+          "degree": 3,
+          "file": "include/fmt/ranges.h",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 3,
+          "spine_score": 2.25
         }
       ],
-      "natural_subsystems_k": 6,
+      "natural_subsystems_k": 2,
       "nodes": 26,
       "tests": 55,
       "top_cycles": [
@@ -103,6 +122,15 @@
       ],
       "total_events": 5136
     },
+    "files_left_out": {
+      "over_the_limit": 0,
+      "too_large": [
+        "test/gtest/gmock-gtest-all.cc",
+        "test/gtest/gmock/gmock.h",
+        "test/gtest/gtest/gtest.h"
+      ],
+      "unreadable": []
+    },
     "files_scanned": 103,
     "guard_ledger": {
       "active": false,
@@ -122,8 +150,18 @@
       "eval_by_type": {},
       "eval_grader_scars": [],
       "high": 0,
+      "languages_read_in_part": {
+        ".c": 1,
+        ".cc": 47,
+        ".cmake": 2,
+        ".gradle": 1,
+        ".h": 24,
+        ".js": 1,
+        ".sh": 1
+      },
       "non_atomic_writes": [],
       "policy_scars": [],
+      "python_files_not_read": [],
       "total": 0
     },
     "security_posture": {

@@ -1,22 +1,51 @@
 {
-  "manifest_sha256": "035493e9c542d522a18c65f5ec2c97f603e2e74968bb6a9ddff9817053306bc9",
+  "manifest_sha256": "52d1ce69123606476defdf7b83099ede57a4e4501957f7915c916ed0e91fbca1",
   "report": {
     "architecture": {
       "cycle_nodes": 0,
       "dependency_cycles": 0,
-      "fiedler_value": 1.0,
-      "lcc_size": 3,
+      "fiedler_value": 0.03357,
+      "languages_not_read": {},
+      "lcc_size": 327,
       "load_bearing_core": [
         {
-          "degree": 6,
-          "file": "demand_cache.py",
+          "degree": 1304,
+          "file": "_lang_common.py",
           "hub_role": "core_module_hub",
-          "nodal_modes": 1,
-          "spine_score": 3.0
+          "nodal_modes": 3,
+          "spine_score": 978.0
+        },
+        {
+          "degree": 833,
+          "file": "skeleton_types.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 3,
+          "spine_score": 624.75
+        },
+        {
+          "degree": 292,
+          "file": "skeleton.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 3,
+          "spine_score": 219.0
+        },
+        {
+          "degree": 73,
+          "file": "lang_tier12.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 3,
+          "spine_score": 54.75
+        },
+        {
+          "degree": 64,
+          "file": "llm_anatomy.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 3,
+          "spine_score": 48.0
         }
       ],
-      "natural_subsystems_k": 2,
-      "nodes": 317,
+      "natural_subsystems_k": 3,
+      "nodes": 327,
       "tests": 0,
       "top_cycles": [],
       "untested_hubs": [],
@@ -24,30 +53,35 @@
     },
     "compression": {
       "boilerplate_reducible_pct": 79.1,
-      "files_parsed": 318,
+      "files_parsed": 328,
       "hydration_lossless_pct": 100.0,
-      "multiband_ratio": 10.59,
-      "multiband_tokens": 172991,
-      "raw_tokens": 1832359,
-      "stub_ratio": 4.79,
-      "stub_tokens": 382564,
+      "multiband_ratio": 10.63,
+      "multiband_tokens": 181185,
+      "raw_tokens": 1926442,
+      "stub_ratio": 4.77,
+      "stub_tokens": 403572,
       "top_languages": [
         {
-          "files": 317,
+          "files": 327,
           "language": "python(.py)",
-          "raw_tokens": 1792874,
-          "stub_ratio": 5.56
+          "raw_tokens": 1886941,
+          "stub_ratio": 5.49
         },
         {
           "files": 1,
           "language": ".pyi",
-          "raw_tokens": 39485,
+          "raw_tokens": 39501,
           "stub_ratio": 0.66
         }
       ],
-      "total_events": 9905
+      "total_events": 10551
     },
-    "files_scanned": 318,
+    "files_left_out": {
+      "over_the_limit": 0,
+      "too_large": [],
+      "unreadable": []
+    },
+    "files_scanned": 328,
     "guard_ledger": {
       "active": false,
       "disqualified_rules": [],
@@ -66,24 +100,26 @@
       "eval_by_type": {},
       "eval_grader_scars": [],
       "high": 0,
+      "languages_read_in_part": {},
       "non_atomic_writes": [],
       "policy_scars": [],
+      "python_files_not_read": [],
       "total": 0
     },
     "security_posture": {
-      "bnd_pct": 10.14,
+      "bnd_pct": 10.12,
       "chromatic_pairs": {
         "CONTROLLER/CONTRACT": {
-          "bnd_pct": 9.8,
+          "bnd_pct": 9.5,
           "defects": 0,
           "major_band": "CONTROLLER",
           "major_files": 2,
-          "major_token_pct": 1.0,
+          "major_token_pct": 1.2,
           "minor_band": "CONTRACT",
           "minor_files": 0,
           "minor_share_of_pair_pct": 0.0,
           "minor_token_pct": 0.0,
-          "pressure_to_bnd_r": 1.14,
+          "pressure_to_bnd_r": 1.28,
           "status": "open_major_only"
         },
         "DOMAIN/ARCH": {
@@ -116,13 +152,13 @@
           "bnd_pct": 10.1,
           "defects": 0,
           "major_band": "MODEL",
-          "major_files": 314,
-          "major_token_pct": 98.7,
+          "major_files": 324,
+          "major_token_pct": 98.5,
           "minor_band": "TYPES",
           "minor_files": 1,
           "minor_share_of_pair_pct": 0.2,
           "minor_token_pct": 0.2,
-          "pressure_to_bnd_r": 1.49,
+          "pressure_to_bnd_r": 1.48,
           "status": "closed"
         },
         "PROCESS/DEVOPS": {
@@ -153,9 +189,9 @@
         }
       },
       "dependency_cycles": 0,
-      "elevated_risk_file_pct": 53.1,
-      "err_pct": 0.51,
-      "high_risk_file_pct": 38.1,
+      "elevated_risk_file_pct": 54.6,
+      "err_pct": 0.54,
+      "high_risk_file_pct": 38.4,
       "hotspots": [
         {
           "band": "MODEL",
@@ -166,16 +202,6 @@
           "pressure_to_bnd_r": 4.701,
           "risk_score": 1.0,
           "semantic_tokens": 14266
-        },
-        {
-          "band": "MODEL",
-          "bnd_pct": 1.3,
-          "file": "lang_registry.py",
-          "is_trust_boundary": true,
-          "pressure_pct": 9.7,
-          "pressure_to_bnd_r": 4.164,
-          "risk_score": 1.0,
-          "semantic_tokens": 14215
         },
         {
           "band": "MODEL",
@@ -199,79 +225,109 @@
         },
         {
           "band": "MODEL",
-          "bnd_pct": 5.9,
-          "file": "lang_tier18.py",
+          "bnd_pct": 5.1,
+          "file": "lang_tier45.py",
           "is_trust_boundary": false,
-          "pressure_pct": 28.4,
-          "pressure_to_bnd_r": 4.113,
+          "pressure_pct": 25.3,
+          "pressure_to_bnd_r": 4.111,
           "risk_score": 1.0,
-          "semantic_tokens": 3813
+          "semantic_tokens": 2911
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 5.9,
+          "file": "lang_tier12.py",
+          "is_trust_boundary": false,
+          "pressure_pct": 28.3,
+          "pressure_to_bnd_r": 4.097,
+          "risk_score": 1.0,
+          "semantic_tokens": 5958
         }
       ],
       "major_band_pct": 99.7,
-      "mean_risk_score": 0.732,
+      "mean_risk_score": 0.736,
       "minor_band_pct": 0.3,
-      "ord_pct": 6.5,
+      "ord_pct": 6.39,
       "poles_12_pct": {
-        "BND": 10.14,
+        "BND": 10.12,
         "END": 2.42,
-        "ENT": 51.56,
-        "ERR": 0.51,
-        "GEN": 1.44,
-        "LNK": 5.9,
-        "MAG": 8.16,
-        "ORD": 6.5,
-        "SEP": 7.48,
-        "SET": 4.76,
-        "TRN": 0.41,
-        "TRU": 0.71
+        "ENT": 51.66,
+        "ERR": 0.54,
+        "GEN": 1.47,
+        "LNK": 6.03,
+        "MAG": 7.99,
+        "ORD": 6.39,
+        "SEP": 7.53,
+        "SET": 4.69,
+        "TRN": 0.44,
+        "TRU": 0.72
       },
       "posture_grade": "F",
-      "posture_score": 27,
-      "pressure_pct": 16.4,
-      "pressure_to_bnd_r": 1.472,
-      "prod_files": 318,
+      "posture_score": 26,
+      "pressure_pct": 16.34,
+      "pressure_to_bnd_r": 1.469,
+      "prod_files": 328,
       "se_band_pcts": {
         "ARCH": 0.1,
         "CONTRACT": 0.0,
-        "CONTROLLER": 1.0,
+        "CONTROLLER": 1.2,
         "DEVOPS": 0.0,
         "DOMAIN": 0.0,
         "INTEGRATION": 0.0,
         "INTERACTION": 0.0,
-        "MODEL": 98.7,
+        "MODEL": 98.5,
         "PROCESS": 0.0,
         "TYPES": 0.2,
         "UNIT": 0.0,
         "VIEW": 0.0
       },
-      "shannon_entropy_h": 6.558,
+      "shannon_entropy_h": 6.588,
       "structural_integrity_grade": "F",
       "structural_integrity_score": 20,
-      "tru_pct": 0.71,
-      "trust_boundary_bnd_pct": 10.18,
-      "trust_boundary_files": 48,
+      "tru_pct": 0.72,
+      "trust_boundary_bnd_pct": 10.15,
+      "trust_boundary_files": 54,
       "trust_boundary_grade": "D",
       "trust_boundary_hotspots": [
         {
           "band": "MODEL",
-          "bnd_pct": 1.3,
+          "bnd_pct": 1.6,
           "file": "lang_registry.py",
           "is_trust_boundary": true,
-          "pressure_pct": 9.7,
-          "pressure_to_bnd_r": 4.164,
+          "pressure_pct": 9.6,
+          "pressure_to_bnd_r": 3.743,
           "risk_score": 1.0,
-          "semantic_tokens": 14215
+          "semantic_tokens": 14611
         },
         {
           "band": "MODEL",
-          "bnd_pct": 8.4,
+          "bnd_pct": 7.9,
           "file": "eidophone.py",
           "is_trust_boundary": true,
-          "pressure_pct": 18.2,
-          "pressure_to_bnd_r": 1.933,
+          "pressure_pct": 18.7,
+          "pressure_to_bnd_r": 2.115,
           "risk_score": 1.0,
-          "semantic_tokens": 10677
+          "semantic_tokens": 14179
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 9.2,
+          "file": "skeleton.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 15.2,
+          "pressure_to_bnd_r": 1.488,
+          "risk_score": 0.956,
+          "semantic_tokens": 13494
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 9.1,
+          "file": "_workers.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 15.0,
+          "pressure_to_bnd_r": 1.482,
+          "risk_score": 0.953,
+          "semantic_tokens": 1698
         },
         {
           "band": "MODEL",
@@ -282,34 +338,14 @@
           "pressure_to_bnd_r": 1.703,
           "risk_score": 0.934,
           "semantic_tokens": 7820
-        },
-        {
-          "band": "MODEL",
-          "bnd_pct": 8.8,
-          "file": "_defects_calls.py",
-          "is_trust_boundary": true,
-          "pressure_pct": 13.9,
-          "pressure_to_bnd_r": 1.416,
-          "risk_score": 0.917,
-          "semantic_tokens": 7202
-        },
-        {
-          "band": "MODEL",
-          "bnd_pct": 9.3,
-          "file": "skeleton.py",
-          "is_trust_boundary": true,
-          "pressure_pct": 13.7,
-          "pressure_to_bnd_r": 1.334,
-          "risk_score": 0.872,
-          "semantic_tokens": 9338
         }
       ],
-      "trust_boundary_r": 1.11,
-      "trust_boundary_score": 50,
-      "trust_boundary_tru_err_pct": 2.15,
+      "trust_boundary_r": 1.143,
+      "trust_boundary_score": 46,
+      "trust_boundary_tru_err_pct": 2.16,
       "unit_band_pct": 0.0,
       "white_light_grade": "F",
-      "white_light_score": 27
+      "white_light_score": 26
     },
     "target": "prism_pkg",
     "yaml_benchmark_saturation": null

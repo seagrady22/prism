@@ -3,56 +3,179 @@
   "max_files": 200,
   "report": {
     "architecture": {
-      "cycle_nodes": 76,
-      "dependency_cycles": 8,
-      "fiedler_value": 0.36927,
-      "lcc_size": 71,
+      "cycle_nodes": 192,
+      "dependency_cycles": 9,
+      "fiedler_value": 0.0185,
+      "languages_not_read": {},
+      "lcc_size": 419,
       "load_bearing_core": [
         {
-          "degree": 181,
+          "degree": 232,
           "file": "src/pip/_vendor/rich/console.py",
           "hub_role": "core_module_hub",
           "nodal_modes": 4,
-          "spine_score": 181.0
+          "spine_score": 232.0
         },
         {
-          "degree": 59,
+          "degree": 188,
+          "file": "src/pip/_internal/exceptions/__init__.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 188.0
+        },
+        {
+          "degree": 139,
+          "file": "src/pip/_internal/utils/misc.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 139.0
+        },
+        {
+          "degree": 75,
+          "file": "src/pip/_vendor/packaging/utils.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 75.0
+        },
+        {
+          "degree": 75,
           "file": "src/pip/_vendor/rich/text.py",
           "hub_role": "core_module_hub",
           "nodal_modes": 4,
-          "spine_score": 59.0
-        },
-        {
-          "degree": 44,
-          "file": "src/pip/_vendor/rich/style.py",
-          "hub_role": "core_module_hub",
-          "nodal_modes": 4,
-          "spine_score": 44.0
-        },
-        {
-          "degree": 37,
-          "file": "src/pip/_vendor/rich/table.py",
-          "hub_role": "core_module_hub",
-          "nodal_modes": 4,
-          "spine_score": 37.0
-        },
-        {
-          "degree": 32,
-          "file": "src/pip/_vendor/rich/segment.py",
-          "hub_role": "core_module_hub",
-          "nodal_modes": 4,
-          "spine_score": 32.0
+          "spine_score": 75.0
         }
       ],
-      "natural_subsystems_k": 2,
+      "natural_subsystems_k": 8,
       "nodes": 443,
       "tests": 175,
       "top_cycles": [
         {
           "files": [
+            "src/pip/__init__.py",
+            "src/pip/_internal/build_env/__init__.py",
+            "src/pip/_internal/build_env/base.py",
+            "src/pip/_internal/build_env/installer.py",
+            "src/pip/_internal/build_env/noop.py",
+            "src/pip/_internal/build_env/venv.py",
+            "src/pip/_internal/build_env/virtual.py",
+            "src/pip/_internal/cache.py",
+            "src/pip/_internal/cli/autocompletion.py",
+            "src/pip/_internal/cli/base_command.py",
+            "src/pip/_internal/cli/cmdoptions.py",
+            "src/pip/_internal/cli/index_command.py",
+            "src/pip/_internal/cli/main.py",
+            "src/pip/_internal/cli/main_parser.py",
+            "src/pip/_internal/cli/parser.py",
+            "src/pip/_internal/cli/progress_bars.py",
+            "src/pip/_internal/cli/req_command.py",
+            "src/pip/_internal/cli/spinners.py",
+            "src/pip/_internal/commands/__init__.py",
+            "src/pip/_internal/commands/install.py",
+            "src/pip/_internal/configuration.py",
+            "src/pip/_internal/distributions/__init__.py",
+            "src/pip/_internal/distributions/base.py",
+            "src/pip/_internal/distributions/installed.py",
+            "src/pip/_internal/distributions/sdist.py",
+            "src/pip/_internal/distributions/wheel.py",
+            "src/pip/_internal/exceptions/__init__.py",
+            "src/pip/_internal/exceptions/build.py",
+            "src/pip/_internal/exceptions/hashes.py",
+            "src/pip/_internal/exceptions/network.py",
+            "src/pip/_internal/exceptions/uninstall.py",
+            "src/pip/_internal/index/collector.py",
+            "src/pip/_internal/index/package_finder.py",
+            "src/pip/_internal/index/sources.py",
+            "src/pip/_internal/locations/__init__.py",
+            "src/pip/_internal/locations/_distutils.py",
+            "src/pip/_internal/locations/_sysconfig.py",
+            "src/pip/_internal/locations/base.py",
+            "src/pip/_internal/metadata/__init__.py",
+            "src/pip/_internal/metadata/base.py",
+            "src/pip/_internal/metadata/direct_references.py",
+            "src/pip/_internal/metadata/importlib/__init__.py",
+            "src/pip/_internal/metadata/importlib/_dists.py",
+            "src/pip/_internal/metadata/importlib/_envs.py",
+            "src/pip/_internal/metadata/pkg_resources.py",
+            "src/pip/_internal/models/candidate.py",
+            "src/pip/_internal/models/format_control.py",
+            "src/pip/_internal/models/installation_report.py",
+            "src/pip/_internal/models/link.py",
+            "src/pip/_internal/models/release_control.py",
+            "src/pip/_internal/models/search_scope.py",
+            "src/pip/_internal/models/selection_prefs.py",
+            "src/pip/_internal/models/target_python.py",
+            "src/pip/_internal/models/wheel.py",
+            "src/pip/_internal/network/auth.py",
+            "src/pip/_internal/network/cache.py",
+            "src/pip/_internal/network/download.py",
+            "src/pip/_internal/network/lazy_wheel.py",
+            "src/pip/_internal/network/session.py",
+            "src/pip/_internal/network/utils.py",
+            "src/pip/_internal/operations/check.py",
+            "src/pip/_internal/operations/install/wheel.py",
+            "src/pip/_internal/operations/prepare.py",
+            "src/pip/_internal/pyproject.py",
+            "src/pip/_internal/req/__init__.py",
+            "src/pip/_internal/req/constructors.py",
+            "src/pip/_internal/req/req_dependency_group.py",
+            "src/pip/_internal/req/req_file.py",
+            "src/pip/_internal/req/req_install.py",
+            "src/pip/_internal/req/req_set.py",
+            "src/pip/_internal/req/req_uninstall.py",
+            "src/pip/_internal/resolution/base.py",
+            "src/pip/_internal/resolution/legacy/resolver.py",
+            "src/pip/_internal/resolution/resolvelib/base.py",
+            "src/pip/_internal/resolution/resolvelib/candidates.py",
+            "src/pip/_internal/resolution/resolvelib/factory.py",
+            "src/pip/_internal/resolution/resolvelib/found_candidates.py",
+            "src/pip/_internal/resolution/resolvelib/provider.py",
+            "src/pip/_internal/resolution/resolvelib/reporter.py",
+            "src/pip/_internal/resolution/resolvelib/requirements.py",
+            "src/pip/_internal/resolution/resolvelib/resolver.py",
+            "src/pip/_internal/self_outdated_check.py",
+            "src/pip/_internal/utils/deprecation.py",
+            "src/pip/_internal/utils/direct_url_helpers.py",
+            "src/pip/_internal/utils/egg_link.py",
+            "src/pip/_internal/utils/entrypoints.py",
+            "src/pip/_internal/utils/filesystem.py",
+            "src/pip/_internal/utils/filetypes.py",
+            "src/pip/_internal/utils/hashes.py",
+            "src/pip/_internal/utils/logging.py",
+            "src/pip/_internal/utils/misc.py",
+            "src/pip/_internal/utils/pylock.py",
+            "src/pip/_internal/utils/subprocess.py",
+            "src/pip/_internal/utils/temp_dir.py",
+            "src/pip/_internal/utils/unpacking.py",
+            "src/pip/_internal/utils/wheel.py",
+            "src/pip/_internal/vcs/__init__.py",
+            "src/pip/_internal/vcs/bazaar.py",
+            "src/pip/_internal/vcs/git.py",
+            "src/pip/_internal/vcs/mercurial.py",
+            "src/pip/_internal/vcs/subversion.py",
+            "src/pip/_internal/vcs/versioncontrol.py",
+            "src/pip/_internal/wheel_builder.py"
+          ],
+          "internal_edges": 472,
+          "size": 103,
+          "weakest_feedback_edge": {
+            "dst": "src/pip/_internal/utils/entrypoints.py",
+            "src": "src/pip/__init__.py",
+            "weight": 1.0
+          }
+        },
+        {
+          "files": [
             "src/pip/_vendor/rich/__init__.py",
+            "src/pip/_vendor/rich/__main__.py",
+            "src/pip/_vendor/rich/_extension.py",
+            "src/pip/_vendor/rich/_inspect.py",
             "src/pip/_vendor/rich/_log_render.py",
+            "src/pip/_vendor/rich/_palettes.py",
+            "src/pip/_vendor/rich/_win32_console.py",
+            "src/pip/_vendor/rich/_windows.py",
+            "src/pip/_vendor/rich/_windows_renderer.py",
             "src/pip/_vendor/rich/_wrap.py",
+            "src/pip/_vendor/rich/abc.py",
             "src/pip/_vendor/rich/align.py",
             "src/pip/_vendor/rich/ansi.py",
             "src/pip/_vendor/rich/box.py",
@@ -66,6 +189,7 @@
             "src/pip/_vendor/rich/emoji.py",
             "src/pip/_vendor/rich/file_proxy.py",
             "src/pip/_vendor/rich/highlighter.py",
+            "src/pip/_vendor/rich/json.py",
             "src/pip/_vendor/rich/jupyter.py",
             "src/pip/_vendor/rich/live.py",
             "src/pip/_vendor/rich/live_render.py",
@@ -73,8 +197,11 @@
             "src/pip/_vendor/rich/measure.py",
             "src/pip/_vendor/rich/padding.py",
             "src/pip/_vendor/rich/pager.py",
+            "src/pip/_vendor/rich/palette.py",
             "src/pip/_vendor/rich/panel.py",
             "src/pip/_vendor/rich/pretty.py",
+            "src/pip/_vendor/rich/protocol.py",
+            "src/pip/_vendor/rich/repr.py",
             "src/pip/_vendor/rich/rule.py",
             "src/pip/_vendor/rich/scope.py",
             "src/pip/_vendor/rich/screen.py",
@@ -85,16 +212,17 @@
             "src/pip/_vendor/rich/styled.py",
             "src/pip/_vendor/rich/syntax.py",
             "src/pip/_vendor/rich/table.py",
+            "src/pip/_vendor/rich/terminal_theme.py",
             "src/pip/_vendor/rich/text.py",
             "src/pip/_vendor/rich/theme.py",
             "src/pip/_vendor/rich/themes.py",
             "src/pip/_vendor/rich/traceback.py"
           ],
-          "internal_edges": 193,
-          "size": 39,
+          "internal_edges": 277,
+          "size": 52,
           "weakest_feedback_edge": {
-            "dst": "src/pip/_vendor/rich/containers.py",
-            "src": "src/pip/_vendor/rich/_log_render.py",
+            "dst": "src/pip/_vendor/rich/_extension.py",
+            "src": "src/pip/_vendor/rich/__init__.py",
             "weight": 1.0
           }
         },
@@ -125,72 +253,53 @@
             "src": "src/pip/_vendor/urllib3/_base_connection.py",
             "weight": 1.0
           }
-        },
-        {
-          "files": [
-            "src/pip/_vendor/requests/_types.py",
-            "src/pip/_vendor/requests/adapters.py",
-            "src/pip/_vendor/requests/auth.py",
-            "src/pip/_vendor/requests/cookies.py",
-            "src/pip/_vendor/requests/exceptions.py",
-            "src/pip/_vendor/requests/hooks.py",
-            "src/pip/_vendor/requests/models.py",
-            "src/pip/_vendor/requests/utils.py"
-          ],
-          "internal_edges": 28,
-          "size": 8,
-          "weakest_feedback_edge": {
-            "dst": "src/pip/_vendor/requests/auth.py",
-            "src": "src/pip/_vendor/requests/_types.py",
-            "weight": 1.0
-          }
         }
       ],
       "untested_hubs": [
         {
-          "degree": 53,
-          "detail": "Load-bearing module (53 static couplings) has 0 direct or transitive test coverage",
-          "file": "src/pip/_vendor/rich/console.py",
+          "degree": 13,
+          "detail": "Load-bearing module (13 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_internal/commands/index.py",
           "hub_role": "core_module_hub",
           "scar_type": "open_triad_untested_hub",
           "severity": "high"
         },
         {
-          "degree": 36,
-          "detail": "Load-bearing module (36 static couplings) has 0 direct or transitive test coverage",
-          "file": "src/pip/_vendor/rich/text.py",
+          "degree": 13,
+          "detail": "Load-bearing module (13 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_vendor/rich/layout.py",
           "hub_role": "core_module_hub",
           "scar_type": "open_triad_untested_hub",
           "severity": "high"
         },
         {
-          "degree": 29,
-          "detail": "Load-bearing module (29 static couplings) has 0 direct or transitive test coverage",
-          "file": "src/pip/_vendor/rich/style.py",
+          "degree": 12,
+          "detail": "Load-bearing module (12 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_vendor/rich/tree.py",
           "hub_role": "core_module_hub",
           "scar_type": "open_triad_untested_hub",
           "severity": "high"
         },
         {
-          "degree": 23,
-          "detail": "Load-bearing module (23 static couplings) has 0 direct or transitive test coverage",
-          "file": "src/pip/_vendor/rich/table.py",
+          "degree": 11,
+          "detail": "Load-bearing module (11 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_internal/commands/lock.py",
           "hub_role": "core_module_hub",
           "scar_type": "open_triad_untested_hub",
           "severity": "high"
         },
         {
-          "degree": 22,
-          "detail": "Load-bearing module (22 static couplings) has 0 direct or transitive test coverage",
-          "file": "src/pip/_vendor/rich/jupyter.py",
+          "degree": 10,
+          "detail": "Load-bearing module (10 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_internal/commands/wheel.py",
           "hub_role": "core_module_hub",
           "scar_type": "open_triad_untested_hub",
           "severity": "high"
         },
         {
-          "degree": 20,
-          "detail": "Load-bearing module (20 static couplings) has 0 direct or transitive test coverage",
-          "file": "src/pip/_vendor/rich/segment.py",
+          "degree": 9,
+          "detail": "Load-bearing module (9 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_internal/commands/uninstall.py",
           "hub_role": "core_module_hub",
           "scar_type": "open_triad_untested_hub",
           "severity": "high"
@@ -247,6 +356,13 @@
       ],
       "total_events": 2686
     },
+    "files_left_out": {
+      "over_the_limit": 621,
+      "too_large": [
+        "NEWS.rst"
+      ],
+      "unreadable": []
+    },
     "files_scanned": 200,
     "guard_ledger": {
       "active": false,
@@ -266,6 +382,9 @@
       "eval_by_type": {},
       "eval_grader_scars": [],
       "high": 3,
+      "languages_read_in_part": {
+        ".js": 1
+      },
       "non_atomic_writes": [
         {
           "detail": "src/pip/_internal/commands/index.py::IndexCommand.add_options performs 3 write operations without an explicit transaction/FOR UPDATE boundary",
@@ -296,6 +415,7 @@
         }
       ],
       "policy_scars": [],
+      "python_files_not_read": [],
       "total": 3
     },
     "security_posture": {
@@ -380,7 +500,7 @@
           "status": "minor_only"
         }
       },
-      "dependency_cycles": 8,
+      "dependency_cycles": 9,
       "elevated_risk_file_pct": 66.9,
       "err_pct": 1.34,
       "high_risk_file_pct": 7.3,
