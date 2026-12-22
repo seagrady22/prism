@@ -10,9 +10,9 @@
 
 ---
 
-## 1. The 7 Shareable Defensive Primitives (`prism.defects.DEFENSIVE_RECIPES`)
+## 1. The 9 Shareable Defensive Primitives (`prism.defects.DEFENSIVE_RECIPES`)
 
-Every recipe below is **zero-dependency Python stdlib** (or standard minimal wrapper) designed to eliminate the top recurring scar classes observed across our 155-repo audit.
+Every recipe below is **zero-dependency Python stdlib** (or standard minimal wrapper) designed to eliminate the top recurring scar classes observed across our 155-repo audit plus the 2 boundary & state-invariant primitives (`finite_numeric_and_sentinel_boundaries`, `atomic_state_and_guard_ordering`, backed by `prism.defects.scan_boundary_defects`).
 
 ### 1.1 `safe_eval_and_parsers` — Forbid-by-Default Safe Parsing
 - **Scars addressed:** `dynamic_eval`, `dynamic_exec`, `unsafe_yaml_load`
@@ -147,18 +147,14 @@ def atomic_write_bytes(file_path: Path, data: bytes) -> None:
 
 ---
 
-## 2. The 5-Point "Santa Gate" (Pre-PR Safety Protocol)
+## 2. The earlier “Santa Gate” checklist
 
-Before opening any upstream open-source PR (or merging a security fix internally), verify all 5 gates:
+Prism retired external submissions and hosted forks. The earlier checklist covered five questions that remain useful for private review.
 
-1. **Correctness PR vs. Private Advisory Split:**
-   - **Autonomous public PRs:** Correctness, crash, logic, and resource-leak defects only.
-   - **Remotely exploitable security boundaries** (auth, sandbox escape, SSRF, SQLi, server RCE/path traversal): **Never open a public PR/issue.** Stage a private advisory draft for human review and responsible disclosure (GitHub Private Vulnerability Reporting or `SECURITY.md` contact) — even if `SECURITY.md` is absent.
-2. **Adversarial "Break-My-Own-Patch" Cross-Check:**
-   - Do not stop at proving the original bug exists. Ask a cross-family reviewer to **attack the proposed patch itself**: construct an adversarial input, OS edge case (Windows/macOS/Linux, minimum supported Python), or legitimate caller that breaks, bypasses, or regresses *after* the patch.
-3. **Dominating-Vulnerability Check:**
-   - Inspect surrounding code for a larger vulnerability on the same trust boundary (e.g., do not ship a bare `tar.extractall(filter="data")` hardening PR when the next line runs `torch.load(..., weights_only=False)` on the same untrusted archive).
-4. **CI & Formatter Parity:**
-   - Read `.pre-commit-config.yaml`, `pyproject.toml`, and `.github/workflows/` before pushing (line endings, EOF newline, quote style, line length, `requires-python` floor, type checker).
-5. **Repo Governance & Policy Compliance:**
-   - Always inspect `CONTRIBUTING.md`, `AGENTS.md`, `SECURITY.md`, and `.github/` for AI-contribution policies, human-review mandates, attribution trailers (`Co-authored-by:`), and CLA requirements. When a repo forbids pure-agent PRs (e.g., `NVIDIA/garak`), **stage the verified patch locally for human review** instead of auto-submitting.
+1. Does the report describe a reproducible behavior within the agreed scope?
+2. Can another input or supported platform break the proposed correction?
+3. Which relevant behaviors remain outside the test?
+4. Which local checks match the project's CI, formatter and supported versions?
+5. Do the project's policies permit the work?
+
+Keep external studies private. The no-CLA rule excludes projects that require a Contributor License Agreement from private fix work. Record what ran and what remains unresolved.

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prism · What the missing cases tell us</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f7f6ef;color:#163c36;font:16px/1.48 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:4vh 4vw}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid #c1cfc5;padding-bottom:12px}
+header,label,small{font:600 12px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.06em}
+select,button{border:1px solid #8ba59b;color:inherit;background:white;padding:7px 11px;border-radius:6px;cursor:pointer;font:14px system-ui}
+select{min-width:135px}
+h1,h2{font:normal 44px/1.05 Georgia,serif;letter-spacing:-.02em;margin:22px 0 10px}
+h2{font-size:25px;margin:0 0 15px}
+p{margin:9px 0 15px}button[aria-pressed=true]{background:#123e37;color:white}
+#steps{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0}
+#panels{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+article{background:#fffefa;border:1px solid #c4d1c5;border-radius:10px;padding:22px;min-width:0}
+#plot{display:grid;align-items:center;gap:3px;max-width:340px;margin:12px auto;font:13px ui-monospace,monospace;text-align:center}
+.cell{aspect-ratio:1;max-height:48px;border-radius:4px;display:grid;place-items:center;font-size:14px}
+.observed{background:#146958;color:#f2fff7}.undefined{background:#f5ab6e;color:#4e2600}.unseen{background:#e5eae2;color:#435c56}
+#keys{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;font-size:13px;margin-top:14px}
+#keys span{display:inline-block;text-align:center;border-radius:3px;width:20px}
+#description{font-size:14px;margin-bottom:0}
+#rules div{padding:7px 0;border-bottom:1px solid #d4dbd3;font:14px ui-monospace,monospace}
+#rules div:first-child{font-weight:700;color:#09684d}
+#reference{background:#eef1e9;border-radius:6px;padding:10px 12px;font-size:14px;margin:15px 0 0}
+#votes{font-size:14px}#votes p{margin-bottom:4px}
+strong{color:#0a634c}#facts{font-size:14px;margin-top:14px}
+@media(max-width:810px){#panels{grid-template-columns:1fr}h1{font-size:36px}article{padding:14px}}
+</style>
+<main>
+<header><span>Prism &nbsp; / &nbsp; Cartography</span><label>Study &nbsp;<select id="study"></select></label></header>
+<h1>What the missing cases tell us</h1>
+<p id="summary"></p>
+<div id="steps"></div>
+<div id="panels">
+<article>
+<h2 id="axes"></h2>
+<div id="plot" role="img"></div>
+<div id="keys"><div><span class="observed">✓</span> Observed</div><div><span class="unseen">?</span> Unseen</div><div><span class="undefined">×</span> Arithmetic failed</div></div>
+<p id="description"></p>
+</article>
+<article>
+<h2>Which condition fits?</h2>
+<small>Original grid · shortest first</small>
+<div id="rules"></div>
+<p id="facts"></p>
+<small>Probes where the conditions disagree</small>
+<div id="votes"></div>
+<div id="reference"></div>
+</article>
+</div>
+<p style="font-size:14px">The reference checks only a shared filter on hypothetical inputs beyond the original grid. It supplies no physical observations or required error handling.</p>
+</main>
+<script>
+const panels=__PANELS__;
+const el=id=>document.getElementById(id);
+function node(tag,text,css=''){const e=document.createElement(tag);e.textContent=text;e.className=css;return e}
+const titles={observed:'Observed levels',trimmed:'Hide lowest levels',extended:'Extend both ends'};
+const action={observed:'Recombine the observed values of both inputs.',trimmed:'Remove rows at any numeric minimum, refit, then extend both ends by one estimated step.',extended:'Keep the original rows and extend both ends by one estimated step.'};
+const marks={observed:'✓',unseen:'?',undefined:'×'};
+const vote=x=>x===null?'unavailable':x?'yes':'no';
+function show(i,mode){
+ const p=panels[i], g=p.grids.find(g=>g.mode===mode)||p.grids[0];
+ el('steps').replaceChildren();
+ p.grids.forEach(v=>{const b=node('button',titles[v.mode]);b.setAttribute('aria-pressed',v===g);b.onclick=()=>show(i,v.mode);el('steps').append(b)});
+ el('summary').textContent='Prism found '+p.gaps+' missing input '+(p.gaps===1?'combination':'combinations')+' in '+p.study+'. The original criteria explicitly filtered '+p.filtered+'.';
+ el('axes').textContent=p.fields[0]+' across, '+p.fields[1]+' down';
+ const plot=el('plot');plot.replaceChildren(node('div',''));plot.style.gridTemplateColumns='32px repeat('+g.a.length+',minmax(0,1fr))';
+ g.a.forEach(s=>plot.append(node('div',s)));
+ const labels=[];
+ g.b.forEach((b,y)=>{plot.append(node('div',b));g.a.forEach((a,x)=>{
+   const state=g.states[y][x], e=node('div',marks[state],'cell '+state);
+   e.title=p.fields[0]+' = '+a+', '+p.fields[1]+' = '+b+' · '+state;
+   if(state!=='observed')labels.push(e.title);
+   plot.append(e);
+ })});
+ plot.setAttribute('aria-label',labels.join('. '));
+ el('description').textContent=action[g.mode]+' Cells show the two inputs in the guard, grouped across any remaining inputs.';
+ el('rules').replaceChildren(...p.candidates.map((s,j)=>node('div',String.fromCharCode(65+j)+'   '+s)));
+ const arithmetic=g.mode==='trimmed'?p.reduced:p.arithmetic;
+ el('facts').textContent=arithmetic.length?'The shortest condition for the fitted arithmetic to work on the extended grid is '+arithmetic[0]+'.':'The fitted arithmetic works even on the missing combinations.';
+ el('votes').replaceChildren();
+ for(const probe of p.probes){
+  el('votes').append(node('p',probe.label),node('strong',probe.votes.map((v,j)=>String.fromCharCode(65+j)+' '+vote(v)).join(' · ')+' · Reference '+vote(probe.answer)));
+ }
+ el('reference').textContent=p.reference?'The hidden filter is '+p.reference:'The original study has no single shared filter for these probes.';
+}
+panels.forEach((p,i)=>el('study').add(new Option(p.study,i)));
+el('study').onchange=()=>show(Number(el('study').value),'observed');
+if(panels.length)show(0,'observed');
+</script>
+</html>

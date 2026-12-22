@@ -1,0 +1,6 @@
+# Signed work under constant force aligned with one coordinate.
+domain work
+law displacement
+    for force in [-9, -3, 0, 4]
+    for travel in [-4, -2, 0, 3, 6]
+    expect energy = force * travel

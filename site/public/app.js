@@ -846,11 +846,16 @@ function jsSourceFFT(source) {
 
 // ---------------------------------------------------------------- Bootstrap
 async function main() {
-  // Theme toggle
+  // Theme toggle (persisted across index, helix, and ac pages)
   const themeBtn = $("theme");
+  if (localStorage.getItem("prism_theme") === "light") {
+    document.documentElement.classList.add("light");
+    themeBtn.textContent = "☾";
+  }
   themeBtn.addEventListener("click", () => {
     const light = document.documentElement.classList.toggle("light");
     themeBtn.textContent = light ? "☾" : "☼";
+    localStorage.setItem("prism_theme", light ? "light" : "dark");
   });
 
   // Copy buttons
@@ -868,9 +873,10 @@ async function main() {
     });
   });
 
-  const [crystalData, labData] = await Promise.all([
+  const [crystalData, labData, helixAcData] = await Promise.all([
     fetch("data/crystal_3d.json").then((r) => r.json()),
     fetch("data/lab_presets.json").then((r) => r.json()),
+    fetch("data/helix_ac_lab.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
 
   const bandKeys = labData.bands || [];
@@ -904,6 +910,7 @@ async function main() {
   initCrystal(crystalData, () => activeBandBoosts);
   initXRay(labData);
   const refreshLint = initPromptLint(labData.patterns || {});
+  initHomeIsomers(helixAcData?.isomorphism_map);
 
   // Lab 1: 12-Band Skeleton, Sidechain Duck & Exact Hydration Mixer
   const langsEl = $("languages");
@@ -1117,6 +1124,113 @@ async function main() {
 
   srcEl.value = presets[0].source;
   await recomputeTurn1();
+}
+
+// ------------------------------------------------------------ Lab 4: Space Without Things Isomorphism Web
+function initHomeIsomers(isoMap) {
+  if (!isoMap || !isoMap.clusters || !isoMap.clusters.length) return;
+  const svgEl = $("idxIsoSvg");
+  const pillsEl = $("idxIsoPills");
+  const detailEl = $("idxIsoDetail");
+  const statsEl = $("idxIsoStats");
+  const blindBtn = $("idxIsoBlind");
+  const ns = "http://www.w3.org/2000/svg";
+
+  const featuredCanon = [
+    "(u0 * u1) / (u0 + u1)",
+    "(u0) / (u0 + u1)",
+    "|u0| < u1",
+    "(1 - 1 * u0 * u0) / (1 + u0 * u0)",
+    "(-1 * u0 + 2 * u1) <= 0",
+    "max(0, -1 * u0 + u1)",
+  ];
+  const featured = [];
+  for (const fc of featuredCanon) {
+    const hit = isoMap.clusters.find((c) => c.canonical === fc);
+    if (hit) featured.push(hit);
+  }
+  const pool = featured.length ? featured : isoMap.clusters.slice(0, 6);
+  let active = pool[0];
+  let blind = false;
+
+  if (statsEl) {
+    statsEl.textContent = `${isoMap.cluster_count} CLUSTERS · ${isoMap.domains_connected} DOMAINS`;
+  }
+
+  function mk(tag, attrs = {}) {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  }
+
+  function render() {
+    if (!svgEl || !active) return;
+    svgEl.textContent = "";
+    const cx = 210, cy = 122, rx = 148, ry = 84;
+    const shown = active.members.slice(0, 8);
+    const col = active.form === "rational" ? "#38bdf8" : (active.form === "minmax" ? "#f59e0b" : (active.form === "predicate" ? "#a855f7" : "#22c55e"));
+
+    svgEl.appendChild(mk("ellipse", { cx, cy, rx, ry, fill: "none", stroke: col, "stroke-opacity": 0.22, "stroke-dasharray": "4 4" }));
+    shown.forEach((m, i) => {
+      const ang = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(1, shown.length);
+      const x = cx + Math.cos(ang) * rx;
+      const y = cy + Math.sin(ang) * ry;
+      svgEl.appendChild(mk("line", { x1: cx, y1: cy, x2: x.toFixed(1), y2: y.toFixed(1), stroke: col, "stroke-opacity": 0.55, "stroke-width": 1.5 }));
+      svgEl.appendChild(mk("circle", { cx: x.toFixed(1), cy: y.toFixed(1), r: 5.5, fill: blind ? "#22c55e" : col, stroke: "#0b1220", "stroke-width": 1.4 }));
+      const anchor = Math.cos(ang) > 0.25 ? "start" : (Math.cos(ang) < -0.25 ? "end" : "middle");
+      const tx = x + Math.cos(ang) * 10;
+      const ty = y + (Math.sin(ang) > 0.7 ? 14 : (Math.sin(ang) < -0.7 ? -9 : 4));
+      const t = mk("text", { x: tx.toFixed(1), y: ty.toFixed(1), "text-anchor": anchor, fill: "currentColor", "font-size": 9.5, "font-family": "monospace" });
+      t.textContent = blind ? `addr#${String(i + 1).padStart(2, "0")}` : `${m.domain.split("_")[0]}.${m.output}`;
+      svgEl.appendChild(t);
+    });
+
+    svgEl.appendChild(mk("rect", { x: cx - 94, y: cy - 20, width: 188, height: 40, rx: 9, fill: "var(--panel, #111827)", stroke: col, "stroke-width": 2 }));
+    const h1 = mk("text", { x: cx, y: cy - 4, "text-anchor": "middle", fill: col, "font-size": 9, "font-family": "monospace", "font-weight": "bold" });
+    h1.textContent = `${active.form.toUpperCase()} · ${active.domain_count} DOMAINS`;
+    const h2 = mk("text", { x: cx, y: cy + 11, "text-anchor": "middle", fill: "currentColor", "font-size": active.canonical.length > 26 ? 8.8 : 10.5, "font-family": "monospace" });
+    h2.textContent = active.canonical.slice(0, 34);
+    svgEl.append(h1, h2);
+
+    if (detailEl) {
+      detailEl.textContent = "";
+      for (const m of active.members) {
+        const row = document.createElement("div");
+        row.className = "row";
+        row.style.padding = "5px 6px";
+        row.style.borderBottom = "1px solid var(--line)";
+        const tag = document.createElement("span");
+        tag.className = blind ? "tag ver" : "tag pred";
+        tag.textContent = blind ? `SLOT:${m.file.slice(0, 6)}` : m.domain;
+        const code = document.createElement("code");
+        code.textContent = blind ? m.blind_slot : `${m.output} = ${m.formula}`;
+        row.append(tag, code);
+        detailEl.appendChild(row);
+      }
+    }
+    if (pillsEl) {
+      for (const b of pillsEl.querySelectorAll("button")) {
+        b.setAttribute("aria-pressed", String(b.dataset.cid === active.id));
+      }
+    }
+  }
+
+  if (pillsEl) {
+    pillsEl.textContent = "";
+    for (const c of pool) {
+      const b = document.createElement("button");
+      b.dataset.cid = c.id;
+      b.textContent = `${c.canonical.slice(0, 22)} (${c.domain_count})`;
+      b.addEventListener("click", () => { active = c; render(); });
+      pillsEl.appendChild(b);
+    }
+  }
+  blindBtn?.addEventListener("click", () => {
+    blind = !blind;
+    blindBtn.setAttribute("aria-pressed", String(blind));
+    render();
+  });
+  render();
 }
 
 main().catch((err) => announce(`Failed to initialize lab: ${err.message}`));

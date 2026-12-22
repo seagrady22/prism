@@ -1,0 +1,16 @@
+# One uniformly sampled ticket. Observe the distribution over colors.
+domain draw
+
+law equal
+    for red in [1, 2, 3, 4]
+    for blue in [1, 2, 3, 4]
+    where red == blue
+    expect p_red = 1/2
+    expect p_blue = 1/2
+
+law unequal
+    for red in [0, 1, 2, 3, 4]
+    for blue in [0, 1, 2, 3, 4]
+    where red != blue
+    expect p_red = red / (red + blue)
+    expect p_blue = blue / (red + blue)

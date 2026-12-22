@@ -1,0 +1,78 @@
+# Robotics Kinematics, Ackermann Steering, 2-Link Workspace, Projective Möbius S¹ & Actuator Torque Control.
+# Pure exact-rational Q (zero floats) — 3rd single domain exercising ALL SIX conservation classes simultaneously:
+#   1. Product (Q×)     : r_in * speed_ratio = r_out, speed_ratio * inv_ratio = 1,
+#                         mob_w * mob_inv = 1, one_plus_cos * t_slope = sin_th
+#   2. Affine (Q)       : r_out - r_in = track_w, r_in + r_out = 2 * r_center,
+#                         l_long + l_short = r_max, l_long - l_short = r_min,
+#                         one_plus_cos - cos_th = 1, tau_out + tau_excess = tau_in
+#   3. Quadratic (Q²)   : cos_th^2 + sin_th^2 = 1  &  link_diff^2 - r_min^2 = 0
+#   4. Euclidean (mq+r) : 4 * quad_rev + quad_phase = ticks_out
+#   5. Lattice (Z)      : ticks_out - half_rev - prev_half = 1
+#   6. Partition (B)    : is_overloaded + is_within_limit = 1
+domain robotics_kinematics_projective
+
+law ackermann_steering_geometry
+    # Ackermann front-axle slip-free turning differential:
+    # Inner wheel pivots in place at pole r_turn == h_track; r_turn < h_track flips inner wheel backward!
+    for r_turn in [4, 5, 6, 7, 8]
+    for h_track in [1, 2, 3]
+    expect r_center = r_turn
+    expect r_in = r_turn - h_track
+    expect r_out = r_turn + h_track
+    expect track_w = 2 * h_track
+    expect speed_ratio = (r_turn + h_track) / (r_turn - h_track)
+    expect inv_ratio = (r_turn - h_track) / (r_turn + h_track)
+
+law planar_2link_workspace
+    # 2-link planar manipulator workspace annulus [|l1 - l2|, l1 + l2]:
+    # Equal-link singularity ridge l1 == l2 collapses dead-zone hole r_min -> 0!
+    for l1 in [1, 2, 3, 4, 5]
+    for l2 in [1, 2, 3, 4, 5]
+    expect r_max = l1 + l2
+    expect l_long = l1 if l1 >= l2 else l2
+    expect l_short = l1 if l1 <= l2 else l2
+    expect r_min = l1 - l2 if l1 >= l2 else l2 - l1
+    expect link_diff = l1 - l2
+    expect annulus_span = 2 * l1 if l1 <= l2 else 2 * l2
+
+law mobius_cayley_projective
+    # 1-D projective Möbius involution w = (t+1)/(t-1) + rational SO(2) stereographic circle:
+    # Twin projective poles at t = +1 and t = -1, plus identity rotation at t = 0 all lie in empty space!
+    for t in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect t_slope = t
+    expect mob_w = (t + 1) / (t - 1)
+    expect mob_inv = (t - 1) / (t + 1)
+    expect cos_th = (1 - t * t) / (1 + t * t)
+    expect sin_th = (2 * t) / (1 + t * t)
+    expect one_plus_cos = 2 / (1 + t * t)
+
+law joint_encoder_lattice
+    # Optical quadrature encoder (4 ticks/cycle) + integer half-step lattice:
+    # 4 * quad_rev + quad_phase = ticks_out (Euclidean) & ticks_out - half_rev - prev_half = 1 (Z-lattice)
+    for ticks in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    expect ticks_out = ticks
+    expect quad_rev = ticks // 4
+    expect quad_phase = ticks % 4
+    expect half_rev = ticks // 2
+    expect prev_half = (ticks - 1) // 2
+
+law torque_saturation_clamp
+    # Symmetric actuator torque limiter on [-10, +10] (neither -10 nor +10 is observed!)
+    # Conserves delivered + clipped torque = commanded torque across all 3 piecewise regimes.
+    for tau_cmd in [-16, -14, -12, -8, -4, 0, 4, 8, 12, 14, 16]
+    expect tau_in = tau_cmd
+    expect tau_out = -10 if tau_cmd <= -10 else (10 if tau_cmd >= 10 else tau_cmd)
+    expect tau_excess = tau_cmd + 10 if tau_cmd <= -10 else (tau_cmd - 10 if tau_cmd >= 10 else 0)
+
+law actuator_headroom_partition
+    # Binary safe/overload partition with exact saturation boundary tau_req == tau_lim
+    for tau_lim in [1, 2, 3, 4, 5]
+    for tau_req in [1, 2, 3, 4, 5]
+    expect is_within_limit = tau_req <= tau_lim
+    expect is_overloaded = tau_req > tau_lim
+
+law joint_safety_envelope
+    # Symmetric joint tracking error cone |q_err| <= lim_q
+    for lim_q in [1, 2, 3, 4]
+    for q_err in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect in_safe_cone = q_err <= lim_q and -q_err <= lim_q

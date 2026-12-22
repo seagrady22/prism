@@ -511,6 +511,7 @@ def safe_read_regular_file(
     *,
     max_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
     follow_symlink: bool = False,
+    strict_utf8: bool = False,
 ) -> tuple[str | None, tuple[int, int] | None, str | None]:
     """Atomically open ``fp`` via ``os.open`` + ``os.fstat(fd)`` and read at most ``max_bytes``.
 
@@ -543,7 +544,7 @@ def safe_read_regular_file(
             buf.extend(chunk)
         if len(buf) > max_bytes:
             return None, None, f"{fp} (exceeds {max_bytes} B cap)"
-        text, _ = decoded(buf)
+        text = buf.decode("utf-8", errors="strict") if strict_utf8 else decoded(buf)[0]
         return text.replace("\r\n", "\n").replace("\r", "\n"), (st_fd.st_dev, st_fd.st_ino), None
     except (OSError, ValueError) as exc:
         return None, None, f"{fp} ({type(exc).__name__})"
@@ -669,6 +670,7 @@ def safe_collect_source_files(
     allowed_suffixes: frozenset[str] | set[str],
     allowed_filenames: frozenset[str] | set[str] = frozenset(),
     max_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
+    strict_utf8: bool = False,
 ) -> tuple[dict[str, str], list[str]]:
     """Safely collect regular UTF-8 source files from ``paths`` into ``(sources, unreadable_paths)``.
 
@@ -704,7 +706,9 @@ def safe_collect_source_files(
             continue
 
         if stat.S_ISREG(st_root.st_mode):
-            text, inode_key, err = safe_read_regular_file(p, max_bytes=max_bytes, follow_symlink=True)
+            text, inode_key, err = safe_read_regular_file(
+                p, max_bytes=max_bytes, follow_symlink=True, strict_utf8=strict_utf8,
+            )
             if err is not None:
                 unreadable_paths.append(err)
             elif text is not None and inode_key is not None and inode_key not in seen_inodes:
@@ -730,7 +734,9 @@ def safe_collect_source_files(
                     # Walked entries: silently skip symlinks, FIFOs, sockets, and devices
                     if not stat.S_ISREG(st_l.st_mode):
                         continue
-                    text, inode_key, err = safe_read_regular_file(fp, max_bytes=max_bytes, follow_symlink=False)
+                    text, inode_key, err = safe_read_regular_file(
+                        fp, max_bytes=max_bytes, follow_symlink=False, strict_utf8=strict_utf8,
+                    )
                     if err is not None:
                         unreadable_paths.append(err)
                     elif text is not None and inode_key is not None and inode_key not in seen_inodes:

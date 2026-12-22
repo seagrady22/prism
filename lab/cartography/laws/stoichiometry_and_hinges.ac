@@ -1,0 +1,34 @@
+# Stoichiometric Limiting-Reagent Conservation & Multi-Variable Piecewise Hinges (`minmax`).
+# Anchored to SHA-256-pinned PubChem dataset (.prism_hub/datasets/pubchem_famous.json, sha256=3acc7861737a7458):
+#   Water (H2O, CID 962) synthesis:   2 H2 + O2 -> 2 H2O   (oblique ridge n_h2 == 2 * n_o2)
+#   Ammonia (NH3, CID 222) synthesis: N2 + 3 H2 -> 2 NH3   (oblique ridge n_h2 == 3 * n_n2)
+#
+# Also models European Option Put-Call Parity & Straddle Decomposition:
+#   C(S, K) = max(0, S - K),  P(S, K) = max(0, K - S),  C - P = S - K,  C + P = |S - K|
+# plus Variable-Threshold Audio Sidechain Limiter Knee:
+#   out_db = min(in_db, (in_db + thresh_db) / 2)   (oblique knee in_db == thresh_db).
+domain stoichiometry_and_hinges
+
+law water_limiting_reagent
+    for n_h2 in [1, 2, 3, 4, 5, 6]
+    for n_o2 in [1, 2, 3, 4, 5, 6]
+    expect water_mol = n_h2 if n_h2 <= 2 * n_o2 else 2 * n_o2
+    expect excess_h2 = 0 if n_h2 <= 2 * n_o2 else n_h2 - 2 * n_o2
+    expect excess_o2 = 0 if 2 * n_o2 <= n_h2 else n_o2 - n_h2 / 2
+    expect h2_feed = n_h2
+    expect o2_feed = n_o2
+
+law option_put_call_parity
+    for spot in [10, 20, 30, 40, 50]
+    for strike in [10, 20, 30, 40, 50]
+    expect call_payoff = 0 if spot <= strike else spot - strike
+    expect put_payoff = 0 if strike <= spot else strike - spot
+    expect straddle = spot - strike if spot >= strike else strike - spot
+    expect forward = spot - strike
+
+law sidechain_variable_knee
+    for in_db in [1, 2, 3, 4, 5, 6]
+    for thresh_db in [1, 2, 3, 4, 5, 6]
+    expect out_db = in_db if in_db <= thresh_db else (in_db + thresh_db) / 2
+    expect gain_reduction = 0 if in_db <= thresh_db else (in_db - thresh_db) / 2
+    expect in_mirror = in_db

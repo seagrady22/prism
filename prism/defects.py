@@ -22,6 +22,7 @@ __all__ = [
     "DEFENSIVE_RECIPES",
     "SCANNED_SUFFIXES",
     "scan_python_defects",
+    "scan_boundary_defects",
     "assess_security_posture",
 ]
 
@@ -62,6 +63,16 @@ DEFENSIVE_RECIPES: dict[str, dict[str, str]] = {
         "title": "Self-Verifying Isolated Probes & >=30% Unit Boundary Shell",
         "reference_repos": "GitGuardian/ggshield (probe.py), NVIDIA/garak",
         "rule": "Verify hooks/CLI contracts in an ephemeral TemporaryDirectory with process-group timeout kills and maintain >=30% unit test mass asserting fail-closed behavior on adversarial inputs.",
+    },
+    "finite_numeric_and_sentinel_boundaries": {
+        "title": "Out-of-Band Unknowns, Explicit Finiteness & Exact Bounds",
+        "reference_repos": "Prism .ac 0.20 boundary synthesis",
+        "rule": "Never encode absent/exhausted states with in-band sentinels (NaN, UINT_MAX, or missing-key False fallthroughs); validate math.isfinite() before float expiry/rate-limit comparisons, reject ordered comparisons on booleans, and prove numeric clamp/range bounds satisfiable.",
+    },
+    "atomic_state_and_guard_ordering": {
+        "title": "Guard-Before-Transform & Synchronized Companion Indexes",
+        "reference_repos": "Prism chiral commutator & state-invariant audits",
+        "rule": "Enforce authorization/sandbox attribute checks before wrapper or dispatch short-circuits, wrap parsers/hashers inside the same exception boundary as callers, and keep companion dict/order structures updated atomically.",
     },
 }
 
@@ -418,6 +429,252 @@ def scan_python_defects(
             out.extend(found)
     out.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
     return out[:max_findings]
+
+
+def _extract_numeric_lit(expr: ast.expr) -> float | None:
+    """Return an exact finite numeric literal value (excluding bool!) or None."""
+    if isinstance(expr, ast.Constant) and type(expr.value) in (int, float):
+        v = float(expr.value)
+        return v if v == v and abs(v) != float("inf") else None
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.USub, ast.UAdd)):
+        inner = _extract_numeric_lit(expr.operand)
+        if inner is not None:
+            return -inner if isinstance(expr.op, ast.USub) else inner
+    return None
+
+
+def _is_nan_expr(expr: ast.expr) -> bool:
+    """Detect explicit NaN literal constructors (`float('nan')`, `math.nan`, `np.nan`)."""
+    if isinstance(expr, ast.Attribute) and expr.attr == "nan" and isinstance(expr.value, ast.Name):
+        return expr.value.id in ("math", "cmath", "np", "numpy")
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "float"
+        and len(expr.args) == 1
+        and not expr.keywords
+        and isinstance(expr.args[0], ast.Constant)
+        and isinstance(expr.args[0].value, str)
+    ):
+        return expr.args[0].value.strip().lower() in ("nan", "+nan", "-nan")
+    return False
+
+
+def _is_bool_lit(expr: ast.expr) -> bool:
+    return isinstance(expr, ast.Constant) and type(expr.value) is bool
+
+
+def _single_var_bound(node: ast.Compare) -> tuple[str, str, float] | None:
+    """Extract `(var_dump, op_dir, bound)` for a simple 2-operand numeric comparison on one variable."""
+    if len(node.ops) != 1 or len(node.comparators) != 1:
+        return None
+    lhs, op, rhs = node.left, node.ops[0], node.comparators[0]
+    if not isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+        return None
+    r_num = _extract_numeric_lit(rhs)
+    if r_num is not None and isinstance(lhs, (ast.Name, ast.Attribute)):
+        tag = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}[type(op)]
+        return ast.dump(lhs), tag, r_num
+    l_num = _extract_numeric_lit(lhs)
+    if l_num is not None and isinstance(rhs, (ast.Name, ast.Attribute)):
+        tag = {ast.Lt: ">", ast.LtE: ">=", ast.Gt: "<", ast.GtE: "<="}[type(op)]
+        return ast.dump(rhs), tag, l_num
+    return None
+
+
+def scan_boundary_defects(
+    sources_by_path: Mapping[str, str],
+    *,
+    max_findings: int = 40,
+    _ast_cache: dict[str, ast.Module | None] | None = None,
+) -> list[dict[str, Any]]:
+    """Deterministic zero-false-positive AST scanner for numeric & sentinel boundary bugs."""
+    eligible = [
+        (path, src)
+        for path, src in sorted(sources_by_path.items())
+        if path.lower().endswith(SCANNED_SUFFIXES) and not _is_test_band(path)
+    ]
+    if not eligible or max_findings <= 0:
+        return []
+    findings: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, int]] = set()
+
+    def _emit(scar_type: str, severity: str, path: str, lines: list[str], lineno: int, detail: str) -> None:
+        key = (scar_type, path, lineno)
+        if key in seen:
+            return
+        seen.add(key)
+        snippet = lines[lineno - 1].strip()[:140] if 1 <= lineno <= len(lines) else ""
+        findings.append({
+            "scar_type": scar_type,
+            "severity": severity,
+            "file": path,
+            "line": lineno,
+            "detail": detail,
+            "recipe_id": "finite_numeric_and_sentinel_boundaries",
+            "snippet": snippet,
+        })
+
+    for path, src in eligible:
+        if _ast_cache is not None and path in _ast_cache:
+            tree = _ast_cache[path]
+            if tree is None:
+                continue
+        else:
+            try:
+                tree = ast.parse(src, filename=path)
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                if _ast_cache is not None:
+                    _ast_cache[path] = None
+                continue
+            if _ast_cache is not None:
+                _ast_cache[path] = tree
+        lines = split_source_lines(src)
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Compare):
+                operands = [node.left, *node.comparators]
+                if any(isinstance(op, (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in node.ops):
+                    if any(_is_nan_expr(e) for e in operands):
+                        _emit(
+                            "nan_equality_or_order_comparison",
+                            "high",
+                            path,
+                            lines,
+                            node.lineno,
+                            "Comparison against NaN literal (`float('nan')` / `math.nan`) never matches; use `math.isnan()`",
+                        )
+                for a, op, b in zip(operands, node.ops, operands[1:]):
+                    if isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) and (_is_bool_lit(a) or _is_bool_lit(b)):
+                        _emit(
+                            "bool_ordered_comparison",
+                            "high",
+                            path,
+                            lines,
+                            node.lineno,
+                            "Ordered comparison (`<, <=, >, >=`) against boolean literal relies on `bool` inheriting `int`",
+                        )
+                        break
+                if len(node.ops) == 2:
+                    op1, op2 = node.ops
+                    v_left = _extract_numeric_lit(operands[0])
+                    v_right = _extract_numeric_lit(operands[2])
+                    if v_left is not None and v_right is not None:
+                        if isinstance(op1, (ast.Lt, ast.LtE)) and isinstance(op2, (ast.Lt, ast.LtE)):
+                            strict = isinstance(op1, ast.Lt) or isinstance(op2, ast.Lt)
+                            if (v_left >= v_right) if strict else (v_left > v_right):
+                                _emit(
+                                    "inverted_numeric_clamp_or_range",
+                                    "high",
+                                    path,
+                                    lines,
+                                    node.lineno,
+                                    f"Chained range comparison has contradictory literal bounds ({v_left:g} vs {v_right:g}) and is always False",
+                                )
+                        elif isinstance(op1, (ast.Gt, ast.GtE)) and isinstance(op2, (ast.Gt, ast.GtE)):
+                            strict = isinstance(op1, ast.Gt) or isinstance(op2, ast.Gt)
+                            if (v_left <= v_right) if strict else (v_left < v_right):
+                                _emit(
+                                    "inverted_numeric_clamp_or_range",
+                                    "high",
+                                    path,
+                                    lines,
+                                    node.lineno,
+                                    f"Chained range comparison has contradictory literal bounds ({v_left:g} vs {v_right:g}) and is always False",
+                                )
+
+            elif isinstance(node, ast.BoolOp) and len(node.values) >= 2:
+                bounds_by_var: dict[str, list[tuple[str, float]]] = {}
+                for part in node.values:
+                    if isinstance(part, ast.Compare):
+                        b = _single_var_bound(part)
+                        if b is not None:
+                            bounds_by_var.setdefault(b[0], []).append((b[1], b[2]))
+                for var_bounds in bounds_by_var.values():
+                    if len(var_bounds) < 2:
+                        continue
+                    lows = [(op, v) for op, v in var_bounds if op in (">", ">=")]
+                    highs = [(op, v) for op, v in var_bounds if op in ("<", "<=")]
+                    if not lows or not highs:
+                        continue
+                    if isinstance(node.op, ast.And):
+                        for lop, lv in lows:
+                            for hop, hv in highs:
+                                strict = lop == ">" or hop == "<"
+                                if (lv >= hv) if strict else (lv > hv):
+                                    _emit(
+                                        "inverted_numeric_clamp_or_range",
+                                        "high",
+                                        path,
+                                        lines,
+                                        node.lineno,
+                                        f"Conjunctive bounds (`{lop} {lv:g}` and `{hop} {hv:g}`) are unsatisfiable (always False)",
+                                    )
+                                    break
+                            else:
+                                continue
+                            break
+                    elif isinstance(node.op, ast.Or):
+                        for lop, lv in lows:
+                            for hop, hv in highs:
+                                strict_both = lop == ">" and hop == "<"
+                                if (lv < hv) if strict_both else (lv <= hv):
+                                    _emit(
+                                        "inverted_numeric_clamp_or_range",
+                                        "high",
+                                        path,
+                                        lines,
+                                        node.lineno,
+                                        f"Disjunctive bounds (`{hop} {hv:g}` or `{lop} {lv:g}`) cover all real numbers (always True)",
+                                    )
+                                    break
+                            else:
+                                continue
+                            break
+
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in ("min", "max")
+                and len(node.args) == 2
+                and not node.keywords
+            ):
+                outer_op = node.func.id
+                inner_want = "max" if outer_op == "min" else "min"
+                outer_lit = None
+                inner_call = None
+                for idx_a, arg in enumerate(node.args):
+                    other = node.args[1 - idx_a]
+                    lit = _extract_numeric_lit(arg)
+                    if (
+                        lit is not None
+                        and isinstance(other, ast.Call)
+                        and isinstance(other.func, ast.Name)
+                        and other.func.id == inner_want
+                        and len(other.args) == 2
+                        and not other.keywords
+                    ):
+                        outer_lit = lit
+                        inner_call = other
+                        break
+                if outer_lit is not None and inner_call is not None:
+                    inner_lits = [v for v in (_extract_numeric_lit(a) for a in inner_call.args) if v is not None]
+                    if len(inner_lits) == 1:
+                        inner_lit = inner_lits[0]
+                        lo, hi = (inner_lit, outer_lit) if outer_op == "min" else (outer_lit, inner_lit)
+                        if lo > hi:
+                            _emit(
+                                "inverted_numeric_clamp_or_range",
+                                "high",
+                                path,
+                                lines,
+                                node.lineno,
+                                f"Inverted numeric clamp `{outer_op}(..., {inner_want}(...))` has lower bound {lo:g} > upper bound {hi:g} and collapses to constant {outer_lit:g}",
+                            )
+
+    sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    findings.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
+    return findings[:max_findings]
 
 
 # ------------------------------------------------------------------ White-Light Security Refraction

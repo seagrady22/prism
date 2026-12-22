@@ -1,0 +1,50 @@
+# Hydrogen Quantum Spectrum, Ritz Combination Principle, Shell Nodes & Angular Momentum Coupling.
+# Anchored to SHA-256-pinned CODATA 2022 (.prism_hub/datasets/codata_2022.txt, sha256=77fb90e66c40db3e):
+#   Rydberg constant R_inf         = 10 973 731.568 157 m^-1
+#   Rydberg energy   R_inf * h * c = 13.605 693 122 990 eV
+#   Hartree energy   E_h           = 27.211 386 245 981 eV  (= 2 * R_inf * h * c)
+#   Bohr radius      a_0           = 5.291 772 105 44e-11 m
+#
+# Exercises exact degree-(2,4) rational discovery with active-variable projection,
+# Ritz Combination Principle conservation (nu_12 + nu_23 - nu_13 = 0), UV quantum poles (n=0),
+# emission/absorption sign flips (n1 > n2), Pauli/Bohr node conservation, Zeeman |m_l| <= l,
+# orbital admissibility boolean partition, and Clebsch-Gordan triangle minmax ridges.
+domain quantum_hydrogen_rydberg
+
+law ritz_rydberg_transitions
+    for n1 in [1, 2, 3, 4, 5, 6, 7]
+    for n2 in [2, 3, 4, 5, 6, 7, 8]
+    for n3 in [3, 4, 5, 6, 7, 8, 9]
+    where n1 < n2 and n2 < n3
+    expect nu_12 = 1 / (n1 * n1) - 1 / (n2 * n2)
+    expect nu_23 = 1 / (n2 * n2) - 1 / (n3 * n3)
+    expect nu_13 = 1 / (n1 * n1) - 1 / (n3 * n3)
+
+law orbital_admissibility
+    for n_q in [1, 2, 3, 4, 5, 6]
+    for l_q in [0, 1, 2, 3, 4, 5]
+    expect is_valid_orbital = l_q <= n_q - 1
+    expect is_forbidden_orbital = l_q >= n_q
+
+law hydrogen_wavefunction_nodes
+    for n_shell in [1, 2, 3, 4, 5, 6]
+    for l_sub in [0, 1, 2, 3, 4, 5]
+    where l_sub < n_shell
+    expect radial_nodes = n_shell - l_sub - 1
+    expect angular_nodes = l_sub
+    expect total_nodes = n_shell - 1
+    expect subshell_states = 4 * l_sub + 2
+    expect shell_capacity = 2 * n_shell * n_shell
+
+law zeeman_magnetic_sublevels
+    for l_orb in [0, 1, 2, 3, 4]
+    for m_l in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect zeeman_allowed = m_l <= l_orb and -m_l <= l_orb
+
+law clebsch_gordan_coupling
+    for j1 in [1, 2, 3, 4, 5, 6]
+    for j2 in [1, 2, 3, 4, 5, 6]
+    expect j_max = j1 + j2
+    expect j_min = j1 - j2 if j1 >= j2 else j2 - j1
+    expect j_sum_bounds = 2 * j1 if j1 >= j2 else 2 * j2
+    expect j_diff_bounds = 2 * j2 if j1 >= j2 else 2 * j1

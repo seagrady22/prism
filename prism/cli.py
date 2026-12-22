@@ -1898,6 +1898,14 @@ def _print_help() -> None:
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
         "Commands:\n"
         "  prism xray [path]        Run 60-second compression, cycle, hub, and scar X-Ray (alias: audit)\n"
+        "  prism ac <command>       Check, compile, run and refine acceptance criteria (.ac)\n"
+        "  prism helix [repo]       Rotate git branch vs dynamic AC 0.20 support with SPL + 1 Tag-Team partner\n"
+        "  prism double-helix [dir] 180° 2-model (or --models 4 90° quad) Prism audit of Code, Prompt, AC & Datasets\n"
+        "  prism quad-helix [dir]   90° 4-corner Prism quadrature audit with I/Q shot angle & ±1° stepping\n"
+        "  prism staggered-helix    4-agent before/after staggered SPL Helix (A0/B0 @ t-1 blind + A1/B1 @ t)\n"
+        "  prism recursive-helix    Retrograde fixed-point Helix (A/B 0°/180° -> pipe -> t-1 90°/270° random pool)\n"
+        "  prism spl-agent          Zero-dep in-VM Prism SPL agent harness over virtio-serial secret proxy\n"
+        "  prism snapshot [path]    Generate Python contract tests and metest goals for a release\n"
         "  prism focus [repo]       Rank top-K files for a task via N-Lambdaphone (BM25 + graph + sibling + git)\n"
         "  prism phase-delta <path> Audit Name-vs-Prime Phase Delta (lying/drifted names vs blind body; alias: drift)\n"
         "  prism chem <paths>       2D Function Physics/Chemistry (Compute Atoms x Invariants + 3D binary Platonic geometry)\n"
@@ -1940,6 +1948,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd, rest = raw[0], raw[1:]
     if cmd in ("xray", "audit"):
         return xray_main(rest)
+    if cmd == "ac":
+        from prism.ac.cli import main as ac_main
+        return ac_main(rest)
+    if cmd == "helix":
+        from prism.helix import main as helix_main
+        return helix_main(rest, default_subcmd="orbit")
+    if cmd in ("double-helix", "double_helix"):
+        from prism.helix import main as helix_main
+        return helix_main(rest, default_subcmd="double")
+    if cmd in ("quad-helix", "quad_helix"):
+        from prism.helix import main as helix_main
+        return helix_main(rest, default_subcmd="quad")
+    if cmd in ("staggered-helix", "staggered_helix"):
+        from prism.helix import main as helix_main
+        return helix_main(rest, default_subcmd="staggered")
+    if cmd in ("recursive-helix", "recursive_helix"):
+        from prism.helix import main as helix_main
+        return helix_main(rest, default_subcmd="recurse")
+    if cmd in ("spl-agent", "spl_agent"):
+        from prism.spl_agent import main as spl_agent_main
+        return spl_agent_main(rest)
+    if cmd == "snapshot":
+        from prism.snapshot import main as snapshot_main
+        return snapshot_main(rest)
     if cmd == "focus":
         return _focus_main(rest)
     if cmd in ("phase-delta", "drift"):

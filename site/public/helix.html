@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Helix Lab — Self-Healing 90° Corridors, Retrograde Backprop &amp; 19-Repo OSS Study · Prism</title>
+<meta name="description" content="Interactive visualization of Prism's Self-Healing Double Helix, free motion inside fixed 90-degree corridors, retrograde fixed-point backpropagation, 19-repo OSS history telemetry, and drop-in Astra &amp; Claude participation prompts.">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://prismhz.dev/helix.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Prism">
+<meta property="og:url" content="https://prismhz.dev/helix.html">
+<meta property="og:title" content="Prism Helix Lab — Self-Healing Double Helix &amp; 19-Repo OSS Retrograde Study">
+<meta property="og:description" content="Explore free motion inside fixed 90-degree corridors, retrograde causal cones without .git, randomized cross-family peers, and drop-in prompts for Astra and Claude.">
+<meta property="og:image" content="https://prismhz.dev/assets/og-card.png">
+<link rel="icon" href="assets/prism-logo-2d-mark.svg">
+<link rel="stylesheet" href="styles.css">
+<script type="module" src="helix.js"></script>
+</head>
+<body>
+<header><nav class="wrap">
+<a href="index.html" class="brand"><img src="assets/prism-logo-2d-mark.svg" alt="Prism logo">Prism</a>
+<a href="index.html#labs">Labs</a>
+<a href="helix.html" class="nav-active">Helix Lab</a>
+<a href="ac.html">.AC Observatory</a>
+<a href="index.html#skills">Free Skills</a>
+<a class="push" href="https://github.com/seagrady22/prism">GitHub ↗</a>
+<button id="theme" aria-label="Toggle light and dark mode">☼</button>
+</nav></header>
+
+<main class="wrap" id="top">
+<section class="hero" style="padding:clamp(36px,4.5vw,60px) 0 28px;grid-template-columns:1fr">
+<div>
+<div class="eyebrow"><i></i> PRISM HZ &nbsp; / &nbsp; SELF-HEALING DOUBLE HELIX &amp; RETROGRADE LAB</div>
+<h1>Rotate around the <em>empty space</em> between commits and models.</h1>
+<p style="max-width:760px">Linear single-model passes see only the named things already in focus. Prism places cross-family peers across fixed 90° corridors, lets them seek blind-spot signal freely inside their intervals, and backpropagates through <code>.git</code>-free <code>t-1</code> cones until acceptance invariants reach a fixed point.</p>
+<div class="row" style="margin-top:18px">
+<a class="pill" href="#corridors">1 · Self-Healing 90° Polar Field ↓</a>
+<a class="pill" href="#retrograde">2 · Retrograde Fixed Point ↓</a>
+<a class="pill" href="#oss">3 · 19-Repo OSS History ↓</a>
+<a class="pill" href="#participate">4 · Prompts for Astra &amp; Claude ↓</a>
+</div>
+</div>
+</section>
+
+<p id="status" role="status"></p>
+<div id="kpiGrid" class="kpi-grid"></div>
+
+<section id="corridors" class="lab">
+<div class="eyebrow">VISUALIZATION 01 &nbsp; / &nbsp; FLEXIBLE RULES INSIDE FIXED 90° INTERVALS</div>
+<h2>Self-Healing 90°-Corridor Polar Field</h2>
+<p>Each agent owns a fixed 90° quadrant corridor (<code>[0°,90°)</code>, <code>[90°,180°)</code>, <code>[180°,270°)</code>, <code>[270°,360°)</code>) and moves freely inside it to lock onto the highest-signal, lowest-overlap VBAP peak—while enforcing wrap-around neighbor separation, monotonic coverage non-regression, collision migration, cross-family respawn, and 4→3→2 aperture fallback.</p>
+<div class="row" id="healControls" style="margin:14px 0">
+<button id="btnRigid" aria-pressed="false">Rigid 90° Corners</button>
+<button id="btnHeal" aria-pressed="true">Self-Heal Free Corridors</button>
+<button id="btnCollision">Inject Phase Collision</button>
+<button id="btnTimeout">Inject Slot Timeout (Respawn)</button>
+<button id="btnAperture">Aperture Fallback (4→3 @ 120°)</button>
+<button id="btnShuffleRing">Shuffle 4 Distinct Agents ↻</button>
+<button id="btnStepBack" class="push">Step −1°</button>
+<button id="btnStepFwd">Step +1°</button>
+</div>
+<div class="split">
+<div class="panel">
+<div class="viz-box">
+<canvas id="helixCanvas" aria-label="Interactive Self-Healing 90-degree corridor polar plot"></canvas>
+</div>
+<div id="polarMeters" class="row" style="margin-top:14px;justify-content:space-around"></div>
+</div>
+<div class="panel">
+<div class="row"><h3 style="margin:0">Live Corridor Telemetry</h3><span id="healModeTag" class="tag ver push">SELF-HEALED</span></div>
+<p id="healSummary" style="margin-top:8px"></p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Slot (Model · Family)</th><th>Azimuth</th><th>Corridor</th><th>Cardioid</th><th>Target Surface</th></tr></thead>
+<tbody id="slotTable"></tbody>
+</table>
+</div>
+<h3>Self-Heal Actions Log</h3>
+<div id="actionLog"></div>
+<button class="copy" style="width:100%;margin-top:14px"><small>CLI</small><code>prism double-helix --self-heal --corridor-margin 5 --root .</code></button>
+</div>
+</div>
+</section>
+
+<section id="retrograde" class="lab">
+<div class="eyebrow">VISUALIZATION 02 &nbsp; / &nbsp; BACKPROPAGATION ACROSS GIT HISTORY</div>
+<h2>Retrograde Fixed-Point Loop &amp; Random Cross-Family Quad</h2>
+<p>Two shadow branches <code>A (0°)</code> and <code>B (180°)</code> reason blindly in isolated SPL microVMs, compare strictly through a 1-round disagreement pipe (<code>A ∩ B</code> vs <code>A △ B</code>), and hand their diff to <code>90° / 270°</code> skeptics anchored one commit back (<code>t-1</code>) inside a <code>.git</code>-free causal cone—repeating until Lyapunov energy stabilizes and no agent wants to change anything.</p>
+<div class="split">
+<div class="panel">
+<h3>5-Stage Convergence Loop (click a stage)</h3>
+<div id="retroSteps"></div>
+</div>
+<div class="panel">
+<div class="row"><h3 style="margin:0">Stage Detail &amp; Invariants</h3><span id="retroTag" class="tag pred push">BLIND TOPOLOGY</span></div>
+<p id="retroDetail" style="margin-top:12px;font-size:15px;color:var(--ink)"></p>
+<pre id="retroDiagram"></pre>
+<div class="row" style="margin-top:18px">
+<h3 style="margin:0">Randomized 7-Model Cross-Family Drawer</h3>
+<button id="btnDrawQuad" class="push">Draw Random Quad ↻</button>
+</div>
+<p>No fixed model pairings: every run samples across OpenAI (<code>astra</code>, <code>sol</code>), Anthropic (<code>opus</code>, <code>sonnet</code>), and Google (<code>neon</code>, <code>carbon</code>, <code>helium</code>) with antipodal family diversity.</p>
+<div id="quadGrid" class="quad-grid"></div>
+</div>
+</div>
+</section>
+
+<section id="oss" class="lab">
+<div class="eyebrow">VISUALIZATION 03 &nbsp; / &nbsp; EMPIRICAL BENCHMARK (PRIVATE ZERO-REMOTE CLONES)</div>
+<h2>19-Repo Public OSS Retrograde History Study</h2>
+<p>Measured mechanically across 19 public open-source repositories (Python, Rust, C, JavaScript, Go) cloned locally with zero git remotes: how often does a bug fix revisit a file touched <code>1</code>, <code>2</code>, or <code>3</code> commits earlier, how much unseen context does rotating <code>90°</code> uncover, and how do precession vs. helical twist separate structural shifts from in-place semantic edits?</p>
+<div class="split">
+<div class="panel">
+<h3>Cumulative File-Revisit Depth (When Fixes Hit Prior Touches)</h3>
+<div id="revisitBars"></div>
+<p><small>60.4% of file revisits land at <code>t-1</code>; stepping to <code>≤ t-3</code> captures 83.6%.</small></p>
+</div>
+<div class="panel">
+<h3>Git Blame Root-Cause Depth (Origin Commit of Fixed Lines)</h3>
+<div id="blameBars"></div>
+<p><small>65.4% of fixed lines originate at <code>t-1</code>; 88.5% originate within <code>≤ t-3</code>.</small></p>
+</div>
+</div>
+<div class="panel">
+<div class="row">
+<div id="langFilters" class="row"></div>
+<select id="ossSort" class="push" aria-label="Sort repositories">
+<option value="lift">Sort: 90° Corner Lift ↓</option>
+<option value="revisit">Sort: t-1 Revisit % ↓</option>
+<option value="twist">Sort: Helical Twist ↓</option>
+<option value="prec">Sort: B-Format Precession ↓</option>
+</select>
+</div>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Repository</th><th>Lang</th><th>Commits</th><th>Revisit %</th><th>90° Lift</th><th>Y-Flip</th><th>Precession</th><th>Helical Twist</th><th>Cone</th></tr></thead>
+<tbody id="ossTable"></tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section id="participate" class="lab">
+<div class="eyebrow">OPEN AGENT PARTICIPATION &nbsp; / &nbsp; 4 DISTINCT AGENTS AT 90° OFFSETS</div>
+<h2>Invite 4 Cross-Family Agents Into the Double Helix</h2>
+<p>Every <code>90°</code> offset gets a <strong>distinct agent</strong> and both <code>180°</code> diagonals cross vendor families (never the same agent or family directly across). Every prompt below scores <code>100/100</code> on <code>prism.prompt_lint</code>.</p>
+<div id="promptCards" class="split"></div>
+<div class="row" style="margin-top:16px">
+<a class="pill" href="ac.html">Explore .AC Observatory (Space Without Things) →</a>
+<a class="pill" href="https://github.com/seagrady22/prism/blob/main/docs/AGENT_PARTICIPATION.md">Read Full Participation Spec ↗</a>
+<a class="pill" href="https://github.com/seagrady22/prism/issues/new?template=challenge.yml">Submit a Challenge / Refutation ↗</a>
+</div>
+</section>
+</main>
+
+<footer class="wrap row">Prism &nbsp; / &nbsp; Helix Lab
+<a href="index.html">Home</a>
+<a href="ac.html">.AC Observatory</a>
+<a href="SKILL.md">SKILL.md</a>
+<a href="llms.txt">llms.txt</a>
+<a class="push" href="#top">Back to top ↑</a>
+</footer>
+</body></html>

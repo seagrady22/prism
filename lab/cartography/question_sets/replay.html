@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prism · How many questions?</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f5ee;color:#143934;font:16px/1.45 system-ui,sans-serif;margin:0}
+main{max-width:1080px;margin:auto;padding:26px 4vw 48px}
+header,.row,.key{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #b9c7bf;padding-bottom:10px}
+header,small,label{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.07em;text-transform:uppercase}
+h1,h2{font:normal 44px/1.1 Georgia,serif;letter-spacing:-.03em;margin:20px 0 10px}h2{font-size:26px;margin:5px 0 12px}
+p{margin:9px 0 14px} select{padding:7px 9px;max-width:100%;border:1px solid #89a297;border-radius:5px;background:white;color:inherit;font:14px system-ui;cursor:pointer}
+.controls{margin:16px 0}
+#chart{background:#103d39;border-radius:10px;padding:20px 24px;color:#fffefa}
+.key{font-size:13px;justify-content:start;gap:15px}
+.key i{display:inline-block;width:11px;height:11px;margin-right:6px;border-radius:2px}
+.a{background:#9badba}.b{background:#7dd5b8}.c{background:#ffc672}
+#bars{display:flex;gap:4px;margin-top:10px}
+button{font:14px ui-monospace,monospace;border:1px solid transparent;cursor:pointer;color:inherit;background:none;border-radius:6px;flex:1;min-width:0;padding:6px 0}
+button:hover,button[aria-pressed=true]{background:#23554f;border-color:#97b9ac}
+.bar{height:135px;display:flex;justify-content:center;align-items:end;gap:3px;border-bottom:1px solid #75938d;margin:0 4px 5px}
+.bar i{width:22%;max-width:22px;min-height:1px;border-radius:3px 3px 0 0}
+#chart p{font-size:13px;color:#c5e1d7;margin:10px 0 0}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+article{border:1px solid #c8d3c9;background:#fffefa;border-radius:9px;padding:14px 18px}
+strong{display:block;font-size:23px;font-weight:550;font-variant-numeric:tabular-nums}
+.note,#timing{font-size:14px;color:#415f57}
+#example{padding:20px 22px;margin-top:20px}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.q{display:flex;gap:8px;justify-content:space-between;border-top:1px solid #dce4de;padding:7px 0;font:13px/1.6 ui-monospace,monospace}
+.q b{color:#137253}.q .no{color:#9b4521}
+#context{font-size:15px}
+@media(max-width:720px){.split,.metrics{grid-template-columns:1fr;gap:7px}h1{font-size:36px}#chart{padding:14px}.bar{gap:2px;margin-inline:1px}.metrics article{padding:10px 14px}label{display:grid;gap:4px}}
+</style>
+<main>
+<header><span>Prism &nbsp; / &nbsp; Cartography</span><span>1,528 trials · Six studies</span></header>
+<h1>How many questions are enough?</h1>
+<p>Prism sees the remaining records. It has to find which inputs belong in the study without knowing how many valid rows were hidden.</p>
+<div class="row controls">
+<label>Goal &nbsp;<select id="goal"><option value="guard">Identify the guard</option><option value="rows">Recover every output</option></select></label>
+<label>Evidence &nbsp;<select id="evidence"><option value="live">Evaluate AC on demand</option><option value="timing">Read stored answers</option><option value="reuse">Evaluate AC and reuse plans</option></select></label>
+<label>Measure &nbsp;<select id="unit"><option value="q">Questions per trial</option><option value="cpu">CPU per trial</option></select></label>
+</div>
+<section id="chart">
+<div class="row"><div class="key"><span><i class="a"></i>Check every gap</span><span><i class="b"></i>Fixed minimum</span><span><i class="c"></i>Adaptive</span></div><small id="axis"></small></div>
+<div id="bars"></div>
+<p>Hidden rows per trial · Select a group to inspect its measurements.</p>
+</section>
+<p id="heading"></p><div id="metrics" class="metrics" aria-live="polite"></div>
+<p id="timing"></p>
+<article id="example">
+<div class="row"><h2>Replay the distinguishing questions</h2><label>Study &nbsp; <select id="study"></select></label></div>
+<p id="context"></p>
+<div class="split"><section><small>Fixed · separates every candidate</small><div id="fixed"></div></section><section><small>Adaptive · follows the answers</small><div id="adaptive"></div></section></div>
+<p id="foot" class="note"></p>
+</article>
+<p class="note">The fixed list is the shortest list that distinguishes every remaining guard on the finite grid. The adaptive strategy minimizes worst-case depth. Its actual path can differ from the shortest proof available in hindsight. All results assume the true guard is in the search vocabulary.</p>
+</main>
+<script>
+const data=__RESULTS__;
+const el=id=>document.getElementById(id);
+const make=(tag,txt,style='')=>{const n=document.createElement(tag);n.textContent=txt;n.className=style;return n};
+const labels=['Check every gap','Fixed minimum','Adaptive'];
+let depth='2';
+const depths=Object.keys(data.by_depth);
+function values(k){
+ const row=data.by_depth[k],reuse=el('evidence').value==='reuse',cpu=el('unit').value==='cpu',all=el('goal').value==='rows';
+ const keys=reuse?['scan','minimum_reuse','adaptive_reuse']:all?['scan','records','adaptive_records']:['scan','minimum','adaptive'];
+ const perMode=keys.map(key=>reuse?data.reuse[k][key][cpu?'median_ms':'calls']:row[el('evidence').value][cpu?'cpu_ms':'queries'][key]);
+ return perMode.map(n=>n*(cpu?1000:1)/row.trials);
+}
+function display(){
+ const cpu=el('unit').value==='cpu',u=cpu?' µs':'';
+ el('axis').textContent=cpu?'CPU · µs per trial':'Questions per trial';
+ const top=Math.max(...depths.flatMap(values));
+ const bars=el('bars');bars.replaceChildren();
+ for(const k of depths){
+  const b=make('button',''),g=make('div','','bar');
+  const v=values(k);
+  b.title=k+' hidden · '+v.map((n,j)=>labels[j]+' '+n.toFixed(2)+u).join(' · ');
+  b.setAttribute('aria-label',b.title);b.setAttribute('aria-pressed',k===depth);
+  v.forEach((n,j)=>{const i=make('i','','abc'[j]);i.style.height=100*n/top+'%';g.append(i)});
+  b.append(g,k);b.onclick=()=>{depth=k;display()};bars.append(b);
+ }
+ const row=data.by_depth[depth],v=values(depth);
+ el('heading').textContent=depth+' hidden '+(depth==='1'?'row':'rows')+' · '+row.trials+' trials · mean per trial';
+ el('metrics').replaceChildren(...v.map((n,j)=>{
+  const b=make('article',''),change=100*(n/v[0]-1);
+  b.append(make('small',labels[j]),make('strong',n.toFixed(2)+u),make('div',j===0?'Comparison baseline':Math.abs(change).toFixed(1)+'% '+(change>0?'more':cpu?'less':'fewer')+(cpu?' CPU':' questions'),'note'));
+  return b;
+ }));
+ el('timing').textContent='CPU includes planning and local evidence calls. Each depth uses prepared grids and the median of five runs. Depth 1 covers every single omission. Depths 2–10 each use 32 samples per study.';
+ const p=data.examples[depth][el('study').value];
+ el('context').textContent='One trial has '+p.gaps+' gaps and '+p.alternatives+' distinct candidate guards. Each question asks whether the listed input requires a result.';
+ for(const id of ['fixed','adaptive']){
+   el(id).replaceChildren(...p[id].map(([x,y])=>{const q=make('div','','q');q.append(make('span',x),make('b',y,y==='Valid'?'':'no'));return q}));
+ }
+ el('foot').textContent='To recover every output, the adaptive plan needs '+p.extra+' additional valid '+(p.extra===1?'row':'rows')+' after the questions shown here.';
+}
+for(const s of Object.keys(data.examples[depth]))el('study').add(new Option(s,s));
+el('study').value='phase';
+if(!data.reuse)el('evidence').options[2].remove();
+el('evidence').onchange=()=>{if(el('evidence').value==='reuse')el('goal').value='rows';display()};
+el('goal').onchange=()=>{if(el('goal').value==='guard'&&el('evidence').value==='reuse')el('evidence').value='live';display()};
+el('unit').onchange=el('study').onchange=display;display();
+</script>
+</html>

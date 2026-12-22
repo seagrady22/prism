@@ -262,6 +262,24 @@ assert isinstance(_idx, PrimeLobeIndex) and _idx.stats()['stiff_primes'] >= 2
 _lrep = _idx.expand_lobe(['pkg/core.py::entry'], knob=0.5, delta_budget_tokens=400)
 assert 'pkg/lib.py::compute' in _lrep.inflated_ids and _lrep.quench_reason == 'EQUILIBRATE_EXACT_COVER'
 assert isinstance(find_resonant_twins(_levs, _lsrcs, ['pkg/core.py::entry']), tuple)
+import prism.ac as _ac
+from prism.helix import BUILTIN_DATASETS, DEFAULT_DOUBLE_PARTNERS, SINGLE_PARTNERS, build_spl_helix_spec
+from prism.helix_recursive import MODEL_ROSTER, parse_model_pool, sample_random_quad
+from prism.helix_self_heal import SelfHealPolicy, build_quadrant_corridors, self_heal_helix_ring
+from prism.helix_spl import build_per_agent_spl_specs, materialize_git_snapshot, reconcile_helix_verdicts
+from prism.spl_agent import DUMMY_KEY_PREFIX, assert_zero_real_keys_in_env, build_virtio_qemu_args, validate_proxy_frame
+import random as _rnd
+_, _ac_laws = _ac.parse("domain z\\nlaw id\\n    for x in [1, 2, 3]\\n    expect y = x\\n")
+assert _ac.compile_release(_ac_laws)["outputs"]["y"]["form"] == "polynomial"
+assert len(DEFAULT_DOUBLE_PARTNERS) == 2 and 'claude' in SINGLE_PARTNERS and len(BUILTIN_DATASETS) >= 3
+assert build_spl_helix_spec('.', ac_paths=['a.ac'], code_paths=['a.py'])['status'] == 'PLANNED_DRY_RUN'
+assert len(MODEL_ROSTER) == 7 and len(sample_random_quad(parse_model_pool('all'), rng=_rnd.Random(1))) == 4
+assert len(build_quadrant_corridors(4)) == 4 and self_heal_helix_ring([{'slot_id': 'Q0', 'azimuth_deg': 10.0, 'ok': True}, {'slot_id': 'Q1', 'azimuth_deg': 100.0, 'ok': True}], policy=SelfHealPolicy())['ok'] is True
+assert callable(build_per_agent_spl_specs) and callable(materialize_git_snapshot)
+assert reconcile_helix_verdicts([{'slot_id': 'S0', 'verdict': 'HOLDS', 'goalpost_integrity': 'INTACT'}])['ok'] is True
+assert_zero_real_keys_in_env({'SPL_UNIT_DUMMY_KEY': DUMMY_KEY_PREFIX + 'S0'})
+assert validate_proxy_frame({'v': 1, 'provider': 'anthropic', 'method': 'POST', 'path': '/v1/messages', 'headers': {'x-api-key': DUMMY_KEY_PREFIX + 'S0'}})[0] == 'anthropic'
+assert '-chardev' in build_virtio_qemu_args('/tmp/test.sock')
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

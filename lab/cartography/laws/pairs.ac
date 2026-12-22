@@ -1,0 +1,20 @@
+# Edges between distinct vertices. directed = 1 distinguishes both orders.
+domain pairs
+
+law too_few
+    for vertices in [0, 1]
+    expect edges = 0
+
+law first_connection
+    given vertices = 2
+    expect edges = 1
+
+law every_pair
+    for vertices in [3, 4, 5, 6]
+    expect edges = vertices * (vertices - 1) / 2
+
+law direction_matters
+    for vertices in [0, 1, 2, 3, 4]
+    given directed = 1
+    default directed = 0
+    expect edges = vertices * (vertices - 1)

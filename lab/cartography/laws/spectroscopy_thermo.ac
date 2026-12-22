@@ -1,0 +1,29 @@
+# Atomic Spectroscopy, Optical Dispersion & Thermodynamics Exact Rational Laws
+# Grounded in SHA-256-pinned NIST CODATA 2022 (.prism_hub/datasets/codata_2022.txt,
+# sha256: 77fb90e66c40db3e; Rydberg constant R_inf = 10 973 731.568 157 m^-1).
+#
+# Symbolically rediscovers four foundational exact rational laws purely from positional tables:
+#   1. Bohr Hydrogen Energy Levels:   bohr_energy = (-1) / (n * n)  [in Rydberg units]
+#   2. Hydrogen Balmer Visible Lines: balmer_ratio = (-4 + n * n) / (4 * n * n)
+#        - H-alpha (n=3): 5/36, H-beta (n=4): 3/16, H-gamma (n=5): 21/100, H-delta (n=6): 2/9
+#        - Unseen H-epsilon (n=7): exact 45/196; n=0 -> pole; n=1 -> sign inversion (-3/4)!
+#   3. Carnot Heat Engine Efficiency: carnot_eta = (t_hot - t_cold) / t_hot
+#        - t_hot=0 -> pole; t_cold > t_hot -> sign inversion (2nd Law violation!)
+#   4. Thin-Lens Optical Equation:    focal_length = (u * v) / (u + v)
+domain spectroscopy_thermo
+
+law hydrogen_balmer_series
+    for n in [3, 4, 5, 6, 8, 9, 10, 12]
+    expect bohr_energy = -1 / (n * n)
+    expect balmer_ratio = 1 / 4 - 1 / (n * n)
+
+law carnot_heat_engine
+    for t_hot in [300, 400, 500, 600]
+    for t_cold in [100, 200, 300]
+    where t_cold <= t_hot
+    expect carnot_eta = 1 - t_cold / t_hot
+
+law thin_lens_optics
+    for u in [2, 3, 4, 6]
+    for v in [2, 3, 4, 6]
+    expect focal_length = (u * v) / (u + v)

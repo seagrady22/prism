@@ -1,0 +1,10 @@
+# Two point masses on a line.
+domain centroid
+
+law balance
+    for left in [1, 2, 3, 4]
+    for right in [1, 2, 3, 4]
+    for separation in [1, 3, 5]
+    expect center = separation * right / (left + right)
+    expect left_share = left / (left + right)
+    expect right_share = right / (left + right)

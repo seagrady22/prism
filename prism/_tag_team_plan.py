@@ -37,7 +37,7 @@ _CODE_EXTS: frozenset[str] = PROGRAM_SUFFIXES | frozenset(
     {
         ".md", ".ld", ".lds", ".mk", ".kconfig", ".config",
         ".dts", ".dtsi", ".dtso", ".nix", ".bb", ".bbclass", ".spec",
-        ".ebuild", ".patch", ".diff", ".yaml", ".yml", ".toml", ".json",
+        ".ebuild", ".patch", ".diff", ".yaml", ".yml", ".toml", ".json", ".jsonl", ".ac",
     }
 )
 _EXACT_TARGET_NAMES: frozenset[str] = frozenset(
@@ -154,7 +154,7 @@ def discover_target_paths(
 def _classify_file_axis(ring_entry: Mapping[str, Any], path: str) -> str:
     """Assign a file's primary spatial axis from its Ch. 9 B-Format (X, Y, Z) vector."""
     low = Path(path).name.lower()
-    if low.startswith("test_") or low.endswith("_test.py") or "/tests/" in f"/{path.lower()}":
+    if low.startswith("test_") or low.endswith("_test.py") or low.endswith(".ac") or "/tests/" in f"/{path.lower()}":
         return "contracts-tests"
     if low.startswith("_native") or low.endswith((".c", ".cc", ".cpp", ".h", ".hpp")):
         return "ffi-native"

@@ -1,0 +1,52 @@
+# Keplerian Conic Orbits, Apollonius Semi-Latus Geometry & Cubic Crystallography (BCC Bragg Parity).
+# Anchored to SHA-256-pinned CODATA 2022 (.prism_hub/datasets/codata_2022.txt, sha256=77fb90e66c40db3e).
+# Pure exact-rational Q (zero floats, zero square roots):
+#   • Apollonius-Kepler Conic : r_apo + r_peri = 2*semi_major, ecc_sq + one_minus_e2 = 1,
+#                               semi_latus * semi_major = b_sq, one_minus_e2 * semi_major = semi_latus,
+#                               ecc_signed * semi_major = focal_signed, r_apo * r_peri = b_sq
+#   • Bragg Reciprocal Lattice: d_sq * inv_d_sq = 1  (d_hkl^2 * |G|^2 = 1)
+#   • BCC X-Ray Selection Rule: 2 * bcc_half_sum + bcc_parity = h_b + k_b + l_b  (F_2 systematic absence!)
+#   • Bound/Escape & Conic Cone: is_elliptic = |e_num| < e_den, is_bound + is_escape = 1
+domain kepler_conics_crystallography
+
+law kepler_apsidal_conic
+    # Orbit with apsidal radii (r_1, r_2): a=(r1+r2)/2, p=2*r1*r2/(r1+r2), b^2=r1*r2, c=(r1-r2)/2, e=c/a
+    for r_1 in [1, 2, 3, 4, 5, 6]
+    for r_2 in [1, 2, 3, 4, 5, 6]
+    expect semi_major = (r_1 + r_2) / 2
+    expect semi_latus = (2 * r_1 * r_2) / (r_1 + r_2)
+    expect b_sq = r_1 * r_2
+    expect r_apo = r_1 if r_1 >= r_2 else r_2
+    expect r_peri = r_1 if r_1 <= r_2 else r_2
+    expect focal_signed = (r_1 - r_2) / 2
+    expect ecc_signed = (r_1 - r_2) / (r_1 + r_2)
+    expect ecc_sq = ((r_1 - r_2) * (r_1 - r_2)) / ((r_1 + r_2) * (r_1 + r_2))
+    expect one_minus_e2 = (4 * r_1 * r_2) / ((r_1 + r_2) * (r_1 + r_2))
+
+law bragg_reciprocal_lattice
+    # Cubic crystal Miller planes (h_m, k_m, 1): reciprocal-space duality d_hkl^2 * |G|^2 = 1
+    for h_m in [1, 2, 3, 4, 5]
+    for k_m in [1, 2, 3, 4, 5]
+    expect inv_d_sq = h_m * h_m + k_m * k_m + 1
+    expect d_sq = 1 / (h_m * h_m + k_m * k_m + 1)
+
+law bcc_xray_selection_rule
+    # Body-Centered Cubic (BCC) Bragg reflection allowed iff (h + k + l) % 2 == 0
+    for h_b in [0, 1, 2]
+    for k_b in [0, 1, 2]
+    for l_b in [0, 1, 2]
+    expect bcc_parity = (h_b + k_b + l_b) % 2
+    expect bcc_half_sum = (h_b + k_b + l_b) // 2
+
+law conic_eccentricity_cone
+    # Elliptic |e| < 1 and non-hyperbolic |e| <= 1 cones for rational eccentricity e = e_num / e_den
+    for e_den in [1, 2, 3, 4]
+    for e_num in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect is_elliptic = e_num < e_den and -e_num < e_den
+    expect is_non_hyperbolic = e_num <= e_den and -e_num <= e_den
+
+law orbit_escape_partition
+    for v_orb in [1, 2, 3, 4, 5]
+    for v_esc in [1, 2, 3, 4, 5]
+    expect is_bound = v_orb < v_esc
+    expect is_escape = v_orb >= v_esc

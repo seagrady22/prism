@@ -1,0 +1,98 @@
+# SI 2019 Exact Dimensional Basis grounded in SHA-256-pinned NIST CODATA 2022
+# (.prism_hub/datasets/codata_2022.txt, sha256: 77fb90e66c40db3e).
+#
+# "Space without things": the 2019 SI redefinition retired physical artifacts
+# (such as the platinum-iridium kilogram cylinder Le Grand K) and rebuilt every
+# unit strictly from four exact invariants of empty space & quantum metrology:
+#   - h      (Planck constant:              6.62607015e-34 J Hz^-1, exact)
+#   - c      (speed of light in vacuum:     299792458 m s^-1, exact)
+#   - e      (elementary charge:            1.602176634e-19 C, exact)
+#   - cs     (Cs-133 hyperfine frequency:   9192631770 Hz, exact)
+#
+# Given classical SI base exponents (m, l, t, i) for [M^m L^l T^t I^i],
+# Prism AC 0.20 symbolically rediscovers the exact change-of-basis laws:
+#   h_exp  = m
+#   c_exp  = l - 2*m
+#   e_exp  = i
+#   cs_exp = m - l - t + i
+domain codata_si_space
+
+law empty_space_dimensionless
+    given m = 0
+    given l = 0
+    given t = 0
+    given i = 0
+    expect h_exp = 0
+    expect c_exp = 0
+    expect e_exp = 0
+    expect cs_exp = 0
+
+law time_second
+    given m = 0
+    given l = 0
+    given t = 1
+    given i = 0
+    expect h_exp = 0
+    expect c_exp = 0
+    expect e_exp = 0
+    expect cs_exp = -1
+
+law length_meter
+    given m = 0
+    given l = 1
+    given t = 0
+    given i = 0
+    expect h_exp = 0
+    expect c_exp = 1
+    expect e_exp = 0
+    expect cs_exp = -1
+
+law mass_kilogram_no_artifact
+    given m = 1
+    given l = 0
+    given t = 0
+    given i = 0
+    expect h_exp = 1
+    expect c_exp = -2
+    expect e_exp = 0
+    expect cs_exp = 1
+
+law current_ampere
+    given m = 0
+    given l = 0
+    given t = 0
+    given i = 1
+    expect h_exp = 0
+    expect c_exp = 0
+    expect e_exp = 1
+    expect cs_exp = 1
+
+law energy_joule_planck
+    given m = 1
+    given l = 2
+    given t = -2
+    given i = 0
+    expect h_exp = 1
+    expect c_exp = 0
+    expect e_exp = 0
+    expect cs_exp = 1
+
+law resistance_von_klitzing
+    given m = 1
+    given l = 2
+    given t = -3
+    given i = -2
+    expect h_exp = 1
+    expect c_exp = 0
+    expect e_exp = -2
+    expect cs_exp = 0
+
+law magnetic_flux_quantum
+    given m = 1
+    given l = 2
+    given t = -2
+    given i = -1
+    expect h_exp = 1
+    expect c_exp = 0
+    expect e_exp = -1
+    expect cs_exp = 0

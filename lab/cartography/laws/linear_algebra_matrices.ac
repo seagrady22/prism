@@ -1,0 +1,54 @@
+# Linear Algebra: 2x2 Matrix Inverse & Determinant Singularity, Vieta-Newton Eigenvalues,
+# Sylvester Positive-Definite Cone & Cayley SO(2) Orthogonal Rotations.
+# Pure exact-rational Q (zero floats, zero square roots):
+#   • Matrix Inverse     : det_a * det_inv = 1, det_a * trace_inv = trace_a, inv_00 + inv_11 - trace_inv = 0
+#   • Eigenvalue Vieta   : l_max + l_min - tr_v = 0, l_max * l_min = det_v, tr_sq_mat - disc_v - 2*det_v = 0
+#   • Sylvester SPD Cone : is_spd = |q_off| < p_diag, is_psd = |q_off| <= p_diag
+#   • Cayley SO(2)       : cos_r^2 + sin_r^2 = 1  (det(R) = 1 orthogonality invariant!)
+domain linear_algebra_matrices
+
+law matrix_2x2_inverse
+    # Invertible 2x2 matrix [[a, b], [1, d]] with det = a*d - b > 0 on verified grid:
+    # empty space probes the exact singular-matrix pole a*d - b = 0!
+    for a in [2, 3, 4, 5]
+    for d in [2, 3, 4, 5]
+    for b in [1, 2, 3]
+    expect det_a = a * d - b
+    expect trace_a = a + d
+    expect det_inv = 1 / (a * d - b)
+    expect inv_00 = d / (a * d - b)
+    expect inv_11 = a / (a * d - b)
+    expect trace_inv = (a + d) / (a * d - b)
+
+law vieta_newton_eigenvalues
+    # Eigenvalue invariants of a 2x2 matrix with spectrum (l1, l2):
+    #   tr = l1 + l2, det = l1 * l2, disc = (l1 - l2)^2, tr(A^2) = l1^2 + l2^2
+    for l1 in [1, 2, 3, 4, 5]
+    for l2 in [1, 2, 3, 4, 5]
+    expect tr_v = l1 + l2
+    expect det_v = l1 * l2
+    expect disc_v = (l1 - l2) * (l1 - l2)
+    expect tr_sq_mat = l1 * l1 + l2 * l2
+    expect l_max = l1 if l1 >= l2 else l2
+    expect l_min = l1 if l1 <= l2 else l2
+    expect spec_gap = l1 - l2 if l1 >= l2 else l2 - l1
+    expect signed_gap = l1 - l2
+
+law sylvester_spd_cone
+    # Symmetric Toeplitz 2x2 [[p_diag, q_off], [q_off, p_diag]]: SPD iff |q_off| < p_diag, PSD iff |q_off| <= p_diag
+    for p_diag in [1, 2, 3, 4]
+    for q_off in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect is_spd = q_off < p_diag and -q_off < p_diag
+    expect is_psd = q_off <= p_diag and -q_off <= p_diag
+
+law diag_dominance_partition
+    for p_pos in [1, 2, 3, 4, 5]
+    for q_pos in [1, 2, 3, 4, 5]
+    expect is_strict_diag_dom = q_pos < p_pos
+    expect is_singular_or_indef = q_pos >= p_pos
+
+law so2_cayley_rotation
+    # Cayley parametrization of SO(2): R(s) = [[(1-s^2)/(1+s^2), -2s/(1+s^2)], [2s/(1+s^2), (1-s^2)/(1+s^2)]]
+    for s_rot in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect cos_r = (1 - s_rot * s_rot) / (1 + s_rot * s_rot)
+    expect sin_r = (2 * s_rot) / (1 + s_rot * s_rot)

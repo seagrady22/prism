@@ -1,0 +1,35 @@
+{
+  "status": "Proposed synthetic examples for H-16. No production policy approval implied.",
+  "load_quantity": {
+    "measured": [12, 17.5, 100, 100.5],
+    "outlier_cap": 100,
+    "use_cases": [
+      {"id": "volume", "units": ["TCY"], "yard_allowance": 12, "scales": true, "expect": "allowance"},
+      {"id": "weight", "units": ["Ton", "TN", "Tons"], "yard_allowance": 12, "scales": true, "expect": "measurement_or_outlier"},
+      {"id": "count", "units": ["Load"], "scales": true, "expect": "one"},
+      {"id": "material", "units": ["TCY"], "material_quantity": 9, "scales": true, "expect": "material"},
+      {"id": "fixed", "units": ["TCY"], "per_load": 8, "scales": false, "expect": "fixed"},
+      {"id": "unknown", "units": ["TCY"], "scales": false, "expect": "blank"}
+    ],
+    "binding": {
+      "entry": "gex.billing.load_qty.per_load_qty",
+      "fixed": {"is_tt": false},
+      "inputs": {"unit": "line_uom", "yard_allowance": "solo_tcy_rate", "scales": "uses_vendor_scales", "material_quantity": "material_default", "per_load": "qty_per_load", "measured": "lt_units", "outlier_cap": "outlier_cap"},
+      "observations": ["quantity", "basis"],
+      "basis": {"allowance": "solo_rate", "measurement": "lt_units", "outlier": "lt_units_outlier", "one": "per_load_line", "material": "material_default", "fixed": "qty_per_load", "blank": "unset"}
+    }
+  },
+  "source_excerpt": {
+    "lines": ["def run():", "    return 7"],
+    "separator": ["\n", "\r\n"],
+    "omit_one_based": [[], [1], [2], [1, 2]],
+    "terms": [[], ["return"]],
+    "expect": "Keep exactly the non-omitted lines in order, including the original internal separator. Report only their original line numbers.",
+    "binding": {
+      "entry": "prism.furnace._slice_monolith_span",
+      "fixed": {"start_line": 1, "max_slice_tokens": 48, "seam_names": []},
+      "inputs": {"lines": "body_lines", "omit_one_based": "excluded_rel_lines", "terms": "task_terms", "crlf_lines": "raw_body_lines"},
+      "observations": ["text", "line_ranges"]
+    }
+  }
+}

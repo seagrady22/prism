@@ -1,0 +1,39 @@
+# For each complex s, the inputs are exact predicates supplied by mathematics.
+# A refuter is a counterexample to Mathlib's RiemannHypothesis at this s.
+# This finite table tests the implication. Lean must discharge the universal claim.
+domain riemann
+
+law point_one_is_excluded
+    given at_one = true
+    for zero in [true, false]
+    for trivial in [true, false]
+    for on_line in [true, false]
+    expect refuter = false
+
+law nonzeros_are_excluded
+    given at_one = false
+    given zero = false
+    for trivial in [true, false]
+    for on_line in [true, false]
+    expect refuter = false
+
+law negative_even_zeros_are_excluded
+    given at_one = false
+    given zero = true
+    given trivial = true
+    for on_line in [true, false]
+    expect refuter = false
+
+law critical_line
+    given at_one = false
+    given zero = true
+    given trivial = false
+    given on_line = true
+    expect refuter = false
+
+law off_line_would_refute
+    given at_one = false
+    given zero = true
+    given trivial = false
+    given on_line = false
+    expect refuter = true

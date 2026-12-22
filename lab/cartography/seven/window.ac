@@ -1,0 +1,14 @@
+# Idealized transit observations. Minutes relative to a reference time.
+domain window
+
+law exact
+    for measured in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    for predicted in [-2, -1, 0, 1, 2]
+    expect accepted = measured == predicted
+
+law resolution
+    for measured in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    for predicted in [-2, -1, 0, 1, 2]
+    for radius in [1, 2]
+    default radius = 0
+    expect accepted = predicted - radius <= measured and measured <= predicted + radius

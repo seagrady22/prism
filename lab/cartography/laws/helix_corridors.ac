@@ -1,0 +1,36 @@
+# Self-Healing 90-Degree Helix Corridor & Aperture Geometry Law
+# Grounded directly in prism/helix_self_heal.py (build_quadrant_corridors, _wrap_360, SelfHealPolicy).
+#
+# Demonstrates all three exact symbolic discovery engines in Prism AC 0.20 working together
+# on Prism's own Helix mathematics — purely from positional records:
+#   1. Exact Affine:   corridor_low, corridor_high, corridor_width (margin safety bounds)
+#   2. Exact Rational: aperture_spacing = (360) / (active_agents)  (4->90, 3->120, 2->180; pole-safe at 0!)
+#   3. Exact Cyclic:   stepped_angle = (angle + step) % ring_deg, winding_delta = (angle + step) // ring_deg
+domain helix_corridors
+
+law corridor_bounds
+    for origin in [0, 15, 30]
+    for quadrant in [0, 1, 2, 3]
+    for margin in [0, 5, 10]
+    expect corridor_low = origin + 90 * quadrant + margin
+    expect corridor_high = origin + 90 * quadrant + 90 - margin
+
+law corridor_width_linear
+    for margin in [0, 5, 10, 15, 20]
+    expect corridor_width = 90 - 2 * margin
+
+law corridor_width_cap
+    for margin in [25, 30, 40]
+    expect corridor_width = 45
+
+law aperture_rebalance
+    for active_agents in [1, 2, 3, 4, 6]
+    expect aperture_spacing = 360 / active_agents
+
+law cyclic_microstep
+    for ring_deg in [90, 180, 360]
+    for angle in [0, 1, 89, 179, 359]
+    for step in [-2, -1, 0, 1, 2]
+    where angle < ring_deg
+    expect stepped_angle = (angle + step) % ring_deg
+    expect winding_delta = (angle + step) // ring_deg

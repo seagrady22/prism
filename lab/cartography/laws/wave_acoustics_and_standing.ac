@@ -1,0 +1,52 @@
+# Wave Mechanics, Standing-Wave Acoustics & Mach Regimes.
+# Anchored to SHA-256-pinned CODATA 2022 (.prism_hub/datasets/codata_2022.txt, sha256=77fb90e66c40db3e).
+# First single scientific .ac domain exercising ALL SIX Prism AC conservation classes simultaneously:
+#   1. Product (Q×)      : freq * period = 1  &  freq * wavelength = wave_speed  (lambda * f = v!)
+#   2. Affine (Q)        : f_hi + f_lo - 2 * carrier_f = 0  &  f_hi - f_lo - beat_f = 0
+#   3. Quadratic (Q²)    : beat_f^2 - signed_diff^2 = 0
+#   4. Euclidean (mq+r)  : 2 * mode_div2 + mode_mod2 = mode_n
+#   5. Lattice (Z)       : open_nodes - mode_div2 - closed_lo = 1
+#   6. Partition (B)     : is_sub_pos + is_sup_pos = 1
+domain wave_acoustics_and_standing
+
+law standing_wave_dispersion
+    # Open-open pipe / taut string of length L, wave speed v, harmonic mode n:
+    #   wavelength = 2*L / n,  freq = n*v / (2*L),  period = 2*L / (n*v)
+    #   => freq * period = 1   AND   freq * wavelength = wave_speed!
+    for length in [1, 2, 3, 4]
+    for speed in [2, 4, 6]
+    for mode in [1, 2, 3, 5]
+    expect wavelength = (2 * length) / mode
+    expect freq = (mode * speed) / (2 * length)
+    expect period = (2 * length) / (mode * speed)
+    expect wave_speed = speed
+
+law acoustic_beat_envelope
+    # Superposition of two tones (f1, f2): carrier=(f1+f2)/2, beat=|f1-f2|, high=max, low=min
+    for f1 in [100, 200, 300, 400, 500]
+    for f2 in [100, 200, 300, 400, 500]
+    expect carrier_f = (f1 + f2) / 2
+    expect beat_f = f1 - f2 if f1 >= f2 else f2 - f1
+    expect f_hi = f1 if f1 >= f2 else f2
+    expect f_lo = f2 if f1 >= f2 else f1
+    expect signed_diff = f1 - f2
+
+law harmonic_parity_lattice
+    # Integer harmonic node splitting: continuous Euclidean 2*div + mod = mode_n vs discrete Z-lattice
+    for mode_n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    expect open_nodes = mode_n
+    expect mode_div2 = mode_n // 2
+    expect mode_mod2 = mode_n % 2
+    expect closed_lo = (mode_n - 1) // 2
+
+law mach_cone_and_regimes
+    # Signed subsonic cone |v_flow| < c_sound AND positive subsonic/supersonic boolean partition
+    for c_sound in [1, 2, 3, 4]
+    for v_flow in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect subsonic_cone = v_flow < c_sound and -v_flow < c_sound
+
+law positive_mach_partition
+    for c_pos in [1, 2, 3, 4, 5]
+    for v_pos in [1, 2, 3, 4, 5]
+    expect is_sub_pos = v_pos < c_pos
+    expect is_sup_pos = v_pos >= c_pos

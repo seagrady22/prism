@@ -1,0 +1,29 @@
+# Bayes' Theorem, 4-Variable Two-Body Center of Mass & 3-Simplex Barycentric Conservation.
+# Exercises 3-variable degree-(2,2) exact rational synthesis (`P(H|E)`), 4-variable rational
+# lever/center-of-mass `(m1*x1 + m2*x2) / (m1 + m2)`, and exact probability/barycentric
+# conservation (`p_false_alarm + p_post = 1`, `w1 + w2 = 1`, `wa + wb + wc = 1`).
+domain bayes_and_barycentric
+
+law bayes_posterior_theorem
+    for p in [1/5, 2/5, 3/5, 4/5]
+    for sens in [1/2, 3/4, 9/10]
+    for fpr in [1/10, 1/5, 1/2]
+    expect p_post = (p * sens) / (p * sens + (1 - p) * fpr)
+    expect p_false_alarm = ((1 - p) * fpr) / (p * sens + (1 - p) * fpr)
+
+law two_body_center_of_mass
+    for m1 in [1, 2, 3]
+    for m2 in [1, 2, 3]
+    for x1 in [0, 2, 4]
+    for x2 in [1, 3, 5]
+    expect x_cm = (m1 * x1 + m2 * x2) / (m1 + m2)
+    expect w1 = m1 / (m1 + m2)
+    expect w2 = m2 / (m1 + m2)
+
+law three_way_simplex
+    for a in [1, 2, 3]
+    for b in [1, 2, 3]
+    for c in [1, 2, 3]
+    expect wa = a / (a + b + c)
+    expect wb = b / (a + b + c)
+    expect wc = c / (a + b + c)

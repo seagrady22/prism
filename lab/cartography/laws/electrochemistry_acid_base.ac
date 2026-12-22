@@ -1,0 +1,52 @@
+# Electrochemistry, Acid-Base Speciation (Bjerrum / Henderson-Hasselbalch) & Faraday Electrolysis.
+# Anchored to SHA-256-pinned PubChem (3acc7861737a7458) & CODATA 2022 Faraday constant (77fb90e66c40db3e).
+# Zero floats: exact-rational protonation fractions, carbonate diprotic balance, Faraday n*z = Q/F,
+# water autoionization pH + pOH = 14, and galvanic/electrolytic overpotential hinges.
+domain electrochemistry_acid_base
+
+law monoprotic_henderson_hasselbalch
+    # Weak acid HA <-> H+ + A-: alpha_0 = h/(h+ka), alpha_1 = ka/(h+ka), buf_ratio = ka/h
+    # Conservation: alpha_0 + alpha_1 = 1  AND  alpha_0 * buf_ratio = alpha_1!
+    for h_conc in [1, 2, 3, 4, 5]
+    for ka_val in [1, 2, 3, 4, 5]
+    expect alpha_0 = h_conc / (h_conc + ka_val)
+    expect alpha_1 = ka_val / (h_conc + ka_val)
+    expect buf_ratio = ka_val / h_conc
+
+law diprotic_carbonate_speciation
+    # Diprotic acid H2A <-> HA- <-> A2- (scaled Ka1 = 2, Ka2 = 1 => D(h) = h^2 + 2*h + 2):
+    # Conservation: alpha_h2a + alpha_ha + alpha_a = 1 (exact 3-species mass balance, pole-free on R!)
+    for h_dip in [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    expect alpha_h2a = (h_dip * h_dip) / (h_dip * h_dip + 2 * h_dip + 2)
+    expect alpha_ha = (2 * h_dip) / (h_dip * h_dip + 2 * h_dip + 2)
+    expect alpha_a = 2 / (h_dip * h_dip + 2 * h_dip + 2)
+
+law faraday_electrolysis
+    # Faraday's Laws: Q = I * t, n_metal = (I * t) / z  =>  mol_metal * valence_out = charge_q
+    for i_curr in [1, 2, 3, 4]
+    for t_sec in [1, 2, 3]
+    for z_val in [1, 2, 3]
+    expect charge_q = i_curr * t_sec
+    expect valence_out = z_val
+    expect mol_metal = (i_curr * t_sec) / z_val
+
+law galvanic_electrolytic_cell
+    # Cell potential E_cell = E_cath - E_anod: galvanic work vs electrolytic driving voltage
+    # Conservation: work_out - drive_in - e_cell = 0, work_out + drive_in - abs_e = 0, abs_e^2 - e_cell^2 = 0
+    for e_cath in [1, 2, 3, 4, 5]
+    for e_anod in [1, 2, 3, 4, 5]
+    expect e_cell = e_cath - e_anod
+    expect work_out = e_cath - e_anod if e_cath >= e_anod else 0
+    expect drive_in = e_anod - e_cath if e_anod >= e_cath else 0
+    expect abs_e = e_cath - e_anod if e_cath >= e_anod else e_anod - e_cath
+
+law water_autoionization_ph
+    # Temperature-dependent water autoionization (pKw = 12..16 across 100°C..0°C):
+    #   pH + pOH = pKw, acidic iff 2*pH < pKw (neutrality hyperplane pH = pKw/2)
+    for pkw in [12, 13, 14, 15, 16]
+    for ph in [5, 6, 7, 8, 9]
+    expect pkw_out = pkw
+    expect ph_out = ph
+    expect poh_out = pkw - ph
+    expect is_acidic = 2 * ph < pkw
+    expect is_neutral_or_basic = 2 * ph >= pkw

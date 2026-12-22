@@ -1,0 +1,39 @@
+# Digital Logic, Safety Interlocks & De Morgan Duality (`bool_and` / `bool_or` + `boolean_partition`).
+# Uses sparse single/double-fault observation tables (leaving >=50% of each boolean hypercube
+# strictly unobserved in empty space) to verify Valiant exact sole-witness conjunction/disjunction
+# discovery, irrelevant-flag elimination, symbolic De Morgan duality, and empty-space boolean partitions.
+domain digital_logic_interlocks
+
+law aerospace_launch_interlock
+    # 16 of 32 states (<= 2 faults): all 16 triple/quad/quintuple compound faults remain unseen in empty space!
+    for fuel_ready in [false, true]
+    for nav_locked in [false, true]
+    for weather_clear in [false, true]
+    for range_fault in [false, true]
+    for manual_abort in [false, true]
+    where (0 if fuel_ready else 1) + (0 if nav_locked else 1) + (0 if weather_clear else 1) + (1 if range_fault else 0) + (1 if manual_abort else 0) <= 2
+    expect go_launch = fuel_ready and nav_locked and weather_clear and not range_fault and not manual_abort
+    expect scrub_launch = not fuel_ready or not nav_locked or not weather_clear or range_fault or manual_abort
+
+law industrial_fault_tree
+    # 20 of 64 states (<= 1 fault): `shift_day` and `log_enabled` are irrelevant varying flags eliminated automatically!
+    for over_temp in [false, true]
+    for over_press in [false, true]
+    for power_loss in [false, true]
+    for e_stop in [false, true]
+    for shift_day in [false, true]
+    for log_enabled in [false, true]
+    where (1 if over_temp else 0) + (1 if over_press else 0) + (1 if power_loss else 0) + (1 if e_stop else 0) <= 1
+    expect trip_alarm = over_temp or over_press or power_loss or e_stop
+    expect all_clear = not over_temp and not over_press and not power_loss and not e_stop
+
+law zero_trust_write_gate
+    # 10 of 32 states (<= 1 violation + 4 compound): 22 multi-violation denials remain unseen in empty space!
+    for auth_valid in [false, true]
+    for mfa_passed in [false, true]
+    for role_admin in [false, true]
+    for token_revoked in [false, true]
+    for ip_blocked in [false, true]
+    where (0 if auth_valid else 1) + (0 if mfa_passed else 1) + (0 if role_admin else 1) + (1 if token_revoked else 0) + (1 if ip_blocked else 0) <= 1 or (not auth_valid and not mfa_passed and ip_blocked)
+    expect allow_write = auth_valid and mfa_passed and role_admin and not token_revoked and not ip_blocked
+    expect deny_write = not auth_valid or not mfa_passed or not role_admin or token_revoked or ip_blocked

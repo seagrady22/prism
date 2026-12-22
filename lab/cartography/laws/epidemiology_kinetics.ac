@@ -1,0 +1,45 @@
+# Epidemiology (Kermack-McKendrick SIR + Herd Immunity) & Michaelis-Menten Enzyme Kinetics.
+# Exercises exact rational discovery, verified active-variable rational projection,
+# population/enzyme/herd-immunity conservation laws, epidemic threshold boolean partition,
+# and minmax critical-threshold hinges (R0 = 1).
+domain epidemiology_kinetics
+
+law sir_compartment_conservation
+    # Discrete 1-step Kermack-McKendrick SIR mass balance: S' + I' + R' = S + I + R
+    for s_cur in [50, 80, 100]
+    for i_cur in [10, 20]
+    for r_cur in [0, 15]
+    for new_inf in [2, 5]
+    for new_rec in [1, 4]
+    expect s_next = s_cur - new_inf
+    expect i_next = i_cur + new_inf - new_rec
+    expect r_next = r_cur + new_rec
+    expect pop_total = s_cur + i_cur + r_cur
+
+law herd_immunity_rational
+    # Supercritical regime (beta > gamma > 0): R0 = beta/gamma, S* = gamma/beta, p_c = 1 - 1/R0
+    for beta in [2, 3, 4, 5, 6, 7]
+    for gamma in [1, 2, 3, 4, 5]
+    where beta > gamma
+    expect r0 = beta / gamma
+    expect endemic_s = gamma / beta
+    expect herd_crit = (beta - gamma) / beta
+
+law epidemic_threshold_hinge
+    # Critical R0 = 1 boundary (beta == gamma): boolean partition + minmax vaccination margin
+    for b_rate in [1, 2, 3, 4, 5, 6]
+    for g_rate in [1, 2, 3, 4, 5, 6]
+    expect is_epidemic = b_rate > g_rate
+    expect is_contained = b_rate <= g_rate
+    expect excess_trans = b_rate - g_rate if b_rate >= g_rate else 0
+    expect effective_cap = b_rate if b_rate <= g_rate else g_rate
+    expect b_mirror = b_rate
+
+law michaelis_menten_enzyme
+    # Enzyme kinetics v = V_max * S / (K_m + S), with receptor occupancy conservation bound + free = 1
+    for v_max in [2, 4, 6]
+    for k_m in [1, 2, 3, 5]
+    for s_conc in [1, 2, 4, 6]
+    expect v_rate = (v_max * s_conc) / (k_m + s_conc)
+    expect bound_frac = s_conc / (k_m + s_conc)
+    expect free_frac = k_m / (k_m + s_conc)

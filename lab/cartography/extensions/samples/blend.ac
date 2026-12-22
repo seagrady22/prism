@@ -1,0 +1,16 @@
+# Mass fractions of a two-component mixture.
+domain blend
+
+law composition
+    for solute in [0, 1, 2, 3, 4]
+    for solvent in [1, 2, 5, 10]
+    expect total_mass = solute + solvent
+    expect dissolved = solute / (solute + solvent)
+    expect carrier = solvent / (solute + solvent)
+
+law dry
+    for solute in [1, 2, 3, 4]
+    given solvent = 0
+    expect total_mass = solute
+    expect dissolved = 1
+    expect carrier = 0
