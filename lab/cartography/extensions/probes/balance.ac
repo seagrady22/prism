@@ -1,0 +1,7 @@
+# Compare two opposing idealized torques in the same units.
+domain balance
+law balanced
+    for clockwise in [1, 3, 4, 8, 10]
+    for counterclockwise in [0, 2, 3, 4, 9]
+    for allowance in [0, 1, 3/2]
+    expect balanced = clockwise - allowance <= counterclockwise and counterclockwise <= clockwise + allowance

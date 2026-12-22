@@ -1,0 +1,39 @@
+# Euclidean Triangle Inequality, Shannon-Nyquist Sampling, Orbital Escape & Water Phase Thresholds.
+# Unifies Prism AC's exact geometric predicate family (`lt_zero`, `le_zero`, `le`, `interval`, `ge`)
+# with Engine #9 (`minmax`) positive/negative part decompositions and exact conservation laws:
+#   1. 3-D Triangle Inequality `(-a - b + c) < 0` + `perimeter - 2 * semiperimeter = 0`
+#   2. Shannon-Nyquist `(-f_sample + 2*f_sig) <= 0` + `headroom_hz - alias_excess_hz - nyquist_margin = 0`
+#   3. Orbital Binding-Escape `(k_energy + u_energy) < 0` + `escape_excess - binding_energy - total_energy = 0`
+#   4. 1-atm Water Phase Diagram (`le` solid, `interval` liquid, `ge` vapor) + melting/boiling gap bisection
+domain euclid_inequalities
+
+law triangle_inequality_face
+    for a in [1, 2, 3, 4]
+    for b in [1, 2, 3, 4]
+    for c in [1, 2, 3, 4, 5]
+    expect ab_gt_c = (a + b > c)
+    expect perimeter = a + b + c
+    expect semiperimeter = (a + b + c) / 2
+
+law nyquist_sampling_criterion
+    for f_sig in [1, 2, 3, 4, 5]
+    for f_sample in [2, 4, 6, 8, 10, 12]
+    expect is_alias_free = (2 * f_sig <= f_sample)
+    expect is_aliased = (2 * f_sig > f_sample)
+    expect headroom_hz = 0 if 2 * f_sig >= f_sample else f_sample / 2 - f_sig
+    expect alias_excess_hz = 0 if 2 * f_sig <= f_sample else f_sig - f_sample / 2
+    expect nyquist_margin = f_sample / 2 - f_sig
+
+law gravitational_escape_regime
+    for k_energy in [1, 2, 3, 4, 5]
+    for u_energy in [-6, -5, -4, -3, -2, -1]
+    expect is_bound_orbit = (k_energy + u_energy < 0)
+    expect total_energy = k_energy + u_energy
+    expect binding_energy = 0 if k_energy + u_energy >= 0 else -(k_energy + u_energy)
+    expect escape_excess = 0 if k_energy + u_energy <= 0 else k_energy + u_energy
+
+law water_phase_thresholds
+    for temp_c in [-30, -20, -10, 0, 20, 40, 60, 80, 100, 120, 140, 160]
+    expect is_solid = (temp_c <= 0)
+    expect is_liquid = (temp_c >= 20 and temp_c <= 80)
+    expect is_vapor = (temp_c >= 100)

@@ -1,0 +1,56 @@
+# Milestone 50th Public Scientific .AC Law: Control Theory & Discrete-Time DSP Systems.
+# Unites six Prism AC 0.20 engines in one domain:
+#   1. Feedback Sensitivity Duality S + T = 1 & Nyquist Critical Pole (G = -1)     [rational]
+#   2. Bilinear (Tustin) s <-> z Transform & Sampling Pole (s = 2 * fs)            [rational]
+#   3. 3-Var PID Throttle Anti-Windup Conservation (u_cmd + u_windup = u_raw)      [minmax]
+#   4. 2-D Bipolar Actuator Double Clamp & Exact Oblique Creases (p_b + i_b = ±10) [guarded]
+#   5. 2nd-Order IIR Biquad Jury Stability Open Cone (|a1_q| < margin_q)           [predicate: abs_lt]
+#   6. Real-Time Hardware PWM Watchdog Interlock (De Morgan bool_and / bool_or)    [predicate + bool-partition]
+domain dsp_control_systems
+
+law nyquist_sensitivity_duality
+    # Open-loop gain G = k_p / k_d; S = 1 / (1 + G) = k_d / (k_d + k_p); T = G / (1 + G) = k_p / (k_d + k_p)
+    # Empty space automatically surfaces BOTH poles: k_d = 0 (infinite gain) and k_p + k_d = 0 (Nyquist -1)!
+    for k_p in [1, 2, 3, 4, 5]
+    for k_d in [1, 2, 3, 4, 5]
+    expect loop_gain = k_p / k_d
+    expect sensitivity = k_d / (k_d + k_p)
+    expect comp_sens = k_p / (k_d + k_p)
+
+law tustin_bilinear_map
+    # Bilinear transform z = (2 * fs + s_val) / (2 * fs - s_val), pole at s_val == 2 * fs
+    for fs in [2, 4, 6, 8]
+    for s_val in [-4, -2, 0, 1, 2, 3]
+    expect z_tustin = (2 * fs + s_val) / (2 * fs - s_val)
+
+law pid_antiwindup_budget
+    # Unipolar throttle command clamped to u_max with exact back-calculation anti-windup deficit
+    for p_term in [0, 2, 4, 6, 8]
+    for i_term in [0, 2, 4, 6, 8]
+    for u_max in [4, 8, 12]
+    expect u_raw = p_term + i_term
+    expect u_cmd = p_term + i_term if p_term + i_term <= u_max else u_max
+    expect u_windup = 0 if p_term + i_term <= u_max else p_term + i_term - u_max
+
+law bipolar_actuator_clamp
+    # 2-D bipolar actuator saturation on even grid: snaps exact oblique creases p_b + i_b == -10 and +10
+    for p_b in [-8, -6, -4, -2, 0, 2, 4, 6, 8]
+    for i_b in [-8, -6, -4, -2, 0, 2, 4, 6, 8]
+    expect u_bipolar_raw = p_b + i_b
+    expect u_bipolar_sat = -10 if p_b + i_b < -10 else (10 if p_b + i_b > 10 else p_b + i_b)
+
+law jury_biquad_stability_cone
+    # 2nd-order discrete IIR stability cone |a1_q| < margin_q (where margin_q = 1 + a2 scaled)
+    for margin_q in [1, 2, 3, 4]
+    for a1_q in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect jury_stable = a1_q < margin_q and -a1_q < margin_q
+
+law hardware_pwm_watchdog
+    # Sparse fault-interlock observations (<= 2 faults -> 11 of 16 states; 5 triple/quad faults unseen!)
+    for clk_locked in [false, true]
+    for vbus_ok in [false, true]
+    for fault_latched in [false, true]
+    for watchdog_expired in [false, true]
+    where (0 if clk_locked else 1) + (0 if vbus_ok else 1) + (1 if fault_latched else 0) + (1 if watchdog_expired else 0) <= 2
+    expect pwm_enable = clk_locked and vbus_ok and not fault_latched and not watchdog_expired
+    expect pwm_trip = not clk_locked or not vbus_ok or fault_latched or watchdog_expired

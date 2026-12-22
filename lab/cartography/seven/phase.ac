@@ -1,0 +1,16 @@
+# Uniform motion on a circle of discrete positions. Negative advances run backwards.
+domain phase
+
+law advance_once
+    for phase in [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    for advance in [-3, -1, 0, 1, 2, 6, 10]
+    for period in [5, 7, 9]
+    where phase < period
+    expect after_one = (phase + advance) % period
+
+law advance_twice
+    for phase in [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    for advance in [-3, -1, 0, 1, 2, 6, 10]
+    for period in [5, 7, 9]
+    where phase < period
+    expect after_two = (phase + 2 * advance) % period

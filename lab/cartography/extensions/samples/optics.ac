@@ -1,0 +1,9 @@
+# Partition a measured total into reflected and transmitted shares.
+domain optics
+
+law measured
+    for reflected in [0, 1, 2, 3, 4]
+    for transmitted in [0, 1, 2, 3, 4]
+    where reflected + transmitted > 0
+    expect reflection = reflected / (reflected + transmitted)
+    expect transmission = transmitted / (reflected + transmitted)

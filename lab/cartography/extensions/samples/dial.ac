@@ -1,0 +1,16 @@
+# One uniformly advancing instrument dial, including backward adjustments.
+domain dial
+
+law one_tick
+    for position in [0, 1, 2, 3, 4, 5, 6, 7]
+    for step in [-2, -1, 0, 1, 2]
+    for divisions in [4, 6, 8]
+    where position < divisions
+    expect reading = (position + step) % divisions
+
+law two_ticks
+    for position in [0, 1, 2, 3, 4, 5, 6, 7]
+    for step in [-2, -1, 0, 1, 2]
+    for divisions in [4, 6, 8]
+    where position < divisions
+    expect next_reading = (position + 2 * step) % divisions

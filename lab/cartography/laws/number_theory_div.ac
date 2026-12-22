@@ -1,0 +1,50 @@
+# Euclidean Division, Modular Carry & Wilson's Theorem vs Fermat/Carmichael Pseudoprimes
+# Paired with pinned Mathlib4 Lean 4 source (.prism_hub/datasets/lean_prime_infinite.lean, sha256: 86fd9066aa406c83).
+#
+# Demonstrates:
+#   1. Exact quotient/remainder discovery (`q = a // d`, `r = a % d`) with automatic pole `d = 0 -> unknown`
+#   2. Modular sum & carry decomposition (`wrap_sum = (x + y) % m`, `carry = (x + y) // m`) with pole `m = 0`
+#   3. Epistemic separation under `continue_from`: Wilson's Theorem (`(n-1)! + 1 == 0 mod n <=> Prime n`)
+#      remains PRESERVED (1-node invariant) even as Fermat's base-2 converse shatters at pseudoprime
+#      341 = 11 * 31 and Carmichael number 561 = 3 * 11 * 17!
+domain number_theory_div
+
+law euclidean_division
+    for a in [-7, -2, 0, 5, 11, 17]
+    for d in [3, 4, 5, 7]
+    expect q = a // d
+    expect r = a % d
+    expect dividend = a
+
+law modular_sum_carry
+    for x in [0, 2, 5, 7]
+    for y in [1, 3, 6]
+    for m in [4, 5, 8]
+    expect wrap_sum = (x + y) % m
+    expect carry = (x + y) // m
+    expect raw_sum = x + y
+
+law odd_primes_agree
+    # Verified primes: both Wilson ((p-1)!+1 == 0 mod p) and Fermat base-2 (2^(p-1) == 1 mod p) agree with Prime(p)
+    for n in [3, 5, 7, 11, 13, 17]
+    expect wilson_agrees_prime = true
+    expect fermat_b2_agrees_prime = true
+
+law ordinary_odd_composites_agree
+    # Verified composites where 2^(n-1) % n != 1: both tests still agree with Prime(n) == false
+    for n in [9, 15, 21, 25, 27]
+    expect wilson_agrees_prime = true
+    expect fermat_b2_agrees_prime = true
+
+law fermat_pseudoprime_341
+    # 341 = 11 * 31: smallest base-2 Fermat pseudoprime (2^340 % 341 == 1, yet composite!)
+    # Shatters `fermat_b2_agrees_prime` while Wilson's Theorem stays PRESERVED!
+    given n = 341
+    expect wilson_agrees_prime = true
+    expect fermat_b2_agrees_prime = false
+
+law carmichael_number_561
+    # 561 = 3 * 11 * 17: smallest Carmichael number (fools EVERY coprime Fermat base a^560 % 561 == 1!)
+    given n = 561
+    expect wilson_agrees_prime = true
+    expect fermat_b2_agrees_prime = false

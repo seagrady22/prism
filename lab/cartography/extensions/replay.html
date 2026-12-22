@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prism · When does a rule earn its place?</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f6ef;color:#193833;font:16px/1.5 system-ui,sans-serif}
+main{max-width:1024px;margin:auto;padding:4vh 4vw 48px}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header,footer{border-block-end:1px solid #bdccc1;padding-bottom:12px}
+header,.cap,small{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.085em;text-transform:uppercase}
+h1{font:normal clamp(32px,4vw,52px)/1.05 Georgia,serif;letter-spacing:-.03em;margin:24px 0 12px}
+h2{font:normal 26px Georgia,serif;margin:0}p{margin:8px 0 16px;max-width:76ch}
+button,select{font:inherit;cursor:pointer;color:inherit;background:#fffef8;border:1px solid #8ea69d;border-radius:5px;padding:6px 12px}
+button:hover,select:hover{background:#e5ede8}button:disabled{opacity:.4;cursor:default}
+.panel{margin:20px 0 14px;padding:20px 24px;background:#103d39;color:#f8f7ef;border-radius:9px}
+#bars{display:flex;height:100px;gap:4px;margin-top:8px}
+#bars button{border:0;border-radius:0;padding:0 2px;display:flex;flex-direction:column;justify-content:end;align-items:center;flex:1;min-width:0;color:#c4dfd6;background:none;font:12px ui-monospace,monospace}
+#bars button b{display:block;background:#62948b;width:100%;margin:0 0 5px;border-radius:3px}
+#bars button.change b{background:#94d8c9}#bars button[aria-pressed=true] b,#bars button:hover b{background:#ffd076}
+#bars button[aria-pressed=true]{color:#ffd076}
+#step{flex:1;min-width:50px;accent-color:#10695a}#nav{display:flex;gap:12px;align-items:center}
+#jumps{display:flex;flex-wrap:wrap;gap:8px;font-size:13px;margin:14px 0 26px}
+#jumps button{border-radius:18px}#jumps button[aria-pressed=true]{background:#194d46;color:white}
+#amount{color:#ffd076;font:normal 24px Georgia,serif}
+#caption{font-size:14px;opacity:.9}#rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,355px),1fr));gap:14px}
+article{padding:18px 20px;background:#fffefa;border:1px solid #c5d2c9;border-radius:8px;min-width:0}
+pre{overflow:auto;font:14px/1.55 ui-monospace,monospace;color:#075c50}
+article div{font-size:14px}#changes{margin:8px 0 14px}
+footer{margin:22px 0 0;border-top:1px solid #bdccc1;font-size:14px;padding-top:6px;color:#425c55}
+@media(max-width:650px){#bars{gap:1px}#bars button{font-size:9px;padding:0 1px}.panel{padding:14px}.row{gap:4px}pre{font-size:12px}}
+</style>
+<main>
+<header><span>Prism &nbsp; / &nbsp; Cartography</span><label>Source &nbsp;
+<select id="source"><option value="authored">Written AC</option><option value="rebuilt">Rebuilt from observations</option></select></label></header>
+<h1>When does a rule earn its place?</h1>
+<p>Begin with seven AC constructs. After each study, keep a shortcut only if its definition and every call together make the compressed archive smaller.</p>
+<div class="panel">
+<div class="row"><div class="cap">Bytes saved after each study</div><span id="amount"></span></div>
+<div id="bars" aria-label="Choose a cumulative study count"></div>
+<div id="caption">Pale green marks a dictionary change. Gold marks your selection.</div>
+</div>
+<div id="nav"><button id="prev" aria-label="Previous study">←</button>
+<input id="step" type="range" min="1" aria-label="Number of studies">
+<button id="next" aria-label="Next study">→</button></div>
+<div id="jumps"></div>
+<section aria-live="polite">
+<div class="row"><h2 id="heading"></h2><div class="cap" id="size"></div></div>
+<div id="changes"></div><div id="rules"></div>
+</section>
+<footer><p id="scope"></p>
+Each card gives the exact positional template, with study names for its calls. The numbers belong to the current dictionary. This is an offline replay of the measured run.</footer>
+</main>
+<script>
+const data = __TRACE__;
+const el = id => document.getElementById(id);
+const node = (tag, text) => {const obj=document.createElement(tag);obj.textContent=text;return obj};
+let rows;
+function show(i){
+ const r=rows[i-1];
+ el('step').value=i;
+ el('prev').disabled=i===1;
+ el('next').disabled=i===rows.length;
+ document.querySelectorAll('[data-count]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.count)===i));
+ el('heading').textContent='Study '+i+' of '+rows.length+' · '+r.study;
+ el('size').textContent=r.raw.toLocaleString('en-US')+' → '+r.bytes.toLocaleString('en-US')+' bytes';
+ el('amount').textContent=(r.raw-r.bytes)+' B saved';
+ el('changes').textContent=r.candidates+' candidates · '+r.rules.length+' active · '+r.added.length+' added · '+r.retired.length+' retired';
+ const cards=el('rules');
+ cards.replaceChildren();
+ if(!r.rules.length) cards.append(node('article','The original seven constructs are still the cheapest encoding found.'));
+ r.rules.forEach((rule,j)=>{
+   const card=node('article','');
+   card.append(node('small','@'+j+' · '+rule.kind+' · '+rule.uses+' calls'),node('pre',rule.template.replace(/^    /gm,'')),node('div',rule.documents.map(d=>rows[d].study).join(' · ')));
+   cards.append(card);
+ });
+}
+function switchCorpus(){
+ rows=data[el('source').value];
+ el('scope').textContent=el('source').value==='authored'?data.scope:data.control;
+ el('step').max=rows.length;
+ const max=Math.max(1,...rows.map(r=>r.raw-r.bytes));
+ el('bars').replaceChildren();el('jumps').replaceChildren();
+ rows.forEach((r,index)=>{
+   const i=index+1, gain=r.raw-r.bytes, change=r.added.length||r.retired.length;
+   function button(){
+     const b=node('button','');
+     b.dataset.count=i;b.onclick=()=>show(i);
+     b.title=i+' · '+r.study+' · '+gain+' bytes saved';b.setAttribute('aria-label',b.title);
+     return b;
+   }
+   const bar=button(), fill=node('b','');
+   if(change) bar.className='change';
+   fill.style.height=(3+65*gain/max)+'px';
+   bar.append(fill,String(i));el('bars').append(bar);
+   if(change||i===1||i===rows.length){
+     const b=button();
+     b.textContent=i+' · '+r.study+(r.added.length?' +'+r.added.length:'')+(r.retired.length?' −'+r.retired.length:'');
+     el('jumps').append(b);
+   }
+ });
+ show(rows.length);
+}
+el('step').oninput=e=>show(Number(e.target.value));
+el('next').onclick=()=>show(Number(el('step').value)+1);
+el('prev').onclick=()=>show(Number(el('step').value)-1);
+el('source').onchange=switchCorpus;
+switchCorpus();
+</script>
+</html>

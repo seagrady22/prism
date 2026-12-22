@@ -1,0 +1,162 @@
+# Organic & Halogen Valence-Shell Conservation Laws (PubChem pinned sha256: 3acc7861737a7458).
+# Models neutral closed-shell C_c H_h N_n O_o X_hal molecules (X = F, Cl, Br, I) purely from
+# integer atom counts. Discovers 4 exact rational conservation laws + the exact saturation
+# hyperplane (2 + 2*c - h + n - hal == 0), while `probe_empty_space` automatically flags
+# hypervalent octet violations (e.g., CH5 / H4O) via negative DBE sign inversions!
+domain chemistry_valence
+
+law water_pubchem_962
+    # H2O (PubChem CID 962): saturated, 2 covalent bonds, 2 lone pairs, 8 valence e-
+    given c = 0
+    given h = 2
+    given n = 0
+    given o = 1
+    given hal = 0
+    expect valence_e = 8
+    expect lone_pairs = 2
+    expect covalent_bonds = 2
+    expect dbe = 0
+    expect is_saturated = true
+
+law ethanol_pubchem_702
+    # C2H6O (PubChem CID 702): saturated
+    given c = 2
+    given h = 6
+    given n = 0
+    given o = 1
+    given hal = 0
+    expect valence_e = 20
+    expect lone_pairs = 2
+    expect covalent_bonds = 8
+    expect dbe = 0
+    expect is_saturated = true
+
+law benzene_pubchem_241
+    # C6H6 (PubChem CID 241): aromatic ring (dbe=4), 0 lone pairs
+    given c = 6
+    given h = 6
+    given n = 0
+    given o = 0
+    given hal = 0
+    expect valence_e = 30
+    expect lone_pairs = 0
+    expect covalent_bonds = 15
+    expect dbe = 4
+    expect is_saturated = false
+
+law aspirin_pubchem_2244
+    # C9H8O4 (PubChem CID 2244): dbe=6, 8 lone pairs
+    given c = 9
+    given h = 8
+    given n = 0
+    given o = 4
+    given hal = 0
+    expect valence_e = 68
+    expect lone_pairs = 8
+    expect covalent_bonds = 26
+    expect dbe = 6
+    expect is_saturated = false
+
+law caffeine_pubchem_2519
+    # C8H10N4O2 (PubChem CID 2519): dbe=6, 8 lone pairs
+    given c = 8
+    given h = 10
+    given n = 4
+    given o = 2
+    given hal = 0
+    expect valence_e = 74
+    expect lone_pairs = 8
+    expect covalent_bonds = 29
+    expect dbe = 6
+    expect is_saturated = false
+
+law methane_saturated
+    # CH4
+    given c = 1
+    given h = 4
+    given n = 0
+    given o = 0
+    given hal = 0
+    expect valence_e = 8
+    expect lone_pairs = 0
+    expect covalent_bonds = 4
+    expect dbe = 0
+    expect is_saturated = true
+
+law ammonia_saturated
+    # NH3
+    given c = 0
+    given h = 3
+    given n = 1
+    given o = 0
+    given hal = 0
+    expect valence_e = 8
+    expect lone_pairs = 1
+    expect covalent_bonds = 3
+    expect dbe = 0
+    expect is_saturated = true
+
+law chloromethane_saturated
+    # CH3Cl: introduces monovalent halogen X (7 valence e-, 3 lone pairs, 1 bond)
+    given c = 1
+    given h = 3
+    given n = 0
+    given o = 0
+    given hal = 1
+    expect valence_e = 14
+    expect lone_pairs = 3
+    expect covalent_bonds = 4
+    expect dbe = 0
+    expect is_saturated = true
+
+law hydrogen_chloride_saturated
+    # HCl
+    given c = 0
+    given h = 1
+    given n = 0
+    given o = 0
+    given hal = 1
+    expect valence_e = 8
+    expect lone_pairs = 3
+    expect covalent_bonds = 1
+    expect dbe = 0
+    expect is_saturated = true
+
+law methylamine_saturated
+    # CH5N
+    given c = 1
+    given h = 5
+    given n = 1
+    given o = 0
+    given hal = 0
+    expect valence_e = 14
+    expect lone_pairs = 1
+    expect covalent_bonds = 6
+    expect dbe = 0
+    expect is_saturated = true
+
+law dihydrogen_saturated
+    # H2
+    given c = 0
+    given h = 2
+    given n = 0
+    given o = 0
+    given hal = 0
+    expect valence_e = 2
+    expect lone_pairs = 0
+    expect covalent_bonds = 1
+    expect dbe = 0
+    expect is_saturated = true
+
+law phosgene_unsaturated
+    # COCl2: unsaturated halogen-oxygen compound (dbe=1)
+    given c = 1
+    given h = 0
+    given n = 0
+    given o = 1
+    given hal = 2
+    expect valence_e = 24
+    expect lone_pairs = 8
+    expect covalent_bonds = 4
+    expect dbe = 1
+    expect is_saturated = false

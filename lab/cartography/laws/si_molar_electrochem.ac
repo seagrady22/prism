@@ -1,0 +1,232 @@
+# Full 6-Axis SI-2019 Space Without Things: Quantum, Thermal & Electrochemical Constants
+# Pinned to NIST CODATA 2022 (.prism_hub/datasets/codata_2022.txt, sha256: 77fb90e66c40db3e).
+#
+# Inverts the exact 6x6 unimodular SI-2019 basis (M^m L^l T^t I^i Theta^th N^n) into exact
+# integer exponents of the 6 defining vacuum/atomic constants (h, c, e, dv_cs, k_B, N_A),
+# and discovers the exact Cesium-Clock-Free Hyperplane (`m - l - t + i + th == 0`) on which
+# Faraday F=N_A*e, Ideal Gas R=N_A*k_B, Molar Planck N_A*h, Thermal Voltage k_B/e, von Klitzing
+# R_K=h/e^2, and Magnetic Flux Quantum Phi_0=h/2e all sit with zero dependence on the second!
+domain si_molar_electrochem
+
+law dimensionless_unity
+    given m = 0
+    given l = 0
+    given t = 0
+    given i = 0
+    given th = 0
+    given n = 0
+    expect h_exp = 0
+    expect c_exp = 0
+    expect e_exp = 0
+    expect cs_exp = 0
+    expect kb_exp = 0
+    expect na_exp = 0
+    expect is_clock_free = true
+
+law si_kilogram
+    # kg = h * dv_cs / c^2
+    given m = 1
+    given l = 0
+    given t = 0
+    given i = 0
+    given th = 0
+    given n = 0
+    expect h_exp = 1
+    expect c_exp = -2
+    expect e_exp = 0
+    expect cs_exp = 1
+    expect kb_exp = 0
+    expect na_exp = 0
+    expect is_clock_free = false
+
+law si_meter
+    # m = c / dv_cs
+    given m = 0
+    given l = 1
+    given t = 0
+    given i = 0
+    given th = 0
+    given n = 0
+    expect h_exp = 0
+    expect c_exp = 1
+    expect e_exp = 0
+    expect cs_exp = -1
+    expect kb_exp = 0
+    expect na_exp = 0
+    expect is_clock_free = false
+
+law si_second
+    # s = 1 / dv_cs
+    given m = 0
+    given l = 0
+    given t = 1
+    given i = 0
+    given th = 0
+    given n = 0
+    expect h_exp = 0
+    expect c_exp = 0
+    expect e_exp = 0
+    expect cs_exp = -1
+    expect kb_exp = 0
+    expect na_exp = 0
+    expect is_clock_free = false
+
+law si_ampere
+    # A = e * dv_cs
+    given m = 0
+    given l = 0
+    given t = 0
+    given i = 1
+    given th = 0
+    given n = 0
+    expect h_exp = 0
+    expect c_exp = 0
+    expect e_exp = 1
+    expect cs_exp = 1
+    expect kb_exp = 0
+    expect na_exp = 0
+    expect is_clock_free = false
+
+law si_kelvin
+    # K = h * dv_cs / k_B
+    given m = 0
+    given l = 0
+    given t = 0
+    given i = 0
+    given th = 1
+    given n = 0
+    expect h_exp = 1
+    expect c_exp = 0
+    expect e_exp = 0
+    expect cs_exp = 1
+    expect kb_exp = -1
+    expect na_exp = 0
+    expect is_clock_free = false
+
+law si_mole
+    # mol = 1 / N_A (clock-free!)
+    given m = 0
+    given l = 0
+    given t = 0
+    given i = 0
+    given th = 0
+    given n = 1
+    expect h_exp = 0
+    expect c_exp = 0
+    expect e_exp = 0
+    expect cs_exp = 0
+    expect kb_exp = 0
+    expect na_exp = -1
+    expect is_clock_free = true
+
+law speed_of_light_c
+    # c = L * T^-1 (exact CODATA 299792458 m/s)
+    given m = 0
+    given l = 1
+    given t = -1
+    given i = 0
+    given th = 0
+    given n = 0
+    expect h_exp = 0
+    expect c_exp = 1
+    expect e_exp = 0
+    expect cs_exp = 0
+    expect kb_exp = 0
+    expect na_exp = 0
+    expect is_clock_free = true
+
+law faraday_constant_codata
+    # F = N_A * e = 96485.33212... C/mol (exact SI-2019!)
+    given m = 0
+    given l = 0
+    given t = 1
+    given i = 1
+    given th = 0
+    given n = -1
+    expect h_exp = 0
+    expect c_exp = 0
+    expect e_exp = 1
+    expect cs_exp = 0
+    expect kb_exp = 0
+    expect na_exp = 1
+    expect is_clock_free = true
+
+law molar_gas_constant_codata
+    # R = N_A * k_B = 8.314462618... J/(mol*K) (exact SI-2019!)
+    given m = 1
+    given l = 2
+    given t = -2
+    given i = 0
+    given th = -1
+    given n = -1
+    expect h_exp = 0
+    expect c_exp = 0
+    expect e_exp = 0
+    expect cs_exp = 0
+    expect kb_exp = 1
+    expect na_exp = 1
+    expect is_clock_free = true
+
+law molar_planck_constant_codata
+    # N_A * h = 3.990312712...e-10 J*s/mol (exact SI-2019!)
+    given m = 1
+    given l = 2
+    given t = -1
+    given i = 0
+    given th = 0
+    given n = -1
+    expect h_exp = 1
+    expect c_exp = 0
+    expect e_exp = 0
+    expect cs_exp = 0
+    expect kb_exp = 0
+    expect na_exp = 1
+    expect is_clock_free = true
+
+law von_klitzing_rk_codata
+    # R_K = h / e^2 = 25812.80745... Ohm (exact SI-2019!)
+    given m = 1
+    given l = 2
+    given t = -3
+    given i = -2
+    given th = 0
+    given n = 0
+    expect h_exp = 1
+    expect c_exp = 0
+    expect e_exp = -2
+    expect cs_exp = 0
+    expect kb_exp = 0
+    expect na_exp = 0
+    expect is_clock_free = true
+
+law magnetic_flux_quantum_codata
+    # Phi_0 = h / (2*e) = 2.067833848...e-15 Wb (exact SI-2019!)
+    given m = 1
+    given l = 2
+    given t = -2
+    given i = -1
+    given th = 0
+    given n = 0
+    expect h_exp = 1
+    expect c_exp = 0
+    expect e_exp = -1
+    expect cs_exp = 0
+    expect kb_exp = 0
+    expect na_exp = 0
+    expect is_clock_free = true
+
+law boltzmann_entropy_codata
+    # k_B = 1.380649e-23 J/K (exact SI-2019!)
+    given m = 1
+    given l = 2
+    given t = -2
+    given i = 0
+    given th = -1
+    given n = 0
+    expect h_exp = 0
+    expect c_exp = 0
+    expect e_exp = 0
+    expect cs_exp = 0
+    expect kb_exp = 1
+    expect na_exp = 0
+    expect is_clock_free = true

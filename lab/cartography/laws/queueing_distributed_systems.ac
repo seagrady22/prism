@@ -1,0 +1,64 @@
+# Queueing Theory, Distributed Consensus Quorums, Amdahl's Law & Token-Bucket Rate Limiting.
+# Pure exact-rational Q (zero floats):
+#   • M/M/1 Little's Law    : lam_out * sojourn_w = queue_l, headroom * sojourn_w = 1, mu_out * rho = lam_out,
+#                             idle_prob + rho = 1  +  saturation pole at lam == mu (rho = 1)!
+#   • Amdahl Speedup        : par_time * speedup = tot_work  (T_N * S_N = T_1)
+#   • Token-Bucket Limiter  : admitted + dropped = req_out (packet balance), admitted + rem_tok = tok_out (token balance)
+#   • Raft Quorum & Lattice : 2*half_n + parity_n = n_nodes, n_out - half_n - max_faults = 1, has_quorum + lacks_quorum = 1
+domain queueing_distributed_systems
+
+law mm1_littles_law
+    # Stable M/M/1 queue (lam < mu on every verified row):
+    # Prism AC rediscovers Little's Law L = lam * W and the saturation pole lam == mu in empty space!
+    for lam in [1, 2, 3, 4, 5]
+    for mu in [2, 3, 4, 5, 6, 7, 8]
+    where lam < mu
+    expect lam_out = lam
+    expect mu_out = mu
+    expect headroom = mu - lam
+    expect rho = lam / mu
+    expect idle_prob = (mu - lam) / mu
+    expect sojourn_w = 1 / (mu - lam)
+    expect queue_l = lam / (mu - lam)
+
+law amdahl_parallel_speedup
+    # Serial work `ser`, parallelizable work `par`, `cores` processors:
+    #   T_1 = ser + par,  T_N = ser + par/cores,  S_N = T_1 / T_N  =>  par_time * speedup = tot_work!
+    for ser in [1, 2, 3]
+    for par in [1, 2, 3, 4]
+    for cores in [2, 3, 4, 6]
+    expect tot_work = ser + par
+    expect par_time = ser + par / cores
+    expect speedup = (cores * (ser + par)) / (ser * cores + par)
+
+law token_bucket_admission
+    # Dual conservation across token-bucket exhaustion ridge (req == tok):
+    #   admitted + dropped = req_out  AND  admitted + rem_tok = tok_out
+    for req in [1, 2, 3, 4, 5]
+    for tok in [1, 2, 3, 4, 5]
+    expect req_out = req
+    expect tok_out = tok
+    expect admitted = req if req <= tok else tok
+    expect dropped = 0 if req <= tok else req - tok
+    expect rem_tok = tok - req if req <= tok else 0
+
+law raft_quorum_lattice
+    # Discrete integer crash-tolerance lattice: n = floor(n/2) + floor((n-1)/2) + 1
+    for n_nodes in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    expect n_out = n_nodes
+    expect half_n = n_nodes // 2
+    expect parity_n = n_nodes % 2
+    expect max_faults = (n_nodes - 1) // 2
+
+law quorum_majority_partition
+    # Strict majority quorum hyperplane: 2 * q_votes > n_cluster
+    for n_cluster in [1, 2, 3, 4, 5]
+    for q_votes in [1, 2, 3, 4, 5]
+    expect has_quorum = 2 * q_votes > n_cluster
+    expect lacks_quorum = 2 * q_votes <= n_cluster
+
+law clock_skew_lease_cone
+    # Distributed lease validity cone |skew| <= max_skew
+    for max_skew in [1, 2, 3, 4]
+    for skew in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect lease_valid = skew <= max_skew and -skew <= max_skew

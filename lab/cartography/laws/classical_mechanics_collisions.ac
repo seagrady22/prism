@@ -1,0 +1,53 @@
+# Classical Mechanics: 1-D Elastic Collisions, Two-Body Reduced Mass, Harmonic Oscillator Phase Circle & Coulomb Friction.
+# Anchored to SHA-256-pinned CODATA 2022 (.prism_hub/datasets/codata_2022.txt, sha256=77fb90e66c40db3e).
+# Pure exact-rational Q (zero floats, zero square roots):
+#   • 1-D Elastic Collision : simultaneous Momentum (p1' + p2' = p_in), Kinetic Energy (ke1' + ke2' = ke_in),
+#                             Newton Restitution (v2' - v1' = 1), and 2*KE = p*v for both bodies!
+#   • Two-Body Reduced Mass : m_red * m_tot = m_prod  (mu * M = m_a * m_b)
+#   • Harmonic Oscillator   : p_mom^2 + q_pos^2 = 1   (Hamiltonian energy surface in phase space)
+#   • Coulomb Friction Cone : |f_lat| <= f_norm, force balance f_net_accel + f_static = f_app
+domain classical_mechanics_collisions
+
+law elastic_collision_1d
+    # Projectile mass m1 (initial speed v1 = 1) hits stationary target mass m2 (v2 = 0):
+    #   v1' = (m1 - m2)/(m1 + m2),  v2' = 2*m1/(m1 + m2),  p = m*v,  2*KE = m*v^2 = p*v
+    for m1 in [1, 2, 3, 4, 5, 6]
+    for m2 in [1, 2, 3, 4, 5, 6]
+    expect p_in = m1
+    expect v1_after = (m1 - m2) / (m1 + m2)
+    expect v2_after = (2 * m1) / (m1 + m2)
+    expect p1_after = (m1 * (m1 - m2)) / (m1 + m2)
+    expect p2_after = (2 * m1 * m2) / (m1 + m2)
+    expect ke1_after = (m1 * (m1 - m2) * (m1 - m2)) / ((m1 + m2) * (m1 + m2))
+    expect ke2_after = (4 * m1 * m1 * m2) / ((m1 + m2) * (m1 + m2))
+
+law reduced_mass_twobody
+    # Two-body reduced mass mu = m_a*m_b / (m_a + m_b) => mu * M = m_a * m_b
+    for m_a in [1, 2, 3, 4, 5]
+    for m_b in [1, 2, 3, 4, 5]
+    expect m_tot = m_a + m_b
+    expect m_prod = m_a * m_b
+    expect m_red = (m_a * m_b) / (m_a + m_b)
+
+law harmonic_oscillator_phase
+    # Exact Hamiltonian phase-space circle H = (p^2 + q^2)/2 = 1/2
+    for u_osc in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect q_pos = (1 - u_osc * u_osc) / (1 + u_osc * u_osc)
+    expect p_mom = (2 * u_osc) / (1 + u_osc * u_osc)
+
+law coulomb_friction_cone
+    # Static friction cone |f_lat| <= f_norm (mu_s = 1)
+    for f_norm in [1, 2, 3, 4]
+    for f_lat in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect is_sticking = f_lat <= f_norm and -f_lat <= f_norm
+    expect is_strictly_static = f_lat < f_norm and -f_lat < f_norm
+
+law slip_stick_force_balance
+    # Newton's 2nd law across sticking/slipping hinge: f_static + f_net_accel = f_app
+    for f_app in [1, 2, 3, 4, 5]
+    for f_lim in [1, 2, 3, 4, 5]
+    expect f_app_out = f_app
+    expect f_static = f_app if f_app <= f_lim else f_lim
+    expect f_net_accel = 0 if f_app <= f_lim else f_app - f_lim
+    expect sticks_pos = f_app <= f_lim
+    expect slips_pos = f_app > f_lim

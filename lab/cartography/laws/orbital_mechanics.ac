@@ -1,0 +1,31 @@
+# Orbital Mechanics, Schwarzschild Event Horizon, Kepler Apsides & Virial Theorem.
+# Anchored to SHA-256-pinned CODATA 2022 (.prism_hub/datasets/codata_2022.txt, sha256=77fb90e66c40db3e):
+#   Newtonian constant of gravitation  G = 6.674 30(15) e-11  m^3 kg^-1 s^-2
+#   speed of light in vacuum           c = 299 792 458        m s^-1           (exact)
+#   Schwarzschild radius               r_s = 2 G M / c^2
+#
+# Exercises rational poles (central singularity r=0 AND event horizon r=r_s where g_tt=0, g_rr=∞),
+# flat Minkowski limit (r_s=0 -> g_tt=g_rr=1), Engine #9 `minmax` Kepler apsides + circular ridge,
+# and the Virial Theorem `2*K + U == 0` exact boolean conservation hyperplane.
+domain orbital_mechanics
+
+law schwarzschild_metric_and_redshift
+    for r_s in [1, 2, 3, 4]
+    for r in [5, 6, 7, 8, 9]
+    expect compactness = r_s / r
+    expect metric_gtt = (r - r_s) / r
+    expect metric_grr = r / (r - r_s)
+    expect redshift_sq_minus_1 = r_s / (r - r_s)
+
+law kepler_apsides_geometry
+    for r1 in [1, 2, 3, 4, 5, 6]
+    for r2 in [1, 2, 3, 4, 5, 6]
+    expect periapsis = r1 if r1 <= r2 else r2
+    expect apoapsis = r2 if r1 <= r2 else r1
+    expect semi_major = (r1 + r2) / 2
+    expect focal_dist = r2 - r1 if r1 <= r2 else r1 - r2
+
+law virial_bound_orbit
+    for k_avg in [1, 2, 3, 4, 5]
+    for u_avg in [-10, -8, -6, -4, -2]
+    expect is_virial_bound = (2 * k_avg + u_avg == 0)

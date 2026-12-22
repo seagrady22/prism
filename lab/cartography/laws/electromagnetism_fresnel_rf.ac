@@ -1,0 +1,56 @@
+# Electromagnetism, Fresnel Scattering (R + T = 1), Smith-Chart VSWR & Maxwell Impedance Bridge.
+# Anchored to SHA-256-pinned CODATA 2022 vacuum constants (.prism_hub/datasets/codata_2022.txt, sha256=77fb90e66c40db3e).
+# Pure exact-rational Q (zero floats, zero square roots):
+#   • Fresnel Scattering : tau_trans - gamma_refl = 1, pow_refl + pow_trans = 1 (unitary Poynting conservation!)
+#   • Smith-Chart VSWR   : inv_vswr * vswr = 1, v_min * vswr = v_max, v_max + v_min = 2  [POLE: |Gamma| = 1!]
+#   • Maxwell Medium     : y_sq * z_sq = 1, c_sq_inv * v_phase_sq = 1, eps_out * mu_out = c_sq_inv, eps_out * z_sq = mu_out
+#   • Smith Boundary     : im_s11^2 + re_s11^2 = 1  (|S11| = 1 lossless reactive load circle!)
+domain electromagnetism_fresnel_rf
+
+law fresnel_scattering_power
+    # Lossless normal-incidence interface / RF transmission line (load z_l, characteristic impedance z_0):
+    #   Gamma = (z_l - z_0)/(z_l + z_0), tau = 2*z_l/(z_l + z_0), R = Gamma^2, T = 4*z_l*z_0/(z_l + z_0)^2
+    for z_l in [1, 2, 3, 4, 5, 6]
+    for z_0 in [1, 2, 3, 4, 5, 6]
+    expect gamma_refl = (z_l - z_0) / (z_l + z_0)
+    expect tau_trans = (2 * z_l) / (z_l + z_0)
+    expect pow_refl = ((z_l - z_0) * (z_l - z_0)) / ((z_l + z_0) * (z_l + z_0))
+    expect pow_trans = (4 * z_l * z_0) / ((z_l + z_0) * (z_l + z_0))
+
+law vswr_standing_wave
+    # Reflection magnitude |Gamma| = k_g / 10 in (0, 1):
+    # exposes flat 1:1 matched line at k_g = 0 and infinite VSWR pole at k_g = 10 (open/short circuit)!
+    for k_g in [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    expect v_max = (10 + k_g) / 10
+    expect v_min = (10 - k_g) / 10
+    expect vswr = (10 + k_g) / (10 - k_g)
+    expect inv_vswr = (10 - k_g) / (10 + k_g)
+
+law maxwell_medium_impedance
+    # Dielectric medium (eps_r, mu_r): v^2 = 1/(eps*mu), Z^2 = mu/eps, Y^2 = eps/mu
+    for eps_r in [1, 2, 3, 4, 5]
+    for mu_r in [1, 2, 3, 4, 5]
+    expect eps_out = eps_r
+    expect mu_out = mu_r
+    expect c_sq_inv = eps_r * mu_r
+    expect v_phase_sq = 1 / (eps_r * mu_r)
+    expect z_sq = mu_r / eps_r
+    expect y_sq = eps_r / mu_r
+
+law smith_chart_boundary_circle
+    # Lossless reactive load |S11|^2 = 1 on the unit Smith Chart boundary
+    for u_em in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect re_s11 = (1 - u_em * u_em) / (1 + u_em * u_em)
+    expect im_s11 = (2 * u_em) / (1 + u_em * u_em)
+
+law rf_mismatch_cone
+    # Impedance tolerance cone |delta_z| <= tol_z
+    for tol_z in [1, 2, 3, 4]
+    for delta_z in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect is_matched = delta_z <= tol_z and -delta_z <= tol_z
+
+law return_loss_partition
+    for z_load in [1, 2, 3, 4, 5]
+    for z_max in [1, 2, 3, 4, 5]
+    expect within_vswr = z_load <= z_max
+    expect mismatched = z_load > z_max

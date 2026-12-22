@@ -1,0 +1,52 @@
+# Continuum Fluid Mechanics & Geometric Optics Conservation Laws.
+# Exercises exact rational discovery, active-variable projection, focal-point singularities (u = f),
+# virtual upright image sign-flip rediscovery (u < f), Bernoulli static+dynamic pressure conservation,
+# Poiseuille laminar hydraulic parallel flow, Venturi continuity, and Reynolds flow regime thresholds.
+domain fluid_and_optics
+
+law thin_lens_magnification
+    # 1/u + 1/v = 1/f  =>  v = (u * f) / (u - f),  m = -v / u = f / (f - u)
+    # 5 focal lengths prevent cubic interpolation on 1/f_len, locking exact rational 1 / f_len!
+    # Empty space automatically discovers the focal-point pole u == f and virtual-image sign flip u < f!
+    for u_obj in [4, 5, 6, 7, 8, 10]
+    for f_len in [1, 2, 3, 4, 5]
+    where u_obj > f_len
+    expect v_img = (u_obj * f_len) / (u_obj - f_len)
+    expect mag = f_len / (f_len - u_obj)
+    expect inv_sum = 1 / f_len
+
+law bernoulli_pressure_conservation
+    # Incompressible horizontal streamline: p_static + p_dyn = p_total (with p_dyn = rho * v^2 / 2)
+    # 4 values per axis overdetermines the 20-term cubic basis at full rank 20/20!
+    for p_static in [10, 20, 30, 40]
+    for rho in [1, 2, 3, 4]
+    for vel in [2, 4, 6, 8]
+    expect p_dyn = rho * vel * vel / 2
+    expect p_total = p_static + rho * vel * vel / 2
+    expect p_stat_out = p_static
+
+law venturi_continuity_flow
+    # Q = a1 * v1 = a2 * v2  =>  v2 = (a1 * v1) / a2,  speed_gain = a1 / a2
+    # Pole at choked throat a2 == 0!
+    for a1 in [2, 4, 6]
+    for v1 in [1, 2, 3, 5]
+    for a2 in [1, 2, 3, 4]
+    expect v2 = (a1 * v1) / a2
+    expect flow_q = a1 * v1
+    expect speed_gain = a1 / a2
+
+law reynolds_flow_regimes
+    # Classic pipe-flow Reynolds partition (integer thresholds):
+    #   Laminar: Re <= 2300 | Transitional: 2301 <= Re <= 3999 | Turbulent: Re >= 4000
+    for re_num in [100, 500, 1000, 2000, 2300, 2301, 2800, 3500, 3999, 4000, 5000, 8000]
+    expect is_laminar = re_num <= 2300
+    expect is_transitional = 2301 <= re_num and re_num <= 3999
+    expect is_turbulent = re_num >= 4000
+
+law pipe_hydraulic_parallel
+    # Parallel laminar pipes (Poiseuille): R_eq = (r1 * r2) / (r1 + r2), flow splits q1_frac + q2_frac = 1
+    for r1 in [1, 2, 3, 4, 5]
+    for r2 in [1, 2, 3, 4, 5]
+    expect r_eq = (r1 * r2) / (r1 + r2)
+    expect q1_frac = r2 / (r1 + r2)
+    expect q2_frac = r1 / (r1 + r2)

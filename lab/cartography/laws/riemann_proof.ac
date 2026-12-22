@@ -1,0 +1,31 @@
+# Evidence policy for a proof of Mathlib's RiemannHypothesis.
+# See RIEMANN.md for the independent target and the definition of each check.
+# Each check is pass, fail or missing. Only authenticated external checks
+# should supply these fields. AC cannot turn an unverified claim into evidence.
+domain riemann_proof
+
+law complete
+    given pinned = "pass"
+    given target = "pass"
+    given kernel = "pass"
+    given axioms = "pass"
+    given independent = "pass"
+    expect verdict = "accept"
+
+law incomplete
+    for pinned in ["pass", "missing"]
+    for target in ["pass", "missing"]
+    for kernel in ["pass", "missing"]
+    for axioms in ["pass", "missing"]
+    for independent in ["pass", "missing"]
+    where pinned == "missing" or target == "missing" or kernel == "missing" or axioms == "missing" or independent == "missing"
+    expect verdict = "unverified"
+
+law failed_check
+    for pinned in ["pass", "missing", "fail"]
+    for target in ["pass", "missing", "fail"]
+    for kernel in ["pass", "missing", "fail"]
+    for axioms in ["pass", "missing", "fail"]
+    for independent in ["pass", "missing", "fail"]
+    where pinned == "fail" or target == "fail" or kernel == "fail" or axioms == "fail" or independent == "fail"
+    expect verdict = "reject"

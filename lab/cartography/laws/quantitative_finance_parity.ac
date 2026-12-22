@@ -1,0 +1,60 @@
+# Quantitative Finance: Triangular FX No-Arbitrage, Consol Perpetuity Discounting, Order-Book VWAP & Option Collar.
+# Pure exact-rational Q (zero binary float rounding):
+#   • FX Triangle Parity : fx_ab * fx_ba = 1, fx_ac * fx_ca = 1, fx_ab * fx_bc = fx_ac
+#   • Discounting & Bond : discount_1y * gross_1y = 1, perpetuity_pv * yield_out = coupon_out, gross_1y - yield_out = 1
+#   • Order-Book VWAP    : tot_qty * vwap = notional, w_ask + w_bid = 1, 10*w_bid + 20*w_ask - vwap = 0
+#   • Collar & Options   : Put-Call Parity C - P = S - K, forward^2 = straddle^2, unseen double collar knees K1=5, K2=10
+domain quantitative_finance_parity
+
+law fx_triangle_no_arbitrage
+    # Arbitrage-free 3-currency triangle (A->B, B->C, A->C) and bilateral inverses
+    for r_ab in [1, 2, 3, 4, 5]
+    for r_bc in [1, 2, 3, 4, 5]
+    expect fx_ab = r_ab
+    expect fx_bc = r_bc
+    expect fx_ac = r_ab * r_bc
+    expect fx_ba = 1 / r_ab
+    expect fx_ca = 1 / (r_ab * r_bc)
+
+law bond_discount_perpetuity
+    # 1-period discount factor D = 1/(1+r) & Gordon consol perpetuity PV = C / r
+    # Poles at r_pct = 0 (infinite perpetuity value) and r_pct = -100 (-100% total-loss singularity)!
+    for coupon in [10, 20, 30, 40]
+    for r_pct in [2, 4, 5, 8, 10]
+    expect coupon_out = coupon
+    expect yield_out = r_pct / 100
+    expect gross_1y = (100 + r_pct) / 100
+    expect discount_1y = 100 / (100 + r_pct)
+    expect perpetuity_pv = (100 * coupon) / r_pct
+
+law orderbook_vwap_accounting
+    # 2-level fill at prices 10 and 20: exact trade accounting tot_qty * vwap = notional
+    for q_bid in [1, 2, 3, 4, 5]
+    for q_ask in [1, 2, 3, 4, 5]
+    expect tot_qty = q_bid + q_ask
+    expect notional = 10 * q_bid + 20 * q_ask
+    expect w_bid = q_bid / (q_bid + q_ask)
+    expect w_ask = q_ask / (q_bid + q_ask)
+    expect vwap = (10 * q_bid + 20 * q_ask) / (q_bid + q_ask)
+
+law option_collar_double_knee
+    # Double-clamped option collar: floor K1 = 5, cap K2 = 10 (neither 5 nor 10 is observed!)
+    for spot_c in [1, 2, 3, 4, 6, 7, 8, 9, 12, 14, 16]
+    expect collar_payoff = 5 if spot_c < 5 else (10 if spot_c > 10 else spot_c)
+
+law option_parity_and_risk_cone
+    # Put-Call parity + ATM hinge + binary ITM/OTM partition
+    for spot_s in [1, 2, 3, 4, 5]
+    for strike_k in [1, 2, 3, 4, 5]
+    expect call_pay = spot_s - strike_k if spot_s >= strike_k else 0
+    expect put_pay = strike_k - spot_s if strike_k >= spot_s else 0
+    expect forward_pay = spot_s - strike_k
+    expect straddle_pay = spot_s - strike_k if spot_s >= strike_k else strike_k - spot_s
+    expect itm_call = spot_s > strike_k
+    expect otm_or_atm_call = spot_s <= strike_k
+
+law tracking_error_cone
+    # Risk limit cone |alpha_ret| <= risk_lim
+    for risk_lim in [1, 2, 3, 4]
+    for alpha_ret in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect within_risk_cone = alpha_ret <= risk_lim and -alpha_ret <= risk_lim

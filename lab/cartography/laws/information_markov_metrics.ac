@@ -1,0 +1,52 @@
+# Information Theory, Two-State Markov Detailed Balance, Gini-Simpson Impurity & Pythagorean Means (F1).
+# Pure exact-rational Q bridge across probability, statistical mechanics, and ML evaluation metrics:
+#   • Markov Detailed Balance : pi_0 + pi_1 = 1, alpha_out * pi_0 = flux, beta_out * pi_1 = flux
+#   • Bernoulli Simplex       : prob_p + prob_q = 1, gini + purity = 1, prob_p * prob_q = bernoulli_var,
+#                               odds_lose * odds_win = 1, odds_win * prob_q = prob_p
+#   • Pythagorean Means (F1)  : am_pr * f1_hm = gm_sq  (Arithmetic * Harmonic = Geometric^2!)
+domain information_markov_metrics
+
+law markov_detailed_balance
+    # 2-state CTMC with transition rates alpha (0->1) and beta (1->0):
+    # stationary distribution pi_0 = beta/(alpha+beta), pi_1 = alpha/(alpha+beta), flux J = alpha*beta/(alpha+beta)
+    for alpha in [1, 2, 3, 4, 5]
+    for beta in [1, 2, 3, 4, 5]
+    expect alpha_out = alpha
+    expect beta_out = beta
+    expect pi_0 = beta / (alpha + beta)
+    expect pi_1 = alpha / (alpha + beta)
+    expect flux = (alpha * beta) / (alpha + beta)
+
+law bernoulli_odds_gini
+    # Discrete rational probabilities p = k_p / 10 in (0, 1):
+    # exposes twin simplex boundary poles at k_p = 0 (p=0) and k_p = 10 (p=1), plus negative-variance sign flips outside [0,1]!
+    for k_p in [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    expect prob_p = k_p / 10
+    expect prob_q = (10 - k_p) / 10
+    expect odds_win = k_p / (10 - k_p)
+    expect odds_lose = (10 - k_p) / k_p
+    expect bernoulli_var = (k_p * (10 - k_p)) / 100
+    expect gini = (2 * k_p * (10 - k_p)) / 100
+    expect purity = (k_p * k_p + (10 - k_p) * (10 - k_p)) / 100
+
+law classification_f1_harmonic
+    # Precision/Recall Pythagorean Means: A = (P+R)/2, H = F1 = 2PR/(P+R), G^2 = PR  =>  A * H = G^2!
+    for prec in [1, 2, 3, 4, 5]
+    for rec in [1, 2, 3, 4, 5]
+    expect am_pr = (prec + rec) / 2
+    expect f1_hm = (2 * prec * rec) / (prec + rec)
+    expect gm_sq = prec * rec
+    expect prec_min = prec if prec <= rec else rec
+    expect prec_max = prec if prec >= rec else rec
+
+law abstention_margin_cone
+    # Selective-classification abstention deadband |margin| < eps
+    for eps in [1, 2, 3, 4]
+    for margin in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect in_abstain_band = margin < eps and -margin < eps
+
+law binary_threshold_partition
+    for score_p in [1, 2, 3, 4, 5]
+    for thresh_p in [1, 2, 3, 4, 5]
+    expect pred_pos = score_p >= thresh_p
+    expect pred_neg = score_p < thresh_p

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prism · When to change questions</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f5ee;color:#153933;font:16px/1.45 system-ui,sans-serif;margin:0}
+main{max-width:1090px;margin:auto;padding:26px 4vw 50px}
+header,.row,.legend{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid #bdccc5;padding-bottom:10px}
+header,small,label{font:600 12px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.065em}
+h1,h2{font:normal 44px/1.08 Georgia,serif;letter-spacing:-.03em;margin:20px 0 8px}
+h2{font-size:26px;margin:0 0 5px}
+p{margin:7px 0 14px}p:last-child{margin-bottom:0}
+select{font:14px system-ui;background:white;border:1px solid #879f96;border-radius:6px;cursor:pointer;padding:7px 10px;color:inherit;max-width:100%}
+.controls{margin:18px 0}
+#timeline{border-radius:12px;background:#103b37;color:#fffdf4;padding:20px 24px}
+#timeline select{background:#20544d;color:white;border-color:#65968d}
+.legend{justify-content:start;gap:18px;font-size:13px;margin:12px 0}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:6px}
+.scan{background:#aec3da}.fixed{background:#6dd9b3}.adaptive{background:#ffc778}
+#tiles{display:flex;gap:3px}
+button{background:none;color:inherit;font:13px ui-monospace,monospace;border:1px solid transparent;border-radius:5px;flex:1;min-width:0;cursor:pointer;padding:5px}
+button:hover,button[aria-pressed=true]{background:#265750;border-color:#a0c6b9}
+.stack{display:flex;flex-direction:column-reverse;justify-content:flex-start;height:103px;gap:0;margin-bottom:6px;border-radius:3px;overflow:hidden}
+#readout,#source{color:#c6e4da;font-size:14px}
+#readout{min-height:1.5em;margin-bottom:4px}
+#source{font-size:13px;margin-top:0}
+article{border:1px solid #c9d4cc;border-radius:10px;background:#fffefa;padding:18px 22px;margin:15px 0 0}
+#summary{font:normal 23px/1.26 Georgia,serif;margin:1px 0 14px}
+.line{display:grid;grid-template-columns:146px minmax(25px,1fr) 92px 92px;align-items:center;gap:10px;font-size:14px;padding:4px 0;font-variant-numeric:tabular-nums}
+.line span:nth-last-child(-n+2){text-align:right}
+.line i{height:13px;border-radius:2px;display:block;background:#b2c3bc}
+.line.current{font-weight:650}
+.current i{background:#157e64}
+.note{color:#486259;font-size:14px}
+strong{font-weight:630}
+#basis{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+#basis p{margin:5px 0}
+#basis b{font-size:26px;font-variant-numeric:tabular-nums;font-weight:550}
+@media(max-width:720px){main{padding:14px 4vw}h1{font-size:35px}.controls label{display:flex;width:100%;align-items:center;justify-content:space-between}#timeline,article{padding:14px}#tiles{gap:0}button{padding:3px 1px;font-size:10px}.stack{height:88px}#basis{grid-template-columns:1fr;gap:10px}.line{grid-template-columns:102px minmax(14px,1fr) 55px 59px;font-size:12px;gap:5px}.legend{gap:12px}.row h2{margin-bottom:0}#summary{font-size:21px}}
+</style>
+<main>
+<header><span>Prism &nbsp; / &nbsp; Cartography</span><span>Private experiment · CPU</span></header>
+<h1>When should Prism switch?</h1>
+<p>The cost of an answer can change without warning. Prism sees the remaining rows and learns from the time it spends on its own choices.</p>
+<div class="row controls">
+<label>Evidence &nbsp;<select id="evidence">
+<option value="second">Sensor · six stages</option>
+<option value="changing">Sensor · four stages</option>
+<option value="shuffled">Sensor · shuffled</option>
+<option value="evaluated">Six studies · evaluate AC</option>
+<option value="stored">Six studies · stored</option>
+</select></label>
+<label>Goal &nbsp;<select id="goal"><option value="guard">Identify valid inputs</option><option value="records">Recover all outputs</option></select></label>
+<label>Retries &nbsp;<select id="mode"><option value="online">Space out</option><option value="periodic">Periodic</option></select></label>
+</div>
+<section id="timeline">
+<div class="row"><h2>Which questions did it choose?</h2><label>Replay &nbsp;<select id="rep"><option value="-1">All repeats</option></select></label></div>
+<div class="legend"><span><i class="scan"></i>Every gap</span><span><i class="fixed"></i>Fixed list</span><span><i class="adaptive"></i>Adaptive tree</span></div>
+<div id="tiles"></div>
+<p id="readout" aria-live="polite"></p>
+<p id="source"></p>
+</section>
+<article>
+<p id="summary" aria-live="polite"></p>
+<div class="line"><small>Method</small><span></span><span>CPU ms</span><span>Lookups</span></div>
+<div id="chart"></div>
+<p id="note" class="note"></p>
+</article>
+<article id="basis">
+<section><small>Six studies &nbsp; / &nbsp; Checks to replay</small>
+<p><b id="counts"></b></p><p>These checks preserve which candidate rules survive. Output values still have to be recovered separately.</p></section>
+<section><h2>Keep the evidence</h2><p id="explain"></p></section>
+</article>
+<p class="note">Fixed questions separate the remaining rules up front. An adaptive tree follows the answers. Both assume the true rule is among the candidates on the visible grid. When arbitrary exceptions are possible, check every gap.</p>
+</main>
+<script>
+const data=__RESULTS__;
+const el=id=>document.getElementById(id);
+const make=(tag,txt='',cls='')=>{let v=document.createElement(tag);v.className=cls;v.textContent=txt;return v};
+const names={scan:'Every gap',fixed:'Fixed list',adaptive:'Adaptive tree',periodic:'Periodic retries',online:'Spaced retries'};
+const format=n=>n.toLocaleString('en-US');
+const pct=x=>(100*x).toFixed(1)+'%';
+const w=data.witnesses;
+el('counts').textContent=format(w.gaps)+' → '+format(w.active);
+el('explain').textContent='In '+format(w.reopened)+' trials we could add a new rule that differed only at a discarded point. Replaying the original answers caught it every time.';
+for(let r=0;r<data.repeats;r++)el('rep').add(new Option('Run '+(r+1),r));
+let active=0;
+function draw(){
+ const key=el('evidence').value+'_'+el('goal').value, mode=el('mode').value;
+ const v=data.cases[key], cpu=v.cpu, rep=+el('rep').value;
+ const rows=rep<0?v.series[mode]:[v.series[mode][rep]];
+ const tiles=el('tiles');tiles.replaceChildren();
+ for(let i=0;i<v.trials;i+=data.block){
+  const idx=i/data.block, end=Math.min(i+data.block,v.trials);
+  const letters=rows.map(r=>r.sequence.slice(i,end)).join('');
+  const shares=[...'SFA'].map(c=>letters.split(c).length-1).map(n=>n/letters.length);
+  const b=make('button'),bar=make('div','','stack');
+  ['scan','fixed','adaptive'].forEach((method,j)=>{
+   const node=make('i','',method);node.style.height=100*shares[j]+'%';bar.append(node);
+  });
+  const label=v.stages?(v.stages[idx]||'0'):idx+1;
+  const detail='Trials '+format(i+1)+'–'+format(end)+' · Every gap '+pct(shares[0])+' · Fixed '+pct(shares[1])+' · Adaptive '+pct(shares[2]);
+  b.append(bar,make('span',label));b.title=detail;b.setAttribute('aria-label',label+' · '+detail);
+  b.setAttribute('aria-pressed',idx===active);
+  if(idx===active)el('readout').textContent=detail;
+  b.onclick=()=>{active=idx;for(const child of tiles.children)child.setAttribute('aria-pressed',child===b);el('readout').textContent=detail};
+  tiles.append(b);
+ }
+ let context=v.stages?'Synthetic sensor. Numbers show samples per lookup. Zero means a stored answer.':'Six original studies in shuffled order. Numbers identify trial groups.';
+ el('source').textContent=context+' Select a bar to inspect up to '+data.block+' trials.';
+ const diff=1-cpu[mode]/cpu[v.best];
+ const comparison=diff>0?'less':'more';
+ el('summary').textContent=names[mode]+' used '+pct(Math.abs(diff))+' '+comparison+' CPU than the fastest single method ('+names[v.best].toLowerCase()+').';
+ const chart=el('chart');chart.replaceChildren();
+ const max=Math.max(...Object.values(cpu));
+ for(const method in names){
+  const line=make('div','','line'+(method===mode?' current':''));
+  const bar=make('i');bar.style.width=(100*cpu[method]/max)+'%';
+  line.append(make('span',names[method]),bar,make('span',cpu[method].toFixed(1)),make('span',format(v.lookups[method])));
+  chart.append(line);
+ }
+ el('note').textContent='Medians across '+data.repeats+' repeats of '+format(v.trials)+' trials, including selection, planning and answers. The replay control changes only the upper chart.';
+}
+for(const id of ['evidence','goal','mode','rep'])el(id).onchange=()=>{if(id==='evidence')active=0;draw()};
+draw();
+</script>
+</html>

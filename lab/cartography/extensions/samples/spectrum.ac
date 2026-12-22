@@ -1,0 +1,8 @@
+# A rectangular filter centered on a reference channel.
+domain spectrum
+
+law select
+    for channel in [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    for center in [2, 4, 6]
+    for half_width in [0, 1, 2]
+    expect passes = center - half_width <= channel and channel <= center + half_width

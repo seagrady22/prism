@@ -217,6 +217,7 @@ LANG_WRAPPERS: dict[str, tuple[str, str]] = {
     'extract_gdshader_skeleton': ('prism.lang_tier43', 'extract_gdshader_skeleton'),
     'extract_nsis_skeleton': ('prism.lang_tier43', 'extract_nsis_skeleton'),
     'extract_jq_skeleton': ('prism.lang_tier43', 'extract_jq_skeleton'),
+    'extract_ac_skeleton': ('prism.lang_ac', 'extract_ac_skeleton'),
     'extract_m4_skeleton': ('prism.lang_tier44', 'extract_m4_skeleton'),
     'extract_peg_skeleton': ('prism.lang_tier44', 'extract_peg_skeleton'),
     'extract_avdl_skeleton': ('prism.lang_tier44', 'extract_avdl_skeleton'),
@@ -2700,7 +2701,17 @@ def resolve_extractor_name(path: str, source: str) -> str | None:
         suf = ".frm"
 
     # 1. Suffix match
-    if suf == ".config":
+    if suf == ".ac":
+        # GNU Autoconf also owns .ac. Only a Prism domain declaration opts in.
+        for line in body.splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                parts = line.split()
+                if len(parts) == 2 and parts[0] == "domain" and parts[1].isidentifier():
+                    return "extract_ac_skeleton"
+                break
+        best_rank, best_fn = _SUFFIX_RANK[suf], SUFFIX_DISPATCH[suf]
+    elif suf == ".config":
         if not source.lstrip().startswith("<"):
             best_rank, best_fn = 573, "extract_kernel_config_skeleton"
         else:

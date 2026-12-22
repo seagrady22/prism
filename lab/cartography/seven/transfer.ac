@@ -1,0 +1,18 @@
+# Counts in two compartments before and after a proposed transfer.
+domain transfer
+
+law closed
+    for a in [0, 1, 2]
+    for b in [0, 1, 2]
+    for c in [0, 1, 2]
+    for d in [0, 1, 2]
+    where a + b == c + d
+    expect valid = true
+
+law leaks
+    for a in [0, 1, 2]
+    for b in [0, 1, 2]
+    for c in [0, 1, 2]
+    for d in [0, 1, 2]
+    where a + b != c + d
+    expect valid = false

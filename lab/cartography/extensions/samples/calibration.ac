@@ -1,0 +1,14 @@
+# A device reports integer ticks. Equality at a limit is acceptable.
+domain calibration
+
+law stable
+    for sample in [-3, -2, -1, 0, 1, 2, 3]
+    for nominal in [-2, -1, 0, 1, 2]
+    for uncertainty in [0, 1, 2]
+    expect within_spec = nominal - uncertainty <= sample and sample <= nominal + uncertainty
+
+law offset
+    for sample in [-3, -2, -1, 0, 1, 2, 3]
+    for nominal in [-2, -1, 0, 1, 2]
+    for uncertainty in [0, 1, 2]
+    expect error = sample - nominal

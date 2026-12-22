@@ -1,0 +1,174 @@
+# Planck Natural Units & Quantum-Gravity-Thermo Bridge (NIST CODATA 2022, sha256: 77fb90e66c40db3e).
+# Maps any SI physical dimension (M^m * L^l * T^t * Theta^th) into exact half-integer exponents of
+# universal constants (hbar, c, G, k_B), and discovers the two exact zero-cancellation hyperplanes:
+#   - quantum_free: hbar_exp == 0  (m + l + t + th == 0)  -> Classical General Relativity (c^4/G, c^5/G, c^2/G)
+#   - gravity_free: g_exp == 0     (m - l - t + th == 0)  -> Quantum-Thermodynamics (hbar, k_B, sigma, Wien b)
+domain planck_thermo_bridge
+
+law dimensionless_unity
+    given m = 0
+    given l = 0
+    given t = 0
+    given th = 0
+    expect hbar_exp = 0
+    expect c_exp = 0
+    expect g_exp = 0
+    expect kb_exp = 0
+    expect quantum_free = true
+    expect gravity_free = true
+
+law planck_mass_codata
+    # m_P = sqrt(hbar * c / G) = 2.176434e-8 kg (CODATA 2022)
+    given m = 1
+    given l = 0
+    given t = 0
+    given th = 0
+    expect hbar_exp = 1/2
+    expect c_exp = 1/2
+    expect g_exp = -1/2
+    expect kb_exp = 0
+    expect quantum_free = false
+    expect gravity_free = false
+
+law planck_length_codata
+    # l_P = sqrt(hbar * G / c^3) = 1.616255e-35 m (CODATA 2022)
+    given m = 0
+    given l = 1
+    given t = 0
+    given th = 0
+    expect hbar_exp = 1/2
+    expect c_exp = -3/2
+    expect g_exp = 1/2
+    expect kb_exp = 0
+    expect quantum_free = false
+    expect gravity_free = false
+
+law planck_time_codata
+    # t_P = sqrt(hbar * G / c^5) = 5.391247e-44 s (CODATA 2022)
+    given m = 0
+    given l = 0
+    given t = 1
+    given th = 0
+    expect hbar_exp = 1/2
+    expect c_exp = -5/2
+    expect g_exp = 1/2
+    expect kb_exp = 0
+    expect quantum_free = false
+    expect gravity_free = false
+
+law planck_temperature_codata
+    # T_P = sqrt(hbar * c^5 / G) / k_B = 1.416784e32 K (CODATA 2022)
+    given m = 0
+    given l = 0
+    given t = 0
+    given th = 1
+    expect hbar_exp = 1/2
+    expect c_exp = 5/2
+    expect g_exp = -1/2
+    expect kb_exp = -1
+    expect quantum_free = false
+    expect gravity_free = false
+
+law speed_of_light
+    # c (L^1 T^-1): sits on the intersection of BOTH hyperplanes (hbar^0 * G^0)!
+    given m = 0
+    given l = 1
+    given t = -1
+    given th = 0
+    expect hbar_exp = 0
+    expect c_exp = 1
+    expect g_exp = 0
+    expect kb_exp = 0
+    expect quantum_free = true
+    expect gravity_free = true
+
+law boltzmann_entropy
+    # k_B (M^1 L^2 T^-2 Theta^-1): sits on the intersection of BOTH hyperplanes (hbar^0 * G^0)!
+    given m = 1
+    given l = 2
+    given t = -2
+    given th = -1
+    expect hbar_exp = 0
+    expect c_exp = 0
+    expect g_exp = 0
+    expect kb_exp = 1
+    expect quantum_free = true
+    expect gravity_free = true
+
+law planck_force_classical_gr
+    # F_P = c^4 / G (M^1 L^1 T^-2): hbar cancels identically!
+    given m = 1
+    given l = 1
+    given t = -2
+    given th = 0
+    expect hbar_exp = 0
+    expect c_exp = 4
+    expect g_exp = -1
+    expect kb_exp = 0
+    expect quantum_free = true
+    expect gravity_free = false
+
+law schwarzschild_mass_per_length
+    # M / r_s ~ c^2 / G (M^1 L^-1): pure General Relativity, hbar cancels!
+    given m = 1
+    given l = -1
+    given t = 0
+    given th = 0
+    expect hbar_exp = 0
+    expect c_exp = 2
+    expect g_exp = -1
+    expect kb_exp = 0
+    expect quantum_free = true
+    expect gravity_free = false
+
+law planck_momentum_flux_gr
+    # Gravitational curvature stress scale c^4 / (G * c) = c^3 / G (M^1 T^-1) -> hbar cancels!
+    given m = 1
+    given l = 0
+    given t = -1
+    given th = 0
+    expect hbar_exp = 0
+    expect c_exp = 3
+    expect g_exp = -1
+    expect kb_exp = 0
+    expect quantum_free = true
+    expect gravity_free = false
+
+law reduced_planck_action
+    # hbar (M^1 L^2 T^-1): gravity cancels identically!
+    given m = 1
+    given l = 2
+    given t = -1
+    given th = 0
+    expect hbar_exp = 1
+    expect c_exp = 0
+    expect g_exp = 0
+    expect kb_exp = 0
+    expect quantum_free = false
+    expect gravity_free = true
+
+law stefan_boltzmann_codata
+    # sigma = pi^2 * k_B^4 / (60 * hbar^3 * c^2) (M^1 T^-3 Theta^-4): gravity cancels identically!
+    given m = 1
+    given l = 0
+    given t = -3
+    given th = -4
+    expect hbar_exp = -3
+    expect c_exp = -2
+    expect g_exp = 0
+    expect kb_exp = 4
+    expect quantum_free = false
+    expect gravity_free = true
+
+law wien_displacement_codata
+    # Wien b ~ hbar * c / k_B (L^1 Theta^1): gravity cancels identically!
+    given m = 0
+    given l = 1
+    given t = 0
+    given th = 1
+    expect hbar_exp = 1
+    expect c_exp = 1
+    expect g_exp = 0
+    expect kb_exp = -1
+    expect quantum_free = false
+    expect gravity_free = true

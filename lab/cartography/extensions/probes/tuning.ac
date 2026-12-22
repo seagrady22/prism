@@ -1,0 +1,7 @@
+# Same gate, with the comparisons rearranged. All values are in cents.
+domain tuning
+law in_tune
+    for reference in [-15, 0, 10]
+    for measured in [-15, -10, 0, 5, 10, 15]
+    for tolerance in [0, 5, 10]
+    expect acceptable = measured - reference <= tolerance and reference - measured <= tolerance

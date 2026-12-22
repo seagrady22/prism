@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prism · When to stop searching</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f7f6ef;color:#173933;font:16px/1.48 system-ui,sans-serif}
+main{max-width:1060px;margin:auto;padding:3vh 4vw}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{padding-bottom:10px;border-bottom:1px solid #c1cfc5}
+header,small{font:600 12px/1.45 ui-monospace,monospace;letter-spacing:.07em;text-transform:uppercase}
+h1,h2{font:normal clamp(35px,4vw,46px)/1.1 Georgia,serif;letter-spacing:-.025em;margin:20px 0 14px}
+h2{font-size:26px;margin:6px 0 12px}
+p{margin:8px 0 14px}select{font:inherit;font-size:14px;background:white;color:inherit;padding:7px 10px;border-radius:6px;border:1px solid #93aba0;cursor:pointer;max-width:100%}
+#measure{background:#103d39;border-radius:10px;color:#fffefa;padding:22px 26px;margin:12px 0 20px}
+#saving{color:#ffd481;font:normal 28px Georgia,serif}
+.bar{display:grid;grid-template-columns:110px 1fr 94px;align-items:center;margin:14px 0;gap:12px}
+.bar b{text-align:right;font:14px ui-monospace,monospace}
+.bar i{display:block;border-radius:4px;height:19px;background:#7bb6a8}
+#early{background:#ffd481}
+#cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding-top:12px;border-top:1px solid #527872}
+#cards span{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+#detail{font-size:14px;color:#d5e8e1;margin:14px 0 0}
+article{background:#fffefa;border:1px solid #c6d3c8;border-radius:9px;padding:20px 24px}
+#trace{display:grid;grid-template-columns:1fr 1fr;gap:26px;margin-top:15px}
+#track{height:13px;border-radius:3px;background:#e1e8e1;margin:10px 0;overflow:hidden}
+#fill{height:100%;background:#137064}
+#rule{overflow-wrap:anywhere;color:#0b6654}
+#answer{font-weight:600}
+footer{color:#49635b;font-size:14px;margin:15px 0}
+@media(max-width:685px){#trace,#cards{grid-template-columns:1fr;gap:6px}.bar{grid-template-columns:85px 1fr 75px;gap:6px;font-size:14px}#cards span{font-size:16px}}
+</style>
+<main>
+<header>Prism &nbsp; / &nbsp; Cartography <span>Local AC experiment</span></header>
+<div class="row"><h1>When to stop searching</h1>
+<select id="batch" aria-label="Set of timed trials">
+<option value="prior">437 previous trials</option>
+<option value="all">1,182 trials with controls</option>
+<option value="false">36 false guards</option>
+<option value="uncached">437 trials without reuse</option>
+</select></div>
+<section id="measure" aria-live="polite">
+<div class="row"><small id="metric"></small><span id="saving"></span></div>
+<div class="bar">Full search<i></i><b id="fullCPU"></b></div>
+<div class="bar">Stop &amp; ask<i id="early"></i><b id="stopCPU"></b></div>
+<div id="cards"><div><small>Rules inspected</small><span id="checks"></span></div>
+<div><small>Local questions</small><span id="lookups"></span></div>
+<div><small>Rows recovered</small><span id="hits"></span></div></div>
+<p id="detail"></p>
+</section>
+<article>
+<div class="row"><h2>Replay a decision</h2><div>
+<select id="study" aria-label="Study"></select>
+<select id="trial" aria-label="Trial"></select></div></div>
+<div id="trace">
+<section><small id="pause"></small><div id="track"><div id="fill"></div></div>
+<code id="rule"></code><p id="dispute"></p></section>
+<section><small>First question</small><h2 id="question"></h2><p id="answer"></p></section>
+</div>
+</article>
+<footer>The replay covers the 437 trials with questions. Another 745 controls produced no question. CPU includes planning and local lookups. It excludes preparation, validation, output fitting and any human or model response time.</footer>
+</main>
+<script>
+const data=__RUN__;
+const el=id=>document.getElementById(id);
+const show=(id,value)=>el(id).textContent=value;
+function timing(){
+ const key=el("batch").value,r=data.timing[key],a=r.cpu_ms.full,b=r.cpu_ms.stop;
+ show("metric",r.reuse?"Median CPU · "+r.samples.length+" paired runs":"CPU · one paired run without reuse");
+ show("saving",(100*r.saved).toFixed(1)+"% less CPU");
+ el("early").style.width=100*b/a+"%";
+ show("fullCPU",a.toFixed(2)+" ms");show("stopCPU",b.toFixed(2)+" ms");
+ for(const [id,k] of [["checks","inspected"],["lookups","lookups"],["hits","recovered"]]){
+  show(id,["full","stop"].map(label=>r.counts[label][k].toLocaleString("en-US")).join(" → "));
+ }
+ show("detail",key==="all"?"Complete tables finish immediately. When no guard fits, both planners exhaust the same search.":key==="uncached"?"This deliberately rebuilds the candidate grid on every trial. Prism normally shares this work.":"Both planners share candidate calculations across trials. Skipping a cached rule saves less time than computing it from scratch.");
+}
+let pool=[];
+function decide(){
+ const item=pool[Number(el("trial").value)];
+ show("pause",(item.rule?"Paused after ":"Exhausted ")+item.checked+" of "+item.total+" candidates");
+ el("fill").style.width=100*item.checked/item.total+"%";
+ show("rule",item.rule?"where "+item.rule:"No isolated disagreement");
+ show("dispute",item.rival==="true"?"This rule excludes one input. Accepting the entire grid also fits every visible row.":item.rival==="table"?"This rule admits one extra input compared with the visible table. That single difference determines the question.":"Prism finished the search and ranked the missing inputs by how many competing rules admitted them.");
+ show("question","Does the study require a result when "+item.inputs+"?");
+ show("answer",{observed:"Yes. The withheld result restores this row.",excluded:"No. The original filter excludes this row.",unspecified:"Unknown. The original AC leaves this input open."}[item.answer]);
+}
+function populate(){
+ pool=data.cases.filter(r=>r.study===el("study").value);
+ const target=el("trial");target.replaceChildren();
+ pool.forEach((r,i)=>target.add(new Option("Trial "+(i+1)+" / "+pool.length,i)));
+ decide();
+}
+for(const s of new Set(data.cases.map(r=>r.study)))el("study").add(new Option(s,s));
+el("batch").onchange=timing;el("study").onchange=populate;el("trial").onchange=decide;
+timing();populate();
+</script>
+</html>

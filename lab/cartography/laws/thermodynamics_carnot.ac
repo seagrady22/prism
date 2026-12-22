@@ -1,0 +1,31 @@
+# Carnot Thermodynamics, Heat-Pump Duality, Passive Radiator MinMax & Clausius Reversibility.
+# Anchored to SHA-256-pinned CODATA 2022 (.prism_hub/datasets/codata_2022.txt, sha256=77fb90e66c40db3e):
+#   Boltzmann constant       k_B = 1.380649e-23        J K^-1          (exact in SI 2019)
+#   molar gas constant       R   = 8.314462618...      J mol^-1 K^-1   (exact: R = N_A * k_B)
+#   Stefan-Boltzmann const   sig = 5.670374419...e-8   W m^-2 K^-4     (exact)
+#
+# Exercises rational poles (T_hot = 0 absolute zero AND T_hot = T_cold isothermal COP singularity),
+# Carnot conservation (`carnot_eff + waste_frac = 1` & `cop_heat_pump - cop_refrigerator = 1`),
+# Engine #9 `minmax` passive cooling ridge + First Law balance, and Clausius `eq_zero` reversibility.
+domain thermodynamics_carnot
+
+law carnot_heat_engine_and_pump
+    for t_cold in [1, 2, 3, 4]
+    for t_hot in [5, 6, 7, 8, 9]
+    expect carnot_eff = (t_hot - t_cold) / t_hot
+    expect waste_frac = t_cold / t_hot
+    expect cop_heat_pump = t_hot / (t_hot - t_cold)
+    expect cop_refrigerator = t_cold / (t_hot - t_cold)
+
+law passive_radiator_clamp
+    for t_in in [2, 4, 6, 8, 10, 12]
+    for t_sink in [2, 4, 6, 8, 10, 12]
+    expect t_out = t_in if t_in <= t_sink else t_sink
+    expect q_rejected = 0 if t_in <= t_sink else t_in - t_sink
+    expect t_in_ref = t_in
+
+law clausius_reversible_cycle
+    for ds1 in [-2, -1, 0, 1, 2]
+    for ds2 in [-2, -1, 0, 1, 2]
+    for ds3 in [-2, -1, 0, 1, 2]
+    expect is_reversible = (ds1 + ds2 + ds3 == 0)

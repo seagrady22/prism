@@ -549,19 +549,46 @@ def _attach_lean_doc(lines: Sequence[str], idx: int, floor: int) -> int:
     return cur
 
 
+_LEAN_CONTRACT_FILENAMES: frozenset[str] = frozenset(
+    {"statements.lean", "challenge.lean", "main.lean", "spec.lean", "interface.lean"}
+)
+
+
+def _lean_event_band(path: str, kind: str, kw: str, base_band: str, explicit_band: str | None) -> str:
+    """Chromatic SE band for Lean 4 declarations without desyncing path-only `infer_se_band`."""
+    if explicit_band is not None:
+        return explicit_band
+    if base_band in ("UNIT", "INTEGRATION"):
+        return base_band
+    if kind in ("imports", "block"):
+        return "ARCH"
+    if kind in ("class", "const"):
+        return "TYPES"
+    if kw == "example":
+        return "UNIT"
+    norm = path.replace("\\", "/").lower()
+    parts = norm.split("/")
+    fname = parts[-1] if parts else ""
+    if fname in _LEAN_CONTRACT_FILENAMES or kw == "theorem":
+        return "CONTRACT"
+    if "lib" in parts[:-1]:
+        return "DOMAIN"
+    return base_band
+
+
 def extract_lean_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Lean 4 (`.lean`): imports/open, namespace/section, structure/inductive/class, def/theorem/lemma/instance/macro."""
     lines = split_source_lines(source)
     if not lines:
         return ()
-    b = band or infer_se_band(path)
+    base_b = band or infer_se_band(path)
     masked = _mask_lean_lines(lines)
     unique = _make_unique()
     events: list[SkeletonEvent] = []
     n = len(lines)
 
     # First pass: locate all declaration anchor lines (indent <= 2 for Lean top-level / namespace-body decls)
-    anchors: list[tuple[int, str, str, int]] = []  # (line_idx, kind_tag, name, indent)
+    anchors: list[tuple[int, str, str, int, str]] = []  # (line_idx, kind_tag, name, indent, kw)
     ns_stack: list[str] = []
     i = 0
     while i < n:
@@ -573,7 +600,7 @@ def extract_lean_skeleton(source: str, path: str, *, band: str | None = None) ->
         indent = len(raw_m) - len(raw_m.lstrip(" "))
         if indent <= 2:
             if _LEAN_IMP_RX.match(ms):
-                anchors.append((i, "imports", "imports", indent))
+                anchors.append((i, "imports", "imports", indent, "import"))
             elif _LEAN_NS_RX.match(ms):
                 mn = _LEAN_NS_RX.match(ms)
                 assert mn is not None
@@ -582,17 +609,17 @@ def extract_lean_skeleton(source: str, path: str, *, band: str | None = None) ->
                     ns_stack.append(nm)
                 elif kw in ("section", "mutual"):
                     ns_stack.append("")
-                anchors.append((i, "ns", nm or kw, indent))
+                anchors.append((i, "ns", nm or kw, indent, kw))
             elif _LEAN_END_RX.match(ms):
                 if ns_stack:
                     ns_stack.pop()
-                anchors.append((i, "end", "end", indent))
+                anchors.append((i, "end", "end", indent, "end"))
             else:
                 mt = _LEAN_TYPE_RX.match(ms)
                 if mt:
                     pref = ".".join(p for p in ns_stack if p)
                     nm = f"{pref}.{mt.group(2)}" if pref else mt.group(2)
-                    anchors.append((i, "class", nm, indent))
+                    anchors.append((i, "class", nm, indent, mt.group(1)))
                 else:
                     md = _LEAN_DECL_RX.match(ms)
                     if md:
@@ -601,14 +628,14 @@ def extract_lean_skeleton(source: str, path: str, *, band: str | None = None) ->
                         pref = ".".join(p for p in ns_stack if p)
                         nm = f"{pref}.{nm_raw}" if pref else nm_raw
                         kind = "const" if kw in ("axiom", "syntax", "notation", "prefix", "infixl", "infixr", "postfix", "register_option") else "func"
-                        anchors.append((i, kind, nm, indent))
+                        anchors.append((i, kind, nm, indent, kw))
         i += 1
 
     # Second pass: convert anchors into disjoint spans, coalescing consecutive imports
     floor = 0
     idx_a = 0
     while idx_a < len(anchors):
-        line_i, kind, name, _ = anchors[idx_a]
+        line_i, kind, name, _, kw = anchors[idx_a]
         if kind == "end":
             idx_a += 1
             continue
@@ -624,13 +651,15 @@ def extract_lean_skeleton(source: str, path: str, *, band: str | None = None) ->
             while k < lim and lines[k].startswith(" "):
                 end_i = k
                 k += 1
-            events.append(_mk(lines, path, st, end_i, "imports", unique("imports", line_i + 1), b, _sig_from_line(lines[line_i])))
+            ev_b = _lean_event_band(path, "imports", "import", base_b, band)
+            events.append(_mk(lines, path, st, end_i, "imports", unique("imports", line_i + 1), ev_b, _sig_from_line(lines[line_i])))
             floor = end_i + 1
             idx_a = j + 1
             continue
         if kind == "ns":
             st = _attach_lean_doc(lines, line_i, floor)
-            events.append(_mk(lines, path, st, line_i, "block", unique(f"ns.{name}", line_i + 1), b, _sig_from_line(lines[line_i])))
+            ev_b = _lean_event_band(path, "block", kw, base_b, band)
+            events.append(_mk(lines, path, st, line_i, "block", unique(f"ns.{name}", line_i + 1), ev_b, _sig_from_line(lines[line_i])))
             floor = line_i + 1
             idx_a += 1
             continue
@@ -645,7 +674,8 @@ def extract_lean_skeleton(source: str, path: str, *, band: str | None = None) ->
             end_i = n - 1
         while end_i > line_i and not lines[end_i].strip():
             end_i -= 1
-        events.append(_mk(lines, path, st, end_i, kind, unique(name, line_i + 1), b, _sig_from_line(lines[line_i])))
+        ev_b = _lean_event_band(path, kind, kw, base_b, band)
+        events.append(_mk(lines, path, st, end_i, kind, unique(name, line_i + 1), ev_b, _sig_from_line(lines[line_i])))
         floor = end_i + 1
         idx_a += 1
 

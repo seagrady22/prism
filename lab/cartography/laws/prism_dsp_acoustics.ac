@@ -1,0 +1,42 @@
+# Audio DSP & Ambisonic Acoustic Invariants grounded in Prism's spectral architecture
+# (prism/bands.py, prism/dsp_fx.py, prism/platonic_hz.py).
+#
+# Demonstrates four exact rational acoustic laws discovered purely from positional tables:
+#   1. 1st-Order Ambisonic B-Format Cardioid: cardioid = 1/2 * w + 1/2 * proj
+#   2. Nyquist-Shannon Spectral Resolution:   nyquist_hz = 1/2 * sample_rate, bin_width_hz = (sample_rate) / (fft_size)
+#   3. Hard-Knee Brickwall Limiter (R = inf): limited = (12 if level > 12 else level)
+#   4. Digital Wrap-Around / Aliasing Zones:  wrapped_hz = (freq) % sample_rate, nyquist_zone = (freq) // sample_rate
+domain prism_dsp_acoustics
+
+law ambisonic_cardioid
+    for w in [0, 1, 2]
+    for proj in [-1, 0, 1]
+    expect cardioid = w / 2 + proj / 2
+
+law fft_spectral_resolution
+    for sample_rate in [8000, 16000, 44100, 48000]
+    for fft_size in [64, 256, 1024, 4096]
+    expect nyquist_hz = sample_rate / 2
+    expect bin_width_hz = sample_rate / fft_size
+
+law limiter_linear_band
+    for level in [0, 3, 6, 9, 12]
+    expect limited = level
+
+law limiter_ceiling_clip
+    for level in [15, 18, 24]
+    expect limited = 12
+
+law digital_aliasing_wrap
+    for sample_rate in [100, 200, 400]
+    for freq in [0, 50, 150, 250, 450]
+    expect wrapped_hz = freq % sample_rate
+    expect nyquist_zone = freq // sample_rate
+
+law compressor_4to1_below_knee
+    for in_db in [0, 4, 8, 10]
+    expect comp_4to1_db = in_db
+
+law compressor_4to1_above_knee
+    for in_db in [16, 20, 24, 28]
+    expect comp_4to1_db = 12 + (in_db - 12) / 4

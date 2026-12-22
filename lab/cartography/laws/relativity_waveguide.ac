@@ -1,0 +1,44 @@
+# Special Relativity, Bondi Doppler K-Calculus & Waveguide Impedance Bridge
+# Grounded in NIST CODATA 2022 c = 299792458 m/s (sha256: 77fb90e66c40db3e) and live parity
+# with Prism's own `prism/waveguide.py` (`analyze_waveguide_impedance`).
+#
+# Unifies three rational Möbius/bilinear geometries on one executable .ac sheet:
+#   1. Einstein relativistic velocity addition `w = (u + v) / (1 + u * v)` (c = 1 units)
+#      - Rediscovers light-speed invariance `(1, v) -> 1` purely in empty space!
+#      - Hits opposing-photon pole `(1, -1) -> unknown` and superluminal `gamma_inv_sq < 0`!
+#   2. Bondi relativistic Doppler `k_sq = (1 + beta) / (1 - beta)` -> pole at `beta = 1`!
+#   3. Waveguide impedance seam `(z_src, z_dst)` matching `prism/waveguide.py`:
+#      - `reflection_gamma = (z_dst - z_src) / (z_dst + z_src)`
+#      - `amp_transmission = (2 * z_dst) / (z_dst + z_src)`
+#      - `power_reflection = ((z_dst - z_src)^2) / ((z_dst + z_src)^2)`
+#      - `power_transmission = (4 * z_src * z_dst) / ((z_dst + z_src)^2)`
+#      - `is_matched`: exact hyperplane `(z_dst - z_src) == 0`
+#      - TWO exact cross-output conservation laws:
+#          `amp_transmission - reflection_gamma = 1`  (boundary continuity 1 + Gamma = tau)
+#          `power_reflection + power_transmission = 1` (energy conservation |Gamma|^2 + T = 1)
+domain relativity_waveguide
+
+law einstein_subluminal_addition
+    # Strictly subluminal speeds (never includes u=1 or v=1 -> c-invariance predicted in empty space!)
+    for u in [-1/2, -1/3, 0, 1/3, 1/2]
+    for v in [-1/2, 0, 1/3, 1/2]
+    expect combined_v = (u + v) / (1 + u * v)
+    expect gamma_inv_sq = 1 - u * u
+
+law bondi_doppler_k_squared
+    # Exact rational relativistic Doppler k^2 = (1 + beta)/(1 - beta) + Lorentz 4-velocity norm
+    # gamma^2 - (beta*gamma)^2 = 1 -> twin light-cone poles at beta = +1 (blueshift) & beta = -1 (redshift=0)!
+    for beta in [-3/5, -1/2, -1/3, -1/4, 0, 1/4, 1/3, 1/2, 3/5]
+    expect doppler_k_sq = (1 + beta) / (1 - beta)
+    expect gamma_sq = 1 / (1 - beta * beta)
+    expect beta_gamma_sq = (beta * beta) / (1 - beta * beta)
+
+law waveguide_impedance_seam
+    # Matches prism.analyze_waveguide_impedance(z_src, z_dst) exactly!
+    for z_src in [1, 2, 3, 5, 10]
+    for z_dst in [1, 2, 3, 5, 10]
+    expect reflection_gamma = (z_dst - z_src) / (z_dst + z_src)
+    expect amp_transmission = (2 * z_dst) / (z_dst + z_src)
+    expect power_reflection = (z_dst - z_src) * (z_dst - z_src) / ((z_dst + z_src) * (z_dst + z_src))
+    expect power_transmission = (4 * z_src * z_dst) / ((z_dst + z_src) * (z_dst + z_src))
+    expect is_matched = z_dst == z_src

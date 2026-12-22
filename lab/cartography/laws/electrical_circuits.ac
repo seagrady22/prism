@@ -1,0 +1,41 @@
+# Electrical Circuits, Kirchhoff Conservation, Diode Knee & OFDM/DMA Framing.
+# Anchored to SHA-256-pinned CODATA 2022 (.prism_hub/datasets/codata_2022.txt, sha256=77fb90e66c40db3e):
+#   von Klitzing resistance quantum  R_K = h / e^2   = 25812.80745... ohm (exact in SI 2019)
+#   conductance quantum              G_0 = 2 e^2 / h = 7.748091729...e-5 S (exact; R_K * G_0 = 2)
+#   Josephson constant               K_J = 2 e / h   = 483597.8484...e9 Hz V^-1 (exact)
+#
+# Exercises 5 exact symbolic engines in one physical domain:
+#   1. Rational + polynomial resistor network (KVL `v1_frac + v2_frac = 1` + negative-R pole `r1 + r2 = 0`)
+#   2. Affine boolean hyperplane (KCL node charge conservation `i_in1 + i_in2 - i_out1 - i_out2 == 0`)
+#   3. Unobserved silicon diode forward knee V_f = 7/10 V rediscovered strictly from empty space
+#   4. Shifted quotient/remainder OFDM DC guard bin + 32-bit DMA framing (continuous Q vs discrete Z-lattice)
+domain electrical_circuits
+
+law resistor_network_kvl
+    for r1 in [1, 2, 3, 4, 5]
+    for r2 in [1, 2, 3, 4, 5]
+    expect v1_frac = r1 / (r1 + r2)
+    expect v2_frac = r2 / (r1 + r2)
+    expect r_parallel = (r1 * r2) / (r1 + r2)
+    expect r_series = r1 + r2
+
+law kirchhoff_current_node
+    for i_in1 in [1, 2, 3]
+    for i_in2 in [1, 2, 3]
+    for i_out1 in [1, 2, 3]
+    for i_out2 in [1, 2, 3]
+    expect kcl_conserved = (i_in1 + i_in2 == i_out1 + i_out2)
+
+law silicon_diode_rectifier
+    for v_src in [-2, -1, 0, 1/2, 1, 2, 3, 4]
+    expect v_diode_out = 0 if v_src <= 7/10 else v_src - 7/10
+
+law ofdm_guard_and_dma_framing
+    for n_bins in [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    expect pos_bins = n_bins // 2
+    expect neg_bins = (n_bins - 1) // 2
+    expect total_bins = n_bins
+    expect bin_parity = n_bins % 2
+    expect dma_words_ceil = (n_bins + 3) // 4
+    expect dma_word_idx = (n_bins - 1) // 4
+    expect dma_byte_lane = (n_bins - 1) % 4

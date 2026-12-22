@@ -1,0 +1,23 @@
+# Four unit labels, two independent quantities. An invalid conversion returns null.
+domain conversion
+
+law unchanged
+    for amount in [1, 2, 5, 10]
+    for source in ["m", "cm", "s", "ms"]
+    for target in ["m", "cm", "s", "ms"]
+    where source == target
+    expect result = amount
+
+law scaled
+    for amount in [1, 2, 5, 10]
+    for source in ["m", "cm", "s", "ms"]
+    for target in ["m", "cm", "s", "ms"]
+    where (source == "m" and target == "cm") or (source == "cm" and target == "m") or (source == "s" and target == "ms") or (source == "ms" and target == "s")
+    expect result = amount * 100 if source == "m" else (amount / 100 if source == "cm" else (amount * 1000 if source == "s" else amount / 1000))
+
+law incompatible
+    for amount in [1, 2, 5, 10]
+    for source in ["m", "cm", "s", "ms"]
+    for target in ["m", "cm", "s", "ms"]
+    where (source == "m" or source == "cm") != (target == "m" or target == "cm")
+    expect result = null

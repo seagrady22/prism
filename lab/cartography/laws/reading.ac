@@ -1,0 +1,22 @@
+# Synthetic example. No production billing policy is assumed.
+domain reading
+
+law measured
+    for reading in [8, 12, 16]
+    expect amount = reading
+    expect basis = "measured"
+
+law cap_equality
+    for reading in [12, 16, 20]
+    for cap in [12, 16, 20]
+    default cap = 20
+    where reading <= cap
+    expect amount = reading
+    expect basis = "measured"
+
+law outlier
+    for reading in [13, 16, 21]
+    for cap in [12, 16, 20]
+    where reading > cap
+    expect amount = null
+    expect basis = "outlier"

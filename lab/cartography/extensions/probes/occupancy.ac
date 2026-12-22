@@ -1,0 +1,8 @@
+# Fraction of occupied and empty sites in a finite grid.
+domain occupancy
+law proportions
+    for occupied in [0, 1, 5, 8]
+    for empty in [0, 1, 3, 11]
+    where occupied + empty > 0
+    expect filled_fraction = occupied / (occupied + empty)
+    expect empty_fraction = empty / (occupied + empty)

@@ -1,0 +1,63 @@
+# Game Theory: Mixed-Strategy Nash Equilibria, Cooperative Shapley Value, Rationing & Voting Lattices.
+# Pure exact-rational Q (zero floats) — exercises ALL SIX Prism AC conservation classes simultaneously:
+#   1. Product (Q×)     : p_nash * ua_out = v_nash  &  q_nash * ub_out = v_nash  (Nash Indifference Theorem!)
+#   2. Affine (Q)       : p_nash + q_nash = 1, phi_1 + phi_2 = grand_v (Shapley efficiency), payout conservation
+#   3. Quadratic (Q²)   : phi_diff^2 - phi_gap^2 = 0
+#   4. Euclidean (mq+r) : 2 * half_v + tie_mod = n_voters
+#   5. Lattice (Z)      : voters_out - half_v - max_minority = 1  &  half_v + tie_mod - max_minority = 1
+#   6. Partition (B)    : loses_or_ties + wins_vote = 1
+domain game_theory_nash_shapley
+
+law nash_mixed_equilibrium
+    # 2x2 coordination/matching game with diagonal payoffs (u_a, u_b):
+    # Nash indifference: u_a * p* = u_b * q* = v*, p* + q* = 1
+    for u_a in [1, 2, 3, 4, 5]
+    for u_b in [1, 2, 3, 4, 5]
+    expect ua_out = u_a
+    expect ub_out = u_b
+    expect p_nash = u_b / (u_a + u_b)
+    expect q_nash = u_a / (u_a + u_b)
+    expect v_nash = (u_a * u_b) / (u_a + u_b)
+
+law shapley_coalition_value
+    # 2-player cooperative game with standalone values (v1, v2) and synergy = 4:
+    # Shapley efficiency phi_1 + phi_2 = grand_v, symmetry ridge v1 == v2 => phi_gap = 0
+    for v1 in [1, 2, 3, 4, 5]
+    for v2 in [1, 2, 3, 4, 5]
+    expect grand_v = v1 + v2 + 4
+    expect phi_1 = v1 + 2
+    expect phi_2 = v2 + 2
+    expect phi_max = v1 + 2 if v1 >= v2 else v2 + 2
+    expect phi_min = v1 + 2 if v1 <= v2 else v2 + 2
+    expect phi_diff = v1 - v2
+    expect phi_gap = v1 - v2 if v1 >= v2 else v2 - v1
+
+law bankruptcy_rationing_hinge
+    # Contested-garment estate rationing: payout + shortfall = claim, payout + surplus = estate
+    for est in [1, 2, 3, 4, 5]
+    for claim in [1, 2, 3, 4, 5]
+    expect est_out = est
+    expect claim_out = claim
+    expect payout = est if est <= claim else claim
+    expect shortfall = 0 if est >= claim else claim - est
+    expect surplus = est - claim if est >= claim else 0
+
+law voting_majority_lattice
+    # Discrete integer voting majority lattice: n = floor(n/2) + floor((n-1)/2) + 1
+    for n_voters in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    expect voters_out = n_voters
+    expect half_v = n_voters // 2
+    expect tie_mod = n_voters % 2
+    expect max_minority = (n_voters - 1) // 2
+
+law majority_vote_partition
+    for n_tot in [1, 2, 3, 4, 5]
+    for yes_v in [1, 2, 3, 4, 5]
+    expect wins_vote = 2 * yes_v > n_tot
+    expect loses_or_ties = 2 * yes_v <= n_tot
+
+law envy_free_cone
+    # Approximate envy-freeness cone |pay_diff| <= envy_eps
+    for envy_eps in [1, 2, 3, 4]
+    for pay_diff in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect is_envy_free = pay_diff <= envy_eps and -pay_diff <= envy_eps

@@ -1,0 +1,29 @@
+# Count atoms in a formal inventory of H2O, CO2 and C6H12O6 units.
+domain atoms
+
+law water
+    for water in [0, 1, 2, 3]
+    default water = 0
+    expect hydrogen = 2 * water
+    expect oxygen = water
+
+law carbon_dioxide
+    for carbon_dioxide in [0, 1, 2, 3]
+    default carbon_dioxide = 0
+    expect carbon = carbon_dioxide
+    expect hydrogen = 0
+    expect oxygen = 2 * carbon_dioxide
+
+law mixed_inventory
+    for water in [1, 2, 3]
+    for carbon_dioxide in [1, 2, 3]
+    expect carbon = carbon_dioxide
+    expect hydrogen = 2 * water
+    expect oxygen = water + 2 * carbon_dioxide
+
+law glucose
+    for glucose in [1, 2, 3]
+    default glucose = 0
+    expect carbon = 6 * glucose
+    expect hydrogen = 12 * glucose
+    expect oxygen = 6 * glucose

@@ -1,0 +1,49 @@
+# Special Relativity: Einstein Velocity Addition, Bondi k-Calculus & Minkowski Light Cone.
+# Anchored to SHA-256-pinned CODATA 2022 exact speed of light c (.prism_hub/datasets/codata_2022.txt, sha256=77fb90e66c40db3e).
+# Zero floats, zero square roots: Bondi's rational Doppler factor k = sqrt((1+beta)/(1-beta))
+# turns relativistic boosts, mass-shell hyperbolas, and null-cone factorization into exact Q.
+domain special_relativity_lorentz
+
+law einstein_velocity_addition
+    # Scaled speed of light c = 10; exact rational Einstein composition w = c^2*(u+v)/(c^2 + u*v)
+    # Pole at u*v = -100 (opposite light beams u = +c, v = -c); fixed point w = 10 whenever u = 10!
+    for u in [-6, -4, -2, 0, 2, 4, 6]
+    for v in [-6, -4, -2, 0, 2, 4, 6]
+    expect w_rel = (100 * (u + v)) / (100 + u * v)
+    expect w_galilean = u + v
+
+law bondi_doppler_boost
+    # Exact rational Lorentz boost parametrized by Bondi Doppler factor k > 0:
+    #   k_blue = k, k_red = 1/k => k_blue * k_red = 1
+    #   beta = (k^2 - 1)/(k^2 + 1), gamma = (k^2 + 1)/(2*k), proper_u = (k^2 - 1)/(2*k)
+    #   => beta * gamma = proper_u,  gamma^2 - proper_u^2 = 1,  gamma + proper_u = k_blue,  gamma - proper_u = k_red
+    for k in [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    expect k_blue = k
+    expect k_red = 1 / k
+    expect beta = (k * k - 1) / (k * k + 1)
+    expect gamma = (k * k + 1) / (2 * k)
+    expect proper_u = (k * k - 1) / (2 * k)
+
+law minkowski_null_factorization
+    # Light-cone null coordinates u_light = dt + dx, v_light = dt - dx factor the Minkowski interval:
+    #   u_light * v_light = ds2  (exact Q× product conservation!)
+    for dt in [1, 2, 3, 4, 5]
+    for dx in [-3, -2, -1, 0, 1, 2, 3]
+    expect dt_out = dt
+    expect dx_out = dx
+    expect u_light = dt + dx
+    expect v_light = dt - dx
+    expect ds2 = dt * dt - dx * dx
+
+law causal_light_cone
+    # Future timelike |dx| < dt and causal |dx| <= dt origin cones
+    for dt_c in [1, 2, 3, 4]
+    for dx_c in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect is_timelike = dx_c < dt_c and -dx_c < dt_c
+    expect is_causal = dx_c <= dt_c and -dx_c <= dt_c
+
+law positive_cone_partition
+    for dt_p in [1, 2, 3, 4, 5]
+    for dx_p in [1, 2, 3, 4, 5]
+    expect is_inside_cone = dx_p < dt_p
+    expect is_outside_or_null = dx_p >= dt_p

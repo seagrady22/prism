@@ -1,0 +1,73 @@
+# Euclid's factorial prime-factor witness grounded in SHA-256-pinned Mathlib4 Lean 4
+# (.prism_hub/datasets/lean_prime_infinite.lean, sha256: 86fd9066aa406c83).
+#
+# Demonstrates the sharp boundary between TRUE proof invariants and SPURIOUS
+# finite-sample extrapolations in empty space:
+#   - `euclid_bound_holds` (minFac(n! + 1) >= n): proven in Lean 4 (`Nat.exists_infinite_primes`),
+#     PRESERVED across every release L1..L12.
+#   - `factorial_plus_one_prime` (is n! + 1 itself prime?):
+#       * L1..L4 (n = 0..3): all true  -> falsely generalizes to `true`
+#       * L5 (n = 4, 4!+1 = 25 = 5^2): SHATTERS at exact empty-space frontier n=4!
+#       * L6..L11 (n = 5..10): 6 composites in a row -> falsely generalizes to `n < 4`
+#       * L12 (n = 11, 11!+1 = 39916801 prime!): SHATTERS AGAIN at exact empty-space frontier n=11!
+domain lean_euclid_primes
+
+law n0_witness_2
+    given n = 0
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = true
+
+law n1_witness_2
+    given n = 1
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = true
+
+law n2_witness_3
+    given n = 2
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = true
+
+law n3_witness_7
+    given n = 3
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = true
+
+law n4_composite_25
+    given n = 4
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = false
+
+law n5_composite_121
+    given n = 5
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = false
+
+law n6_composite_721
+    given n = 6
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = false
+
+law n7_composite_5041
+    given n = 7
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = false
+
+law n8_composite_40321
+    given n = 8
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = false
+
+law n9_composite_362881
+    given n = 9
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = false
+
+law n10_composite_3628801
+    given n = 10
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = false
+
+law n11_prime_39916801
+    given n = 11
+    expect euclid_bound_holds = true
+    expect factorial_plus_one_prime = true
