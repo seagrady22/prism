@@ -130,18 +130,19 @@ struct Buf {
 
     void clear() noexcept { len = 0; }
 
+    static constexpr size_t kMaxCap = (size_t(-1) >> 1) / sizeof(T);
+
     bool reserve(size_t need) noexcept {
         if (need <= cap) return true;
-        if (need > (size_t(-1) / sizeof(T))) return false;
-        size_t ncap = cap ? cap : 16u;
+        if (need > kMaxCap) return false;
+        size_t ncap = cap ? cap : (kMaxCap < 16u ? kMaxCap : 16u);
         while (ncap < need) {
-            if (ncap > (size_t(-1) / 2u)) {
+            if (ncap > (kMaxCap / 2u)) {
                 ncap = need;
                 break;
             }
             ncap *= 2u;
         }
-        if (ncap > (size_t(-1) / sizeof(T))) return false;
         T* np = static_cast<T*>(prism::rt::alloc_bytes(ncap * sizeof(T)));
         if (!np) return false;
         if (data && len > 0) {
@@ -161,7 +162,9 @@ struct Buf {
     }
 
     bool push(const T& v) noexcept {
-        if (len == cap && !reserve(len + 1u)) return false;
+        if (len >= cap) {
+            if (len >= kMaxCap || !reserve(len + 1u)) return false;
+        }
         data[len++] = v;
         return true;
     }
@@ -203,11 +206,14 @@ struct SpanMap {
 
     bool init(size_t initial_pow2 = 64u) noexcept {
         reset();
-        constexpr size_t kMaxCap = (size_t(1) << (sizeof(size_t) * 8u - 1u));
-        if (initial_pow2 > kMaxCap || initial_pow2 > (size_t(-1) / sizeof(Entry))) return false;
+        constexpr size_t kMaxEntries = (size_t(-1) >> 1) / sizeof(Entry);
+        if (initial_pow2 > kMaxEntries) return false;
         size_t c = 16u;
-        while (c < initial_pow2) c *= 2u;
-        if (c > (size_t(-1) / sizeof(Entry))) return false;
+        while (c < initial_pow2) {
+            if (c > (kMaxEntries / 2u)) return false;
+            c *= 2u;
+        }
+        if (c > kMaxEntries) return false;
         table = static_cast<Entry*>(prism::rt::alloc_bytes(c * sizeof(Entry)));
         if (!table) return false;
         prism::rt::mem_set(table, 0, c * sizeof(Entry));
@@ -218,8 +224,9 @@ struct SpanMap {
     }
 
     bool grow() noexcept {
+        constexpr size_t kMaxEntries = (size_t(-1) >> 1) / sizeof(Entry);
         size_t ncap = cap * 2u;
-        if (ncap <= cap || ncap > (size_t(-1) / sizeof(Entry))) return false;
+        if (ncap <= cap || ncap > kMaxEntries) return false;
         Entry* nt = static_cast<Entry*>(prism::rt::alloc_bytes(ncap * sizeof(Entry)));
         if (!nt) return false;
         prism::rt::mem_set(nt, 0, ncap * sizeof(Entry));

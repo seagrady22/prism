@@ -360,15 +360,16 @@ struct ObjBuf {
         len = 0; cap = 0;
     }
 
+    static constexpr size_t kMaxCap = (size_t(-1) >> 1) / sizeof(T);
+
     bool reserve(size_t need) noexcept {
         if (need <= cap) return true;
-        if (need > (size_t(-1) / sizeof(T))) return false;
-        size_t ncap = cap ? cap : 16u;
+        if (need > kMaxCap) return false;
+        size_t ncap = cap ? cap : (kMaxCap < 16u ? kMaxCap : 16u);
         while (ncap < need) {
-            if (ncap > (size_t(-1) / 2u)) { ncap = need; break; }
+            if (ncap > (kMaxCap / 2u)) { ncap = need; break; }
             ncap *= 2u;
         }
-        if (ncap > (size_t(-1) / sizeof(T))) return false;
         T* np = static_cast<T*>(prism::rt::alloc_bytes(ncap * sizeof(T)));
         if (!np) return false;
         if (data && len > 0) prism::rt::mem_copy(np, data, len * sizeof(T));
@@ -378,7 +379,9 @@ struct ObjBuf {
     }
 
     bool push_move(T& v) noexcept {
-        if (len == cap && !reserve(len + 1u)) return false;
+        if (len >= cap) {
+            if (len >= kMaxCap || !reserve(len + 1u)) return false;
+        }
         prism::rt::mem_copy(&data[len], &v, sizeof(T));
         prism::rt::mem_set(&v, 0, sizeof(T));
         ++len;

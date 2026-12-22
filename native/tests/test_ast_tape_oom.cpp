@@ -1031,6 +1031,30 @@ static int sweep_tarfile_and_stage4_oom() {
 }
 
 int main() {
+    // Overflow cap checks: Buf/ObjBuf must reject sizes > PTRDIFF_MAX / sizeof(T) without allocating
+    {
+        auto& st = prism::rt::test_oom_state();
+        st = {false, 0, 0};
+        const size_t ptrdiff_max = (size_t(-1) >> 1);
+        prism::ds::Buf<uint8_t> b;
+        assert(!b.reserve(size_t(-1)));
+        assert(!b.reserve(ptrdiff_max + 1u));
+        assert(b.data == nullptr && b.len == 0 && b.cap == 0);
+        const uint8_t dummy = 'x';
+        assert(!prism::ast_ir::str_append_bytes(b, &dummy, size_t(-1)));
+        assert(!prism::ast_ir::str_append_bytes(b, &dummy, ptrdiff_max + 1u));
+        assert(b.data == nullptr && b.len == 0 && b.cap == 0);
+        prism::ast_ir::ObjBuf<prism::ds::Buf<uint8_t>> ob;
+        assert(!ob.reserve(size_t(-1)));
+        assert(!ob.reserve((ptrdiff_max / sizeof(prism::ds::Buf<uint8_t>)) + 1u));
+        assert(ob.data == nullptr && ob.len == 0 && ob.cap == 0);
+        prism::ds::SpanMap<uint32_t> sm;
+        assert(!sm.init(size_t(-1)));
+        assert(!sm.init((ptrdiff_max / sizeof(prism::ds::SpanMap<uint32_t>::Entry)) + 1u));
+        assert(sm.table == nullptr && sm.cap == 0);
+        assert(st.count == 0); // zero allocations attempted for overflowed requests
+    }
+
     TapeBuilder tb1 = build_torture_tape();
     PrismAstTape t1 = tb1.view(0);
     int rc = sweep_defects_oom("torture1", &t1, 5);
