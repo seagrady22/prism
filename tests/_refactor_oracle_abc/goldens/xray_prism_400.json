@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "3ca8aa62a9802367acbd181328fd1e6b2a8af294ead48d3b46c926f56f9e567b",
+  "manifest_sha256": "e393f350d33503d1312732bb7480c97124eb096c286e5805b98872952ffae1c5",
   "max_files": 400,
   "report": {
     "architecture": {
@@ -122,16 +122,16 @@
       "boilerplate_reducible_pct": 83.3,
       "files_parsed": 400,
       "hydration_lossless_pct": 100.0,
-      "multiband_ratio": 10.58,
-      "multiband_tokens": 176659,
-      "raw_tokens": 1868602,
-      "stub_ratio": 5.98,
-      "stub_tokens": 312425,
+      "multiband_ratio": 10.59,
+      "multiband_tokens": 176733,
+      "raw_tokens": 1870743,
+      "stub_ratio": 5.99,
+      "stub_tokens": 312567,
       "top_languages": [
         {
           "files": 246,
           "language": "python(.py)",
-          "raw_tokens": 1306879,
+          "raw_tokens": 1307333,
           "stub_ratio": 5.64
         },
         {
@@ -143,8 +143,8 @@
         {
           "files": 14,
           "language": "c/c++_header(.h/.hpp)",
-          "raw_tokens": 156839,
-          "stub_ratio": 7.97
+          "raw_tokens": 157367,
+          "stub_ratio": 7.98
         },
         {
           "files": 10,
@@ -155,8 +155,8 @@
         {
           "files": 4,
           "language": "cpp(.cpp)",
-          "raw_tokens": 38213,
-          "stub_ratio": 13.31
+          "raw_tokens": 38801,
+          "stub_ratio": 13.52
         },
         {
           "files": 5,
@@ -165,7 +165,7 @@
           "stub_ratio": 18.94
         }
       ],
-      "total_events": 7819
+      "total_events": 7823
     },
     "files_left_out": {
       "over_the_limit": 382,
@@ -318,7 +318,7 @@
           "minor_band": "UNIT",
           "minor_files": 30,
           "minor_share_of_pair_pct": 100.0,
-          "minor_token_pct": 8.7,
+          "minor_token_pct": 8.8,
           "pressure_to_bnd_r": 0.0,
           "status": "minor_only"
         },
@@ -419,13 +419,13 @@
         }
       ],
       "major_band_pct": 82.2,
-      "mean_risk_score": 0.708,
+      "mean_risk_score": 0.709,
       "minor_band_pct": 17.8,
       "ord_pct": 5.1,
       "poles_12_pct": {
         "BND": 8.68,
-        "END": 2.21,
-        "ENT": 53.94,
+        "END": 2.22,
+        "ENT": 53.95,
         "ERR": 0.75,
         "GEN": 1.39,
         "LNK": 5.11,
@@ -438,8 +438,8 @@
       },
       "posture_grade": "F",
       "posture_score": 14,
-      "pressure_pct": 13.39,
-      "pressure_to_bnd_r": 1.383,
+      "pressure_pct": 13.4,
+      "pressure_to_bnd_r": 1.384,
       "prod_files": 370,
       "se_band_pcts": {
         "ARCH": 8.5,
@@ -452,7 +452,7 @@
         "MODEL": 80.5,
         "PROCESS": 1.5,
         "TYPES": 0.2,
-        "UNIT": 8.7,
+        "UNIT": 8.8,
         "VIEW": 0.0
       },
       "shannon_entropy_h": 6.59,
@@ -485,13 +485,13 @@
         },
         {
           "band": "MODEL",
-          "bnd_pct": 3.5,
+          "bnd_pct": 3.6,
           "file": "native/kernels/scar_scanners.hpp",
           "is_trust_boundary": true,
-          "pressure_pct": 20.0,
-          "pressure_to_bnd_r": 4.429,
+          "pressure_pct": 20.1,
+          "pressure_to_bnd_r": 4.412,
           "risk_score": 1.0,
-          "semantic_tokens": 14392
+          "semantic_tokens": 14590
         },
         {
           "band": "MODEL",
@@ -514,10 +514,10 @@
           "semantic_tokens": 7558
         }
       ],
-      "trust_boundary_r": 1.056,
+      "trust_boundary_r": 1.057,
       "trust_boundary_score": 29,
       "trust_boundary_tru_err_pct": 2.54,
-      "unit_band_pct": 8.7,
+      "unit_band_pct": 8.8,
       "white_light_grade": "F",
       "white_light_score": 14
     },

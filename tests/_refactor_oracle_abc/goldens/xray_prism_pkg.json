@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "be0f56b27e36ecf3da3d5b74e905db600892cf074d976c891be9e1b5d07dce90",
+  "manifest_sha256": "a7e9737aaaecdb2d14d3fccbfe4bbb5e9a5d61a74e25da8372cdbca9622d8796",
   "report": {
     "architecture": {
       "cycle_nodes": 0,
@@ -56,15 +56,15 @@
       "files_parsed": 345,
       "hydration_lossless_pct": 100.0,
       "multiband_ratio": 11.09,
-      "multiband_tokens": 188052,
-      "raw_tokens": 2085383,
+      "multiband_tokens": 188084,
+      "raw_tokens": 2085837,
       "stub_ratio": 4.97,
-      "stub_tokens": 419759,
+      "stub_tokens": 419832,
       "top_languages": [
         {
           "files": 344,
           "language": "python(.py)",
-          "raw_tokens": 2045855,
+          "raw_tokens": 2046309,
           "stub_ratio": 5.69
         },
         {
@@ -74,7 +74,7 @@
           "stub_ratio": 0.66
         }
       ],
-      "total_events": 10940
+      "total_events": 10942
     },
     "files_left_out": {
       "over_the_limit": 0,

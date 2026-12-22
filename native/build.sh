@@ -3,12 +3,22 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BUILD="$ROOT/build"
-mkdir -p "$BUILD"/{release,asan,tsan,wasm}
+mkdir -p "$BUILD"/{release/obj,asan,tsan,wasm}
 
-CXX="${CXX:-clang++}"
+if [ -z "${CXX:-}" ]; then
+  if command -v clang++ >/dev/null 2>&1; then
+    CXX="clang++"
+  elif command -v g++ >/dev/null 2>&1; then
+    CXX="g++"
+  else
+    echo "ERROR: neither clang++ nor g++ found in PATH (set CXX=...)" >&2
+    exit 1
+  fi
+fi
 WASM_CXX="${WASM_CXX:-/opt/homebrew/opt/emscripten/libexec/llvm/bin/clang++}"
 WASM_LD="${WASM_LD:-/opt/homebrew/opt/emscripten/libexec/llvm/bin/wasm-ld}"
 REQUIRE_WASM="${PRISM_REQUIRE_WASM:-0}"
+RELEASE_ONLY="${PRISM_RELEASE_ONLY:-0}"
 
 KERNEL_MODE="${PRISM_BUILD_KERNELS:-0}"
 STAGE3_MODE="${PRISM_BUILD_STAGE3:-0}"
@@ -38,40 +48,102 @@ fi
 INCS=("-I$ROOT/common" "-I$ROOT/include" "-I$ROOT/kernels")
 COMMON_FLAGS=(-std=c++20 -O3 -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti -fvisibility=hidden -fPIC)
 
-NOSTDLIBXX=()
+IS_CLANG=0
 if ! CXX_VER="$("$CXX" --version 2>&1)"; then
   echo "ERROR: failed to execute CXX ($CXX --version): $CXX_VER" >&2
   exit 1
 fi
 case "$CXX_VER" in
   *[Cc][Ll][Aa][Nn][Gg]*)
-    NOSTDLIBXX=(-nostdlib++)
-    ;;
-  *)
-    echo "WARNING: CXX ($CXX) is not clang; omitting -nostdlib++ (libc-only ABI guarantee may not hold)" >&2
+    IS_CLANG=1
     ;;
 esac
 
-if [ "$(uname -s)" = "Darwin" ]; then
+UNAME_S="$(uname -s)"
+PLATFORM_FLAGS=()
+TEST_THREAD_FLAGS=()
+if [ "$UNAME_S" = "Darwin" ]; then
   EXT="dylib"
+  MACOS_MIN="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+  PLATFORM_FLAGS=("-mmacosx-version-min=${MACOS_MIN}")
   SHARED_FLAGS=(-dynamiclib -install_name "@rpath/libprism_native.dylib")
   RELEASE_LINK_FLAGS=()
   MATH_LIBS=()
 else
   EXT="so"
   SHARED_FLAGS=(-shared)
-  RELEASE_LINK_FLAGS=(-Wl,-z,defs -Wl,-soname,libprism_native.so.1)
+  RELEASE_LINK_FLAGS=(-Wl,-z,defs -Wl,--as-needed -Wl,--exclude-libs,ALL -Wl,-soname,libprism_native.so)
   MATH_LIBS=(-lm)
+  TEST_THREAD_FLAGS=(-pthread)
 fi
 
-echo "[1/4] Building Release libprism_native.$EXT ..."
-"$CXX" "${COMMON_FLAGS[@]}" "${SHARED_FLAGS[@]}" ${RELEASE_LINK_FLAGS[@]+"${RELEASE_LINK_FLAGS[@]}"} ${NOSTDLIBXX[@]+"${NOSTDLIBXX[@]}"} "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/release/libprism_native.$EXT"
+derive_c_linker() {
+  if [ -n "${CC:-}" ]; then
+    printf '%s\n' "$CC"
+    return 0
+  fi
+  local dir base cbase cand
+  dir="$(dirname "$CXX")"
+  base="$(basename "$CXX")"
+  case "$base" in
+    *g++*)     cbase="${base//g++/gcc}" ;;
+    *clang++*) cbase="${base//clang++/clang}" ;;
+    *c++*)     cbase="${base//c++/cc}" ;;
+    *)         return 1 ;;
+  esac
+  if [ "$dir" = "." ] && [[ "$CXX" != */* ]]; then
+    cand="$cbase"
+  else
+    cand="$dir/$cbase"
+  fi
+  if command -v "$cand" >/dev/null 2>&1; then
+    printf '%s\n' "$cand"
+    return 0
+  fi
+  return 1
+}
+
+echo "[1/4] Building Release libprism_native.$EXT ($CXX) ..."
+REL_OBJS=()
+for src in "${SRCS[@]}"; do
+  base="$(basename "$src" .cpp)"
+  obj="$BUILD/release/obj/${base}.o"
+  "$CXX" "${COMMON_FLAGS[@]}" ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"} -nostdinc++ \
+    "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} -c "$src" -o "$obj"
+  REL_OBJS+=("$obj")
+done
+
+if [ "$UNAME_S" = "Darwin" ]; then
+  "$CXX" ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"} "${SHARED_FLAGS[@]}" -nostdlib++ \
+    "${REL_OBJS[@]}" -o "$BUILD/release/libprism_native.$EXT"
+else
+  if C_LINKER="$(derive_c_linker)"; then
+    STATIC_LIBGCC_FLAGS=()
+    if [ "$IS_CLANG" = "0" ]; then
+      STATIC_LIBGCC_FLAGS=(-static-libgcc)
+    fi
+    "$C_LINKER" "${SHARED_FLAGS[@]}" "${RELEASE_LINK_FLAGS[@]}" \
+      ${STATIC_LIBGCC_FLAGS[@]+"${STATIC_LIBGCC_FLAGS[@]}"} \
+      "${REL_OBJS[@]}" "${MATH_LIBS[@]}" -o "$BUILD/release/libprism_native.$EXT"
+  elif [ "$IS_CLANG" = "1" ]; then
+    "$CXX" "${SHARED_FLAGS[@]}" "${RELEASE_LINK_FLAGS[@]}" -nostdlib++ \
+      "${REL_OBJS[@]}" "${MATH_LIBS[@]}" -o "$BUILD/release/libprism_native.$EXT"
+  else
+    echo "ERROR: could not derive C linker from CXX ($CXX); set CC (e.g. CC=gcc) for libc-only linking" >&2
+    exit 1
+  fi
+fi
+
+if [ "$RELEASE_ONLY" = "1" ]; then
+  ls -lh "$BUILD/release/libprism_native.$EXT"
+  exit 0
+fi
 
 echo "[2/4] Building ASan+UBSan libprism_native.$EXT ..."
-"$CXX" "${COMMON_FLAGS[@]}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "${SHARED_FLAGS[@]}" "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/asan/libprism_native.$EXT"
+"$CXX" "${COMMON_FLAGS[@]}" ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"} -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "${SHARED_FLAGS[@]}" "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/asan/libprism_native.$EXT"
 
 echo "[3/4] Building TSan libprism_native.$EXT ..."
-"$CXX" "${COMMON_FLAGS[@]}" -O1 -g -fsanitize=thread -fno-omit-frame-pointer "${SHARED_FLAGS[@]}" "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/tsan/libprism_native.$EXT"
+"$CXX" "${COMMON_FLAGS[@]}" ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"} -O1 -g -fsanitize=thread -fno-omit-frame-pointer "${SHARED_FLAGS[@]}" "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/tsan/libprism_native.$EXT"
 
 echo "[4/4] Building 0-import standalone prism_native.wasm ..."
 if [ -x "$WASM_CXX" ] && [ -x "$WASM_LD" ]; then
@@ -114,7 +186,7 @@ if [ "$STAGE3_MODE" = "1" ] || [ "$STAGE4_MODE" = "1" ]; then
   echo "[5/5] Building & running instrumented C++ tests ({release,asan,tsan}) ..."
   rm -rf "$BUILD/tests"
   mkdir -p "$BUILD/tests"
-  TEST_COMMON=(-std=c++20 -UNDEBUG -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -I"$ROOT/common" -I"$ROOT/include")
+  TEST_COMMON=(-std=c++20 ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"} ${TEST_THREAD_FLAGS[@]+"${TEST_THREAD_FLAGS[@]}"} -UNDEBUG -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -I"$ROOT/common" -I"$ROOT/include")
   run_instr_test() {
     local tname="$1"
     local tsrc="$ROOT/tests/${tname}.cpp"
@@ -127,7 +199,7 @@ if [ "$STAGE3_MODE" = "1" ] || [ "$STAGE4_MODE" = "1" ]; then
       esac
       local bin="$BUILD/tests/${tname}_${cfg}"
       "$CXX" "${TEST_COMMON[@]}" "${extra[@]}" "$tsrc" \
-        -L"$BUILD/$cfg" -Wl,-rpath,"$BUILD/$cfg" -lprism_native -o "$bin"
+        -L"$BUILD/$cfg" -Wl,-rpath,"$BUILD/$cfg" -lprism_native ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$bin"
       "$bin"
     done
   }
@@ -139,20 +211,20 @@ if [ "$STAGE3_MODE" = "1" ] || [ "$STAGE4_MODE" = "1" ]; then
   fi
   if [ -f "$ROOT/tests/test_ast_tape_oom.cpp" ]; then
     "$CXX" "${TEST_COMMON[@]}" -O2 -fno-exceptions -fno-rtti -I"$ROOT/kernels" \
-      -DPRISM_TEST_OOM_HOOK=1 "$ROOT/tests/test_ast_tape_oom.cpp" -o "$BUILD/tests/test_ast_tape_oom_release"
+      -DPRISM_TEST_OOM_HOOK=1 "$ROOT/tests/test_ast_tape_oom.cpp" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/tests/test_ast_tape_oom_release"
     "$BUILD/tests/test_ast_tape_oom_release"
     "$CXX" "${TEST_COMMON[@]}" -O1 -g -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-omit-frame-pointer \
-      -I"$ROOT/kernels" -DPRISM_TEST_OOM_HOOK=1 "$ROOT/tests/test_ast_tape_oom.cpp" -o "$BUILD/tests/test_ast_tape_oom_asan"
+      -I"$ROOT/kernels" -DPRISM_TEST_OOM_HOOK=1 "$ROOT/tests/test_ast_tape_oom.cpp" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/tests/test_ast_tape_oom_asan"
     "$BUILD/tests/test_ast_tape_oom_asan"
   fi
   if [ "$STAGE4_MODE" = "1" ] && [ -f "$ROOT/tests/test_batch_cabi_oom.cpp" ]; then
     "$CXX" "${TEST_COMMON[@]}" -O2 -fno-exceptions -fno-rtti -I"$ROOT/kernels" \
       -DPRISM_BUILD_WITH_STAGE3=1 -DPRISM_BUILD_WITH_STAGE4=1 -DPRISM_TEST_OOM_HOOK=1 \
-      "$ROOT/src/prism_ast.cpp" "$ROOT/tests/test_batch_cabi_oom.cpp" -o "$BUILD/tests/test_batch_cabi_oom_release"
+      "$ROOT/src/prism_ast.cpp" "$ROOT/tests/test_batch_cabi_oom.cpp" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/tests/test_batch_cabi_oom_release"
     "$BUILD/tests/test_batch_cabi_oom_release"
     "$CXX" "${TEST_COMMON[@]}" -O1 -g -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-omit-frame-pointer \
       -I"$ROOT/kernels" -DPRISM_BUILD_WITH_STAGE3=1 -DPRISM_BUILD_WITH_STAGE4=1 -DPRISM_TEST_OOM_HOOK=1 \
-      "$ROOT/src/prism_ast.cpp" "$ROOT/tests/test_batch_cabi_oom.cpp" -o "$BUILD/tests/test_batch_cabi_oom_asan"
+      "$ROOT/src/prism_ast.cpp" "$ROOT/tests/test_batch_cabi_oom.cpp" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/tests/test_batch_cabi_oom_asan"
     "$BUILD/tests/test_batch_cabi_oom_asan"
   fi
 fi

@@ -1,9 +1,11 @@
 """Zero-dependency leaf loader for optional Prism native shared libraries.
 
 Strictly below `prism.skeleton_types` in the import DAG: imports ONLY Python
-standard library modules. Dynamically honors `PRISM_DISABLE_NATIVE=1` on every
-lookup and silently falls back to `None` (pure-Python path) when no compatible
-ABI v1 `.dylib` / `.so` is present.
+standard library modules. Dynamically honors `PRISM_DISABLE_NATIVE=1` and
+`PRISM_REQUIRE_NATIVE=1` on every lookup, checks `PRISM_NATIVE_LIB` (absolute
+path override), local dev checkout builds, and packaged wheel binaries, and
+silently falls back to `None` (pure-Python path) when no compatible ABI v1
+`.dylib` / `.so` / `.dll` is present.
 """
 from __future__ import annotations
 
@@ -747,14 +749,35 @@ _cached_stage3_lib: Optional[ctypes.CDLL] = None
 _cached_stage4_lib: Optional[ctypes.CDLL] = None
 
 
+def _native_lib_filename() -> str:
+    if sys.platform == "darwin":
+        return "libprism_native.dylib"
+    if sys.platform == "win32":
+        return "prism_native.dll"
+    return "libprism_native.so"
+
+
 def _candidate_paths() -> list[Path]:
-    ext = "dylib" if sys.platform == "darwin" else "so"
+    libname = _native_lib_filename()
     pkg_dir = Path(__file__).resolve().parent
     repo_root = pkg_dir.parent
-    paths = [
-        pkg_dir / f"libprism_native.{ext}",
-        repo_root / "native" / "build" / "release" / f"libprism_native.{ext}",
-    ]
+    paths: list[Path] = []
+    env_lib = os.environ.get("PRISM_NATIVE_LIB", "").strip()
+    if env_lib:
+        env_path = Path(env_lib)
+        # Require an absolute path so ctypes never searches untrusted cwd / loader paths.
+        if env_path.is_absolute():
+            paths.append(env_path)
+    # In a source checkout, prefer the local release build so `./native/build.sh`
+    # rebuilds take immediate effect during dev. Guard on `native/CMakeLists.txt`
+    # so wheel installs in `site-packages/prism/` never probe `site-packages/native/...`.
+    if (repo_root / "native" / "CMakeLists.txt").is_file():
+        dev_cand = repo_root / "native" / "build" / "release" / libname
+        if dev_cand not in paths:
+            paths.append(dev_cand)
+    pkg_cand = pkg_dir / libname
+    if pkg_cand not in paths:
+        paths.append(pkg_cand)
     return paths
 
 
@@ -1056,28 +1079,27 @@ def _load_once() -> tuple[Optional[ctypes.CDLL], Optional[ctypes.CDLL], Optional
         kern_lib: Optional[ctypes.CDLL] = None
         s3_lib: Optional[ctypes.CDLL] = None
         s4_lib: Optional[ctypes.CDLL] = None
-        if sys.platform != "win32":
-            for cand in _candidate_paths():
-                try:
-                    if not cand.is_file():
-                        continue
-                    lib = ctypes.CDLL(str(cand))
-                    info = PrismAbiInfo(struct_size=ctypes.sizeof(PrismAbiInfo))
-                    st = lib.prism_abi_get_info(ctypes.byref(info))
-                    if st != PRISM_OK or info.abi_version != PRISM_ABI_VERSION:
-                        continue
-                    flags = int(info.flags)
-                    _bind_signatures(lib, flags)
-                    if kern_lib is None and (flags & PRISM_ABI_FLAG_HAS_KERNELS):
-                        kern_lib = lib
-                    if s3_lib is None and (flags & PRISM_ABI_FLAG_HAS_STAGE3):
-                        s3_lib = lib
-                    if s4_lib is None and (flags & PRISM_ABI_FLAG_HAS_STAGE4):
-                        s4_lib = lib
-                    if kern_lib is not None and s3_lib is not None and s4_lib is not None:
-                        break
-                except Exception:
+        for cand in _candidate_paths():
+            try:
+                if not cand.is_file():
                     continue
+                lib = ctypes.CDLL(str(cand))
+                info = PrismAbiInfo(struct_size=ctypes.sizeof(PrismAbiInfo))
+                st = lib.prism_abi_get_info(ctypes.byref(info))
+                if st != PRISM_OK or info.abi_version != PRISM_ABI_VERSION:
+                    continue
+                flags = int(info.flags)
+                _bind_signatures(lib, flags)
+                if kern_lib is None and (flags & PRISM_ABI_FLAG_HAS_KERNELS):
+                    kern_lib = lib
+                if s3_lib is None and (flags & PRISM_ABI_FLAG_HAS_STAGE3):
+                    s3_lib = lib
+                if s4_lib is None and (flags & PRISM_ABI_FLAG_HAS_STAGE4):
+                    s4_lib = lib
+                if kern_lib is not None and s3_lib is not None and s4_lib is not None:
+                    break
+            except Exception:
+                continue
         _cached_kern_lib = kern_lib
         _cached_stage3_lib = s3_lib
         _cached_stage4_lib = s4_lib
@@ -1087,6 +1109,11 @@ def _load_once() -> tuple[Optional[ctypes.CDLL], Optional[ctypes.CDLL], Optional
 
 def native_disabled() -> bool:
     return os.environ.get("PRISM_DISABLE_NATIVE", "") == "1"
+
+
+def native_required() -> bool:
+    """Return True when `PRISM_REQUIRE_NATIVE=1` is active (unless `PRISM_DISABLE_NATIVE=1`)."""
+    return not native_disabled() and os.environ.get("PRISM_REQUIRE_NATIVE", "") == "1"
 
 
 def stage3_tape_enabled() -> bool:
@@ -1099,6 +1126,11 @@ def get_native_lib() -> Optional[ctypes.CDLL]:
     if native_disabled():
         return None
     kern_lib, _, _ = _load_once()
+    if kern_lib is None and native_required():
+        raise RuntimeError(
+            "PRISM_REQUIRE_NATIVE=1 but no compatible Prism native library "
+            f"(ABI v{PRISM_ABI_VERSION} kernels) could be loaded"
+        )
     return kern_lib
 
 
@@ -1107,6 +1139,11 @@ def get_stage3_lib() -> Optional[ctypes.CDLL]:
     if native_disabled():
         return None
     _, s3_lib, _ = _load_once()
+    if s3_lib is None and native_required():
+        raise RuntimeError(
+            "PRISM_REQUIRE_NATIVE=1 but no compatible Prism native library "
+            f"(ABI v{PRISM_ABI_VERSION} Stage 3) could be loaded"
+        )
     return s3_lib
 
 
@@ -1115,6 +1152,11 @@ def get_stage4_lib() -> Optional[ctypes.CDLL]:
     if native_disabled():
         return None
     _, _, s4_lib = _load_once()
+    if s4_lib is None and native_required():
+        raise RuntimeError(
+            "PRISM_REQUIRE_NATIVE=1 but no compatible Prism native library "
+            f"(ABI v{PRISM_ABI_VERSION} Stage 4) could be loaded"
+        )
     return s4_lib
 
 

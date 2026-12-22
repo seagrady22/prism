@@ -615,6 +615,84 @@ def test_triad_fault_regressions(monkeypatch):
         ) = saved
 
 
+def test_loader_candidate_precedence_and_require_native(monkeypatch, tmp_path):
+    """Verify PRISM_NATIVE_LIB override, relative-path rejection, dev vs wheel precedence, and PRISM_REQUIRE_NATIVE=1."""
+    libname = _native_loader._native_lib_filename()
+    monkeypatch.setattr(_native_loader.sys, "platform", "darwin")
+    assert _native_loader._native_lib_filename() == "libprism_native.dylib"
+    monkeypatch.setattr(_native_loader.sys, "platform", "win32")
+    assert _native_loader._native_lib_filename() == "prism_native.dll"
+    monkeypatch.setattr(_native_loader.sys, "platform", "linux")
+    assert _native_loader._native_lib_filename() == "libprism_native.so"
+    monkeypatch.undo()
+
+    # 1) Dev checkout precedence: PRISM_NATIVE_LIB (abs) -> native/build/release -> prism/
+    abs_override = (tmp_path / "custom" / libname).resolve()
+    monkeypatch.setenv("PRISM_NATIVE_LIB", str(abs_override))
+    cands = _native_loader._candidate_paths()
+    assert cands[0] == abs_override
+    assert cands[1] == REPO_ROOT / "native" / "build" / "release" / libname
+    assert cands[2] == REPO_ROOT / "prism" / libname
+
+    # 2) Relative PRISM_NATIVE_LIB is ignored (no untrusted cwd / loader search)
+    monkeypatch.setenv("PRISM_NATIVE_LIB", f"./{libname}")
+    cands_rel = _native_loader._candidate_paths()
+    assert cands_rel == [
+        REPO_ROOT / "native" / "build" / "release" / libname,
+        REPO_ROOT / "prism" / libname,
+    ]
+    monkeypatch.setenv("PRISM_NATIVE_LIB", libname)
+    assert _native_loader._candidate_paths() == cands_rel
+    monkeypatch.delenv("PRISM_NATIVE_LIB", raising=False)
+
+    # 3) Wheel install (no native/CMakeLists.txt): only probes site-packages/prism/<libname>
+    fake_pkg = tmp_path / "site-packages" / "prism"
+    fake_pkg.mkdir(parents=True)
+    fake_loader = fake_pkg / "_native_loader.py"
+    fake_loader.write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setattr(_native_loader, "__file__", str(fake_loader))
+    assert _native_loader._candidate_paths() == [fake_pkg.resolve() / libname]
+
+    # 4) PRISM_REQUIRE_NATIVE=1 raises when missing, but PRISM_DISABLE_NATIVE=1 wins
+    saved = (
+        _native_loader._cached_attempted,
+        _native_loader._cached_kern_lib,
+        _native_loader._cached_stage3_lib,
+        _native_loader._cached_stage4_lib,
+    )
+    try:
+        _native_loader._cached_attempted = False
+        _native_loader._cached_kern_lib = None
+        _native_loader._cached_stage3_lib = None
+        _native_loader._cached_stage4_lib = None
+        monkeypatch.setattr(_native_loader, "_candidate_paths", lambda: [])
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        monkeypatch.delenv("PRISM_REQUIRE_NATIVE", raising=False)
+        assert _native_loader.get_native_lib() is None
+        assert _native_loader.get_stage3_lib() is None
+        assert _native_loader.get_stage4_lib() is None
+
+        monkeypatch.setenv("PRISM_REQUIRE_NATIVE", "1")
+        with pytest.raises(RuntimeError, match="PRISM_REQUIRE_NATIVE=1"):
+            _native_loader.get_native_lib()
+        with pytest.raises(RuntimeError, match="PRISM_REQUIRE_NATIVE=1"):
+            _native_loader.get_stage3_lib()
+        with pytest.raises(RuntimeError, match="PRISM_REQUIRE_NATIVE=1"):
+            _native_loader.get_stage4_lib()
+
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        assert _native_loader.get_native_lib() is None
+        assert _native_loader.get_stage3_lib() is None
+        assert _native_loader.get_stage4_lib() is None
+    finally:
+        (
+            _native_loader._cached_attempted,
+            _native_loader._cached_kern_lib,
+            _native_loader._cached_stage3_lib,
+            _native_loader._cached_stage4_lib,
+        ) = saved
+
+
 def test_review_regressions(monkeypatch):
     _require_stage3()
     monkeypatch.setattr(_native_loader, "get_stage4_lib", lambda: None)

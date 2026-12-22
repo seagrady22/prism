@@ -2,3 +2,6 @@ include docs/lossless-packing.md
 include docs/release-0.19.0.md
 include scripts/check_lossless.py
 include docs/release-0.20.0.md
+graft native
+prune native/build
+global-exclude *.dylib *.so *.dll *.wasm *.o *.a

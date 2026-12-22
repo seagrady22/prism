@@ -2090,7 +2090,7 @@ class _SafeHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
 def _download_https_capped(url: str, *, max_bytes: int = 5_000_000, timeout: int = 20) -> bytes:
     _validate_public_https_url(url)
     opener = urllib.request.build_opener(_SafeHTTPSRedirectHandler())
-    req = urllib.request.Request(url, headers={"User-Agent": "prism-helix/0.20.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "prism-helix/0.21.0"})
     chunks: list[bytes] = []
     total = 0
     with opener.open(req, timeout=timeout) as resp:
