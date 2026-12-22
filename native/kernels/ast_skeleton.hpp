@@ -263,6 +263,18 @@ inline bool is_docstring_stmt(const TapeView& tv, uint32_t node) noexcept {
     return v != PRISM_NONE_U32 && tv.is_const_str(v);
 }
 
+inline bool is_main_guard_node(const TapeView& tv, uint32_t test) noexcept {
+    if (test == PRISM_NONE_U32 || tv.kind(test) != PRISM_AST_COMPARE) return false;
+    uint32_t left = tv.first_role(test, PRISM_ROLE_LEFT);
+    if (left == PRISM_NONE_U32 || !tv.is_name_eq(left, "__name__")) return false;
+    if (tv.count_role(test, PRISM_ROLE_OPS) != 1u || tv.count_role(test, PRISM_ROLE_COMPARATORS) != 1u) return false;
+    uint32_t op = tv.first_role(test, PRISM_ROLE_OPS);
+    if (op == PRISM_NONE_U32 || tv.kind(op) != PRISM_AST_CMP_OP || tv.extra(op) != PRISM_CMPOP_EQ) return false;
+    uint32_t cmp = tv.first_role(test, PRISM_ROLE_COMPARATORS);
+    ByteSpan s{};
+    return cmp != PRISM_NONE_U32 && tv.is_const_str(cmp, &s) && span_eq_cstr(s, "__main__");
+}
+
 struct SkelSeenSlot {
     uint64_t hash;
     uint32_t off;
@@ -675,8 +687,13 @@ inline bool make_event_raw(
     }
     if ((options & PRISM_SKEL_OPT_COMPUTE_TERMS) != 0u && body_sp.len > 0) {
         PrismStatus st = prism::skel::extract_terms_scratch(body_sp, sc.terms, sc.tbuf);
-        if (st != PRISM_OK) return false;
-        if (!str_append_str_pool(pool, ByteSpan{sc.tbuf.data, sc.tbuf.len}, &item.terms_off, &item.terms_len)) return false;
+        if (st == PRISM_ERR_UNSUPPORTED) {
+            item.reserved[1] = 1u;
+        } else if (st != PRISM_OK) {
+            return false;
+        } else {
+            if (!str_append_str_pool(pool, ByteSpan{sc.tbuf.data, sc.tbuf.len}, &item.terms_off, &item.terms_len)) return false;
+        }
     }
     return items.push(item);
 }
@@ -960,7 +977,7 @@ inline bool statement_events(
             if (!add_ev(ByteSpan{sc.tmp_name.data, sc.tmp_name.len}, prism::ds::cspan("const"), start, end, ByteSpan{sig_buf.data, sig_buf.len}, eid_buf)) {
                 return false;
             }
-        } else if (nk == PRISM_AST_IF && span_eq_cstr(tv.meta_str(tv.first_role(node, PRISM_ROLE_TEST), PRISM_META_UNPARSE), "__name__ == '__main__'")) {
+        } else if (nk == PRISM_AST_IF && is_main_guard_node(tv, tv.first_role(node, PRISM_ROLE_TEST))) {
             if (!first_line_sig(tv, node, sc.tmp_line, sig_buf)) return false;
             if (!add_ev(prism::ds::cspan("__main__"), prism::ds::cspan("block"), start, end, ByteSpan{sig_buf.data, sig_buf.len}, eid_buf)) {
                 return false;
@@ -1271,6 +1288,25 @@ struct SeamCtx {
         return intern_copy(b.data, b.len);
     }
 
+    ByteSpan norm_seam_path(ByteSpan p) noexcept {
+        if (p.len == 0) return ByteSpan{reinterpret_cast<const uint8_t*>(""), 0};
+        Buf<uint8_t> b;
+        if (!b.reserve(p.len)) return ByteSpan{nullptr, 0};
+        for (size_t i = 0; i < p.len; ++i) {
+            b.data[i] = (p.ptr[i] == '\\') ? '/' : p.ptr[i];
+        }
+        b.len = p.len;
+        size_t off = 0;
+        while (b.len - off >= 2u && b.data[off] == '.' && b.data[off + 1u] == '/') {
+            off += 2u;
+        }
+        size_t rem = b.len - off;
+        if (rem >= 2u && b.data[off + 1u] == ':' && prism::ds::is_ascii_alpha(b.data[off])) {
+            b.data[off] = prism::ds::ascii_lower(b.data[off]);
+        }
+        return intern_copy(b.data + off, rem);
+    }
+
     uint32_t lookup_path_name(ByteSpan path, ByteSpan name, bool* out_oom = nullptr) const noexcept {
         Buf<uint8_t> k;
         if (!str_append_span(k, path) || !k.push(0) || !str_append_span(k, name)) {
@@ -1362,43 +1398,39 @@ struct SeamCtx {
 
     ByteSpan match_corpus_path(ByteSpan rel_prefix, bool is_rel, ByteSpan top_root, bool* out_oom = nullptr) const noexcept {
         if (rel_prefix.len == 0) return ByteSpan{nullptr, 0};
-        Buf<uint8_t> cand_init, cand_py;
-        if (!str_append_span(cand_init, rel_prefix) || !str_append_cstr(cand_init, "/__init__.py")) {
+        Buf<uint8_t> c_init, c_initw, c_py, c_pyw;
+        if (!str_append_span(c_init, rel_prefix) || !str_append_cstr(c_init, "/__init__.py") ||
+            !str_append_span(c_initw, rel_prefix) || !str_append_cstr(c_initw, "/__init__.pyw") ||
+            !str_append_span(c_py, rel_prefix) || !str_append_cstr(c_py, ".py") ||
+            !str_append_span(c_pyw, rel_prefix) || !str_append_cstr(c_pyw, ".pyw")) {
             if (out_oom) *out_oom = true;
             return ByteSpan{nullptr, 0};
         }
-        if (!str_append_span(cand_py, rel_prefix) || !str_append_cstr(cand_py, ".py")) {
-            if (out_oom) *out_oom = true;
-            return ByteSpan{nullptr, 0};
-        }
-        ByteSpan ci{cand_init.data, cand_init.len};
-        ByteSpan cp{cand_py.data, cand_py.len};
-        if (known_paths.contains(ci)) {
-            for (size_t i = 0; i < sorted_paths.len; ++i) {
-                if (sorted_paths.data[i] == ci) return sorted_paths.data[i];
-            }
-        }
-        if (known_paths.contains(cp)) {
-            for (size_t i = 0; i < sorted_paths.len; ++i) {
-                if (sorted_paths.data[i] == cp) return sorted_paths.data[i];
+        const ByteSpan cands[4] = {
+            ByteSpan{c_init.data, c_init.len},
+            ByteSpan{c_initw.data, c_initw.len},
+            ByteSpan{c_py.data, c_py.len},
+            ByteSpan{c_pyw.data, c_pyw.len},
+        };
+        for (size_t ci = 0; ci < 4u; ++ci) {
+            if (known_paths.contains(cands[ci])) {
+                for (size_t i = 0; i < sorted_paths.len; ++i) {
+                    if (sorted_paths.data[i] == cands[ci]) return sorted_paths.data[i];
+                }
             }
         }
         if (!is_rel && top_root.len > 0 && stdlib_mods.contains(top_root)) {
             return ByteSpan{nullptr, 0};
         }
-        if (cp.len > 0 && cp.ptr[0] == '/') return ByteSpan{nullptr, 0};
-        for (size_t i = 0; i < sorted_paths.len; ++i) {
-            ByteSpan kp = sorted_paths.data[i];
-            if (kp == ci || (kp.len > ci.len && kp.ptr[kp.len - ci.len - 1u] == '/' &&
-                             prism::rt::mem_cmp(kp.ptr + kp.len - ci.len, ci.ptr, ci.len) == 0)) {
-                return kp;
-            }
-        }
-        for (size_t i = 0; i < sorted_paths.len; ++i) {
-            ByteSpan kp = sorted_paths.data[i];
-            if (kp == cp || (kp.len > cp.len && kp.ptr[kp.len - cp.len - 1u] == '/' &&
-                             prism::rt::mem_cmp(kp.ptr + kp.len - cp.len, cp.ptr, cp.len) == 0)) {
-                return kp;
+        if (rel_prefix.ptr[0] == '/') return ByteSpan{nullptr, 0};
+        for (size_t ci = 0; ci < 4u; ++ci) {
+            ByteSpan c = cands[ci];
+            for (size_t i = 0; i < sorted_paths.len; ++i) {
+                ByteSpan kp = sorted_paths.data[i];
+                if (kp == c || (kp.len > c.len && kp.ptr[kp.len - c.len - 1u] == '/' &&
+                                prism::rt::mem_cmp(kp.ptr + kp.len - c.len, c.ptr, c.len) == 0)) {
+                    return kp;
+                }
             }
         }
         return ByteSpan{nullptr, 0};
@@ -1977,12 +2009,17 @@ inline PrismStatus extract_ast_seam_edges_tape(
         if (stdlib_mod_names[i].len > 0 && !stdlib_mod_names[i].ptr) return PRISM_ERR_INVALID_ARG;
         if (!ctx.stdlib_mods.insert(ByteSpan{stdlib_mod_names[i].ptr, stdlib_mod_names[i].len})) return PRISM_ERR_NOMEM;
     }
+    Buf<ByteSpan> norm_paths;
+    if (!norm_paths.reserve(file_count)) return PRISM_ERR_NOMEM;
     for (size_t fi = 0; fi < file_count; ++fi) {
         ByteSpan p{tapes[fi].path.ptr, tapes[fi].path.len};
         if (p.len > 0 && !p.ptr) return PRISM_ERR_INVALID_ARG;
+        ByteSpan np = ctx.norm_seam_path(p);
+        if (!np.ptr) return PRISM_ERR_NOMEM;
+        norm_paths.push(np);
         if ((tapes[fi].flags & PRISM_TAPE_F_NOT_IN_CORPUS) != 0u) continue;
-        if (!ctx.known_paths.contains(p)) {
-            if (!ctx.known_paths.insert(p) || !ctx.sorted_paths.push(p)) return PRISM_ERR_NOMEM;
+        if (!ctx.known_paths.contains(np)) {
+            if (!ctx.known_paths.insert(np) || !ctx.sorted_paths.push(np)) return PRISM_ERR_NOMEM;
         }
     }
     prism::ds::sort_span(ctx.sorted_paths.span(), [](ByteSpan a, ByteSpan b) noexcept {
@@ -2012,7 +2049,7 @@ inline PrismStatus extract_ast_seam_edges_tape(
     for (size_t k = 0; k < ev_order.len; ++k) {
         uint32_t ei = ev_order.data[k];
         if (events[ei].is_callable) {
-            ByteSpan ep{tapes[events[ei].file_index].path.ptr, tapes[events[ei].file_index].path.len};
+            ByteSpan ep = norm_paths.data[events[ei].file_index];
             if (!ctx.bind_path_name(ep, ByteSpan{events[ei].short_name.ptr, events[ei].short_name.len}, ei)) {
                 return PRISM_ERR_NOMEM;
             }
@@ -2045,6 +2082,8 @@ inline PrismStatus extract_ast_seam_edges_tape(
     if (!file_order.reserve(file_count)) return PRISM_ERR_NOMEM;
     for (size_t fi = 0; fi < file_count; ++fi) file_order.push(static_cast<uint32_t>(fi));
     prism::ds::sort_span(file_order.span(), [&](uint32_t a, uint32_t b) noexcept {
+        int cn = prism::ds::cmp_bytes(norm_paths.data[a], norm_paths.data[b]);
+        if (cn != 0) return cn < 0;
         return prism::ds::cmp_bytes(
             ByteSpan{tapes[a].path.ptr, tapes[a].path.len},
             ByteSpan{tapes[b].path.ptr, tapes[b].path.len}) < 0;
@@ -2057,7 +2096,7 @@ inline PrismStatus extract_ast_seam_edges_tape(
         TapeView tv;
         bool tv_oom = false;
         if (!tv.init(&tapes[fi], &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
-        ByteSpan path = tv.path();
+        ByteSpan path = norm_paths.data[fi];
 
         Buf<uint32_t> top_body, top_imps;
         if (!tv.role_children(tv.t->root_node, PRISM_ROLE_BODY, top_body)) return PRISM_ERR_NOMEM;

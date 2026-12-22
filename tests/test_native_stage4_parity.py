@@ -1007,3 +1007,184 @@ def test_stage8c_polyglot_native_parity(monkeypatch, tmp_path):
     assert "dup.hpp" not in dup_llm
 
 
+def test_step2_p1_to_p5_parity_regressions(monkeypatch, tmp_path: Path):
+    """Dual-mode bit-exact parity for Step 2 C++20 ports: #43 (.pyw), #67 (non-ASCII _terms & 合計),
+    #85 (C/C++ angle #include/.hh/.hxx/.inl/\\r), #87/#35 (Py relative imports BFS & JS/TS .mts/.cts/./@//~/),
+    and #95 (Windows seam paths + O(1) __main__ guard)."""
+    _require_stage4()
+    from prism.autocomplete import scan_policy_scars
+    from prism.eidophone import (
+        _extract_py_imports_ast,
+        _extract_py_imports_batch_stage4_native,
+        build_code_graph,
+        build_code_graph_from_sources,
+    )
+    from prism.llm_anatomy import scan_dataset_pipeline_scars, scan_eval_grader_scars
+    from prism.skeleton import (
+        extract_ast_seam_edges,
+        extract_python_skeleton,
+        extract_skeleton,
+        extract_ts_skeleton,
+    )
+
+    # --- P5 (#43): .pyw / .PYW across policy, dataset, and eval scar scanners ---
+    pyw_srcs = {
+        "app/policy_win.pyw": "FORBIDDEN_HOSTS = {'evil.example'}\n",
+        "app/DATA_PIPE.PYW": (
+            "import re\n"
+            "email_rx = re.compile('\\b[a-z]+@example.com')\n"
+            "def synthetic_generate():\n"
+            "    return 'llm_generated_sample'\n"
+        ),
+        "evals/grade_win.PYW": (
+            "def score(completion, ref):\n"
+            "    # grade generated_code candidate\n"
+            "    return exec(completion)\n"
+        ),
+    }
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    pol_nat = scan_policy_scars(pyw_srcs)
+    ds_nat = scan_dataset_pipeline_scars(pyw_srcs)
+    ev_nat = scan_eval_grader_scars(pyw_srcs)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    assert pol_nat == scan_policy_scars(pyw_srcs)
+    assert ds_nat == scan_dataset_pipeline_scars(pyw_srcs)
+    assert ev_nat == scan_eval_grader_scars(pyw_srcs)
+    assert len(pol_nat) >= 1 and len(ds_nat) >= 1 and len(ev_nat) >= 1
+
+    # --- P4 (#67, #61/#63): non-ASCII _terms (Stage 3 + Stage 4 + polyglot) + plain names + 合計 symbols ---
+    py_uni_cases = [
+        ("uni_body.py", "def compute_total(x):\n    # café résumé 残業時間の計算\n    return x + 1\n"),
+        ("uni_doc.py", 'def handler():\n    """número 合計"""\n    return 42\n'),
+        ("uni_ascii_sig.py", "def f():\n    s = 'café_mode naive_loop'\n    return s\n"),
+    ]
+    for rel, src in py_uni_cases:
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
+        nat_s4 = extract_python_skeleton(src, rel)
+        # Also force Stage 3 tape path explicitly
+        orig_s4 = _native_loader.get_stage4_lib
+        monkeypatch.setattr(_native_loader, "get_stage4_lib", lambda: None)
+        nat_s3 = extract_python_skeleton(src, rel)
+        monkeypatch.setattr(_native_loader, "get_stage4_lib", orig_s4)
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        py_ref = extract_python_skeleton(src, rel)
+        assert nat_s4 == py_ref, f"Stage4 non-ASCII _terms mismatch on {rel}"
+        assert nat_s3 == py_ref, f"Stage3 non-ASCII _terms mismatch on {rel}"
+        assert [e.body_terms for e in nat_s4] == [e.body_terms for e in py_ref]
+        assert any(e.body_terms for e in nat_s4)
+
+    ts_uni = "export function calc合計(x: number) {\n  // café résumé\n  return x + 1;\n}\n"
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    ts_nat_skel = extract_skeleton(ts_uni, "calc.ts")
+    ts_nat_direct = extract_ts_skeleton(ts_uni, "calc.ts")
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    assert ts_nat_skel == extract_skeleton(ts_uni, "calc.ts")
+    assert ts_nat_direct == extract_ts_skeleton(ts_uni, "calc.ts")
+
+    # Standalone Unicode symbol `合計` in cross-file symbol graph
+    sym_srcs = {
+        "a.py": "def 合計(x):\n    return x\n",
+        "b.py": "def run():\n    return 合計(1)\n",
+        "c.ts": "import { type 合計 } from '.';\nexport const v = 合計;\n",
+        "index.ts": "export type 合計 = number;\n",
+    }
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    ev_nat_sym = {p: extract_skeleton(s, p) for p, s in sym_srcs.items()}
+    g_sym_nat = build_code_graph_from_sources(sym_srcs, events_by_path=ev_nat_sym)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    ev_py_sym = {p: extract_skeleton(s, p) for p, s in sym_srcs.items()}
+    g_sym_py = build_code_graph_from_sources(sym_srcs, events_by_path=ev_py_sym)
+    assert ev_nat_sym == ev_py_sym
+    assert g_sym_nat.directed_edges == g_sym_py.directed_edges
+    assert g_sym_nat.nodes == g_sym_py.nodes
+    # Ensure a.py <-> b.py edge via `合計` was actually discovered (not silently dropped!)
+    idx_a, idx_b = g_sym_nat.nodes.index("a.py"), g_sym_nat.nodes.index("b.py")
+    assert any(u == idx_b and v == idx_a for u, v, _ in g_sym_nat.directed_edges)
+
+    # --- P2 (#87, #35, #43): Python relative imports (level > depth, leading '.', base='.', FIFO BFS, .pyw) ---
+    py_imp_cases = [
+        (
+            "pkg/sub/mod.py",
+            "import os\nfrom ..core import a, b\nfrom . import sib\n"
+            "from ....too_deep import nope\nfrom ... import rates\nfrom . import *\n"
+            "def f():\n    from json import loads\n",
+        ),
+        (
+            "top.pyw",
+            "from . import helper\nfrom .. import out_of_root\n"
+            "try:\n    import t_body\nexcept ValueError:\n    import t_exc\nelse:\n    import t_else\nfinally:\n    import t_fin\n"
+            "match x:\n    case 1:\n        import m_case\n",
+        ),
+    ]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    got_imps = _extract_py_imports_batch_stage4_native(py_imp_cases)
+    assert got_imps is not None and len(got_imps) == 2
+    for rel, src in py_imp_cases:
+        assert got_imps[rel] == _extract_py_imports_ast(src, rel), f"Py import BFS/rel mismatch on {rel}"
+
+    # --- P3 (#43, #95, #76): Windows seam paths, .pyw precedence, and O(1) __main__ guard ---
+    seam_srcs = {
+        r"C:\Repo\pkg\__init__.pyw": "def init_fn():\n    return 1\n",
+        r"C:\Repo\pkg\helper.pyw": "def help_fn():\n    return 2\n",
+        r".\pkg\sub.py": "def sub_fn():\n    return 3\n",
+        r"c:\Repo\pkg\main.py": (
+            "from . import init_fn\n"
+            "from .helper import help_fn\n"
+            "import pkg.sub\n"
+            "def run():\n"
+            "    return init_fn() + help_fn() + pkg.sub.sub_fn()\n"
+            "if __name__ == '__main__':\n"
+            "    run()\n"
+            "if " + (" + ".join(["x"] * 200)) + " == 1:\n"
+            "    run()\n"
+        ),
+    }
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    seam_evs_nat = [e for p, s in seam_srcs.items() for e in extract_python_skeleton(s, p)]
+    out_nat, in_nat = extract_ast_seam_edges(seam_evs_nat, seam_srcs)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    seam_evs_py = [e for p, s in seam_srcs.items() for e in extract_python_skeleton(s, p)]
+    out_py, in_py = extract_ast_seam_edges(seam_evs_py, seam_srcs)
+    assert seam_evs_nat == seam_evs_py
+    assert dict(out_nat) == dict(out_py)
+    assert dict(in_nat) == dict(in_py)
+    assert any(e.event_id.endswith("::__main__") for e in seam_evs_nat)
+    assert len(out_nat) >= 1
+
+    # --- P1 (#85, #87): C/C++ angle includes/.hh/.hxx/.inl/\r + JS/TS .mts/.cts/./@//~/ ---
+    repo_p1 = tmp_path / "poly_p1"
+    p1_files = {
+        "include/core.hh": "int core_fn();\n",
+        "include/detail/util.hxx": "int util_fn();\n",
+        "include/fast.inl": '#include "core.hh"\r#include <detail/util.hxx>\r\n\x0b#include "ignored.hh"\n',
+        "src/main.cc": '#include <fast.inl>\n#include "core.hh"\n',
+        "web/src/utils.mts": "export const u = 1;\n",
+        "web/src/index.cts": "export const idx = 2;\n",
+        "web/src/app.mts": (
+            "import { u } from '@/utils';\n"
+            "import { idx } from '.';\n"
+            "import { u as u2 } from '~/utils';\n"
+            "import { type 合計 } from '.';\n"
+            "import   from './ws_rejected';\n"
+        ),
+        "py/win_app.pyw": "from . import win_helper\n",
+        "py/win_helper.pyw": "VALUE = 1\n",
+    }
+    for rel, content in p1_files.items():
+        fp = repo_p1 / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(content.encode("utf-8"))
+
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    g_disk_nat = build_code_graph(repo_p1)
+    g_mem_nat = build_code_graph_from_sources(p1_files)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    g_disk_py = build_code_graph(repo_p1)
+    g_mem_py = build_code_graph_from_sources(p1_files)
+    assert g_disk_nat == g_disk_py
+    assert g_mem_nat == g_mem_py
+    assert len(g_disk_nat.directed_edges) >= 5
+
+
+

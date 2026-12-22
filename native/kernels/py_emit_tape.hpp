@@ -1453,15 +1453,29 @@ struct TapeEmitter {
                 st = emit_child(e.child, e.role, false, 0, false, &cc);
                 if (st != PRISM_OK) return st;
                 if (inc_skeleton && skel_stmt && e.role == PRISM_ROLE_TEST) {
-                    // Only need META_UNPARSE on top-level `if __name__ == '__main__':`!
+                    // O(1) structural check for `if __name__ == '__main__':` (matches skeleton.py:_is_main_guard).
                     const PyNode& tn = A.nodes.data[e.child];
                     if (tn.kind == PRISM_AST_COMPARE && tn.edge_count == 3u) {
-                        sc.tmp_unp.clear();
-                        PrismStatus ust = unparse_node(A, e.child, 0, sc.tmp_unp);
-                        if (ust == PRISM_ERR_NOMEM || ust == PRISM_ERR_OVERFLOW) return ust;
-                        if (ust == PRISM_OK && prism::ast_ir::span_eq_cstr(ByteSpan{sc.tmp_unp.data, sc.tmp_unp.len}, "__name__ == '__main__'")) {
-                            st = add_meta(cc, PRISM_META_UNPARSE, ByteSpan{sc.tmp_unp.data, sc.tmp_unp.len});
-                            if (st != PRISM_OK) return st;
+                        uint32_t l_nd = PRISM_NONE_U32, op_nd = PRISM_NONE_U32, cmp_nd = PRISM_NONE_U32;
+                        uint32_t l_cnt = 0u, op_cnt = 0u, cmp_cnt = 0u;
+                        for (uint32_t ei = 0; ei < tn.edge_count; ++ei) {
+                            PyEdge te = A.edges.data[tn.first_edge + ei];
+                            if (te.role == PRISM_ROLE_LEFT) { l_nd = te.child; ++l_cnt; }
+                            else if (te.role == PRISM_ROLE_OPS) { op_nd = te.child; ++op_cnt; }
+                            else if (te.role == PRISM_ROLE_COMPARATORS) { cmp_nd = te.child; ++cmp_cnt; }
+                        }
+                        if (l_cnt == 1u && op_cnt == 1u && cmp_cnt == 1u) {
+                            const PyNode& ln = A.nodes.data[l_nd];
+                            const PyNode& on = A.nodes.data[op_nd];
+                            const PyNode& cn = A.nodes.data[cmp_nd];
+                            if (ln.kind == PRISM_AST_NAME &&
+                                prism::ast_ir::span_eq_cstr(A.str(ln.s1_off, ln.s1_len), "__name__") &&
+                                on.kind == PRISM_AST_CMP_OP && on.extra == PRISM_CMPOP_EQ &&
+                                cn.kind == PRISM_AST_CONSTANT && (cn.flags & PYF_CONST_STR) != 0u &&
+                                prism::ast_ir::span_eq_cstr(A.str(cn.s1_off, cn.s1_len), "__main__")) {
+                                st = add_meta(cc, PRISM_META_UNPARSE, prism::ds::cspan("__name__ == '__main__'"));
+                                if (st != PRISM_OK) return st;
+                            }
                         }
                     }
                 }

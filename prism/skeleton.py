@@ -365,6 +365,7 @@ def _extract_python_skeleton_native(
         lib.prism_free_skel_batch(ctypes.byref(out))
         return None
     evs: list[SkeletonEvent] = []
+    src_lines: list[str] | None = None
     try:
         sb = out.str_buf
         for i in range(out.count):
@@ -372,14 +373,23 @@ def _extract_python_skeleton_native(
             eid = ctypes.string_at(sb + it.event_id_off, it.event_id_len).decode("utf-8")
             kind = ctypes.string_at(sb + it.kind_off, it.kind_len).decode("utf-8")
             sig = ctypes.string_at(sb + it.sig_off, it.sig_len).decode("utf-8")
-            terms_s = ctypes.string_at(sb + it.terms_off, it.terms_len).decode("utf-8") if it.terms_len else ""
-            terms = frozenset(terms_s.split("\n")) if terms_s else frozenset()
+            sl = int(it.start_line)
+            el = int(it.end_line)
+            if it.reserved[1] != 0:
+                if src_lines is None:
+                    src_lines = _split_lines_lf(source)
+                terms = frozenset(_terms("\n".join(src_lines[sl - 1 : el])))
+            elif it.terms_len:
+                terms_s = ctypes.string_at(sb + it.terms_off, it.terms_len).decode("utf-8")
+                terms = frozenset(terms_s.split("\n"))
+            else:
+                terms = frozenset()
             evs.append(
                 SkeletonEvent(
                     event_id=eid,
                     path=path,
-                    start_line=int(it.start_line),
-                    end_line=int(it.end_line),
+                    start_line=sl,
+                    end_line=el,
                     kind=kind,
                     band=SE_BAND_NAMES[it.band_id],
                     signature=sig,
@@ -433,6 +443,7 @@ def _materialize_skel_batch(
     out: Any,
     path: str,
     out_llm_bands: dict[str, tuple[str, ...]] | None = None,
+    source: str | None = None,
 ) -> tuple[SkeletonEvent, ...] | None:
     import ctypes
     from prism._native_loader import SE_BAND_NAMES
@@ -449,6 +460,7 @@ def _materialize_skel_batch(
     evs: list[SkeletonEvent] = []
     llm_list: list[str] | None = [] if out_llm_bands is not None else None
     llm_ok = True
+    src_lines: list[str] | None = None
     _ev_cls = SkeletonEvent
     _band_names = SE_BAND_NAMES
     _empty_fs: frozenset[str] = frozenset()
@@ -463,7 +475,7 @@ def _materialize_skel_batch(
                 raw_s = raw.decode("ascii")
                 for (
                     sl, el, rtok, stok, atok, ftok,
-                    bid, r0, _r1, _r2,
+                    bid, r0, r1, _r2,
                     eid_off, eid_len, kind_off, kind_len,
                     sig_off, sig_len, terms_off, terms_len, cel,
                     crest, prog,
@@ -471,7 +483,16 @@ def _materialize_skel_batch(
                     eid = raw_s[eid_off : eid_off + eid_len]
                     kind = raw_s[kind_off : kind_off + kind_len]
                     sig = raw_s[sig_off : sig_off + sig_len]
-                    terms = frozenset(raw_s[terms_off : terms_off + terms_len].split("\n")) if terms_len else _empty_fs
+                    if r1:
+                        if source is None:
+                            return None
+                        if src_lines is None:
+                            src_lines = _split_lines_lf(source)
+                        terms = frozenset(_terms("\n".join(src_lines[sl - 1 : el])))
+                    elif terms_len:
+                        terms = frozenset(raw_s[terms_off : terms_off + terms_len].split("\n"))
+                    else:
+                        terms = _empty_fs
                     if _append_llm is not None and llm_ok:
                         if 1 <= r0 <= 12:
                             _append_llm(_band_names[r0 - 1])
@@ -486,7 +507,7 @@ def _materialize_skel_batch(
             else:
                 for (
                     sl, el, rtok, stok, atok, ftok,
-                    bid, r0, _r1, _r2,
+                    bid, r0, r1, _r2,
                     eid_off, eid_len, kind_off, kind_len,
                     sig_off, sig_len, terms_off, terms_len, cel,
                     crest, prog,
@@ -494,11 +515,16 @@ def _materialize_skel_batch(
                     eid = raw[eid_off : eid_off + eid_len].decode("utf-8")
                     kind = raw[kind_off : kind_off + kind_len].decode("utf-8")
                     sig = raw[sig_off : sig_off + sig_len].decode("utf-8")
-                    terms = (
-                        frozenset(raw[terms_off : terms_off + terms_len].decode("utf-8").split("\n"))
-                        if terms_len
-                        else _empty_fs
-                    )
+                    if r1:
+                        if source is None:
+                            return None
+                        if src_lines is None:
+                            src_lines = _split_lines_lf(source)
+                        terms = frozenset(_terms("\n".join(src_lines[sl - 1 : el])))
+                    elif terms_len:
+                        terms = frozenset(raw[terms_off : terms_off + terms_len].decode("utf-8").split("\n"))
+                    else:
+                        terms = _empty_fs
                     if _append_llm is not None and llm_ok:
                         if 1 <= r0 <= 12:
                             _append_llm(_band_names[r0 - 1])
@@ -516,9 +542,16 @@ def _materialize_skel_batch(
                 eid = raw[it.event_id_off : it.event_id_off + it.event_id_len].decode("utf-8")
                 kind = raw[it.kind_off : it.kind_off + it.kind_len].decode("utf-8")
                 sig = raw[it.sig_off : it.sig_off + it.sig_len].decode("utf-8")
-                tlen = it.terms_len
-                if tlen:
-                    terms_s = raw[it.terms_off : it.terms_off + tlen].decode("utf-8")
+                sl = int(it.start_line)
+                el = int(it.end_line)
+                if it.reserved[1] != 0:
+                    if source is None:
+                        return None
+                    if src_lines is None:
+                        src_lines = _split_lines_lf(source)
+                    terms = frozenset(_terms("\n".join(src_lines[sl - 1 : el])))
+                elif it.terms_len:
+                    terms_s = raw[it.terms_off : it.terms_off + it.terms_len].decode("utf-8")
                     terms = frozenset(terms_s.split("\n"))
                 else:
                     terms = _empty_fs
@@ -530,7 +563,7 @@ def _materialize_skel_batch(
                         llm_ok = False
                 _append_ev(
                     _ev_cls(
-                        eid, path, int(it.start_line), int(it.end_line), kind, _band_names[it.band_id], sig,
+                        eid, path, sl, el, kind, _band_names[it.band_id], sig,
                         int(it.raw_tokens), int(it.stub_tokens), int(it.addr_tokens),
                         float(it.novelty_crest), float(it.section_progress), int(it.full_tokens), "mid", terms,
                         int(it.container_end_line),
@@ -592,7 +625,7 @@ def _extract_python_skeleton_stage4_native(
         lib.prism_free_skel_batch(ctypes.byref(out))
         return None
     try:
-        evs = _materialize_skel_batch(out, path)
+        evs = _materialize_skel_batch(out, path, source=source)
     finally:
         lib.prism_free_skel_batch(ctypes.byref(out))
     _ = (pk, sk)
@@ -644,7 +677,7 @@ def _extract_python_skeletons_from_fused(
                 lmap.pop(py_paths[i], None)
             if status_arr[i] != 0:
                 continue
-            evs = _materialize_skel_batch(out_arr[i], py_paths[i], out_llm_bands=lmap)
+            evs = _materialize_skel_batch(out_arr[i], py_paths[i], out_llm_bands=lmap, source=py_sources[i])
             if evs is not None and len(evs) > 0:
                 res[py_paths[i]] = evs
             elif lmap is not None:
@@ -758,7 +791,7 @@ def _extract_poly_skeleton_native(
         st = lib.prism_extract_poly_skeleton_raw(ctypes.byref(fin), SKEL_OPT_COMPUTE_TERMS, ctypes.byref(out))
         if st != PRISM_OK:
             return None
-        evs = _materialize_skel_batch(out, path)
+        evs = _materialize_skel_batch(out, path, source=source)
     finally:
         lib.prism_free_skel_batch(ctypes.byref(out))
     _ = (pk, sk)
@@ -821,7 +854,7 @@ def _extract_poly_skeletons_batch(
                 if lmap is not None:
                     lmap.pop(p, None)
                 continue
-            evs = _materialize_skel_batch(out_arr[i], p, out_llm_bands=lmap)
+            evs = _materialize_skel_batch(out_arr[i], p, out_llm_bands=lmap, source=poly_items[ok_idx[i]][1])
             if evs is not None:
                 res[p] = evs
             else:

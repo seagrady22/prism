@@ -276,6 +276,7 @@ int main() {
             "from ..core import util, helper as h\n"
             "from . import sibling\n"
             "from ....deep import root_mod\n"
+            "from ... import rates\n"
             "from . import *\n"
             "def f():\n"
             "    from json import loads\n";
@@ -289,46 +290,48 @@ int main() {
         const std::string isrc3 = "from . import sib\n";
         const std::string ip4 = "pkg/..py";
         const std::string isrc4 = "from . import sib2\n";
-        PrismRawPyFileIn ifi[5]{
+        const std::string ip5 = "pkg/sub/win.pyw";
+        const std::string isrc5 = "from . import gui\n";
+        PrismRawPyFileIn ifi[6]{
             {RFSZ, 0u, 0u, 0u, bs(ip0), bs(isrc0)},
             {RFSZ, 0u, 0u, 0u, bs(ip1), bs(isrc1)},
             {RFSZ, 0u, 0u, 0u, bs(ip2), bs(isrc2)},
             {RFSZ, 0u, 0u, 0u, bs(ip3), bs(isrc3)},
             {RFSZ, 0u, 0u, 0u, bs(ip4), bs(isrc4)},
+            {RFSZ, 0u, 0u, 0u, bs(ip5), bs(isrc5)},
         };
         PrismPyImportBatchOut ib{};
         ib.struct_size = sizeof(ib);
-        uint8_t ist[5]{9, 9, 9, 9, 9};
-        assert(prism_extract_py_imports_raw_batch(ifi, 5, &ib, ist) == PRISM_OK);
-        assert(ist[0] == 0u && ist[1] == 0u && ist[2] == 1u && ist[3] == 0u && ist[4] == 0u);
-        assert(ib.count == 14u);
+        uint8_t ist[6]{9, 9, 9, 9, 9, 9};
+        assert(prism_extract_py_imports_raw_batch(ifi, 6, &ib, ist) == PRISM_OK);
+        assert(ist[0] == 0u && ist[1] == 0u && ist[2] == 1u && ist[3] == 0u && ist[4] == 0u && ist[5] == 0u);
+        assert(ib.count == 15u);
         assert(ib.items[0].file_index == 0u && slice(ib.str_buf, ib.items[0].base_off, ib.items[0].base_len) == "os");
         assert(ib.items[1].file_index == 0u && slice(ib.str_buf, ib.items[1].base_off, ib.items[1].base_len) == "sys");
-        assert(ib.items[2].file_index == 0u && slice(ib.str_buf, ib.items[2].base_off, ib.items[2].base_len) == "pkg.core");
-        assert(slice(ib.str_buf, ib.items[2].subs_off, ib.items[2].subs_len) == "pkg.core.util\npkg.core.helper");
-        assert(ib.items[3].file_index == 0u && slice(ib.str_buf, ib.items[3].base_off, ib.items[3].base_len) == "pkg.sub");
-        assert(slice(ib.str_buf, ib.items[3].subs_off, ib.items[3].subs_len) == "pkg.sub.sibling");
-        assert(ib.items[4].file_index == 0u && slice(ib.str_buf, ib.items[4].base_off, ib.items[4].base_len) == "deep");
-        assert(slice(ib.str_buf, ib.items[4].subs_off, ib.items[4].subs_len) == "deep.root_mod");
-        assert(ib.items[5].file_index == 0u && slice(ib.str_buf, ib.items[5].base_off, ib.items[5].base_len) == "pkg.sub");
+        assert(ib.items[2].file_index == 0u && slice(ib.str_buf, ib.items[2].base_off, ib.items[2].base_len) == ".pkg.core");
+        assert(slice(ib.str_buf, ib.items[2].subs_off, ib.items[2].subs_len) == ".pkg.core.util\n.pkg.core.helper");
+        assert(ib.items[3].file_index == 0u && slice(ib.str_buf, ib.items[3].base_off, ib.items[3].base_len) == ".pkg.sub");
+        assert(slice(ib.str_buf, ib.items[3].subs_off, ib.items[3].subs_len) == ".pkg.sub.sibling");
+        // Over-deep `from ....deep import root_mod` (level 4 > 3 parts) skipped; `from ... import rates` -> base=".", subs=".rates"
+        assert(ib.items[4].file_index == 0u && slice(ib.str_buf, ib.items[4].base_off, ib.items[4].base_len) == ".");
+        assert(slice(ib.str_buf, ib.items[4].subs_off, ib.items[4].subs_len) == ".rates");
+        assert(ib.items[5].file_index == 0u && slice(ib.str_buf, ib.items[5].base_off, ib.items[5].base_len) == ".pkg.sub");
         assert(ib.items[5].subs_len == 0u);
         assert(ib.items[6].file_index == 0u && slice(ib.str_buf, ib.items[6].base_off, ib.items[6].base_len) == "json");
         assert(slice(ib.str_buf, ib.items[6].subs_off, ib.items[6].subs_len) == "json.loads");
-        // LIFO stack order for try/except*/else/finally/match: match case runs before try's finalbody->handler->orelse->body
-        assert(ib.items[7].file_index == 1u && slice(ib.str_buf, ib.items[7].base_off, ib.items[7].base_len) == "e");
-        assert(ib.items[8].file_index == 1u && slice(ib.str_buf, ib.items[8].base_off, ib.items[8].base_len) == "d");
-        assert(ib.items[9].file_index == 1u && slice(ib.str_buf, ib.items[9].base_off, ib.items[9].base_len) == "b");
-        assert(ib.items[10].file_index == 1u && slice(ib.str_buf, ib.items[10].base_off, ib.items[10].base_len) == "c");
-        assert(ib.items[11].file_index == 1u && slice(ib.str_buf, ib.items[11].base_off, ib.items[11].base_len) == "a");
-        // Trailing-dot & double-dot relative paths:
-        // - PurePosixPath("pkg/a.b.").with_suffix("").parts is ("pkg", "a.b.") on Py3.10 (suffix == "")
-        //   vs ("pkg", "a.b") on Py3.14+ (suffix == "."); level==1 drops the final segment either way -> "pkg.sib".
-        // - PurePosixPath("pkg/..py").with_suffix("").parts is ("pkg", ".") on Py3.10 (suffix == ".py")
-        //   vs ("pkg", "..py") on Py3.14+ (suffix == ""); both have 2 parts so level==1 drops the final segment -> "pkg.sib2".
-        assert(ib.items[12].file_index == 3u && slice(ib.str_buf, ib.items[12].base_off, ib.items[12].base_len) == "pkg");
-        assert(slice(ib.str_buf, ib.items[12].subs_off, ib.items[12].subs_len) == "pkg.sib");
-        assert(ib.items[13].file_index == 4u && slice(ib.str_buf, ib.items[13].base_off, ib.items[13].base_len) == "pkg");
-        assert(slice(ib.str_buf, ib.items[13].subs_off, ib.items[13].subs_len) == "pkg.sib2");
+        // FIFO BFS order (matching ast.walk / eidophone._extract_py_imports_from_tree): body->orelse->finalbody then handler.body->case.body
+        assert(ib.items[7].file_index == 1u && slice(ib.str_buf, ib.items[7].base_off, ib.items[7].base_len) == "a");
+        assert(ib.items[8].file_index == 1u && slice(ib.str_buf, ib.items[8].base_off, ib.items[8].base_len) == "c");
+        assert(ib.items[9].file_index == 1u && slice(ib.str_buf, ib.items[9].base_off, ib.items[9].base_len) == "d");
+        assert(ib.items[10].file_index == 1u && slice(ib.str_buf, ib.items[10].base_off, ib.items[10].base_len) == "b");
+        assert(ib.items[11].file_index == 1u && slice(ib.str_buf, ib.items[11].base_off, ib.items[11].base_len) == "e");
+        // Trailing-dot, double-dot, and .pyw relative paths preserve leading '.'
+        assert(ib.items[12].file_index == 3u && slice(ib.str_buf, ib.items[12].base_off, ib.items[12].base_len) == ".pkg");
+        assert(slice(ib.str_buf, ib.items[12].subs_off, ib.items[12].subs_len) == ".pkg.sib");
+        assert(ib.items[13].file_index == 4u && slice(ib.str_buf, ib.items[13].base_off, ib.items[13].base_len) == ".pkg");
+        assert(slice(ib.str_buf, ib.items[13].subs_off, ib.items[13].subs_len) == ".pkg.sib2");
+        assert(ib.items[14].file_index == 5u && slice(ib.str_buf, ib.items[14].base_off, ib.items[14].base_len) == ".pkg.sub");
+        assert(slice(ib.str_buf, ib.items[14].subs_off, ib.items[14].subs_len) == ".pkg.sub.gui");
         prism_free_py_import_batch(&ib);
     }
 
@@ -975,6 +978,11 @@ int main() {
             "import { , } from './rt_comma';\n"
             "import   from './rt_ws';\n"
             "import { type MixedA, MixedB } from './rt_mixed';\n"
+            "import d from '.';\n"
+            "import u from '@/utils';\n"
+            "import t from '~/theme';\n"
+            "import bad1 from '@/';\n"
+            "import bad2 from '~/';\n"
             "import type { AlphaType, BetaType } from './t_only1';\n"
             "export type * from './t_only2';\n"
             "import { type GammaType, type DeltaType } from './t_only3';\n"
@@ -984,8 +992,10 @@ int main() {
         const std::string gs_cpp =
             "// UTF-8 comment: café 🚀\n"
             "#include <vector>\n"
-            "  #  include \"local.h\"\n"
-            "#\n#include \"after_hash.hpp\"\n"
+            "  #  include \"local.h\"\r\n"
+            "#\n#include \"after_hash.hpp\"\r"
+            "#\tinclude\t<sys/types.hh>\n"
+            "\x0b#include \"vtab_ignored.h\"\n"
             "#\ninclude\n\"multiline.h\"\n";
         const std::string gp_rs = "src/lib.rs";
         const std::string gs_rs =
@@ -1025,33 +1035,45 @@ int main() {
         const std::string gs_uni = "let x = MyType\xC3\xA9()\n"; // non-ASCII touching \b -> fail-closed
         const std::string gp_gou = "pkg/uni.go";
         const std::string gs_gou = "package \xCF\x80import\nimport \xCF\x80 \"fmt\"\n";
+        const std::string gp_usym = "uni_sym.py";
+        const std::string gs_usym = "def f(): return \xE5\x90\x88\xE8\xA8\x88()\n";
+        const std::string gp_mts = "src/mod.mts";
+        const std::string gs_mts = "import { type \xE5\x90\x88\xE8\xA8\x88 } from '.';\nimport x from '@/a';\n";
+        const std::string gp_inl = "hdr/a.inl";
+        const std::string gs_inl = "#include \"b.hh\"\r#include <c.hxx>\n";
 
-        PrismGraphFileIn gfiles[8] = {
+        PrismGraphFileIn gfiles[11] = {
             {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_JS_SPLIT | PRISM_GRAPH_F_SYM_WORDS, 0u, bs(gp_js), bs(gs_js)},
             {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_cpp), bs(gs_cpp)},
             {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_rs), bs(gs_rs)},
             {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_SWIFT_DECLS | PRISM_GRAPH_F_SWIFT_REFS, 0u, bs(gp_sw), bs(gs_sw)},
-            {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_SYM_WORDS, 0u, bs(gp_go), bs(gs_go)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_go), bs(gs_go)},
             {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_bad), bs(gs_bad)},
             {GFSZ, PRISM_GRAPH_LANG_SWIFT, PRISM_GRAPH_F_SWIFT_REFS, 0u, bs(gp_uni), bs(gs_uni)},
             {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_gou), bs(gs_gou)},
+            {GFSZ, PRISM_GRAPH_LANG_GENERIC, PRISM_GRAPH_F_SYM_WORDS, 0u, bs(gp_usym), bs(gs_usym)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_mts), bs(gs_mts)},
+            {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, bs(gp_inl), bs(gs_inl)},
         };
-        uint8_t gst[8]{9, 9, 9, 9, 9, 9, 9, 9};
+        uint8_t gst[11]{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
         PrismGraphImportBatchOut gout{};
         gout.struct_size = sizeof(gout);
-        PrismStatus gres = prism_extract_graph_imports_batch(gfiles, 8u, &gout, gst);
+        PrismStatus gres = prism_extract_graph_imports_batch(gfiles, 11u, &gout, gst);
         assert(gres == PRISM_OK);
         (void)gres;
         for (int i = 0; i < 5; ++i) assert(gst[i] == 0u);
-        assert(gst[5] == 1u); // invalid UTF-8 fail-closed
-        assert(gst[6] == 1u); // non-ASCII touching \b fail-closed
-        assert(gst[7] == 0u); // Unicode Go pkg `πimport` does not swallow `import π "fmt"`
+        assert(gst[5] == 1u);  // invalid UTF-8 fail-closed
+        assert(gst[6] == 1u);  // non-ASCII touching \b fail-closed
+        assert(gst[7] == 0u);  // Unicode Go pkg `πimport` does not swallow `import π "fmt"`
+        assert(gst[8] == 1u);  // standalone non-ASCII `合計` under SYM_WORDS fails closed
+        assert(gst[9] == 0u);  // .mts auto-detect + Unicode inline `type 合計` treated as type-only
+        assert(gst[10] == 0u); // .inl auto-detect + \r line break + quoted & angle includes
 
-        std::vector<std::string> js_rt, js_tp, js_tsym, js_sw, cpp_inc, rs_mod, rs_use, sw_decl, sw_ref, go_imp, go_uni_imp;
+        std::vector<std::string> js_rt, js_tp, js_tsym, js_sw, cpp_inc, cpp_angle, rs_mod, rs_use, sw_decl, sw_ref, go_imp, go_uni_imp, mts_rt, inl_q, inl_a;
         size_t js_spans = 0;
         for (size_t i = 0; i < gout.count; ++i) {
             const PrismGraphImportItem& it = gout.items[i];
-            assert(it.file_index < 5u || it.file_index == 7u); // fallback files 5 & 6 must NOT leak any items!
+            assert(it.file_index < 5u || it.file_index == 7u || it.file_index == 9u || it.file_index == 10u); // fallback files 5, 6, 8 must NOT leak any items!
             if (it.kind == PRISM_GRAPH_TOK_JS_TYPE_SPAN) {
                 assert(it.file_index == 0u);
                 ++js_spans;
@@ -1063,11 +1085,21 @@ int main() {
                    static_cast<size_t>(it.str_len) <= gout.str_len - static_cast<size_t>(it.str_off));
             std::string val(reinterpret_cast<const char*>(gout.str_buf + it.str_off), it.str_len);
             switch (it.kind) {
-                case PRISM_GRAPH_TOK_JS_RUNTIME_SPEC: assert(it.file_index == 0u); js_rt.push_back(val); break;
+                case PRISM_GRAPH_TOK_JS_RUNTIME_SPEC:
+                    if (it.file_index == 0u) js_rt.push_back(val);
+                    else { assert(it.file_index == 9u); mts_rt.push_back(val); }
+                    break;
                 case PRISM_GRAPH_TOK_JS_TYPE_SPEC: assert(it.file_index == 0u); js_tp.push_back(val); break;
                 case PRISM_GRAPH_TOK_JS_TYPE_SYM: assert(it.file_index == 0u); js_tsym.push_back(val); break;
                 case PRISM_GRAPH_TOK_SYM_WORD: if (it.file_index == 0u) js_sw.push_back(val); break;
-                case PRISM_GRAPH_TOK_CPP_INCLUDE: assert(it.file_index == 1u); cpp_inc.push_back(val); break;
+                case PRISM_GRAPH_TOK_CPP_INCLUDE:
+                    if (it.file_index == 1u) cpp_inc.push_back(val);
+                    else { assert(it.file_index == 10u); inl_q.push_back(val); }
+                    break;
+                case PRISM_GRAPH_TOK_CPP_ANGLE_INCLUDE:
+                    if (it.file_index == 1u) cpp_angle.push_back(val);
+                    else { assert(it.file_index == 10u); inl_a.push_back(val); }
+                    break;
                 case PRISM_GRAPH_TOK_RUST_MOD: assert(it.file_index == 2u); rs_mod.push_back(val); break;
                 case PRISM_GRAPH_TOK_RUST_USE_TOP: assert(it.file_index == 2u); rs_use.push_back(val); break;
                 case PRISM_GRAPH_TOK_SWIFT_DECL: assert(it.file_index == 3u); sw_decl.push_back(val); break;
@@ -1079,7 +1111,7 @@ int main() {
                 default: assert(false); break;
             }
         }
-        assert(js_rt == (std::vector<std::string>{"./rt_a", "./side_effect", "./rt_b", "./rt_c", "./rt_type_kw", "./rt_comma", "./rt_ws", "./rt_mixed"}));
+        assert(js_rt == (std::vector<std::string>{"./rt_a", "./side_effect", "./rt_b", "./rt_c", "./rt_type_kw", "./rt_comma", "./rt_mixed", ".", "@/utils", "~/theme"}));
         assert(js_tp == (std::vector<std::string>{"./t_only1", "./t_only2", "./t_only3", "./t_empty"}));
         assert(js_spans == 4u);
         assert(js_tsym.size() == 4u); // AlphaType, BetaType, GammaType, DeltaType
@@ -1091,7 +1123,11 @@ int main() {
         }
         assert(!found_alpha && found_rtcall);
         (void)found_alpha; (void)found_rtcall;
-        assert(cpp_inc == (std::vector<std::string>{"local.h", "after_hash.hpp", "multiline.h"}));
+        assert(cpp_inc == (std::vector<std::string>{"local.h", "after_hash.hpp"}));
+        assert(cpp_angle == (std::vector<std::string>{"vector", "sys/types.hh"}));
+        assert(mts_rt == (std::vector<std::string>{"@/a"}));
+        assert(inl_q == (std::vector<std::string>{"b.hh"}));
+        assert(inl_a == (std::vector<std::string>{"c.hxx"}));
         assert(rs_mod == (std::vector<std::string>{"engine", "helper", "multi_mod"}));
         assert(rs_use == (std::vector<std::string>{"engine", "helper", ""}));
         assert(sw_decl == (std::vector<std::string>{"MyViewModel", "NetworkEngine"}));

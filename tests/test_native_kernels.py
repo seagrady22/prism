@@ -58,6 +58,7 @@ PRISM_OK = 0
 PRISM_ERR_INVALID_ARG = 1
 PRISM_ERR_ABI_MISMATCH = 2
 PRISM_ERR_BUFFER_TOO_SMALL = 3
+PRISM_ERR_UNSUPPORTED = 8
 
 
 class PrismBytes(ctypes.Structure):
@@ -562,9 +563,13 @@ def test_native_matches_real_prism_py_and_md_files(native_lib) -> None:
         cap = len(raw_b) * 4 + 256
         obuf = ctypes.create_string_buffer(cap)
         ob = PrismOutBuf(ctypes.cast(obuf, ctypes.c_void_p), 0, cap)
-        assert native_lib.prism_extract_terms(sb, ctypes.byref(ob)) == PRISM_OK
-        got_t = obuf.raw[:ob.len].decode("utf-8").split("\n") if ob.len else []
-        assert got_t == sorted(_terms(s)), p
+        st = native_lib.prism_extract_terms(sb, ctypes.byref(ob))
+        if s.isascii():
+            assert st == PRISM_OK, p
+            got_t = obuf.raw[:ob.len].decode("utf-8").split("\n") if ob.len else []
+            assert got_t == sorted(_terms(s)), p
+        else:
+            assert st == PRISM_ERR_UNSUPPORTED, p
         del ks
 
     sources_map = dict(zip(paths, srcs, strict=True))

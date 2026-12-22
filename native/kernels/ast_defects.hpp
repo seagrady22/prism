@@ -295,7 +295,8 @@ struct DefectFlow {
     bool has_ruamel_import = false;
     StrSet local_class_names;
     StrSet tarfile_vars;
-    struct ClassBaseRec { ByteSpan name; Buf<uint32_t> bases; };
+    struct ClassBaseSpec { bool is_attr; ByteSpan root; ByteSpan name; };
+    struct ClassBaseRec { ByteSpan name; Buf<ClassBaseSpec> bases; };
     ObjBuf<ClassBaseRec> class_bases;
     Buf<uint32_t> func_defs;
     Buf<uint32_t> module_assign_nodes;
@@ -669,38 +670,6 @@ struct DefectFlow {
         return true;
     }
 
-    // Matches live uncommitted edit in prism/_defects_flow.py:224 (_collect_module_scope_classes)
-    bool collect_module_scope_classes(const TapeView& tv, const Buf<uint32_t>& stmts, Buf<uint32_t>& out, uint32_t depth = 0) const noexcept {
-        if (depth > 256u) return false;
-        Buf<uint32_t> tmp;
-        for (size_t i = 0; i < stmts.len; ++i) {
-            uint32_t st = stmts.data[i];
-            uint8_t k = tv.kind(st);
-            if (k == PRISM_AST_CLASS_DEF) { if (!out.push(st)) return false; continue; }
-            if (k == PRISM_AST_FUNCTION_DEF || k == PRISM_AST_ASYNC_FUNCTION_DEF) continue;
-            if (k == PRISM_AST_IF || k == PRISM_AST_WITH || k == PRISM_AST_ASYNC_WITH ||
-                k == PRISM_AST_FOR || k == PRISM_AST_ASYNC_FOR || k == PRISM_AST_WHILE) {
-                if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
-                if (!tv.role_children(st, PRISM_ROLE_ORELSE, tmp)) return false;
-                if (tmp.len > 0 && !collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
-            } else if (tv.is_try_node(st)) {
-                if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
-                Buf<uint32_t> hs; oom_ok(tv.role_children(st, PRISM_ROLE_HANDLERS, hs));
-                for (size_t hi = 0; hi < hs.len; ++hi) {
-                    if (!tv.role_children(hs.data[hi], PRISM_ROLE_BODY, tmp) || !collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
-                }
-                if (!tv.role_children(st, PRISM_ROLE_ORELSE, tmp) || !collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
-                if (!tv.role_children(st, PRISM_ROLE_FINALBODY, tmp) || !collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
-            } else if (k == PRISM_AST_MATCH) {
-                Buf<uint32_t> cs; oom_ok(tv.role_children(st, PRISM_ROLE_CASES, cs));
-                for (size_t ci = 0; ci < cs.len; ++ci) {
-                    if (!tv.role_children(cs.data[ci], PRISM_ROLE_BODY, tmp) || !collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
-                }
-            }
-        }
-        return true;
-    }
-
     struct ClsStmtRec { uint32_t node; uint8_t direct; };
     bool collect_cls_body_stmts(const TapeView& tv, const Buf<uint32_t>& stmts, bool direct, Buf<ClsStmtRec>& out, uint32_t depth = 0) const noexcept {
         if (depth > 256u) return false;
@@ -887,6 +856,22 @@ struct DefectFlow {
                 if (tv.name(nd).len > 0) oom_ok(module_unsafe_names.insert(tv.name(nd)));
             } else if (k == PRISM_AST_CLASS_DEF) {
                 oom_ok(local_class_names.insert(tv.name(nd)));
+                ClassBaseRec rec;
+                rec.name = tv.name(nd);
+                tv.each_role(nd, PRISM_ROLE_BASES, [&](uint32_t b) noexcept {
+                    uint8_t bk = tv.kind(b);
+                    if (bk == PRISM_AST_NAME) {
+                        oom_ok(rec.bases.push(ClassBaseSpec{false, ByteSpan{nullptr, 0}, tv.name(b)}));
+                    } else if (bk == PRISM_AST_ATTRIBUTE) {
+                        ByteSpan rt = tv.attr_root_name(tv.first_role(b, PRISM_ROLE_VALUE));
+                        oom_ok(rec.bases.push(ClassBaseSpec{true, rt, tv.name(b)}));
+                    }
+                });
+                if (rec.bases.len > 0) {
+                    if (!class_bases.push_move(rec)) return false;
+                } else {
+                    oom_ok(module_unsafe_names.insert(tv.name(nd)));
+                }
             } else if (k == PRISM_AST_WITH || k == PRISM_AST_ASYNC_WITH) {
                 tv.each_role(nd, PRISM_ROLE_ITEMS, [&](uint32_t wi) noexcept {
                     uint32_t ov = tv.first_role(wi, PRISM_ROLE_OPTIONAL_VARS);
@@ -947,21 +932,6 @@ struct DefectFlow {
             }
         }
         safe_ruamel_vars.sub_all(unsafe_ruamel_vars);
-        Buf<uint32_t> mclasses;
-        if (!collect_module_scope_classes(tv, body_stmts, mclasses)) return false;
-        for (size_t i = 0; i < mclasses.len; ++i) {
-            uint32_t cls = mclasses.data[i];
-            if (tv.count_role(cls, PRISM_ROLE_BASES) > 0 &&
-                tv.count_role(cls, PRISM_ROLE_DECORATORS) == 0 &&
-                tv.count_role(cls, PRISM_ROLE_KEYWORDS) == 0) {
-                ClassBaseRec rec;
-                rec.name = tv.name(cls);
-                oom_ok(tv.role_children(cls, PRISM_ROLE_BASES, rec.bases));
-                if (!class_bases.push_move(rec)) return false;
-            } else {
-                oom_ok(module_unsafe_names.insert(tv.name(cls)));
-            }
-        }
         return !oom;
     }
 
@@ -1452,13 +1422,21 @@ struct DefectFlow {
             }
             ns.sub_all(nu);
             oom_ok(kc.copy_from(seed_safe)); kc.sub_all(nu); oom_ok(kc.add_all(ns)); oom_ok(kc.add_all(sub_safe));
+            auto is_safe_base = [&](const ClassBaseSpec& bs) noexcept -> bool {
+                if (bs.is_attr) {
+                    if (is_attr_monkeypatched(bs.root, bs.name)) return false;
+                    if (bs.root.len > 0 && local_class_names.contains(bs.root)) return false;
+                    return is_base_safe_yaml_loader(bs.name) && (bs.root.len == 0 || yaml_module_aliases.contains(bs.root));
+                }
+                return kc.contains(bs.name);
+            };
             for (size_t ci = 0; ci < class_bases.len; ++ci) {
                 const auto& cb = class_bases.data[ci];
-                bool all_ok = cb.bases.len > 0;
-                for (size_t bi = 0; bi < cb.bases.len && all_ok; ++bi) {
-                    if (!is_safe_loader_value(cb.bases.data[bi], kc, false, yaml_module_aliases, false)) all_ok = false;
+                bool any_ok = false;
+                for (size_t bi = 0; bi < cb.bases.len; ++bi) {
+                    if (is_safe_base(cb.bases.data[bi])) { any_ok = true; break; }
                 }
-                if (all_ok) oom_ok(nsub.insert(cb.name));
+                if (any_ok) oom_ok(nsub.insert(cb.name));
                 else oom_ok(nu.insert(cb.name));
             }
             nsub.sub_all(nu);

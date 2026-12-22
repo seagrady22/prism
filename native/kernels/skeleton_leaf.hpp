@@ -467,6 +467,7 @@ inline PrismStatus extract_terms_scratch(ByteSpan src, TermsScratch& sc, Buf<uin
     if (src.len == 0) return PRISM_OK;
     if (!src.ptr) return PRISM_ERR_INVALID_ARG;
     if (src.len > (static_cast<size_t>(-1) - 64u) / 2u) return PRISM_ERR_OVERFLOW;
+    if (!prism::ds::is_all_ascii(src.ptr, src.len)) return PRISM_ERR_UNSUPPORTED;
     if (!sc.reset_gen()) return PRISM_ERR_NOMEM;
     if (!sc.tmp.reserve(256u)) return PRISM_ERR_NOMEM;
 

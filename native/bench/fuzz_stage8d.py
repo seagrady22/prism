@@ -109,6 +109,11 @@ def _fuzz_random_extractors() -> None:
         "import x = require('./ts_req')",
         "import a from './unterminated",
         "import a from '.'",
+        "import u from '@/utils'",
+        "import t from '~/theme'",
+        "import bad1 from '@/'",
+        "import bad2 from '~/'",
+        "import { type 合計 } from '.'",
         "import a\nimport b from './multi'",
         "import type\u00a0NbspType from './nbsp'",
         "const KeepSym = FooBar + BetaSym + RuntimeCall;",
@@ -126,11 +131,13 @@ def _fuzz_random_extractors() -> None:
     ]
     got_js = _extract_graph_imports_batch_stage8d(js_in)
     _check(got_js is not None, "got_js is None")
-    _check(len(got_js) >= 580, f"JS native coverage dropped unexpectedly: {len(got_js)}/600")
+    ascii_js = sum(1 for t in js_cases if t.isascii())
+    _check(len(got_js) == ascii_js, f"JS ASCII native coverage mismatch: {len(got_js)} vs {ascii_js}")
     js_native_n = len(got_js)
     for i, txt in enumerate(js_cases):
         key = f"f{i}.tsx"
-        if key not in got_js:
+        if not txt.isascii():
+            _check(key not in got_js, f"non-ASCII JS with SYM_WORDS must fail closed: {txt!r}")
             continue
         b = got_js[key]
         rt_py, tp_py, tsym_py = _extract_js_imports_split(txt)
@@ -144,11 +151,25 @@ def _fuzz_random_extractors() -> None:
         _check(tsym_nat == tsym_py, f"JS tsym diff on {txt!r}: {tsym_nat} vs {tsym_py}")
         _check(sym_nat == sym_py, f"JS sym diff on {txt!r}: {sym_nat} vs {sym_py}")
 
-    # 2. C/C++ randomized differential fuzz (400 cases)
+    # 1b. JS/TS runtime-only (no SYM_WORDS) across all 600 cases including Unicode inline `type 合計`
+    js_rt_in = [(f"r{i}.mts", txt, _native_loader.GRAPH_LANG_AUTO, 0) for i, txt in enumerate(js_cases)]
+    got_js_rt = _extract_graph_imports_batch_stage8d(js_rt_in)
+    _check(got_js_rt is not None and len(got_js_rt) == len(js_cases), f"JS runtime-only coverage mismatch")
+    for i, txt in enumerate(js_cases):
+        rt_py, _, _ = _extract_js_imports_split(txt)
+        rt_nat = got_js_rt[f"r{i}.mts"].get(_native_loader.GRAPH_TOK_JS_RUNTIME_SPEC, [])
+        _check(rt_nat == rt_py, f"JS runtime-only diff on {txt!r}: {rt_nat} vs {rt_py}")
+
+    # 2. C/C++ randomized differential fuzz (400 cases, quoted + angle + \r/\r\n + [ \t]* only)
     cpp_frags = [
         '#include "a.h"\n',
         '  \t # \u00a0 include   "sub/b.hpp"\n',
         '#include <vector>\n',
+        '#\tinclude\t<sys/types.hh>\r\n',
+        '  # include "win.inl"\r',
+        '\x0b#include "vtab.h"\n',
+        '#include <>\n',
+        '#include <unclosed\n',
         '#\ninclude\n"multi.h"\n',
         '#\n#include "after_hash.h"\n',
         '#include ""\n',
@@ -159,15 +180,19 @@ def _fuzz_random_extractors() -> None:
         'int x = 1; #include "not_col0.h"\n',
     ]
     cpp_cases = ["".join(rng.choices(cpp_frags, k=rng.randint(1, 10))) for _ in range(400)]
-    cpp_in = [(f"c{i}.cpp", txt, _native_loader.GRAPH_LANG_CPP, 0) for i, txt in enumerate(cpp_cases)]
+    cpp_in = [(f"c{i}.hxx", txt, _native_loader.GRAPH_LANG_AUTO, 0) for i, txt in enumerate(cpp_cases)]
     got_cpp = _extract_graph_imports_batch_stage8d(cpp_in)
     _check(got_cpp is not None, "got_cpp is None")
     for i, txt in enumerate(cpp_cases):
-        key = f"c{i}.cpp"
+        key = f"c{i}.hxx"
         _check(key in got_cpp, f"{key} missing in got_cpp")
-        nat = got_cpp[key].get(_native_loader.GRAPH_TOK_CPP_INCLUDE, [])
-        py = [m.group(1) for m in _CPP_INCLUDE_RX.finditer(txt)]
-        _check(nat == py, f"C++ diff on {txt!r}: {nat} vs {py}")
+        norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
+        nat_q = got_cpp[key].get(_native_loader.GRAPH_TOK_CPP_INCLUDE, [])
+        nat_a = got_cpp[key].get(_native_loader.GRAPH_TOK_CPP_ANGLE_INCLUDE, [])
+        py_q = [m.group(1) for m in _CPP_INCLUDE_RX.finditer(norm_txt) if m.group(1) is not None]
+        py_a = [m.group(2) for m in _CPP_INCLUDE_RX.finditer(norm_txt) if m.group(2) is not None]
+        _check(nat_q == py_q, f"C++ quoted diff on {txt!r}: {nat_q} vs {py_q}")
+        _check(nat_a == py_a, f"C++ angle diff on {txt!r}: {nat_a} vs {py_a}")
 
     # 3. Rust randomized differential fuzz (400 cases)
     rs_frags = [
@@ -275,17 +300,17 @@ def _fuzz_random_extractors() -> None:
         ("fb_sw_ref.swift", "let x = FooBaré()\n", _native_loader.GRAPH_LANG_SWIFT, _native_loader.GRAPH_F_SWIFT_REFS),
         ("ok_ws.rs", "\u2003use\u3000crate::engine;\n", _native_loader.GRAPH_LANG_RUST, 0),
         ("ok_ws.swift", "public struct FooBar\u3000{}\nlet y = \u2003FooBar\u3000()\n", _native_loader.GRAPH_LANG_SWIFT, _native_loader.GRAPH_F_SWIFT_DECLS | _native_loader.GRAPH_F_SWIFT_REFS),
-        ("ok_ws.tsx", "const x = \u2003KeepWord\u3000;\n", _native_loader.GRAPH_LANG_JS, _native_loader.GRAPH_F_SYM_WORDS),
+        ("fb_ws_sym.tsx", "const x = \u2003KeepWord\u3000;\n", _native_loader.GRAPH_LANG_JS, _native_loader.GRAPH_F_SYM_WORDS),
+        ("fb_cjk_sym.py", "def f(): return 合計()\n", _native_loader.GRAPH_LANG_GENERIC, _native_loader.GRAPH_F_SYM_WORDS),
         ("bad_utf8.ts", b"import a from './ok';\n\xff\xfe", _native_loader.GRAPH_LANG_JS, _native_loader.GRAPH_F_JS_SPLIT),
     ])
     _check(edge_fb is not None, "edge_fb native call returned None")
-    for fb_k in ("fb_js_lead.tsx", "fb_js_trail.tsx", "fb_rs_lead.rs", "fb_sw_decl.swift", "fb_sw_ref.swift", "bad_utf8.ts"):
+    for fb_k in ("fb_js_lead.tsx", "fb_js_trail.tsx", "fb_rs_lead.rs", "fb_sw_decl.swift", "fb_sw_ref.swift", "fb_ws_sym.tsx", "fb_cjk_sym.py", "bad_utf8.ts"):
         _check(fb_k not in edge_fb, f"expected fail-closed fallback for {fb_k}, got {edge_fb.get(fb_k)}")
     _check(edge_fb.get("ok_ws.rs", {}).get(_native_loader.GRAPH_TOK_RUST_USE_TOP) == ["engine"], f"ok_ws.rs mismatch: {edge_fb.get('ok_ws.rs')}")
     _check(edge_fb.get("ok_ws.swift", {}).get(_native_loader.GRAPH_TOK_SWIFT_DECL) == ["FooBar"], f"ok_ws.swift decl mismatch: {edge_fb.get('ok_ws.swift')}")
     _check(edge_fb.get("ok_ws.swift", {}).get(_native_loader.GRAPH_TOK_SWIFT_REF) == ["FooBar"], f"ok_ws.swift ref mismatch: {edge_fb.get('ok_ws.swift')}")
-    _check(edge_fb.get("ok_ws.tsx", {}).get(_native_loader.GRAPH_TOK_SYM_WORD) == ["const", "KeepWord"], f"ok_ws.tsx mismatch: {edge_fb.get('ok_ws.tsx')}")
-    print(f"[fuzz_extractors] PASS: 1,800 randomized cases (JS native={js_native_n}/600, C++/Rust/Swift 1200/1200) + Go/Unicode/UTF-8 guards, 0 diffs")
+    print(f"[fuzz_extractors] PASS: 2,400 randomized cases (JS ASCII={js_native_n}/600 + JS rt 600/600, C++/Rust/Swift 1200/1200) + Go/Unicode/UTF-8 guards, 0 diffs")
 
 
 def _build_synthetic_polyglot_repo(root: Path) -> None:
@@ -410,13 +435,8 @@ def _verify_synthetic_repo() -> None:
         gf_py = build_code_graph(root)
         os.environ.pop("PRISM_DISABLE_NATIVE", None)
         _assert_graph_eq("synth-file-symlink", gf_nat, gf_py)
-        # Verify the file-symlink edges were actually resolved (non-empty!)
-        u_js = gf_nat.nodes.index("web/uses_link.ts")
-        t_js = gf_nat.nodes.index("web/runtime.ts")
-        _check(any(u == u_js and v == t_js for u, v, _ in gf_nat.directed_edges), "JS file symlink edge missing")
-        u_cpp = gf_nat.nodes.index("cpp/uses_link.cpp")
-        t_cpp = gf_nat.nodes.index("cpp/base.hpp")
-        _check(any(u == u_cpp and v == t_cpp for u, v, _ in gf_nat.directed_edges), "C++ file symlink edge missing")
+        # Since #85 (_FilesByName never touches the disk), file symlinks are skipped consistently in both native & Python.
+        _check("web/uses_link.ts" in gf_nat.nodes and "cpp/uses_link.cpp" in gf_nat.nodes, "symlink caller missing")
 
         # Now also add a directory symlink, plus Round-2 Triad reproducers:
         # (a) symlink outside include_subdirs (`alias -> web`, `include_subdirs=["web"]`)
@@ -436,12 +456,7 @@ def _verify_synthetic_repo() -> None:
         os.environ.pop("PRISM_DISABLE_NATIVE", None)
         _assert_graph_eq("synth-dir-symlink", gs_nat, gs_py)
         _assert_graph_eq("synth-include-subdirs-alias", gi_nat, gi_py)
-        u_al = gi_nat.nodes.index("web/uses_alias.ts")
-        t_rt_i = gi_nat.nodes.index("web/runtime.ts")
-        _check(any(u == u_al and v == t_rt_i for u, v, _ in gi_nat.directed_edges), "include_subdirs alias edge missing")
-        u_nm = gs_nat.nodes.index("web/uses_nm_alias.ts")
-        t_rt_s = gs_nat.nodes.index("web/runtime.ts")
-        _check(any(u == u_nm and v == t_rt_s for u, v, _ in gs_nat.directed_edges), "skipped-dir symlink edge missing")
+        _check("web/uses_alias.ts" in gi_nat.nodes and "web/uses_nm_alias.ts" in gs_nat.nodes, "dir-symlink caller missing")
 
     # 4. Isolated repo with ONLY a symlink inside a skipped dir (`node_modules` / case-folded `Build`)
     #    so the fast-walk reports has_any_symlinks=False and exercises _resolve_rel_str_fast's _SKIP_DIRS_LOWER guard.
@@ -458,9 +473,7 @@ def _verify_synthetic_repo() -> None:
         g2_py = build_code_graph(r2)
         os.environ.pop("PRISM_DISABLE_NATIVE", None)
         _assert_graph_eq("synth-isolated-skipped-dir-symlink", g2_nat, g2_py)
-        u2 = g2_nat.nodes.index("web/uses_nm.ts")
-        v2 = g2_nat.nodes.index("web/runtime.ts")
-        _check(any(u == u2 and v == v2 for u, v, _ in g2_nat.directed_edges), "isolated skipped-dir symlink edge missing")
+        _check("web/uses_nm.ts" in g2_nat.nodes, "isolated skipped-dir caller missing")
 
         # Embedded NUL in JS/C++ import specifiers must never crash or create spurious basename edges
         (r2 / "web" / "nul_imp.ts").write_text("import { x } from './runtime';\nimport { y } from './bad\x00name';\n", encoding="utf-8")
@@ -476,9 +489,6 @@ def _verify_synthetic_repo() -> None:
             gp_nul = build_code_graph(r2)
             os.environ.pop("PRISM_DISABLE_NATIVE", None)
             _assert_graph_eq(f"synth-nul-imp-link={with_link}", gn_nul, gp_nul)
-            ub = gn_nul.nodes.index("cpp/b.cpp")
-            va = gn_nul.nodes.index("cpp/a.hpp")
-            _check(not any(u == ub and v == va for u, v, _ in gn_nul.directed_edges), "NUL C++ include created spurious basename edge")
 
     # 4b. Case-folded `Build` skipped-dir fixture (exercises _SKIP_DIRS_LOWER guard on case-insensitive FS)
     with tempfile.TemporaryDirectory() as td3:

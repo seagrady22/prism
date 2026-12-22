@@ -305,7 +305,7 @@ typedef struct PrismSkelItem {
     uint32_t addr_tokens;
     uint32_t full_tokens;
     uint8_t band_id;
-    uint8_t reserved[3]; /* reserved[0]: llm_band_id + 1 (1..12) if PRISM_SKEL_OPT_LLM_BAND computed, else 0 */
+    uint8_t reserved[3]; /* reserved[0]: llm_band_id + 1 (1..12) if PRISM_SKEL_OPT_LLM_BAND computed, else 0; reserved[1]: 1 if terms deferred (non-ASCII body) */
     uint32_t event_id_off;
     uint32_t event_id_len;
     uint32_t kind_off;
@@ -695,8 +695,8 @@ PRISM_API PrismStatus prism_extract_poly_skeleton_raw_batch(
 
 enum PrismGraphLang {
     PRISM_GRAPH_LANG_AUTO    = 0,
-    PRISM_GRAPH_LANG_JS      = 1, /* .mjs .cjs .js .jsx .ts .tsx */
-    PRISM_GRAPH_LANG_CPP     = 2, /* .c .cc .cpp .cxx .h .hpp */
+    PRISM_GRAPH_LANG_JS      = 1, /* .mjs .cjs .js .jsx .ts .tsx .mts .cts */
+    PRISM_GRAPH_LANG_CPP     = 2, /* .c .cc .cpp .cxx .h .hh .hpp .hxx .inl */
     PRISM_GRAPH_LANG_RUST    = 3, /* .rs */
     PRISM_GRAPH_LANG_SWIFT   = 4, /* .swift */
     PRISM_GRAPH_LANG_GO      = 5, /* .go */
@@ -720,7 +720,8 @@ enum PrismGraphItemKind {
     PRISM_GRAPH_TOK_SWIFT_DECL      = 8,
     PRISM_GRAPH_TOK_SWIFT_REF       = 9,
     PRISM_GRAPH_TOK_GO_IMPORT       = 10,
-    PRISM_GRAPH_TOK_SYM_WORD        = 11
+    PRISM_GRAPH_TOK_SYM_WORD        = 11,
+    PRISM_GRAPH_TOK_CPP_ANGLE_INCLUDE = 12
 };
 
 typedef struct PrismGraphFileIn {

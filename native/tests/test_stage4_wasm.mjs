@@ -512,6 +512,7 @@ ex.prism_free_owned_tape(owned);
   assert.ok(seen.includes("0:11:CallSym"), `missing JS sym word: ${seen}`);
   assert.ok(!seen.includes("0:11:FooType"), `type sym leaked into sym words: ${seen}`);
   assert.ok(seen.includes("1:5:core.h"), `missing C++ include: ${seen}`);
+  assert.ok(seen.includes("1:12:vector"), `missing C++ angle include: ${seen}`);
   assert.ok(seen.includes("2:6:net"), `missing Rust mod: ${seen}`);
   assert.ok(seen.includes("2:7:net"), `missing Rust use: ${seen}`);
   assert.ok(seen.includes("3:8:MyStore"), `missing Swift decl: ${seen}`);

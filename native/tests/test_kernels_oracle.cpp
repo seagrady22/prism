@@ -115,13 +115,22 @@ void run_oracle_checks(const mini_json::Value& root) {
         }
     }
 
-    // 5. terms
+    // 5. terms (ASCII native, non-ASCII fail-closed PRISM_ERR_UNSUPPORTED for Unicode plain_words parity)
     for (const auto& row : root.at("terms").as_arr()) {
         const std::string& txt = row.at("text").as_str();
         const auto& exp = row.at("terms").as_arr();
+        bool all_ascii = true;
+        for (unsigned char ch : txt) {
+            if (ch >= 0x80u) { all_ascii = false; break; }
+        }
         std::vector<uint8_t> buf(txt.size() * 4 + 64, 0);
         PrismOutBuf ob{buf.data(), 0, buf.size()};
-        assert(prism_extract_terms(as_bytes(txt), &ob) == PRISM_OK);
+        PrismStatus st = prism_extract_terms(as_bytes(txt), &ob);
+        if (!all_ascii) {
+            assert(st == PRISM_ERR_UNSUPPORTED);
+            continue;
+        }
+        assert(st == PRISM_OK);
         std::string joined(reinterpret_cast<char*>(buf.data()), ob.len);
         std::vector<std::string> got;
         if (!joined.empty()) {

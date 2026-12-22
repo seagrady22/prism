@@ -1218,7 +1218,7 @@ inline PrismStatus scan_policy_scars_impl(
         bool ok_suf = true;
         ByteSpan suf = path_suffix_lower(path, suf_buf, &ok_suf);
         if (!ok_suf) return PRISM_ERR_NOMEM;
-        bool is_py = span_eq_cstr(suf, ".py");
+        bool is_py = span_eq_cstr(suf, ".py") || span_eq_cstr(suf, ".pyw");
         bool need_lines = false;
         bool has_git = src.contains(".git", 4u);
         bool check_deny = !match_allow_list_enforce(src);
@@ -1903,7 +1903,7 @@ inline PrismStatus scan_dataset_scars_impl(
                     return PRISM_ERR_NOMEM;
                 }
             }
-            if (span_eq_cstr(suf, ".py")) {
+            if (span_eq_cstr(suf, ".py") || span_eq_cstr(suf, ".pyw")) {
                 size_t bs_s = 0, bs_e = 0;
                 if (find_nonraw_regex_backspace(src, &bs_s, &bs_e)) {
                     if (!snip_utf8(ByteSpan{src.ptr + bs_s, bs_e - bs_s}, 80u, ev_buf)) return PRISM_ERR_NOMEM;
@@ -1916,7 +1916,7 @@ inline PrismStatus scan_dataset_scars_impl(
             }
         }
 
-        bool is_code_cfg = span_eq_cstr(suf, ".py") || span_eq_cstr(suf, ".rs") ||
+        bool is_code_cfg = span_eq_cstr(suf, ".py") || span_eq_cstr(suf, ".pyw") || span_eq_cstr(suf, ".rs") ||
                            span_eq_cstr(suf, ".yaml") || span_eq_cstr(suf, ".yml") ||
                            span_eq_cstr(suf, ".json") || span_eq_cstr(suf, ".sh") ||
                            span_eq_cstr(suf, ".ts") || span_eq_cstr(suf, ".js");
@@ -1928,7 +1928,7 @@ inline PrismStatus scan_dataset_scars_impl(
             if (find_synthetic_signal(src, &sy_s, &sy_e) && !match_provenance_signal(src)) {
                 uint32_t match_ln = lf_line_of(src, sy_s);
                 bool skip = false;
-                if (span_eq_cstr(suf, ".py")) {
+                if (span_eq_cstr(suf, ".py") || span_eq_cstr(suf, ".pyw")) {
                     const prism::py::PyAstArena* ar = nullptr;
                     uint32_t rt = PRISM_NONE_U32;
                     prism::py::LexResult lr;
@@ -2462,7 +2462,7 @@ inline PrismStatus scan_eval_scars_impl(
         bool ok_suf = true;
         ByteSpan suf = path_suffix_lower(pnorm, suf_buf, &ok_suf);
         if (!ok_suf) return PRISM_ERR_NOMEM;
-        bool is_py = span_eq_cstr(suf, ".py");
+        bool is_py = span_eq_cstr(suf, ".py") || span_eq_cstr(suf, ".pyw");
         if (!is_py && !span_eq_cstr(suf, ".yaml") && !span_eq_cstr(suf, ".yml") &&
             !span_eq_cstr(suf, ".js") && !span_eq_cstr(suf, ".ts") &&
             !span_eq_cstr(suf, ".mjs") && !span_eq_cstr(suf, ".sh")) {

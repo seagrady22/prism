@@ -208,10 +208,12 @@ inline uint32_t detect_graph_lang(ByteSpan path) noexcept {
     auto eq = [&](const char* s, size_t n) noexcept -> bool {
         return elen == n && prism::rt::mem_cmp(ext, s, n) == 0;
     };
-    if (eq(".js", 3u) || eq(".ts", 3u) || eq(".mjs", 4u) || eq(".cjs", 4u) || eq(".jsx", 4u) || eq(".tsx", 4u)) {
+    if (eq(".js", 3u) || eq(".ts", 3u) || eq(".mjs", 4u) || eq(".cjs", 4u) || eq(".jsx", 4u) || eq(".tsx", 4u) ||
+        eq(".mts", 4u) || eq(".cts", 4u)) {
         return PRISM_GRAPH_LANG_JS;
     }
-    if (eq(".c", 2u) || eq(".h", 2u) || eq(".cc", 3u) || eq(".cpp", 4u) || eq(".cxx", 4u) || eq(".hpp", 4u)) {
+    if (eq(".c", 2u) || eq(".h", 2u) || eq(".cc", 3u) || eq(".hh", 3u) || eq(".cpp", 4u) || eq(".cxx", 4u) ||
+        eq(".hpp", 4u) || eq(".hxx", 4u) || eq(".inl", 4u)) {
         return PRISM_GRAPH_LANG_CPP;
     }
     if (eq(".rs", 3u)) return PRISM_GRAPH_LANG_RUST;
@@ -234,6 +236,7 @@ inline ScanRc scan_sym_words(
     Buf<PrismGraphImportItem>& items,
     Buf<uint8_t>& pool
 ) noexcept {
+    if (!prism::ds::is_all_ascii(src, n)) return ScanRc::kFallback;
     SpanMap<uint8_t> local_seen;
     SpanMap<uint8_t>& seen = record_map ? *record_map : local_seen;
     size_t i = 0u;
@@ -296,35 +299,36 @@ inline ScanRc scan_cpp_includes(
     Buf<PrismGraphImportItem>& items,
     Buf<uint8_t>& pool
 ) noexcept {
+    // Exact parity with `_CPP_INCLUDE_RX = r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)'`
+    // applied to `txt.replace("\r", "\n")` (re.MULTILINE).
     size_t line_start = 0u;
     while (line_start < n) {
         size_t p = line_start;
-        skip_py_ws(src, n, p);
-        size_t p1 = p;
-        if (p1 >= n) break;
-        bool matched = false;
-        if (src[p] == '#') {
+        while (p < n && (src[p] == ' ' || src[p] == '\t')) ++p;
+        if (p < n && src[p] == '#') {
             ++p;
-            skip_py_ws(src, n, p);
+            while (p < n && (src[p] == ' ' || src[p] == '\t')) ++p;
             if (p + 7u <= n && prism::rt::mem_cmp(src + p, "include", 7u) == 0) {
                 p += 7u;
-                skip_py_ws(src, n, p);
-                if (p < n && src[p] == '"') {
-                    ++p;
-                    size_t inc0 = p;
-                    while (p < n && src[p] != '"') ++p;
-                    if (p < n && p > inc0) {
-                        ScanRc arc = append_pool_item(items, pool, file_index, PRISM_GRAPH_TOK_CPP_INCLUDE, src + inc0, p - inc0);
+                while (p < n && (src[p] == ' ' || src[p] == '\t')) ++p;
+                if (p < n && (src[p] == '"' || src[p] == '<')) {
+                    const uint8_t open = src[p++];
+                    const uint8_t close = (open == '"') ? '"' : '>';
+                    const size_t inc0 = p;
+                    while (p < n && src[p] != close && src[p] != '\r' && src[p] != '\n') ++p;
+                    if (p < n && src[p] == close && p > inc0) {
+                        const uint8_t kind = (open == '"')
+                            ? PRISM_GRAPH_TOK_CPP_INCLUDE
+                            : PRISM_GRAPH_TOK_CPP_ANGLE_INCLUDE;
+                        ScanRc arc = append_pool_item(items, pool, file_index, kind, src + inc0, p - inc0);
                         if (arc != ScanRc::kOk) return arc;
-                        line_start = next_line_after(src, n, p + 1u);
-                        matched = true;
+                        ++p;
                     }
                 }
             }
         }
-        if (!matched) {
-            line_start = next_line_after(src, n, p1);
-        }
+        while (p < n && src[p] != '\r' && src[p] != '\n') ++p;
+        line_start = (p < n) ? (p + 1u) : n;
     }
     return ScanRc::kOk;
 }
@@ -673,7 +677,13 @@ inline bool is_type_only_js_clause(const uint8_t* p, size_t len) noexcept {
                 skip_py_ws(c, b, q);
                 if (q == ws0 || q >= b) return false;
                 uint8_t ch = c[q];
-                if (!(prism::ds::is_ascii_alpha(ch) || ch == '_' || ch == '$')) return false;
+                if (ch < 0x80u) {
+                    if (!(prism::ds::is_ascii_alpha(ch) || ch == '_' || ch == '$')) return false;
+                } else {
+                    size_t probe = q;
+                    uint32_t cp = prism::ds::utf8_next(c, b, probe);
+                    if (!(prism::ds::is_py_word_cp(cp) && !prism::ds::is_py_decimal_cp(cp))) return false;
+                }
             }
             if (seg_end >= ie) break;
             cur = seg_end + 1u;
@@ -687,6 +697,35 @@ struct ByteRange {
     size_t start;
     size_t end;
 };
+
+// Match `['"](?P<spec>\.[^'"]*|[@~]/[^'"]+)['"]` starting at opening quote `qpos`.
+inline bool match_js_spec(
+    const uint8_t* src,
+    size_t n,
+    size_t qpos,
+    size_t* out_sp0,
+    size_t* out_sp1
+) noexcept {
+    if (qpos >= n || (src[qpos] != '\'' && src[qpos] != '"')) return false;
+    size_t sp0 = qpos + 1u;
+    if (sp0 >= n) return false;
+    size_t sp1 = sp0;
+    size_t min_end = sp0;
+    if (src[sp0] == '.') {
+        sp1 = sp0 + 1u;
+        min_end = sp0 + 1u; // '.' followed by 0+ non-quote chars (allows bare ".")
+    } else if ((src[sp0] == '@' || src[sp0] == '~') && sp0 + 1u < n && src[sp0 + 1u] == '/') {
+        sp1 = sp0 + 2u;
+        min_end = sp0 + 3u; // '@/' or '~/' followed by 1+ non-quote chars
+    } else {
+        return false;
+    }
+    while (sp1 < n && src[sp1] != '\'' && src[sp1] != '"') ++sp1;
+    if (sp1 >= n || sp1 < min_end) return false;
+    *out_sp0 = sp0;
+    *out_sp1 = sp1;
+    return true;
+}
 
 inline ScanRc scan_js_imports(
     const uint8_t* src,
@@ -703,11 +742,11 @@ inline ScanRc scan_js_imports(
     SpanMap<uint8_t> type_syms;
     Buf<ByteRange> type_spans;
 
-    // Strictly O(N) cached stop-character scanner for Branch 1 (`[^'";=]+?` + `\s+from\s+['"]\.[^'"]+['"]`).
+    // Strictly O(N) cached stop-character scanner for Branch 1:
+    // `(?P<clause>[^\s'";=](?:[^'";=]*?[^\s'";=])?)\s+from\s+['"](?P<spec>\.[^'"]*|[@~]/[^'"]+)['"]`.
     size_t cached_lim = 0u;
     bool cached_lim_inited = false;
     bool cached_lim_valid = false;
-    size_t cached_one_ws_before_from = 0u;
     size_t cached_trim_clause_end = 0u;
     size_t cached_spec_start = 0u;
     size_t cached_spec_end = 0u;
@@ -724,38 +763,30 @@ inline ScanRc scan_js_imports(
         cached_lim = lim;
         cached_lim_inited = true;
         cached_lim_valid = false;
-        if (lim < n && (src[lim] == '\'' || src[lim] == '"')) {
-            size_t sp0 = lim + 1u;
-            if (sp0 + 1u < n && src[sp0] == '.') {
-                size_t sp1 = sp0 + 1u;
-                while (sp1 < n && src[sp1] != '\'' && src[sp1] != '"') ++sp1;
-                if (sp1 < n && sp1 > sp0 + 1u) {
-                    // Verify `\s+from\s+` immediately before `lim`
-                    size_t af = lim;
-                    while (af > 0u) {
-                        size_t wl = py_space_len_before(src, 0u, af);
+        size_t sp0 = 0u, sp1 = 0u;
+        if (match_js_spec(src, n, lim, &sp0, &sp1)) {
+            // Verify `\s+from\s+` immediately before `lim`
+            size_t af = lim;
+            while (af > 0u) {
+                size_t wl = py_space_len_before(src, 0u, af);
+                if (wl == 0u) break;
+                af -= wl;
+            }
+            if (af < lim && af >= 5u && prism::rt::mem_cmp(src + af - 4u, "from", 4u) == 0) {
+                size_t bf = af - 4u;
+                size_t wl1 = py_space_len_before(src, 0u, bf);
+                if (wl1 > 0u) {
+                    size_t tc_end = bf - wl1;
+                    while (tc_end > 0u) {
+                        size_t wl = py_space_len_before(src, 0u, tc_end);
                         if (wl == 0u) break;
-                        af -= wl;
+                        tc_end -= wl;
                     }
-                    if (af < lim && af >= 5u && prism::rt::mem_cmp(src + af - 4u, "from", 4u) == 0) {
-                        size_t bf = af - 4u;
-                        size_t wl1 = py_space_len_before(src, 0u, bf);
-                        if (wl1 > 0u) {
-                            size_t one_ws = bf - wl1;
-                            size_t tc_end = one_ws;
-                            while (tc_end > 0u) {
-                                size_t wl = py_space_len_before(src, 0u, tc_end);
-                                if (wl == 0u) break;
-                                tc_end -= wl;
-                            }
-                            cached_lim_valid = true;
-                            cached_one_ws_before_from = one_ws;
-                            cached_trim_clause_end = tc_end;
-                            cached_spec_start = sp0;
-                            cached_spec_end = sp1;
-                            cached_match_end = sp1 + 1u;
-                        }
-                    }
+                    cached_lim_valid = true;
+                    cached_trim_clause_end = tc_end;
+                    cached_spec_start = sp0;
+                    cached_spec_end = sp1;
+                    cached_match_end = sp1 + 1u;
                 }
             }
         }
@@ -774,19 +805,14 @@ inline ScanRc scan_js_imports(
                 size_t after_kw = p + 6u;
                 size_t first_ws_len = py_space_len_at(src, n, after_kw);
                 if (first_ws_len > 0u) {
-                    size_t min_clause_start = after_kw + first_ws_len;
-                    size_t ws1_end = min_clause_start;
+                    size_t ws1_end = after_kw + first_ws_len;
                     skip_py_ws(src, n, ws1_end);
-                    // Branch 1: (import|export)\s+(clause)\s+from\s+['"](\.[^'"]+)['"]
-                    ensure_lim(min_clause_start);
-                    if (cached_lim_valid && min_clause_start < cached_one_ws_before_from) {
-                        const uint8_t* cl_ptr = nullptr;
-                        size_t cl_len = 0u;
-                        if (ws1_end < cached_trim_clause_end) {
-                            cl_ptr = src + ws1_end;
-                            cl_len = cached_trim_clause_end - ws1_end;
-                        }
-                        bool is_type = (cl_len > 0u) && is_type_only_js_clause(cl_ptr, cl_len);
+                    // Branch 1: (import|export)\s+(clause)\s+from\s+['"](spec)['"]
+                    ensure_lim(ws1_end);
+                    if (cached_lim_valid && ws1_end < cached_trim_clause_end) {
+                        const uint8_t* cl_ptr = src + ws1_end;
+                        size_t cl_len = cached_trim_clause_end - ws1_end;
+                        bool is_type = is_type_only_js_clause(cl_ptr, cl_len);
                         if (is_type) {
                             if (want_split) {
                                 ScanRc arc = append_pool_item(items, pool, file_index, PRISM_GRAPH_TOK_JS_TYPE_SPEC,
@@ -817,44 +843,32 @@ inline ScanRc scan_js_imports(
                         pos = cached_match_end;
                         continue;
                     }
-                    // Branch 2: import\s+['"](\.[^'"]+)['"]
-                    if (is_import && ws1_end < n && (src[ws1_end] == '\'' || src[ws1_end] == '"')) {
-                        size_t sp0 = ws1_end + 1u;
-                        if (sp0 + 1u < n && src[sp0] == '.') {
-                            size_t sp1 = sp0 + 1u;
-                            while (sp1 < n && src[sp1] != '\'' && src[sp1] != '"') ++sp1;
-                            if (sp1 < n && sp1 > sp0 + 1u) {
-                                ScanRc arc = append_pool_item(items, pool, file_index, PRISM_GRAPH_TOK_JS_RUNTIME_SPEC,
-                                                              src + sp0, sp1 - sp0);
-                                if (arc != ScanRc::kOk) return arc;
-                                pos = sp1 + 1u;
-                                continue;
-                            }
-                        }
+                    // Branch 2: import\s+['"](spec)['"]
+                    size_t sp0 = 0u, sp1 = 0u;
+                    if (is_import && match_js_spec(src, n, ws1_end, &sp0, &sp1)) {
+                        ScanRc arc = append_pool_item(items, pool, file_index, PRISM_GRAPH_TOK_JS_RUNTIME_SPEC,
+                                                      src + sp0, sp1 - sp0);
+                        if (arc != ScanRc::kOk) return arc;
+                        pos = sp1 + 1u;
+                        continue;
                     }
                 }
             }
         }
-        // Branch 3: require\s*\(\s*['"](\.[^'"]+)['"]
+        // Branch 3: require\s*\(\s*['"](spec)['"]
         if (c == 'r' && pos + 7u <= n && prism::rt::mem_cmp(src + pos, "require", 7u) == 0) {
             size_t p = pos + 7u;
             skip_py_ws(src, n, p);
             if (p < n && src[p] == '(') {
                 ++p;
                 skip_py_ws(src, n, p);
-                if (p < n && (src[p] == '\'' || src[p] == '"')) {
-                    size_t sp0 = p + 1u;
-                    if (sp0 + 1u < n && src[sp0] == '.') {
-                        size_t sp1 = sp0 + 1u;
-                        while (sp1 < n && src[sp1] != '\'' && src[sp1] != '"') ++sp1;
-                        if (sp1 < n && sp1 > sp0 + 1u) {
-                            ScanRc arc = append_pool_item(items, pool, file_index, PRISM_GRAPH_TOK_JS_RUNTIME_SPEC,
-                                                          src + sp0, sp1 - sp0);
-                            if (arc != ScanRc::kOk) return arc;
-                            pos = sp1 + 1u;
-                            continue;
-                        }
-                    }
+                size_t sp0 = 0u, sp1 = 0u;
+                if (match_js_spec(src, n, p, &sp0, &sp1)) {
+                    ScanRc arc = append_pool_item(items, pool, file_index, PRISM_GRAPH_TOK_JS_RUNTIME_SPEC,
+                                                  src + sp0, sp1 - sp0);
+                    if (arc != ScanRc::kOk) return arc;
+                    pos = sp1 + 1u;
+                    continue;
                 }
             }
         }
