@@ -18,12 +18,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import _utf8_output, ends_quietly, files_named_in, read_text_file
 from prism.skeleton import estimate_tokens
 
 __all__ = [
@@ -37,9 +39,6 @@ __all__ = [
 ]
 
 _WORD_RX = re.compile(r"[a-z_][a-z0-9_]{3,}")
-_PATH_RX = re.compile(
-    r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,8})\b"
-)
 _PROGRESS_TOOL_RECEIPT_RX = re.compile(
     r"^(?:the file .+ has been updated successfully|file created successfully|"
     r"successfully wrote|edited |updated |read .+:\s*\d+\s+lines)",
@@ -75,6 +74,21 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     if not a or not b:
         return 0.0
     return len(a & b) / len(a | b)
+
+
+def _folder_rx(folder: str | Path) -> re.Pattern[str] | None:
+    r"""Finds ``folder`` in front of a file, as a tool may write it: ``C:\wt\``, ``c:/wt/``, Git Bash's ``/c/wt/``, or doubled in JSON."""
+    spellings: set[str] = set()
+    for path in (os.path.abspath(folder), os.path.realpath(folder)):  # they differ for RUNNER~1 on Windows and /var on macOS
+        drive, *parts = re.split(r"[\\/]+", path.rstrip("\\/"))
+        if not drive and not parts:
+            continue
+        start = f"(?:{drive}|/{drive[0]})" if re.fullmatch("[A-Za-z]:", drive) else re.escape(drive)
+        spellings.add(r"[\\/]+".join([start, *map(re.escape, parts), ""]))
+    if not spellings:
+        return None
+    longest_first = sorted(spellings, key=len, reverse=True)
+    return re.compile(rf"(?<![\w.:/\\-])(?:{'|'.join(longest_first)})", re.IGNORECASE if os.name == "nt" else 0)
 
 
 @dataclass(frozen=True)
@@ -134,9 +148,13 @@ class WatchdogVerdict:
 class TrajectoryWatchdog:
     """Stateful streaming rabbit-hole monitor for live coding-agent sessions."""
 
-    def __init__(self, config: WatchdogConfig | None = None, *, goal: str = "") -> None:
+    def __init__(
+        self, config: WatchdogConfig | None = None, *, goal: str = "", folder: str | Path | None = None
+    ) -> None:
+        """``folder`` is where the agent works: files in it are named relative to it, and others don't count."""
         self.config = config or WatchdogConfig()
         self.goal = goal.strip()
+        self._folder_rx = _folder_rx(folder) if folder else None
         self._turn_idx = 0
         self._asst_turns = 0
         self._tool_turns = 0
@@ -154,6 +172,18 @@ class TrajectoryWatchdog:
         self._last_tool_snippet = ""
         self.history: list[TurnTelemetry] = []
 
+    def relative(self, text: str) -> str:
+        """``text`` with ``.`` in place of the agent's folder."""
+        return self._folder_rx.sub(lambda _: "." + os.sep, text) if self._folder_rx else text
+
+    def _files_in(self, text: str) -> list[str]:
+        files = files_named_in(self.relative(text))
+        return (
+            [fp for fp in files if fp[0] != "/" and fp[1:2] != ":" and ".." not in fp.split("/")]
+            if self._folder_rx
+            else files
+        )
+
     def observe(self, role: str, text: str) -> WatchdogVerdict:
         """Record one message (`user` | `assistant` | `tool` | `system`) and return live verdict."""
         norm_role = (role or "unknown").strip().lower()
@@ -161,8 +191,7 @@ class TrajectoryWatchdog:
         tok = estimate_tokens(text) if text else 0
         self._context_tokens += tok
 
-        for m in _PATH_RX.finditer(text or ""):
-            fp = m.group(1)
+        for fp in self._files_in(text or ""):
             if fp not in self._touched_set and len(self._touched_files) < 24:
                 self._touched_set.add(fp)
                 self._touched_files.append(fp)
@@ -196,8 +225,7 @@ class TrajectoryWatchdog:
             # Short Edit/Write success receipts are forward progress, never stuck error loops
             is_progress_receipt = len(stripped) < 280 and bool(_PROGRESS_TOOL_RECEIPT_RX.match(stripped))
             if _EDIT_RECEIPT_RX.match(stripped):
-                for m in _PATH_RX.finditer(stripped):
-                    efp = m.group(1)
+                for efp in self._files_in(stripped):
                     if efp not in self._edited_set and len(self._edited_files) < 24:
                         self._edited_set.add(efp)
                         self._edited_files.append(efp)
@@ -416,18 +444,23 @@ def format_escalation_card(
 
 
 def _extract_msg_text(msg: Mapping[str, Any]) -> str:
-    c = msg.get("content")
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        parts = []
-        for blk in c:
-            if isinstance(blk, dict):
-                parts.append(str(blk.get("text") or blk.get("content") or ""))
-            elif isinstance(blk, str):
-                parts.append(blk)
-        return "\n".join(parts)
-    return str(msg.get("text") or c or "")
+    parts: list[str] = []
+    stack: list[Any] = [msg]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            parts.append(cur)
+        elif isinstance(cur, Mapping):
+            c = cur.get("content")
+            if isinstance(c, str):
+                parts.append(c)
+            elif isinstance(c, list):
+                stack.extend(reversed(c))
+            elif isinstance(c, Mapping):
+                stack.append(c)
+            else:
+                parts.append(str(cur.get("text") or c or ""))
+    return "\n".join(parts)
 
 
 def analyze_trajectory(
@@ -444,12 +477,30 @@ def analyze_trajectory(
 
     for msg in messages:
         role = str(msg.get("role") or msg.get("sender") or "unknown")
-        txt = _extract_msg_text(msg)
-        v = wd.observe(role, txt)
-        if v.status == "trip" and first_trip_turn is None:
-            first_trip_turn = v.assistant_turns
-            first_trip_cum_tokens = v.cumulative_input_tokens
-            first_trip_reasons = v.reasons
+        norm_role = role.strip().lower()
+        content = msg.get("content")
+        if (
+            norm_role in ("user", "human")
+            and isinstance(content, list)
+            and any(isinstance(blk, Mapping) and blk.get("type") == "tool_result" for blk in content)
+        ):
+            # In Claude's format, tool results arrive in a user message; observe tool results
+            # and any accompanying human text separately so neither pollutes the other.
+            tool_blocks = [blk for blk in content if isinstance(blk, Mapping) and blk.get("type") == "tool_result"]
+            user_blocks = [blk for blk in content if not (isinstance(blk, Mapping) and blk.get("type") == "tool_result")]
+            observations: list[tuple[str, str]] = [("tool", _extract_msg_text({"content": tool_blocks}))]
+            user_txt = _extract_msg_text({"content": user_blocks})
+            if user_txt.strip():
+                observations.append((role, user_txt))
+        else:
+            observations = [(role, _extract_msg_text(msg))]
+
+        for obs_role, txt in observations:
+            v = wd.observe(obs_role, txt)
+            if v.status == "trip" and first_trip_turn is None:
+                first_trip_turn = v.assistant_turns
+                first_trip_cum_tokens = v.cumulative_input_tokens
+                first_trip_reasons = v.reasons
 
     final = wd.verdict()
     saved_tokens = (
@@ -469,7 +520,9 @@ def analyze_trajectory(
     }
 
 
+@ends_quietly
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(description="Prism Rabbit-Hole Trajectory Watchdog.")
     parser.add_argument("trajectory_json", type=Path, help="JSON file holding a list of {role, content} messages (or {messages: [...] }).")
     parser.add_argument("--max-turns", type=int, default=30)
@@ -478,8 +531,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
-    raw = json.loads(args.trajectory_json.read_text(encoding="utf-8", errors="replace"))
+    try:
+        raw = json.loads(read_text_file(args.trajectory_json))
+    except OSError as exc:
+        print(
+            f"error: unreadable input path(s): {exc.filename or args.trajectory_json} ({type(exc).__name__})",
+            file=sys.stderr,
+        )
+        return 1
+    except (ValueError, RecursionError) as exc:
+        print(f"error: {args.trajectory_json} is not JSON: {exc}", file=sys.stderr)
+        return 1
     msgs = raw["messages"] if isinstance(raw, dict) and "messages" in raw else raw
+    if not isinstance(msgs, list) or not all(isinstance(msg, dict) for msg in msgs):
+        print(f"error: {args.trajectory_json} holds no list of messages", file=sys.stderr)
+        return 1
     cfg = WatchdogConfig(
         max_assistant_turns=args.max_turns,
         max_stuck_tool_loops=args.max_stuck,

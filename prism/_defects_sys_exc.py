@@ -4,6 +4,8 @@ from __future__ import annotations
 import ast
 from typing import Callable
 
+from prism import _tree_walk
+
 __all__ = [
     "collect_sys_guarded_bare_raise_lines",
 ]
@@ -40,7 +42,7 @@ def _expr_or_stmt_suspends(node: ast.AST) -> bool:
             stack.extend(sub.args.defaults)
             stack.extend(d for d in sub.args.kw_defaults if d is not None)
             continue
-        stack.extend(ast.iter_child_nodes(sub))
+        stack.extend(_tree_walk.iter_child_nodes(sub))
     return False
 
 
@@ -97,14 +99,14 @@ class _SysExcGuardAnalyzer:
             return False
         if _depth > 4:
             return True
-        for sub in ast.walk(ann):
+        for sub in _tree_walk.walk(ann):
             if isinstance(sub, ast.Constant):
                 if sub.value is None:
                     return True
                 if isinstance(sub.value, str):
                     try:
                         parsed = ast.parse(sub.value, mode="eval").body
-                    except SyntaxError:
+                    except (SyntaxError, ValueError, RecursionError, MemoryError):
                         return True
                     if self._annotation_allows_none(parsed, extra_nullable, _depth + 1):
                         return True
@@ -244,7 +246,7 @@ class _SysExcGuardAnalyzer:
                     and st.value.id in active_except_as
                 )
                 for tgt in st.targets:
-                    for inner in ast.walk(tgt):
+                    for inner in _tree_walk.walk(tgt):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                             local_shadowed.add(inner.id)
                             if is_except_alias and inner is st.targets[0]:
@@ -265,11 +267,11 @@ class _SysExcGuardAnalyzer:
                     maybe_none.add(st.target.id)
             elif isinstance(st, ast.Delete):
                 for dt in st.targets:
-                    for inner in ast.walk(dt):
+                    for inner in _tree_walk.walk(dt):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Del):
                             local_shadowed.add(inner.id)
                             maybe_none.add(inner.id)
-            for child in ast.iter_child_nodes(st):
+            for child in _tree_walk.iter_child_nodes(st):
                 if isinstance(child, (ast.stmt, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                     continue
                 for sub_e in self.iter_func_body_nodes([child]):
@@ -294,7 +296,7 @@ class _SysExcGuardAnalyzer:
                 self._collect_scope_bindings(st.orelse, active_except_as, local_shadowed, maybe_none, except_derived)
                 self._collect_scope_bindings(st.finalbody, active_except_as, local_shadowed, maybe_none, except_derived)
             elif isinstance(st, (ast.For, ast.AsyncFor)):
-                for inner in ast.walk(st.target):
+                for inner in _tree_walk.walk(st.target):
                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                         local_shadowed.add(inner.id)
                         maybe_none.add(inner.id)
@@ -306,14 +308,14 @@ class _SysExcGuardAnalyzer:
             elif isinstance(st, (ast.With, ast.AsyncWith)):
                 for wi in st.items:
                     if wi.optional_vars is not None:
-                        for inner in ast.walk(wi.optional_vars):
+                        for inner in _tree_walk.walk(wi.optional_vars):
                             if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                 local_shadowed.add(inner.id)
                                 maybe_none.add(inner.id)
                 self._collect_scope_bindings(st.body, active_except_as, local_shadowed, maybe_none, except_derived)
             elif hasattr(st, "cases"):
                 for mc in getattr(st, "cases", []):
-                    for pat_node in ast.walk(mc.pattern):
+                    for pat_node in _tree_walk.walk(mc.pattern):
                         nm = getattr(pat_node, "name", None)
                         if isinstance(nm, str):
                             local_shadowed.add(nm)
@@ -349,7 +351,7 @@ class _SysExcGuardAnalyzer:
                 if st.args.kwarg is not None:
                     fn_shadowed.add(st.args.kwarg.arg)
                 fn_reassigned: set[str] = set()
-                for nested in ast.walk(st):
+                for nested in _tree_walk.walk(st):
                     if nested is not st and isinstance(nested, ast.Nonlocal):
                         fn_reassigned.update(nested.names)
                 fn_maybe_none: set[str] = set(defaulted_pos) | set(defaulted_kw) | set(fn_reassigned)

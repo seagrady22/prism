@@ -5,8 +5,10 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
+import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -17,6 +19,7 @@ from prism.tag_team import (
     KillerCaseRegistry,
     LineageSplitBudget,
     RateGovernor,
+    SystemGovernorClock,
     binpack_clusters,
     build_relay_baton,
     front_load_shard_weights,
@@ -44,10 +47,23 @@ class FakeClock:
 
 @pytest.fixture(autouse=True)
 def _no_real_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _boom(_s: float) -> None:
-        raise AssertionError("real time.sleep called: governor must use the injected clock")
+    real_sleep = time.sleep
 
-    monkeypatch.setattr("prism.tag_team.time.sleep", _boom)
+    def _guard(seconds: float) -> None:
+        # Only prism's own calls count: on POSIX, `subprocess` sleeps too while it waits for a process to exit.
+        if sys._getframe(1).f_globals.get("__name__", "").startswith("prism."):
+            raise AssertionError("real time.sleep called: governor must use the injected clock")
+        real_sleep(seconds)
+
+    monkeypatch.setattr(time, "sleep", _guard)
+
+
+def test_sleep_guard_stops_prism_but_not_python_itself() -> None:
+    with pytest.raises(AssertionError, match="injected clock"):
+        SystemGovernorClock().sleep(0.001)
+    # Closes its pipes, then lingers, so on POSIX `subprocess` has to sleep until it exits.
+    lingers = "import os, time; os.close(1); os.close(2); time.sleep(0.1); os._exit(0)"
+    assert subprocess.run([sys.executable, "-c", lingers], capture_output=True, timeout=30).returncode == 0
 
 
 # ---------------------------------------------------------------- 1. RateGovernor
@@ -387,7 +403,7 @@ def test_run_tag_team_cancel_event_returns_partial_results(tmp_path: Path) -> No
         "import sys, time, pathlib; sys.stdin.read(); pathlib.Path(sys.argv[1]).write_text('x'); "
         "[time.sleep(0.01) for _ in iter(lambda: pathlib.Path(sys.argv[2]).exists(), True)]; print('VERDICT: HOLDS')"
     )
-    cmd = f'{sys.executable} -c "{script}" {flag} {go}'
+    cmd = f'"{sys.executable}" -c "{script}" "{flag}" "{go}"'
 
     def _trip() -> None:
         while not flag.exists():
@@ -414,7 +430,7 @@ def test_run_tag_team_cancel_event_returns_partial_results(tmp_path: Path) -> No
 
 def test_run_tag_team_pre_set_cancel_and_uncancelled_default(tmp_path: Path) -> None:
     plan = _two_stage_plan(tmp_path)
-    cmd = f"{sys.executable} -c \"import sys; sys.stdin.read(); print('VERDICT: HOLDS')\""
+    cmd = f"\"{sys.executable}\" -c \"import sys; sys.stdin.read(); print('VERDICT: HOLDS')\""
     pre = threading.Event()
     pre.set()
     res = run_tag_team(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=tmp_path / "pre", cancel_event=pre)

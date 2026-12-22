@@ -706,13 +706,17 @@ def test_live_oracle_gap_supplements(tmp_path: Path) -> None:
         "    except OSError:\n        os.close(fd)\n        raise\n"
     )
     assert [d["scar_type"] for d in _scan_one_python_file("a.py", src_try)] == ["double_os_close_in_except"]
-    assert _scan_one_python_file("a.py", src_try.replace("except OSError:", "except* OSError:")) == []
+    if sys.version_info >= (3, 11):
+        assert _scan_one_python_file("a.py", src_try.replace("except OSError:", "except* OSError:")) == []
+    else:
+        assert _scan_one_python_file("a.py", src_try.replace("except OSError:", "except* OSError:")) is None
 
     # 3. Live skeleton.py:1109 Try vs TryStar seam asymmetry
     s_c = "def caller(x):\n    try:\n        from other import helper\n        helper()\n    except Exception:\n        pass\n    helper()\ndef helper():\n    return 1\n"
     assert dict(extract_ast_seam_edges(extract_skeleton(s_c, "c.py"), {"c.py": s_c})[0]) == {}
-    s_cs = s_c.replace("except Exception:", "except* Exception:")
-    assert dict(extract_ast_seam_edges(extract_skeleton(s_cs, "c.py"), {"c.py": s_cs})[0]) == {"c.py::caller": [("c.py::helper", "local_call:helper")]}
+    if sys.version_info >= (3, 11):
+        s_cs = s_c.replace("except Exception:", "except* Exception:")
+        assert dict(extract_ast_seam_edges(extract_skeleton(s_cs, "c.py"), {"c.py": s_cs})[0]) == {"c.py::caller": [("c.py::helper", "local_call:helper")]}
 
 
 def test_native_review_regressions(native_lib) -> None:

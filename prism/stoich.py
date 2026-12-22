@@ -719,7 +719,7 @@ _PY_CONTEXT_WRAPPERS: frozenset[str] = frozenset({"closing", "enter_context", "e
 _POLY_EXTS: frozenset[str] = frozenset(
     {".rs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".go", ".js", ".jsx", ".mjs", ".ts", ".tsx"}
 )
-_PY_EXTS: frozenset[str] = frozenset({".py", ".pyi"})
+_PY_EXTS: frozenset[str] = frozenset({".py", ".pyw", ".pyi"})
 
 _POLY_RULES: tuple[tuple[str, re.Pattern[str], int], ...] = (
     ("file_handle", re.compile(r"(?<!\.)\bfopen\s*\("), +1),

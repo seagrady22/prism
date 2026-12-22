@@ -25,6 +25,8 @@ pip install -e ".[dev,lab]"
 pytest -q tests lab/tests
 ```
 
+On Windows, write `py` for `python3` everywhere in this guide, and activate the environment with `.venv\Scripts\activate`. In PowerShell, put a command whose lines end in `\` on one line.
+
 | Tier | Package Extra | Runtime Dependencies | What You Get |
 |---|---|---|---|
 | **Core** | `pip install -e .` | **None** (Python 3.10+ stdlib only) | `prism.skeleton`, `prism.bands`, `prism.hub`, `python3 -m prism` |
@@ -284,4 +286,7 @@ See [**Why C++20 & Complete Benchmarks**](cpp-and-benchmarks.md) for the empiric
 | Hub returns `403 Forbidden` | Browser `Origin` header, non-loopback `Host`, path escape outside `--repo`, or sensitive filename (`.env`, `*.pem`). | Call `prism.hub` only from local loopback processes (`127.0.0.1` / `localhost`) with repo-relative, non-secret paths. |
 | Hub rejects `cmd_override` with `400` | Arbitrary command execution over HTTP is intentionally banned by `tests/test_hub_security.py`. | Configure an explicit local `AgentAdapter` on the broker side rather than passing shell commands over HTTP. |
 | Small file (`< 200` tokens) gets slightly larger with framing headers | Current `compress_skeleton` has no never-larger pass-through yet. | Skip skeletonization on single tiny files today; automatic `min_net_savings` never-larger pass-through is tracked in [`LEARN-02`](ROADMAP.md). |
+| Windows PowerShell shows `→` as `ΓåÆ` when a command is piped or redirected | Prism writes UTF-8 on every platform; PowerShell reads it in the console's code page. | Run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first. |
+| On Windows a worker fails with `... is a batch file, and cmd.exe would change this argument` | The tool starts through a batch file Prism does not recognise. npm, pnpm and yarn launchers work. | Install the tool's `.exe`, or install it with npm. |
+| On Windows, `No module named 'prism'` after `uv tool install` | Prism's server was running. uv can't replace a program that runs there, and stops halfway. | Close your editor, then run `uv tool install --force git+https://github.com/seagrady22/prism`. |
 | Terminal looks garbled after killing `lab.fluid` | Hard `SIGKILL` skipped alternate-screen restore. | Run `reset` or `printf '\033[0m\033[?25h\033[?1049l'`. Normal `q` or `Ctrl+C` restores cleanly. |

@@ -19,12 +19,16 @@
 [![SPL Execution](https://img.shields.io/badge/Companion-SPL%20Dual--Kernel%20Sandbox-orange.svg)](https://github.com/seagrady22/prism/blob/main/docs/SPL_INTEGRATION.md)
 [![ORCID](https://img.shields.io/badge/ORCID-0009--0002--3117--3978-A6CE39.svg)](https://orcid.org/0009-0002-3117-3978)
 
-Prism gives your agent 4-8x smaller code maps with 100% byte-exact source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs. It runs locally on CPU, with no dependencies and no LLM calls.
+Prism gives your agent 4-8x smaller code maps with 100% byte-exact source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs. It runs locally on CPU, with no dependencies and no LLM calls. Every change is tested on Linux and Windows.
 
 ```bash
-uvx --from prism-tokens prism xray .     # try it without installing
-pip install prism-tokens                 # or install it
+uvx --from git+https://github.com/seagrady22/prism prism xray .     # try it without installing
+pip install git+https://github.com/seagrady22/prism                 # or install it
 ```
+
+These lines install the newest version from GitHub and need Git. Without Git: `pip install https://github.com/seagrady22/prism/archive/main.zip`. On Windows, write `py -m pip` if `pip` is not found.
+
+To update, close your editor and run the `pip` line with `--force-reinstall`. Without it, pip keeps the copy you have while the version number is the same.
 
 Real output on [`allenai/dolma`](https://github.com/allenai/dolma) (commit `669f534`, trimmed):
 
@@ -47,9 +51,27 @@ Expect seconds on CPU, depending on repo size: 5.6 s here (Apple M1 Max, default
 **Connect your agent** (run from your repo):
 
 ```bash
-claude mcp add prism -- uvx --from prism-tokens prism-mcp --root "$(pwd)"   # Claude Code
-codex mcp add prism -- uvx --from prism-tokens prism-mcp --root "$(pwd)"    # Codex
-prism mcp-config --client cursor --root .                                   # Cursor: prints JSON for .cursor/mcp.json
+# Claude Code
+claude mcp add prism -- uvx --from git+https://github.com/seagrady22/prism prism-mcp --root "$(pwd)"
+# Codex
+codex mcp add prism -- uvx --from git+https://github.com/seagrady22/prism prism-mcp --root "$(pwd)"
+# Cursor: prints JSON for .cursor/mcp.json
+prism mcp-config --client cursor --root .
+# VS Code with Copilot: prints JSON for .mcp.json
+prism mcp-config --client vscode --root .
+# Visual Studio: prints JSON for .vs\mcp.json in the solution folder
+prism mcp-config --client visualstudio --root .
+```
+
+On Windows, PowerShell needs quotes around the dashes: `claude mcp add prism "--" uvx ...`. In cmd, also write `%CD%` for `$(pwd)`. Or run `prism mcp-config` and paste the line it prints, which works in both.
+
+`uvx` looks for the newest version at every start, so the server needs a connection to start. To work without one, install Prism with `pip` and use what `prism mcp-config` prints.
+
+To share three folders with one Prism server, repeat `--root` for each folder you want it to read.
+The generator prints the configuration and leaves your settings unchanged. With no `--root`, it uses the current directory.
+
+```bash
+prism mcp-config --client codex --root ./app --root ./library --root "./test fixtures"
 ```
 
 **What it saves after hydration**, on 8 of Prism's own Python modules:
@@ -76,7 +98,7 @@ Tokens are estimated as characters / 4, and prompt-cache discounts are excluded.
 
 Additional zero-dependency scientific CLI analyzers (`v0.6.0–v0.16.0`): `prism chem`, `prism topo`, `prism thermo`, `prism isomers`, `prism kinetics`, `prism stoich`, `prism psycho`, `prism field`, `prism fluor` (FRET/NNLS fluorescence cytometry), and `prism furnace` (Gor'kov acoustic focusing & contention ratchet VM). See the **[Technical Whitepaper (`docs/WHITEPAPER.md`)](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md)** for full equations and verified benchmarks.
 
-X-Ray findings come from deterministic heuristics. Treat them as leads to review, not confirmed bugs.
+X-Ray findings come from deterministic heuristics. Treat them as leads to review, not confirmed bugs. The dependency graph reads Python, JavaScript/TypeScript, C/C++, Rust, and Swift, and most checks read Python only. The report names the languages it did not read.
 
 ### Language coverage
 
@@ -84,7 +106,7 @@ Measured from [`prism/skeleton.py`](https://github.com/seagrady22/prism/blob/mai
 
 - **8 core structural extractors:** Python (stdlib `ast`), TypeScript/JavaScript, Rust, Go, Zig, C/C++/CUDA, SQL, and Markdown.
 - **1,246 lightweight extractors:** mostly pattern-based, covering everything from Java and Kotlin to niche config and data formats. Expect shallower structure than the core eight.
-- **5,900 recognized file suffixes** in total. That counts suffixes, not languages.
+- **5,901 recognized file suffixes** in total. That counts suffixes, not languages.
 
 ### MCP tools
 
@@ -100,14 +122,41 @@ All 7 tool schemas fit under 1,000 tokens, and [CI](https://github.com/seagrady2
 | `prism_log` | Shorter `pytest`, compiler, `git diff`, and bash logs that keep the errors |
 | `prism_binary` | Inspection of `.wasm`, `.dylib`, `.so`, and `.o` files |
 
-Cursor, Antigravity, Windsurf, and Claude Desktop use this JSON:
+### Lossless fallback for mixed files
+
+[See the codec design, measured results and reproduction steps](https://github.com/seagrady22/prism/blob/main/docs/lossless-packing.md).
+
+Use `prism_skeleton` with `{"paths":["app.py","notes.md"],"pack":"lossless"}` to combine ordinary identifiers and complete fallback text. The normal skeleton remains the default. The existing `fast` and `dense` modes still carry identifiers only.
+
+- Each path in `fallback_files` has a complete copy of its decoded text inside `packed_ids`. Treat this string as private. Compression does not provide encryption.
+- Fallback applies to files at or below `passthrough_below_tokens` (default 400), files with missing or ambiguous identifiers, and files where a name list would be as large as the text. Set the threshold to 0 to disable the small-file rule.
+- Pass `path` and `packed_ids` to `prism_hydrate`. An indexed file returns the ordered identifiers. A fallback file returns its exact text in `spans[0].source`, including the final newline and original line endings. For a large fallback, specify `lines` or `allow_large: true`. A unique name or ordinal remains selectable with `event_ids`.
+- The server verifies the allowed path, source digest and decoded contents before returning text. Keep the originals. The budget, file limits and blind-mode restrictions apply to all packed modes.
+
+The stdlib functions `prism.id_codec.pack_fallback(pieces, optimize=True)` and `unpack_fallback(packet)` round-trip ordered strings, including empty strings. Length framing avoids reserved delimiters. `pack_files` and `unpack_files` handle mixed packets with per-path hashes. The new PF format is opt-in and the previous P1 packets remain readable.
+
+### Reversible identifiers
+
+Set `pack` on `prism_skeleton` to get a portable identifier index. The normal skeleton remains the default. The identifier-only modes index every name in each file, including small files. Omit task filters, band settings and blind mode. If the packet exceeds `max_tokens`, split the batch or raise the budget. Prism refuses partial packets.
+
+1. Call `prism_skeleton` with `{"paths":["app.py","lib.py"],"pack":"dense"}` and keep the returned `packed_ids` string.
+2. Pass that string and `"path":"app.py"` to `prism_hydrate` to list that file's identifiers. Use the canonical path from `files`.
+3. Add `"event_ids":["::main"]` to fetch an exact name or `"event_ids":["@1"]` to fetch the first entry. Request at most 32 entries. For raw lines or constants use the usual unpacked call.
+
+`fast` shares path and name prefixes, encodes numeric sequences and repeated lists, then tries DEFLATE. `dense` also tries LZMA on larger blocks. Prism chooses a representation by UTF-8 size including Base85 for compressed bytes. Model token counts depend on the tokenizer. The packet contains names, paths and source hashes. Treat it as private. Original files are required.
+
+Hydration checks the allowed path, SHA-256 of the source bytes and ordered identifiers again. Changed sources, duplicate names and unknown selectors fail explicitly. The server never opens a path from the packet or autocorrects packed selectors. Packets work across server restarts.
+
+For local indexes, `prism.id_codec.pack_ids(records, dense=True)` and `unpack_ids(packet)` round-trip ordered pairs of paths and identifier tuples. `decode_records(text)` reads the earlier text format. The MCP layer prepends each file's SHA-256 to its identifier tuple. Local archives can keep hashes in a separate manifest.
+
+Cursor, VS Code with Copilot, Antigravity, Windsurf, and Claude Desktop use this JSON:
 
 ```json
 {
   "mcpServers": {
     "prism": {
       "command": "uvx",
-      "args": ["--from", "prism-tokens", "prism-mcp", "--root", "/path/to/your/repo"]
+      "args": ["--from", "git+https://github.com/seagrady22/prism", "prism-mcp", "--root", "/path/to/your/repo"]
     }
   }
 }
@@ -148,6 +197,8 @@ python3 -m prism.watchdog trajectory.json --max-turns 30 --max-stuck 2
 python3 -m prism.replay --spec replay_spec.json --out-json results.json
 ```
 
+On Windows, write `py` for `python3`.
+
 <details>
 <summary><b>Three safeguards and their measured effects</b></summary>
 
@@ -162,6 +213,11 @@ python3 -m prism.replay --spec replay_spec.json --out-json results.json
 ---
 
 ## Sealed Execution & Runtime Verification: Sealed-Programmable Linux (`SPL`)
+
+Use [`prism spl refactor`](https://github.com/seagrady22/prism/blob/main/docs/spl-refactor.md)
+to commit a temporary test set before editing and check each candidate in SPL.
+When both the frozen and retained checks pass, Prism creates a local branch
+containing only the product change and removes the temporary refs.
 
 Prism compresses and scans code **before** an LLM sees it; our companion project **[Sealed-Programmable Linux (`SPL`)](https://github.com/seagrady22/sealed-programmable-linux)** runs untrusted repos, tests, and multi-agent patches **after** — inside airgapped dual-kernel ARM64 microVMs with **zero API keys inside guest RAM**.
 

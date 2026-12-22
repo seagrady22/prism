@@ -266,6 +266,68 @@ def test_audit_ledger_refuses_symlink_and_handles_concurrent_appends(tmp_path: P
     assert ver.valid_links == 24
 
 
+def test_audit_ledger_takes_turns_between_processes(tmp_path: Path):
+    """Agents that share a ledger each write through a server of their own."""
+    shared = tmp_path / "shared.jsonl"
+    code = (
+        "import sys\n"
+        "from prism.audit_ledger import PrismAuditLedger\n"
+        "ledger = PrismAuditLedger(sys.argv[1])\n"
+        "print('ready', flush=True)\n"
+        "sys.stdin.readline()\n"
+        "for i in range(25):\n"
+        "    ledger.record_tool_call('prism_log', {'kind': 'bash'}, {'ok': True}, elapsed_ms=1)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    writers: list[subprocess.Popen[str]] = []
+    try:
+        for _ in range(4):
+            writers.append(
+                subprocess.Popen(
+                    [sys.executable, "-c", code, str(shared)],
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+            )
+        assert [w.stdout.readline().strip() for w in writers] == ["ready"] * 4
+        for w in writers:
+            w.stdin.write("go\n")
+            w.stdin.flush()
+        for w in writers:
+            w.communicate(timeout=60)
+        assert [w.returncode for w in writers] == [0] * 4
+    finally:
+        for w in writers:
+            if w.poll() is None:
+                w.kill()
+                try:
+                    w.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            for stream in (w.stdin, w.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+    ver = verify_audit_chain(shared)
+    assert (ver.ok, ver.entry_count, ver.valid_links) == (True, 100, 100)
+
+
+def test_audit_ledger_does_not_unlock_when_lock_acquisition_fails(tmp_path: Path, monkeypatch) -> None:
+    import prism.audit_ledger as al
+
+    unlocked = []
+    monkeypatch.setattr(al, "_lock_file", lambda fd: (_ for _ in ()).throw(OSError("lock timed out")))
+    monkeypatch.setattr(al, "_unlock_file", lambda fd: unlocked.append(fd))
+    ledger = PrismAuditLedger(tmp_path / "locked.jsonl")
+    with pytest.raises(OSError, match="lock timed out"):
+        ledger.record_tool_call("prism_log", {"kind": "bash"}, {"ok": True}, elapsed_ms=1)
+    assert unlocked == []
+
+
 def test_mcp_server_records_blackbox_audit_end_to_end(tmp_path: Path):
     sample_py = tmp_path / "billing.py"
     sample_py.write_text(
@@ -639,6 +701,53 @@ def test_ingesters_knobs_tag_team_replay_and_cli(tmp_path: Path, capsys: pytest.
 
     cfg_txt = render_mcp_config(tmp_path, client="all", audit_log=audit_p)
     assert "--audit-log" in cfg_txt
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1252", "utf-16", "utf-32"])  # utf-16 is what PowerShell 5.1 writes with ">"
+def test_recordings_are_read_in_the_character_set_they_were_saved_in(tmp_path: Path, encoding: str) -> None:
+    call = {"type": "tool_use", "id": "t1", "name": "mcp__prism__prism_skeleton", "input": {"paths": ["prämie.py"]}}
+    recordings = {
+        "worker.jsonl": [{"type": "system", "subtype": "init"}, {"type": "assistant", "message": {"id": "m1", "model": "claude-opus-5-5", "content": [call]}}],
+        "knobs.jsonl": [{"session_id": "S1", "agent": "zoë €", "knob": "hydrate"}],
+        "replay.json": [[{"arm_name": "v9-€", "agent_usage": {"backend": "codex", "resolved_model": "gpt-6.3-astra"}}]],
+    }
+    by_name = {}
+    for name, records in recordings.items():
+        (tmp_path / name).write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding=encoding)
+        trips = ingest_path(tmp_path / name)
+        assert len(trips) == 1, name
+        by_name[name] = trips[0]
+    assert by_name["worker.jsonl"].maneuvers[0].path_hashes == hash_target_paths(["prämie.py"])
+    assert by_name["knobs.jsonl"].agent == "zoë €"
+    assert by_name["replay.json"].trip_id == "replay:v9-€"
+
+    # Audit ledgers and tag-team .raw.log files follow the same encoding support
+    seed = tmp_path / "seed_audit.jsonl"
+    PrismAuditLedger(seed, session_id="S1", agent="claude", model="claude-opus-5-5").record_tool_call(
+        "prism_skeleton", {"paths": ["prämie.py"]}, {"ok": True, "raw_tokens": 100, "skeleton_tokens": 20}
+    )
+    audit_p = tmp_path / "audit.jsonl"
+    audit_p.write_text(seed.read_text(encoding="utf-8"), encoding=encoding)
+    audit_trips = ingest_path(audit_p)
+    assert len(audit_trips) == 1 and audit_trips[0].summary_metrics["chain_verified"] is True
+
+    tt_dir = tmp_path / ".prism_tag_team"
+    tt_dir.mkdir()
+    (tt_dir / "w1.raw.log").write_text(
+        json.dumps({"num_turns": 2, "modelUsage": {"claude-opus-5-5": {}}, "usage": {"input_tokens": 50}}),
+        encoding=encoding,
+    )
+    assert len(ingest_tag_team_dir(tt_dir)) == 1
+
+
+def test_open_text_preserves_utf8_char_split_across_sample_boundary(tmp_path: Path) -> None:
+    from prism._safe_io import _READ_CHUNK_BYTES, open_text
+
+    payload = ("a" * (_READ_CHUNK_BYTES - 1)) + "€\n"
+    p = tmp_path / "split_utf8.txt"
+    p.write_text(payload, encoding="utf-8")
+    with open_text(p) as fh:
+        assert fh.read() == payload
 
 
 def test_zero_deps_and_zero_cycles_for_new_modules():

@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from prism.prompt_lint import format_lint_report, lint_decision_card, lint_prompt, main
 
 
@@ -34,6 +36,19 @@ def test_signal_dense_four_part_prompt_scores_a() -> None:
     assert res["slots"]["stopband"]["count"] >= 2
     report = format_lint_report(res)
     assert "PROMPT LINT: A (100/100)" in report
+
+
+@pytest.mark.parametrize("file", [r"src\Pay\Rates.cs", r"C:\proj\src\Pay\Rates.cs", "/proj/src/Pay/Rates.cs"])
+def test_a_windows_path_is_an_anchor_like_any_other(file: str, tmp_path: Path, capsys) -> None:
+    prompt = "Raise the day rate in {} to 42. Only touch that file. Done when: dotnet test passes."
+    res = lint_prompt(prompt.format(file))
+    assert (res["score"], res["warnings"]) == (85, lint_prompt(prompt.format("src/Pay/Rates.cs"))["warnings"])
+    assert res["slots"]["anchor"]["anchors"] == [file.replace("\\", "/")]
+
+    diff = tmp_path / "change.diff"
+    diff.write_text("--- a/src/Pay/Rates.cs\n+++ b/src/Pay/Rates.cs\n@@ -1 +1 @@\n-40\n+42\n", encoding="utf-8")
+    assert main([prompt.format(file), "--diff", str(diff), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["vocoder_audit"]["prompt_excitation_pct"] == 100.0
 
 
 def test_lint_prompt_with_diff_runs_prose_vocoder_audit(tmp_path: Path, capsys) -> None:

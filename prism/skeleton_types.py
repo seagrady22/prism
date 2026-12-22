@@ -9,7 +9,7 @@ symbol for full backwards compatibility.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import importlib
 import io
@@ -17,6 +17,8 @@ from pathlib import Path
 import re
 import tokenize
 from typing import Any, Callable, Sequence
+
+from prism._comments import comment_and_string, is_comment_only
 
 __all__ = [
     "SkeletonEvent",
@@ -38,6 +40,7 @@ __all__ = [
     "_path_has",
     "_stem",
     "_terms",
+    "plain_words",
     "_render_head",
     "_make_event",
     "_clip",
@@ -54,10 +57,41 @@ _TASK_STOP = _COMMON_STOP | frozenset({
     "set", "should", "than", "then", "there", "use", "what", "when", "where", "which", "why",
     "will", "would", "into", "onto", "about", "code", "file", "files", "function", "method",
 })
+_UPPER, _LOWER = "A-ZΑ-ΩЀ-Я", "a-zα-ωа-џ"  # of text that went through `plain_words`
 _IDENT_RX = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
-_IDENT_PARTS_RX = re.compile(r"_+|(?<=[a-z0-9])(?=[A-Z])")
+_IDENT_PARTS_RX = re.compile(rf"_+|(?<=[{_LOWER}0-9])(?=[{_UPPER}])")
+_NOT_ASCII_RX = re.compile(r"[^\x00-\x7f]+")
+_ACCENTS_RX = re.compile("[\u0300-\u036f\u0591-\u05c7\u064b-\u065f\u0670]+")
+_NO_ACCENTS = str.maketrans({"ß": "ss", "ẞ": "SS", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ı": "i", "Æ": "AE", "Œ": "OE", "Ø": "O", "Ł": "L", "Đ": "D"})
+# Chinese, Japanese, Thai, Lao, Myanmar and Khmer put no spaces between words, and Korean adds endings
+_PAIRED_RX = re.compile("[\u0e00-\u109f\u1780-\u17ff\u3005-\u3007\u3040-\u30ff\u31f0-\u31ff\u3400-\u9fff\uac00-\ud7a3\U00020000-\U0003ffff]+")
 _SUFFIXES = (("ies", "y"), ("ing", ""), ("ion", ""), ("ed", ""), ("es", ""), ("e", ""), ("s", ""))
 _SIG_MAX = 100
+
+
+@lru_cache(maxsize=None)
+def _script_mark_class(first: int = 0x0900, end: int = 0x1800) -> str:
+    """Compact regex character-class ranges for combining marks (Mn/Mc), by default the Indic and Southeast Asian ones."""
+    from unicodedata import category
+
+    marks = [cp for cp in range(first, end) if category(chr(cp)) in ("Mn", "Mc")]
+    parts: list[str] = []
+    start = prev = -2
+    for cp in marks:
+        if cp == prev + 1:
+            prev = cp
+        else:
+            if start >= 0:
+                parts.append(f"{chr(start)}-{chr(prev)}" if prev > start else chr(start))
+            start = prev = cp
+    if start >= 0:
+        parts.append(f"{chr(start)}-{chr(prev)}" if prev > start else chr(start))
+    return "".join(parts)
+
+
+@lru_cache(maxsize=1)
+def _any_ident_rx() -> re.Pattern[str]:
+    return re.compile(rf"[^\W\d_][\w{_script_mark_class()}]*")
 
 
 @dataclass(frozen=True)
@@ -84,7 +118,7 @@ class SkeletonEvent:
 
 def estimate_tokens(text: str) -> int:
     """Estimated tokens of `text`: UTF-8 bytes / 4, at least 1."""
-    nbytes = len(text) if text.isascii() else len(text.encode("utf-8"))
+    nbytes = len(text) if text.isascii() else len(text.encode("utf-8", "replace"))
     return max(1, round(nbytes / 4.0))
 
 
@@ -158,27 +192,37 @@ def _stem(word: str) -> str:
     return word
 
 
+@lru_cache(maxsize=1 << 15)
+def _plain_letters(letters: str) -> str:
+    from unicodedata import normalize
+
+    letters = normalize("NFC", _ACCENTS_RX.sub("", normalize("NFKD", letters))).translate(_NO_ACCENTS)
+    return _PAIRED_RX.sub(lambda m: f" {' '.join(m[0][i : i + 2] for i in range(max(1, len(m[0]) - 1)))} ", letters)
+
+
+def plain_words(text: str) -> str:
+    """``text`` ready to be taken apart into words: without accents, and in pairs of letters where a script needs it.
+
+    So "número" meets `numero`, and "残業時間の計算" meets `残業時間`.
+    """
+    return text if text.isascii() else _NOT_ASCII_RX.sub(lambda m: _plain_letters(m[0]), text)
+
+
 @lru_cache(maxsize=131072)
-def _ident_terms(ident: str) -> tuple[str, ...]:
-    if "_" not in ident and ident.islower():
+def _ident_terms(ident: str) -> frozenset[str]:
+    """Stems of one identifier. A project uses the same names over and over, so they are kept."""
+    if "_" not in ident and ident.isascii() and ident.islower():
         if len(ident) >= 3 and ident not in _TASK_STOP:
-            return (_stem(ident),)
-        return ()
-    res: list[str] = []
-    for part in (ident, *_IDENT_PARTS_RX.split(ident)):
-        word = part.lower().strip("_")
-        if len(word) >= 3 and word not in _TASK_STOP:
-            res.append(_stem(word))
-    return tuple(res)
+            return frozenset((_stem(ident),))
+        return frozenset()
+    words = (part.lower().strip("_") for part in (ident, *_IDENT_PARTS_RX.split(ident)))
+    return frozenset(_stem(word) for word in words if (len(word) >= 3 or (len(word) >= 2 and _PAIRED_RX.match(word))) and word not in _TASK_STOP)
 
 
 def _terms(text: str) -> set[str]:
     """Stems of the words of 3+ letters, with identifiers also split at `_` and camelCase."""
-    out: set[str] = set()
-    ident_terms = _ident_terms
-    for ident in set(_IDENT_RX.findall(text)):
-        out.update(ident_terms(ident))
-    return out
+    text = plain_words(text)
+    return set().union(*map(_ident_terms, set((_IDENT_RX if text.isascii() else _any_ident_rx()).findall(text))))
 
 
 _BAND_WORD_SPLIT_RX = re.compile(r"[^a-z0-9]+")
@@ -271,14 +315,14 @@ def _make_event(
 ) -> SkeletonEvent:
     body = "\n".join(lines[start - 1 : end])
     resolved_band = band or infer_se_band(path, kind=kind, signature=sig)
-    body_bytes = len(body) if body.isascii() else len(body.encode("utf-8"))
+    body_bytes = len(body) if body.isascii() else len(body.encode("utf-8", "replace"))
     raw_toks = max(1, round(body_bytes / 4.0))
     addr_head = f"[{resolved_band}:addr] {eid} (L{start}-L{end})"
     stub_head = f"[{resolved_band}:stub] {eid} (L{start}-L{end})"
     if sig:
         stub_head = f"{stub_head}: {sig}"
     full_head = f"[{resolved_band}:full] {eid} (L{start}-L{end})"
-    full_head_bytes = len(full_head) if full_head.isascii() else len(full_head.encode("utf-8"))
+    full_head_bytes = len(full_head) if full_head.isascii() else len(full_head.encode("utf-8", "replace"))
     return SkeletonEvent(
         event_id=eid,
         path=path,
@@ -326,7 +370,7 @@ def get_core_extractor(name: str) -> Callable[..., Any] | None:
 
 _HASH_COMMENT_SUFFIXES: frozenset[str] = frozenset(
     {
-        ".py", ".pyi", ".sh", ".bash", ".zsh", ".rb", ".pl", ".r", ".yaml", ".yml",
+        ".py", ".pyw", ".pyi", ".sh", ".bash", ".zsh", ".rb", ".pl", ".r", ".yaml", ".yml",
         ".toml", ".mk", ".cmake", ".dockerfile", ".cfg", ".ini", ".tf", ".hcl",
     }
 )
@@ -342,13 +386,16 @@ _DASH_COMMENT_SUFFIXES: frozenset[str] = frozenset(
 )
 
 
-def is_comment_line(stripped_line: str, path: str = "") -> bool:
+def is_comment_line(stripped_line: str, path: str = "", *, source: str = "") -> bool:
     """Return True only when `stripped_line` is a genuine whole-line comment for `path`'s language.
 
     Never discards `*` (C/C++ pointer dereference `*out = 0;`) or `#` on C/C++ (`#if`/`#define`)
     or `--` on C/C++/JS (`--refs;`).
     """
     suf = Path(path).suffix.lower() if path else ""
+    syntax = comment_and_string(path, source or stripped_line)
+    if syntax is not None:
+        return is_comment_only(stripped_line, syntax[0])
     if suf in _HASH_COMMENT_SUFFIXES:
         return stripped_line.startswith("#")
     if suf in _SLASH_COMMENT_SUFFIXES:

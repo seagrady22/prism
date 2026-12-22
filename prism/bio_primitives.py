@@ -40,6 +40,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import GIT_PLAIN_NAMES, _utf8_output, _utf8_stdio, ends_quietly, git_problem, read_text_file
 from prism.eidophone import (
     blind_laplacian_poles,
     find_fiedler_hinge_scissors,
@@ -703,13 +704,15 @@ def compute_git_evolutionary_ms(
     churn_lines: Counter[str] = Counter()
     commits_seen = 0
     git_ok = False
+    log_err = ""
 
     try:
         # Fast O(ms) window depth count over HEAD (never walks diffs)
         rev_proc = subprocess.run(
             ["git", "-C", str(root), "rev-list", f"--max-count={max(1, int(max_commits))}", "--count", "HEAD"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
             check=False,
         )
@@ -719,12 +722,13 @@ def compute_git_evolutionary_ms(
 
         # Pathspec-scoped numstat over the last `max_commits` commits (orders of magnitude faster on large repos!)
         # Note: use `HEAD~N..HEAD` when commits_seen == max_commits so `-n` counts repo commits, not filtered commits.
-        log_cmd = ["git", "-C", str(root), "log", "--numstat", "--format=COMMIT:%H"]
+        log_cmd = [*GIT_PLAIN_NAMES, "-C", str(root), "log", "--relative", "--numstat", "--format=COMMIT:%H"]
         if commits_seen > 0:
             rev_list = subprocess.run(
                 ["git", "-C", str(root), "rev-list", f"--max-count={max(1, int(max_commits))}", "HEAD"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout_s,
                 check=False,
             )
@@ -742,16 +746,19 @@ def compute_git_evolutionary_ms(
         proc = subprocess.run(
             log_cmd,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
             check=False,
         )
         # Fallback if oldest commit has no parent (`^` on root commit)
         if proc.returncode != 0:
-            fallback_cmd = ["git", "-C", str(root), "log", f"-n{max(1, int(max_commits))}", "--numstat", "--format=COMMIT:%H"]
+            fallback_cmd = [*GIT_PLAIN_NAMES, "-C", str(root), "log", f"-n{max(1, int(max_commits))}", "--relative", "--numstat", "--format=COMMIT:%H"]
             if len(norm_paths) <= 48:
                 fallback_cmd.extend(["--", *norm_paths])
-            proc = subprocess.run(fallback_cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
+            proc = subprocess.run(
+                fallback_cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False
+            )
 
         if proc.returncode == 0:
             git_ok = True
@@ -774,12 +781,16 @@ def compute_git_evolutionary_ms(
                     churn_lines[rel_norm] += adds + dels
             if commits_seen == 0:
                 commits_seen = seen_in_log
+        else:
+            git_ok = False
+            log_err = (proc.stderr or "").strip()
     except (OSError, subprocess.SubprocessError):
         git_ok = False
 
     if not git_ok:
         return {
             "git_available": False,
+            "error": git_problem(root) or log_err or "git did not answer",
             "commits_scanned": 0,
             "heme_core": [],
             "outer_shell": [],
@@ -1025,7 +1036,7 @@ def splice_mixed_source(source: str, path: str = "") -> dict[str, Any]:
         }
 
     # Python files: use exact stdlib `tokenize.generate_tokens` so we NEVER match across two short docstrings!
-    if suf == ".py" or not suf:
+    if suf in (".py", ".pyw", ""):
         lines_list = source.splitlines(keepends=True)
         # Compute character offsets for each 1-indexed line
         line_offsets = [0]
@@ -1090,7 +1101,9 @@ def splice_mixed_source(source: str, path: str = "") -> dict[str, Any]:
     }
 
 
+@ends_quietly
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     ap = argparse.ArgumentParser(prog="python3 -m prism.bio_primitives", description="Bio-inspired Prism diagnostics.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -1101,19 +1114,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_diff.add_argument("file", nargs="?", help="Path to diff file (reads stdin if omitted)")
 
     p_evo = sub.add_parser("git-evo", help="Git-history Evolutionary Mid/Side (Heme Core vs Outer Shell)")
-    p_evo.add_argument("repo", help="Git repository root")
+    p_evo.add_argument("repo", help="Git repository, or a folder of one")
     p_evo.add_argument("paths", nargs="+", help="Relative file paths inside repo")
     p_evo.add_argument("--commits", type=int, default=80)
 
     args = ap.parse_args(list(argv) if argv is not None else None)
-    if args.cmd == "blind-poles":
-        txt = Path(args.file).read_text(encoding="utf-8", errors="replace")
-        print(json.dumps(blind_laplacian_poles(txt), indent=2, ensure_ascii=False))
-    elif args.cmd == "diff-blast":
-        txt = Path(args.file).read_text(encoding="utf-8", errors="replace") if args.file else sys.stdin.read()
-        print(json.dumps(score_diff_blast_radius(txt), indent=2))
-    elif args.cmd == "git-evo":
-        print(json.dumps(compute_git_evolutionary_ms(args.repo, args.paths, max_commits=args.commits), indent=2))
+    try:
+        if args.cmd == "blind-poles":
+            txt = read_text_file(args.file)
+            print(json.dumps(blind_laplacian_poles(txt), indent=2, ensure_ascii=False))
+        elif args.cmd == "diff-blast":
+            txt = read_text_file(args.file) if args.file else _utf8_stdio(sys.stdin, "replace").read()
+            print(json.dumps(score_diff_blast_radius(txt), indent=2))
+        elif args.cmd == "git-evo":
+            print(json.dumps(compute_git_evolutionary_ms(args.repo, args.paths, max_commits=args.commits), indent=2))
+    except OSError as exc:
+        bad = exc.filename or getattr(args, "file", None) or getattr(args, "repo", "")
+        print(f"error: unreadable input path(s): {bad} ({type(exc).__name__})", file=sys.stderr)
+        return 1
     return 0
 
 

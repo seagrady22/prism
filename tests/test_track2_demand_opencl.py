@@ -5,7 +5,9 @@ Tag-Team contracts."""
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -138,6 +140,78 @@ def test_tracktion_node_id_state_transfer_delta() -> None:
     assert "mod.py::dead_cycle_a" in delta.unchanged_ids
     assert sub1["mod.py"] != sub2["mod.py"]
     assert delta.warm_hit_ratio >= 0.75
+
+
+def test_summary_cache_closes_its_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Left open, each lookup holds the file until a garbage collection, and Windows cannot delete an open file."""
+    opened: list[sqlite3.Connection] = []
+    connect = sqlite3.connect
+
+    def note(*args, **kwargs):
+        opened.append(connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(sqlite3, "connect", note)
+    cache = SummaryBlockCache(tmp_path / "summary.sqlite3")
+    for _ in range(2):
+        cache.get_or_extract(_sample_cycle_source(), "a/mod.py")
+    assert cache.stats()["session_hits"] == 1
+    assert len(opened) >= 4
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
+
+    # Connection also rolls back and closes if an exception occurs inside the block
+    with pytest.raises(RuntimeError, match="boom"):
+        with cache._connect() as conn:
+            conn.execute("CREATE TEMP TABLE probe (x INT)")
+            raise RuntimeError("boom")
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[-1].execute("SELECT 1")
+
+
+def test_a_cache_that_another_prism_is_just_creating_opens(tmp_path: Path) -> None:
+    """SQLite does not wait when it switches to its write-ahead log, so the second of two servers did not start."""
+    db = tmp_path / "summary.sqlite3"
+    other = sqlite3.connect(db, check_same_thread=False)
+    done = threading.Timer(0.5, other.rollback)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        done.start()
+        SummaryBlockCache(db)
+        assert not other.in_transaction
+    finally:
+        done.cancel()
+        done.join()
+        other.close()
+
+
+def test_cache_connect_does_not_swallow_non_lock_operational_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "summary.sqlite3"
+    real_connect = sqlite3.connect
+
+    class _InterruptedConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def __enter__(self) -> "_InterruptedConn":
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self._inner.__exit__(*exc)
+
+        def execute(self, sql: str, *args: object) -> object:
+            if "journal_mode=WAL" in sql:
+                raise sqlite3.OperationalError("interrupted")
+            return self._inner.execute(sql, *args)
+
+        def close(self) -> None:
+            self._inner.close()
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: _InterruptedConn(real_connect(*a, **kw)))
+    with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+        SummaryBlockCache(db)
 
 
 def test_pocl_audacity_sqlite_minmaxrms_cache_and_negative_gap_runs(tmp_path: Path) -> None:

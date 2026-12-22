@@ -412,7 +412,7 @@ def test_skeptic_mcp_early_blind_scrub_cli_seed_and_tag_team_isolation(
     assert rc_ok == 0
     out_ok = json.loads(capsys.readouterr().out)
     assert out_ok["seed_matched"] is True
-    assert out_ok["impulse_response"]["seed_nodes"] == [f"{f_seed}::main"]
+    assert out_ok["impulse_response"]["seed_nodes"] == [f"{f_seed.as_posix()}::main"]
 
     rc_miss = cli_main(["kinetics", str(f_seed), "--seed", "nonexistent_symbol_xyz"])
     assert rc_miss == 2

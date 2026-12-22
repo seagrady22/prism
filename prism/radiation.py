@@ -34,6 +34,7 @@ import textwrap
 import tokenize
 from typing import Any, Sequence
 
+from prism._comments import without_comments_and_strings
 from prism.skeleton_types import SkeletonEvent, split_source_lines
 
 __all__ = [
@@ -43,7 +44,7 @@ __all__ = [
     "measure_event_radiation",
 ]
 
-_PY_EXTS: frozenset[str] = frozenset({".py", ".pyi"})
+_PY_EXTS: frozenset[str] = frozenset({".py", ".pyw", ".pyi"})
 _JS_EXTS: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"})
 _RUST_EXTS: frozenset[str] = frozenset({".rs"})
 _FSTRING_MIDDLE = getattr(tokenize, "FSTRING_MIDDLE", None)
@@ -170,7 +171,7 @@ def _count_python_write_opens(body: str) -> int:
         try:
             tree = ast.parse(candidate)
             break
-        except SyntaxError:
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             continue
     if tree is None:
         return 0
@@ -245,6 +246,9 @@ def strip_comments_and_strings(body: str, path: str = "") -> str:
         txt = m.group(0)
         return "\n" * txt.count("\n") if txt.startswith("/") else " "
 
+    cleaned = without_comments_and_strings(body, path)
+    if cleaned is not None:
+        return cleaned
     if ext in _RUST_EXTS:
         return _RUST_STRIP_RX.sub(_repl, body)
     if ext in _JS_EXTS:

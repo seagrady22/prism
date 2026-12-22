@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import functools
 import math
 import pathlib
 import re
@@ -40,12 +41,17 @@ import subprocess
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
 
+from prism._safe_io import text_of
 from prism.eidophone import (
+    _SUPPORTED_GRAPH_EXTS,
     CodeGraph,
     _is_test_rel,
+    _iter_repo_files,
     build_code_graph,
     build_code_graph_from_sources,
 )
+from prism.lang_registry import PROGRAM_SUFFIXES
+from prism.skeleton_types import _LOWER, _PAIRED_RX, _UPPER, _script_mark_class, plain_words
 
 __all__ = [
     "CochangeHistory",
@@ -70,12 +76,19 @@ _MAX_REPO_FILE_BYTES = 1_048_576
 _MAX_REPO_TOTAL_BYTES = 32_000_000
 
 _WORD_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]+|[A-Za-z][A-Za-z0-9-]{2,}")
-_CAMEL_SPLIT_RX = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[0-9]|\b)|[A-Z]?[a-z]+|[0-9]+")
+_CAMEL_SPLIT_RX = re.compile(rf"[{_UPPER}]+(?=[{_UPPER}][{_LOWER}]|[0-9]|\b)|[{_UPPER}]?[{_LOWER}]+|[0-9]+")
+
+
+@functools.lru_cache(maxsize=1)
+def _any_word_rx() -> re.Pattern[str]:
+    marks = _script_mark_class()
+    return re.compile(rf"[^\W\d][\w{marks}]+|[^\W\d_][\w{marks}-]{{2,}}")
 _HEX_BYTES: frozenset[int] = frozenset(b"0123456789abcdefABCDEF")
 
 _LANG_FAMILY_BY_SUFFIX: Mapping[str, str] = MappingProxyType(
     {
         ".py": "python",
+        ".pyw": "python",
         ".js": "js_ts",
         ".jsx": "js_ts",
         ".ts": "js_ts",
@@ -135,9 +148,10 @@ def tokenize_code_terms(text: str) -> Counter[str]:
     counts: Counter[str] = Counter()
     if not text:
         return counts
-    for raw in _WORD_RX.findall(text):
+    text = plain_words(text)
+    for raw in (_WORD_RX if text.isascii() else _any_word_rx()).findall(text):
         low = raw.lower()
-        if len(low) >= 3 and low not in _STOP_TERMS:
+        if (len(low) >= 3 or _PAIRED_RX.match(low)) and low not in _STOP_TERMS:
             counts[low] += 1
         subparts = re.split(r"[_-]+", raw)
         if len(subparts) > 1:
@@ -167,8 +181,9 @@ def _normalize_stem(rel_posix: str) -> str:
     for dbl in (
         ".test.ts", ".test.tsx", ".test.js", ".test.jsx", ".test.mjs", ".test.cjs",
         ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx", ".spec.mjs", ".spec.cjs",
+        ".tests.ps1",
     ):
-        if low.endswith(dbl):
+        if low.endswith(dbl) and len(low) > len(dbl):
             return low[: -len(dbl)]
     raw_stem = pathlib.PurePosixPath(rel_posix).stem
     low_stem = raw_stem.lower()
@@ -176,10 +191,14 @@ def _normalize_stem(rel_posix: str) -> str:
         return low_stem[5:]
     if low_stem.endswith("_test") and len(low_stem) > 5:
         return low_stem[:-5]
-    if raw_stem.endswith("Tests") and len(raw_stem) > 5:
-        return raw_stem[:-5].lower()
-    if raw_stem.endswith("Test") and len(raw_stem) > 4:
-        return raw_stem[:-4].lower()
+    if raw_stem.endswith("Tests"):
+        stripped = raw_stem[:-5].rstrip(".")
+        if stripped:
+            return stripped.lower()
+    if raw_stem.endswith("Test"):
+        stripped = raw_stem[:-4].rstrip(".")
+        if stripped:
+            return stripped.lower()
     return low_stem
 
 
@@ -302,6 +321,10 @@ def build_git_cochange(
             capture_output=True,
             timeout=timeout_s,
         )
+    except FileNotFoundError as exc:
+        if not root_p.exists():
+            return CochangeHistory({}, {}, 0, error=f"git rev-parse unavailable: {exc}")
+        return CochangeHistory({}, {}, 0, error="git is not installed, or not on the PATH")
     except (OSError, subprocess.SubprocessError) as exc:
         return CochangeHistory({}, {}, 0, error=f"git rev-parse unavailable: {exc}")
 
@@ -932,9 +955,11 @@ def focus_repo(
     top_k: int = 10,
     seed_count: int = 5,
     include_zero_scores: bool = False,
+    left_out: dict[str, Any] | None = None,
 ) -> FocusResult:
     """One-call repository focusing: builds `CodeGraph`, reads bounded in-root text sources,
-    runs git co-change (when available), and returns the top-K `FocusResult`.
+    runs git co-change (when available), and returns the top-K `FocusResult`. `left_out` gets
+    how many files are over the limits, and the names of those that can't be read.
 
     Safety guards:
       - Rejects symlinked or escaping `include_subdirs` / `test_subdirs` paths outside `root`.
@@ -961,34 +986,58 @@ def focus_repo(
     safe_inc = _safe_subdirs(include_subdirs)
     safe_tests = _safe_subdirs(test_subdirs)
 
+    left: dict[str, set[str]] = {"over_the_limit": set(), "unreadable": set()}
     graph = build_code_graph(
         root_p,
         include_subdirs=safe_inc,
         test_subdirs=safe_tests,
         max_files=max_files,
+        left_out=left,
     )
-    all_rels = tuple(graph.nodes) + tuple(graph.test_nodes)
+    all_rels = list(graph.nodes + graph.test_nodes)
+    seen_rels = set(all_rels)
+    # The graph follows the imports of a few languages. A file's words and its git history count in every one.
+    extra_suffixes = PROGRAM_SUFFIXES - _SUPPORTED_GRAPH_EXTS
+    extra_scans = (
+        [(safe_inc, max(0, max_files - len(graph.nodes))), (safe_tests, max(0, max_files - len(graph.test_nodes)))]
+        if safe_tests
+        else [(safe_inc, max(0, max_files - len(all_rels)))]
+    )
+    for subdirs, rem in extra_scans:
+        for fp in _iter_repo_files(root_p, subdirs, rem, extra_suffixes, left):
+            rel = fp.relative_to(root_p).as_posix()
+            if rel not in seen_rels:
+                seen_rels.add(rel)
+                all_rels.append(rel)
     sources: dict[str, str] = {}
     total_bytes = 0
-    for rel in all_rels:
+    for i, rel in enumerate(all_rels):
         if total_bytes >= max_total_bytes:
+            left["over_the_limit"].update(all_rels[i:])
             break
         fp = root_p / rel
         try:
             if fp.is_symlink():
+                left["over_the_limit"].discard(rel)
                 continue
             resolved = fp.resolve()
             if not resolved.is_relative_to(root_p):
+                left["over_the_limit"].discard(rel)
                 continue
             budget = min(_MAX_REPO_FILE_BYTES, max_total_bytes - total_bytes)
             with resolved.open("rb") as fh:
                 raw = fh.read(budget)
-            if b"\x00" in raw:
-                continue  # skip binary files (e.g. MPEG .ts streams)
             total_bytes += len(raw)
-            sources[rel] = raw.decode("utf-8", errors="replace")
+            text = text_of(raw)
+            if text is None:
+                left["over_the_limit"].discard(rel)
+                continue  # skip binary files (e.g. MPEG .ts streams)
+            sources[rel] = text
         except OSError:
-            continue
+            left["unreadable"].add(rel)
+    if left_out is not None:
+        left_out["over_the_limit"] = len(left["over_the_limit"].difference(sources, left["unreadable"]))
+        left_out["unreadable"] = sorted(left["unreadable"])
 
     cochange: CochangeHistory | None = None
     if use_git_cochange and sources:

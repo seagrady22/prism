@@ -18,12 +18,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from prism._safe_io import _utf8_output, _utf8_stdio, ends_quietly, files_named_in, read_text_file
 from prism.bio_primitives import audit_stop_brake_survival, score_diff_blast_radius
 from prism.dsp_fx import (
     _PROSE_BACKTICK_RX,
     _PROSE_FILE_RX,
     _PROSE_NEG_BOUND_RX,
-    _PROSE_PATH_RX,
     vocoder_cross_synth,
 )
 from prism.skeleton import estimate_tokens, extract_file_skeleton
@@ -87,7 +87,7 @@ def lint_prompt(
     tokens = estimate_tokens(text) if text else 0
 
     # Slot 1: Anchor (Sidechain Key) — file paths, filenames, backticked symbols, or surface
-    paths = sorted({m.group(1) for m in _PROSE_PATH_RX.finditer(text)})
+    paths = sorted(set(files_named_in(text)))
     files = sorted({m.group(1) for m in _PROSE_FILE_RX.finditer(text)})
     symbols = sorted({m.group(1) for m in _PROSE_BACKTICK_RX.finditer(text)})
     has_surface = bool(_SURFACE_RX.search(text))
@@ -292,7 +292,9 @@ def format_lint_report(res: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+@ends_quietly
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(description="Lint a prompt against the 4-part Signal-Dense Prompt Contract.")
     parser.add_argument("prompt", nargs="?", default="", help="Inline prompt text to lint.")
     parser.add_argument("--file", type=Path, help="Read prompt/story markdown from a file.")
@@ -306,10 +308,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.file:
-        text = args.file.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = read_text_file(args.file)
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or args.file} ({type(exc).__name__})", file=sys.stderr)
+            return 1
         plabel = args.file.name
     elif args.stdin or (not args.prompt and not sys.stdin.isatty()):
-        text = sys.stdin.read()
+        text = _utf8_stdio(sys.stdin, "replace").read()
         plabel = "stdin.md"
     else:
         text = args.prompt
@@ -332,9 +338,17 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
 
-    diff_txt = args.diff.read_text(encoding="utf-8", errors="replace") if args.diff else ""
-    dlabel = args.diff.name if args.diff else "landed.diff"
-    comp_txt = args.compressed.read_text(encoding="utf-8", errors="replace") if args.compressed else ""
+    reading: Path | None = None
+    try:
+        reading = args.diff
+        diff_txt = read_text_file(args.diff) if args.diff else ""
+        dlabel = args.diff.name if args.diff else "landed.diff"
+        reading = args.compressed
+        comp_txt = read_text_file(args.compressed) if args.compressed else ""
+    except OSError as exc:
+        bad = exc.filename or reading
+        print(f"error: unreadable input path(s): {bad} ({type(exc).__name__})", file=sys.stderr)
+        return 1
 
     res = lint_prompt(text, diff_text=diff_txt, diff_label=dlabel, prompt_label=plabel, compressed_prompt=comp_txt)
     if args.json:

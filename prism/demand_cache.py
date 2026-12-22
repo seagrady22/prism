@@ -27,9 +27,10 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from .dsp_fx import measure_event_slew
 from .skeleton import (
@@ -54,7 +55,7 @@ __all__ = [
     "encode_negative_gap_runs",
 ]
 
-PARSER_CACHE_VERSION = "prism-skel-v403"
+PARSER_CACHE_VERSION = "prism-skel-v407"
 
 _COMMENT_LINE_RX = re.compile(r"^\s*(?://|#|/\*|\*/|\*)")
 _WS_RUN_RX = re.compile(r"\s+")
@@ -362,16 +363,17 @@ def evaluate_gut_feeling(
 from prism.skeleton_types import is_comment_line as _is_line_comment
 
 
-def _normalize_body(text: str, path: str = "") -> str:
+def _normalize_body(text: str, path: str = "", *, source: str = "") -> str:
     """Indentation- and semantics-preserving canonical body representation (comments ignored per language)."""
     from prism.skeleton_types import split_source_lines
 
+    ctx = source or text
     kept: list[str] = []
     for ln in split_source_lines(text):
         stripped = ln.strip()
         if not stripped:
             continue
-        if _is_line_comment(stripped, path):
+        if _is_line_comment(stripped, path, source=ctx):
             continue
         # Preserve leading indentation (critical for Python/YAML/Makefile control flow!)
         indent_len = len(ln) - len(ln.lstrip(" \t"))
@@ -404,7 +406,7 @@ def compute_node_ids(
             lines_cache[ev.path] = split_source_lines(sources_by_path.get(ev.path, ""))
         lines = lines_cache[ev.path]
         snippet = "\n".join(lines[max(0, ev.start_line - 1) : min(len(lines), ev.end_line)])
-        norm = _normalize_body(snippet, path=ev.path)
+        norm = _normalize_body(snippet, path=ev.path, source=sources_by_path.get(ev.path, ""))
         digest = hashlib.sha256(f"{ev.kind}\0{norm}".encode("utf-8", errors="replace")).hexdigest()[:12]
         event_node_ids[ev.event_id] = digest
         per_file[ev.path].append((ev.event_id, digest))
@@ -644,11 +646,19 @@ class SummaryBlockCache:
         self._misses = 0
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Commit, then close: a connection's own ``with`` only commits, and Windows cannot delete an open file."""
+        with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn, conn:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL;")
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if "locked" not in msg and "busy" not in msg:
+                    raise
+            else:
+                conn.execute("PRAGMA synchronous=NORMAL;")
+            yield conn
 
     def _init_db(self) -> None:
         with self._connect() as conn:

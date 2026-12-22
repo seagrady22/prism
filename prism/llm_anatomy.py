@@ -45,7 +45,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from prism import _native_loader
-
+from prism._safe_io import files_below
 from prism.autocomplete import scan_open_triads
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -53,7 +53,7 @@ from prism.bands import (
     SE_MAJOR_MINOR_PAIRS,
     BandCompressorSpec,
 )
-from prism.eidophone import build_code_graph, sweep_eidophone
+from prism.eidophone import MAX_GRAPH_FILES, build_code_graph, sweep_eidophone
 from prism.lang_yaml import extract_yaml_skeleton as _extract_yaml_core
 from prism.lang_whitepaper import (
     extract_bibtex_skeleton,
@@ -71,6 +71,9 @@ from prism.skeleton import (
     extract_skeleton,
     hydrate_spans,
 )
+
+_ORIG_AST_PARSE = ast.parse
+_ORIG_EXTRACT_SKELETON = extract_skeleton
 
 __all__ = [
     "TRIAD_VERTICES",
@@ -576,27 +579,35 @@ def extract_llm_skeleton(
             raw_evs = extract_yaml_skeleton(source, path)
         elif suf in SUPPORTED_SKELETON_SUFFIXES:
             tree: ast.Module | None = None
-            if suf == ".py" and _ast_cache is not None and not source.startswith("\ufeff"):
+            if suf in (".py", ".pyw") and _ast_cache is not None and not source.startswith("\ufeff"):
                 if path in _ast_cache:
                     tree = _ast_cache[path]
                 else:
                     # Keep _ast_cache lazy when Stage 4 C++20 is loaded so extract_python_skeleton
                     # hits native C++20 directly instead of eagerly paying Python ast.parse() up front.
-                    if _native_loader.get_stage4_lib() is None:
+                    if _native_loader.get_stage4_lib() is None or ast.parse is not _ORIG_AST_PARSE:
                         try:
                             tree = ast.parse(source, filename=path)
-                        except (SyntaxError, ValueError):
+                        except (SyntaxError, ValueError, RecursionError, MemoryError):
                             tree = None
                         _ast_cache[path] = tree
-            raw_evs = extract_skeleton(source, path, tree=tree)
+            if tree is not None and extract_skeleton is _ORIG_EXTRACT_SKELETON:
+                raw_evs = extract_skeleton(source, path, tree=tree)
+            else:
+                raw_evs = extract_skeleton(source, path)
         else:
             return ()
 
         clean_evs = _enforce_disjoint_events(raw_evs, len(lines))
 
-    if not reclassify_bands:
-        return clean_evs
+    return _with_llm_bands(clean_evs, lines, path, vertex_hint) if reclassify_bands else clean_evs
 
+
+def _with_llm_bands(
+    events: Sequence[SkeletonEvent], lines: Sequence[str], path: str, vertex_hint: str
+) -> tuple[SkeletonEvent, ...]:
+    """The entries of one file, each on its band of the 12-band LLM/Dataset/Eval SE EQ."""
+    clean_evs = tuple(events)
     llm_bands: list[str] | None = None
     if clean_evs:
         from prism._native_loader import (
@@ -749,7 +760,7 @@ def _scan_py_unsafe_exec(src: str, *, tree: ast.Module | None = None) -> tuple[s
     if tree is None:
         try:
             tree = ast.parse(src)
-        except (SyntaxError, ValueError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             return None
 
     shadowed: set[str] = set()
@@ -791,7 +802,7 @@ def _py_docstring_lines(src: str, *, tree: ast.Module | None = None) -> set[int]
     if tree is None:
         try:
             tree = ast.parse(src)
-        except (SyntaxError, ValueError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             return doc_lines
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -814,7 +825,7 @@ def _scan_eval_one_py(
     out: list[dict[str, Any]] = []
     p_norm = path.replace("\\", "/")
     suf = Path(p_norm).suffix.lower()
-    if suf not in (".py", ".yaml", ".yml", ".js", ".ts", ".mjs", ".sh"):
+    if suf not in (".py", ".pyw", ".yaml", ".yml", ".js", ".ts", ".mjs", ".sh"):
         return out
     is_eval_context = bool(_EVAL_FILE_HINT_RX.search(p_norm)) or (
         "lm_eval" in src[:1200] or "exact_match" in src[:2000] or "score(" in src[:2000]
@@ -827,7 +838,7 @@ def _scan_eval_one_py(
         return out
 
     guard_src = src
-    if suf == ".py":
+    if suf in (".py", ".pyw"):
         from prism.skeleton_types import strip_py_comments as _strip_py_comments
 
         guard_src = _strip_py_comments(src)
@@ -855,7 +866,7 @@ def _scan_eval_one_py(
             }
         )
 
-    if suf == ".py":
+    if suf in (".py", ".pyw"):
         cached_py_tree: ast.Module | None = None
         has_cached_py = False
         if _ast_cache is not None and path in _ast_cache:
@@ -921,7 +932,7 @@ def _scan_eval_one_py(
                 break
 
     if not has_robust:
-        if suf == ".py":
+        if suf in (".py", ".pyw"):
             doc_tree = _ast_cache.get(path) if _ast_cache is not None else None
             doc_lines = _py_docstring_lines(src, tree=doc_tree)
             for idx, ln in enumerate(src.splitlines(), start=1):
@@ -981,7 +992,7 @@ def _scan_eval_native(
     )
 
     lib = get_stage4_lib()
-    if lib is None or not hasattr(lib, "prism_scan_eval_scars_fused"):
+    if lib is None or ast.parse is not _ORIG_AST_PARSE or not hasattr(lib, "prism_scan_eval_scars_fused"):
         return None
     if not sorted_items:
         return []
@@ -1282,7 +1293,7 @@ def _scan_dataset_one_py(
                     ),
                 }
             )
-        if suf == ".py":
+        if suf in (".py", ".pyw"):
             m_bs = _NONRAW_REGEX_BACKSPACE_RX.search(src)
             if m_bs:
                 file_findings.append(
@@ -1298,7 +1309,7 @@ def _scan_dataset_one_py(
                         ),
                     }
                 )
-    if suf in (".py", ".rs", ".yaml", ".yml", ".json", ".sh", ".ts", ".js"):
+    if suf in (".py", ".pyw", ".rs", ".yaml", ".yml", ".json", ".sh", ".ts", ".js"):
         m_synth = (
             _SYNTHETIC_SIGNAL_RX.search(src)
             if any(k in src_low for k in _SYNTH_NEEDLES)
@@ -1307,7 +1318,7 @@ def _scan_dataset_one_py(
         if m_synth and not _PROVENANCE_SIGNAL_RX.search(src):
             match_ln = _first_match_line(src, m_synth)
             skip_marker_const = False
-            if suf == ".py":
+            if suf in (".py", ".pyw"):
                 try:
                     _tree = (
                         _ast_cache[path]
@@ -1327,7 +1338,7 @@ def _scan_dataset_one_py(
                                     ):
                                         skip_marker_const = True
                                         break
-                except (SyntaxError, ValueError):
+                except (SyntaxError, ValueError, RecursionError, MemoryError):
                     pass
             if not skip_marker_const:
                 file_findings.append(
@@ -1364,7 +1375,7 @@ def _scan_dataset_native(
     )
 
     lib = get_stage4_lib()
-    if lib is None or not hasattr(lib, "prism_scan_dataset_scars_fused"):
+    if lib is None or ast.parse is not _ORIG_AST_PARSE or not hasattr(lib, "prism_scan_dataset_scars_fused"):
         return None
     if not sorted_items:
         return False, False, False, False, None, set(), []
@@ -2057,6 +2068,7 @@ def _language_bucket(path: str) -> str:
     suf = Path(path).suffix.lower()
     mapping = {
         ".py": "python(.py)",
+        ".pyw": "python(.py)",
         ".c": "c(.c)",
         ".h": "c/c++_header(.h/.hpp)",
         ".hpp": "c/c++_header(.h/.hpp)",
@@ -2092,6 +2104,7 @@ def measure_compression_density(
     vertex_hint: str = "",
     rack: Mapping[str, BandCompressorSpec] = DEFAULT_MULTIBAND_RACK,
     hydrate_sample_n: int = 12,
+    events_by_path: Mapping[str, Sequence[SkeletonEvent]] | None = None,
     raw_events_by_path: Mapping[str, Sequence[SkeletonEvent]] | None = None,
     _ast_cache: dict[str, ast.Module | None] | None = None,
     _precomputed_llm_bands: Mapping[str, Sequence[str]] | None = None,
@@ -2099,7 +2112,8 @@ def measure_compression_density(
     """Run Prism Skeleton Compression across LLM/Dataset/Eval files and verify lossless hydration.
 
     Reports exact compression ratios per language & per 12-band bucket, stub/address-only
-    skeleton savings, and lossless hydration verification rate.
+    skeleton savings, and lossless hydration verification rate. Pass ``events_by_path`` when
+    ``extract_llm_skeleton(..., reclassify_bands=False)`` has read these files already.
     """
     all_events: list[SkeletonEvent] = []
     parsed_files = 0
@@ -2118,10 +2132,11 @@ def measure_compression_density(
     band_addr: Counter[str] = Counter()
     band_events: Counter[str] = Counter()
 
+    pre_events_map = events_by_path if events_by_path is not None else raw_events_by_path
     # Corpus-wide single-buffer batch reclassification via Stage 2 native infer_llm_band_batch
     per_file_raw: list[tuple[str, str, tuple[SkeletonEvent, ...]]] = []
     for path, src in sorted(sources_by_path.items()):
-        pre_evs = raw_events_by_path.get(path) if raw_events_by_path is not None else None
+        pre_evs = pre_events_map.get(path) if pre_events_map is not None else None
         if pre_evs is not None:
             evs_t = tuple(pre_evs)
         else:
@@ -2242,14 +2257,7 @@ def measure_compression_density(
                     )
             evs = tuple(recls)
         else:
-            evs = extract_llm_skeleton(
-                src,
-                path,
-                reclassify_bands=True,
-                vertex_hint=vertex_hint,
-                raw_events=evs_t,
-                _ast_cache=_ast_cache,
-            )
+            evs = _with_llm_bands(evs_t, src.splitlines(), path, vertex_hint)
         if not evs:
             skipped_files += 1
             continue
@@ -2399,17 +2407,16 @@ def audit_triad_repo_spectral(
         _fused_imports=_fused_imports,
     )
     eido = sweep_eidophone(graph, max_modes=8)
-    reuse_graph = (
-        graph
-        if test_subdirs is None and (max_files == 2000 or len(graph.nodes) + len(graph.test_nodes) < max_files)
-        else None
+    files = len(graph.nodes) + len(graph.test_nodes)
+    every_file = not test_subdirs and (
+        max_files == MAX_GRAPH_FILES or files < min(max_files, MAX_GRAPH_FILES)
     )
     open_triads = scan_open_triads(
         root_p,
         include_subdirs=include_subdirs,
         min_degree=min_degree,
         max_findings=max_open_triads,
-        graph=reuse_graph,
+        graph=graph if every_file else None,
         _sources_cache=_sources_cache,
         _ast_cache=_ast_cache,
     )
@@ -2482,8 +2489,8 @@ def audit_yaml_task_saturation(tasks_root: str | Path) -> dict[str, Any]:
     res_counts: Counter[str] = Counter()
     families: Counter[str] = Counter()
 
-    for fp in root_p.rglob("*"):
-        if not fp.is_file() or fp.suffix.lower() not in _YAML_SUFFIXES:
+    for fp in files_below(root_p):
+        if fp.suffix.lower() not in _YAML_SUFFIXES or not fp.is_file():
             continue
         rel = fp.relative_to(root_p).as_posix()
         total += 1

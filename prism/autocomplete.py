@@ -26,8 +26,9 @@ import re
 import unicodedata
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import files_below, text_of
 from prism.demand_cache import evaluate_gut_feeling
-from prism.eidophone import build_code_graph
+from prism.eidophone import CodeGraph, build_code_graph
 from prism.py_to_cpp_tagger import tag_repo_for_py_to_cpp
 from prism.recursive import (
     POLES_12,
@@ -356,9 +357,7 @@ def _collect_blind_sources(
     for base in roots_to_scan:
         if not base.exists():
             continue
-        for fp in base.rglob("*"):
-            if not fp.is_file() or fp.is_symlink():
-                continue
+        for fp in files_below(base, lambda name: name.lower() in BLIND_EXCLUDE_DIRS or name.startswith(".")):
             rel = fp.relative_to(root).as_posix()
             parts_lower = [pt.lower() for pt in fp.relative_to(root).parts]
             if any(pt in BLIND_EXCLUDE_DIRS or pt.startswith(".") for pt in parts_lower[:-1]):
@@ -368,6 +367,8 @@ def _collect_blind_sources(
                 continue
             suf = fp.suffix.lower()
             if suf not in SUPPORTED_SKELETON_SUFFIXES or suf in (".md", ".markdown"):
+                continue
+            if not fp.is_file() or fp.is_symlink():
                 continue
             try:
                 sz = fp.stat().st_size
@@ -391,9 +392,9 @@ def _collect_blind_sources(
             raw = fp.read_bytes()
         except OSError:
             continue
-        if b"\x00" in raw[:4096]:
-            continue
-        out[rel] = raw.decode("utf-8", errors="replace")
+        text = text_of(raw)
+        if text is not None:
+            out[rel] = text
     return out
 
 
@@ -673,6 +674,9 @@ def _has_deny_list_symbol_hint(src: str) -> bool:
     return bool(_DENY_LIST_DEF_RX.search(unicodedata.normalize("NFKC", src)))
 
 
+_ORIG_AST_PARSE = ast.parse
+
+
 def _scan_python_policy_deny_list_ast(
     src: str,
     *,
@@ -684,7 +688,7 @@ def _scan_python_policy_deny_list_ast(
     if tree is None:
         try:
             tree = ast.parse(src)
-        except (SyntaxError, ValueError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             return None
     for node in ast.walk(tree):
         # 1) Assignment of a real collection or compiled regex to a DENY/BLOCKED/FORBIDDEN/BLACKLIST symbol
@@ -726,7 +730,7 @@ def _scan_policy_one_py(
     suffix = pathlib.Path(path).suffix.lower()
     if not _ALLOW_LIST_ENFORCE_RX.search(src):
         m_deny_hit: tuple[int, str] | None = None
-        if suffix == ".py":
+        if suffix in (".py", ".pyw"):
             if _has_deny_list_symbol_hint(src):
                 cached_tree: ast.Module | None = None
                 if _ast_cache is not None and path in _ast_cache:
@@ -736,7 +740,7 @@ def _scan_policy_one_py(
                 else:
                     try:
                         parsed = ast.parse(src)
-                    except (SyntaxError, ValueError):
+                    except (SyntaxError, ValueError, RecursionError, MemoryError):
                         parsed = None
                     if _ast_cache is not None:
                         _ast_cache[path] = parsed
@@ -804,7 +808,7 @@ def _scan_policy_native(
     )
 
     lib = get_stage4_lib()
-    if lib is None or not hasattr(lib, "prism_scan_policy_scars_fused"):
+    if lib is None or ast.parse is not _ORIG_AST_PARSE or not hasattr(lib, "prism_scan_policy_scars_fused"):
         return None
     if not sorted_items:
         return []
@@ -907,19 +911,21 @@ def scan_open_triads(
     include_subdirs: Sequence[str] | None = None,
     min_degree: int = 4,
     max_findings: int = 12,
-    graph: Any = None,
+    graph: CodeGraph | None = None,
     _sources_cache: Mapping[str, str] | None = None,
     _ast_cache: Mapping[str, ast.Module | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 Open-Triad Scanner: flag load-bearing production modules (`degree >= min_degree`)
-    that have ZERO direct or transitive test coverage (missing the `Test` vertex of their triad)."""
+    that have ZERO direct or transitive test coverage (missing the `Test` vertex of their triad).
+
+    Pass ``graph`` when the graph of the same files is already there."""
     if graph is None:
-        graph = build_code_graph(
-            root,
-            include_subdirs=include_subdirs,
-            _sources_cache=_sources_cache,
-            _ast_cache=_ast_cache,
-        )
+        extra: dict[str, Any] = {}
+        if _sources_cache is not None:
+            extra["_sources_cache"] = _sources_cache
+        if _ast_cache is not None:
+            extra["_ast_cache"] = _ast_cache
+        graph = build_code_graph(root, include_subdirs=include_subdirs, **extra)
     if not graph.test_nodes:
         return []
     fwd: dict[int, list[int]] = {}
@@ -943,7 +949,7 @@ def scan_open_triads(
 
     findings: list[dict[str, Any]] = []
     for i, fn in enumerate(graph.nodes):
-        if i in covered or fn.endswith("__init__.py"):
+        if i in covered or fn.lower().endswith(("__init__.py", "__init__.pyw")):
             continue
         deg = len(graph.undirected_adj[i])
         if deg >= min_degree:
@@ -1096,7 +1102,7 @@ def autocomplete_repo(
     scars_triads = scan_open_triads(root, include_subdirs=include_subdirs)
     stage1_scars: list[dict[str, Any]] = [*scars_non_atomic, *scars_policy, *scars_triads, *scars_open]
 
-    py_sources = {p: txt for p, txt in sources.items() if p.endswith(".py")}
+    py_sources = {p: txt for p, txt in sources.items() if p.lower().endswith((".py", ".pyw"))}
     py_to_cpp_report = (
         tag_repo_for_py_to_cpp(target_slug, root, files=list(py_sources.keys()), max_py_files=40)
         if py_sources

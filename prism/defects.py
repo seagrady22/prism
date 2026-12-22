@@ -20,6 +20,7 @@ from prism.skeleton_types import split_source_lines, strip_py_comments as _strip
 
 __all__ = [
     "DEFENSIVE_RECIPES",
+    "SCANNED_SUFFIXES",
     "scan_python_defects",
     "assess_security_posture",
 ]
@@ -91,29 +92,50 @@ from prism._defects_regex import (
 )
 
 
+_ORIG_AST_PARSE = ast.parse
+_ORIG_AST_ITER_CHILD_NODES = ast.iter_child_nodes
+_ORIG_FLOW_RUN_PRESCAN = _PythonFlowState.run_prescan
+
+
+def _native_defects_bypassed() -> bool:
+    return (
+        ast.parse is not _ORIG_AST_PARSE
+        or ast.iter_child_nodes is not _ORIG_AST_ITER_CHILD_NODES
+        or _PythonFlowState.run_prescan is not _ORIG_FLOW_RUN_PRESCAN
+    )
+
+
 def _scan_one_python_file(
     path: str,
     src: str,
     *,
     guard_ledger: Any = None,
     _ast_cache: dict[str, ast.Module | None] | None = None,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
+    """The findings, or None for a file that this Python cannot read: new syntax, a mistake, or nested too deeply."""
     if _ast_cache is not None and path in _ast_cache:
         tree = _ast_cache[path]
         if tree is None:
-            return []
+            return None
     else:
         try:
             tree = ast.parse(src, filename=path)
-        except (SyntaxError, ValueError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             if _ast_cache is not None:
                 _ast_cache[path] = None
-            return []
+            return None
         if _ast_cache is not None:
             _ast_cache[path] = tree
-    flow = _PythonFlowState(path, src, tree, guard_ledger=guard_ledger)
-    flow.run_prescan()
-    return emit_ast_defects(flow)
+    try:
+        flow = _PythonFlowState(path, src, tree, guard_ledger=guard_ledger)
+        flow.run_prescan()
+        return emit_ast_defects(flow)
+    except (RecursionError, MemoryError):  # these checks call themselves for each level, and `"a" + "b" + ...` has a level per part
+        return None
+
+
+#: The files `scan_python_defects` reads. `prism xray` names the others it was given.
+SCANNED_SUFFIXES: tuple[str, ...] = (".py", ".pyw")
 
 
 def _decode_cstr_slice(buf_ptr: Any, off: int, length: int) -> str:
@@ -200,9 +222,9 @@ def _scan_defects_stage4_native(
                         })
                 finally:
                     lib.prism_free_defect_batch(ctypes.byref(out))
-                for k in range(m):
-                    if status_arr[k] != 0 and py_paths[k] in elig_set:
-                        untaped.append((py_paths[k], elig_src[py_paths[k]]))
+                for orig_path, orig_src in eligible:
+                    if status_arr[py_idx_map[orig_path]] != 0:
+                        untaped.append((orig_path, orig_src))
                 if not untaped:
                     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
                     findings.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
@@ -243,9 +265,11 @@ def _scan_defects_stage4_native(
     finally:
         lib.prism_free_defect_batch(ctypes.byref(out))
     _ = keep
+    untaped_idx = set(enc_fail_idx)
     for k in range(m):
         if status_arr[k] != 0:
-            untaped.append(eligible[enc_ok_idx[k]])
+            untaped_idx.add(enc_ok_idx[k])
+    untaped = [eligible[i] for i in sorted(untaped_idx)]
     return findings, untaped
 
 
@@ -278,17 +302,22 @@ def _scan_defects_native(
         if _ast_cache is not None and path in _ast_cache:
             tree = _ast_cache[path]
             if tree is None:
+                untaped.append((path, src))
                 continue
         else:
             try:
                 tree = ast.parse(src, filename=path)
-            except (SyntaxError, ValueError):
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
                 if _ast_cache is not None:
                     _ast_cache[path] = None
+                untaped.append((path, src))
                 continue
             if _ast_cache is not None:
                 _ast_cache[path] = tree
-        b = build_ast_tape(path, src, tree, include_defects=True, guard_ledger=guard_ledger)
+        try:
+            b = build_ast_tape(path, src, tree, include_defects=True, guard_ledger=guard_ledger)
+        except (RecursionError, MemoryError):
+            b = None
         if b is None:
             untaped.append((path, src))
         else:
@@ -330,10 +359,13 @@ def scan_python_defects(
     *,
     max_findings: int = 40,
     guard_ledger: Any = None,
+    not_read: list[str] | None = None,
     _ast_cache: dict[str, ast.Module | None] | None = None,
     _fused_ctx: tuple[Any, list[str], dict[str, int]] | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 deterministic Python AST defect & security-boundary scar scanner.
+
+    The paths of files that this Python cannot read are added to `not_read`.
 
     When `guard_ledger` (`prism.guard_tallies.GuardLedger`) is provided, any suppression
     rule marked disqualified (`contradicted > confirmed`) is refused so it cannot silence
@@ -342,37 +374,49 @@ def scan_python_defects(
     eligible = [
         (path, src)
         for path, src in sorted(sources_by_path.items())
-        if path.endswith(".py") and not _is_test_band(path)
+        if path.lower().endswith(SCANNED_SUFFIXES) and not _is_test_band(path)
     ]
     if not eligible:
         return []
-    if max_findings <= 0:
+    if max_findings <= 0 and not_read is None:
         return []
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-    native_res = _scan_defects_stage4_native(
-        eligible,
-        max_findings=max_findings,
-        guard_ledger=guard_ledger,
-        _fused_ctx=_fused_ctx,
-    )
-    if native_res is None:
-        native_res = _scan_defects_native(
+    native_res = None
+    if not _native_defects_bypassed():
+        native_res = _scan_defects_stage4_native(
             eligible,
             max_findings=max_findings,
             guard_ledger=guard_ledger,
-            _ast_cache=_ast_cache,
+            _fused_ctx=_fused_ctx,
         )
+        if native_res is None:
+            native_res = _scan_defects_native(
+                eligible,
+                max_findings=max_findings,
+                guard_ledger=guard_ledger,
+                _ast_cache=_ast_cache,
+            )
     if native_res is not None:
         out, untaped = native_res
         if not untaped:
-            return out
+            return out[:max_findings]
         for path, src in untaped:
-            out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger, _ast_cache=_ast_cache))
+            found = _scan_one_python_file(path, src, guard_ledger=guard_ledger, _ast_cache=_ast_cache)
+            if found is None:
+                if not_read is not None:
+                    not_read.append(path)
+            else:
+                out.extend(found)
         out.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
         return out[:max_findings]
     out = []
     for path, src in eligible:
-        out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger, _ast_cache=_ast_cache))
+        found = _scan_one_python_file(path, src, guard_ledger=guard_ledger, _ast_cache=_ast_cache)
+        if found is None:
+            if not_read is not None:
+                not_read.append(path)
+        else:
+            out.extend(found)
     out.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
     return out[:max_findings]
 

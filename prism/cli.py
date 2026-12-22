@@ -8,7 +8,7 @@ Designed for a 60-second "AHA" onboarding experience on any local repository:
     prism xray . --fail-on-critical  # CI pre-flight gate (non-zero exit on critical scars)
     prism skeleton src/ --task "auth"
     prism mcp --root .            # Launch <1k-token 7-tool stdio MCP server
-    prism mcp-config              # Print ready-to-paste Claude Code / Cursor / Antigravity config
+    prism mcp-config              # Print ready-to-paste Claude Code / Cursor / VS Code / Antigravity config
 """
 from __future__ import annotations
 
@@ -19,16 +19,21 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
+import stat
 import sys
 import time
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import _first_names, _is_missing_path_error, _notes_folders, _require_path, _utf8_output, ends_quietly, git_problem, read_text_file, walk_folders
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
-from prism.defects import assess_security_posture, scan_python_defects
+from prism.defects import SCANNED_SUFFIXES, assess_security_posture, scan_python_defects
+from prism.eidophone import _SUPPORTED_GRAPH_EXTS
 from prism.guard_tallies import GuardLedger
 from prism.lambdaphone import focus_repo
+from prism.lang_registry import PROGRAM_SUFFIXES
 from prism.llm_anatomy import (
     audit_triad_repo_spectral,
     audit_yaml_task_saturation,
@@ -96,34 +101,71 @@ _LLM_HINT_MARKERS: tuple[str, ...] = (
 )
 
 
+_XRAY_MAX_BYTES = 260_000
+
+
+def _nothing_left_out() -> dict[str, Any]:
+    return {"over_the_limit": 0, "too_large": [], "unreadable": []}
+
+
+def _left_out_line(left_out: Mapping[str, Any], limit: str = "--max-files") -> str:
+    """What a report doesn't cover, or "". Without it, "Clean" passes for the whole project."""
+    over = int(left_out.get("over_the_limit") or 0)
+    too_large = left_out.get("too_large") or ()
+    unreadable = left_out.get("unreadable") or ()
+    parts = [f"{over:,} {'file' if over == 1 else 'files'} over the limit ({limit})"] if over else []
+    for files, why in ((too_large, f"over {_XRAY_MAX_BYTES // 1000} KB"), (unreadable, "can't be read")):
+        if files:
+            parts.append(f"{_first_names(files)} ({why})")
+    return f"Not looked at: {' · '.join(parts)}" if parts else ""
+
+
 def _collect_xray_sources(
     root: Path,
     *,
     max_files: int = 400,
-    max_file_bytes: int = 260_000,
+    max_file_bytes: int = _XRAY_MAX_BYTES,
+    left_out: dict[str, Any] | None = None,
 ) -> dict[str, str]:
+    """The files to look at, at most ``max_files`` from all over the project. ``left_out`` notes what it passes over."""
+    left = _nothing_left_out() if left_out is None else left_out
     cands: list[Path] = []
-    if root.is_file():
-        cands = [root]
+    try:
+        st_root = root.stat()
+    except OSError as exc:
+        if _is_missing_path_error(exc):
+            return {}
+        left["unreadable"].append(root.name or root.as_posix())
+        left["too_large"][:] = sorted(set(left["too_large"]))
+        left["unreadable"][:] = sorted(set(left["unreadable"]))
+        return {}
+    if stat.S_ISREG(st_root.st_mode):
         base = root.parent
+        sz = st_root.st_size
+        if sz > max_file_bytes:
+            left["too_large"].append(root.relative_to(base).as_posix())
+        elif sz:
+            cands = [root]
     else:
         base = root
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+        for dirpath, dirnames, filenames in walk_folders(root, _notes_folders(left["unreadable"].append, base)):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith("."))
             dp = Path(dirpath)
-            for fname in filenames:
+            for fname in sorted(filenames):
                 fp = dp / fname
-                if fp.is_symlink():
-                    continue
                 if fp.suffix.lower() not in _XRAY_EXTS and not fp.name.lower().endswith(".wp.txt"):
                     continue
                 try:
+                    if fp.is_symlink():
+                        continue
                     sz = fp.stat().st_size
                 except OSError:
+                    left["unreadable"].append(fp.relative_to(base).as_posix())
                     continue
-                if sz == 0 or sz > max_file_bytes:
-                    continue
-                cands.append(fp)
+                if sz > max_file_bytes:
+                    left["too_large"].append(fp.relative_to(base).as_posix())
+                elif sz:
+                    cands.append(fp)
 
     cands.sort(key=lambda p: p.relative_to(base).as_posix())
     if len(cands) > max_files:
@@ -145,15 +187,18 @@ def _collect_xray_sources(
             else:
                 step_d = max(1, len(cfg_docs) // rem)
                 chosen.extend(cfg_docs[::step_d][:rem])
+        left["over_the_limit"] += len(cands) - len(chosen)
         cands = sorted(chosen, key=lambda p: p.relative_to(base).as_posix())
 
     out: dict[str, str] = {}
     for fp in cands:
         rel = fp.relative_to(base).as_posix()
         try:
-            out[rel] = fp.read_text(encoding="utf-8", errors="replace")
+            out[rel] = read_text_file(fp)
         except OSError:
-            continue
+            left["unreadable"].append(rel)
+    left["too_large"][:] = sorted(set(left["too_large"]))
+    left["unreadable"][:] = sorted(set(left["unreadable"]))
     return out
 
 
@@ -235,6 +280,16 @@ def _resolve_guard_ledger(
     }
 
 
+_ORIG_AST_PARSE = ast.parse
+
+
+def _not_read(sources: Mapping[str, str], suffixes: frozenset[str]) -> dict[str, int]:
+    """Scanned files in the programming languages a part does not read, by ending. Without them, "0 modules" and "Clean" pass for a result."""
+    others = PROGRAM_SUFFIXES - suffixes - {".pyi"}
+    counts = Counter(ending for path in sources if (ending := Path(path).suffix.lower()) in others)
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
 def run_repo_xray(
     target: str | Path = ".",
     *,
@@ -251,10 +306,12 @@ def run_repo_xray(
 
     active_ledger, ledger_meta = _resolve_guard_ledger(root, guard_ledger)
 
-    sources = _collect_xray_sources(root, max_files=max_files)
+    left_out = _nothing_left_out()
+    sources = _collect_xray_sources(root, max_files=max_files, left_out=left_out)
     ast_cache: dict[str, ast.Module | None] = {}
     _fx_llm: dict[str, tuple[str, ...]] = {}
     _fx_lib, _fx_batch, _fx_ctx, _fx_skl, _fx_imp = _init_xray_fused(sources, out_llm_bands=_fx_llm)
+    python_not_read: list[str] = []
     try:
         events_by_path = {
             p: (_fx_skl[p] if p in _fx_skl else extract_llm_skeleton(src, p, reclassify_bands=False, _ast_cache=ast_cache))
@@ -263,13 +320,20 @@ def run_repo_xray(
         compression = measure_compression_density(
             sources,
             hydrate_sample_n=12,
-            raw_events_by_path=events_by_path,
+            events_by_path=events_by_path,
             _ast_cache=ast_cache,
             _precomputed_llm_bands=_fx_llm,
         )
         non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
         policy_scars = scan_policy_scars(sources, max_findings=10, _ast_cache=ast_cache, _fused_ctx=_fx_ctx)
-        ast_defects = scan_python_defects(sources, max_findings=20, guard_ledger=active_ledger, _ast_cache=ast_cache, _fused_ctx=_fx_ctx)
+        ast_defects = scan_python_defects(
+            sources,
+            max_findings=20,
+            guard_ledger=active_ledger,
+            not_read=python_not_read,
+            _ast_cache=ast_cache,
+            _fused_ctx=_fx_ctx,
+        )
 
         # Dependency graph spectral audit (for directories)
         spectral: dict[str, Any] | None = None
@@ -308,7 +372,7 @@ def run_repo_xray(
         defects=all_scars,
         dependency_cycles=(spectral["rootless_cycles"]["cycle_count"] if spectral is not None else 0),
         top_hotspots=5,
-    )
+    ) if sources else None  # no file was read: that is no grade A
     critical_count = sum(1 for s in all_scars if s.get("severity") == "critical")
     high_count = sum(1 for s in all_scars if s.get("severity") == "high")
 
@@ -317,6 +381,7 @@ def run_repo_xray(
         "repo_name": root.name,
         "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
         "files_scanned": len(sources),
+        "files_left_out": left_out,
         "compression": {
             "files_parsed": compression["files_parsed"],
             "total_events": compression["total_events"],
@@ -339,6 +404,7 @@ def run_repo_xray(
         },
         "architecture": (
             {
+                "languages_not_read": _not_read(sources, _SUPPORTED_GRAPH_EXTS),
                 "nodes": spectral["nodes_count"],
                 "tests": spectral["test_nodes_count"],
                 "lcc_size": spectral["lcc_size"],
@@ -356,6 +422,8 @@ def run_repo_xray(
         ),
         "llm_audit_active": llm_active,
         "scars": {
+            "languages_read_in_part": _not_read(sources, frozenset(SCANNED_SUFFIXES)),
+            "python_files_not_read": python_not_read,
             "total": len(all_scars),
             "critical": critical_count,
             "high": high_count,
@@ -388,6 +456,7 @@ def _init_xray_fused(
         host_py_parse_flags,
         pack_raw_py_files,
     )
+    from prism import llm_anatomy as _llm_anatomy
     from prism.eidophone import _extract_py_imports_from_fused
     from prism.llm_anatomy import _enforce_disjoint_events
     from prism.skeleton import (
@@ -395,6 +464,9 @@ def _init_xray_fused(
         _extract_poly_skeletons_batch,
         _extract_python_skeletons_from_fused,
     )
+
+    if ast.parse is not _ORIG_AST_PARSE or _llm_anatomy.extract_skeleton is not _llm_anatomy._ORIG_EXTRACT_SKELETON:
+        return None, None, None, {}, None
 
     lib = get_stage4_lib()
     if lib is None or not hasattr(lib, "prism_parse_py_batch_fused"):
@@ -406,11 +478,11 @@ def _init_xray_fused(
         if not s or s.startswith("\ufeff"):
             continue
         suf = Path(p).suffix.lower()
-        if suf == ".py":
+        if suf in (".py", ".pyw"):
             py_items.append((p, s))
         else:
             lid = _POLY_SUFFIX_TO_LANG.get(suf)
-            if lid is not None:
+            if lid is not None and s.isascii():
                 poly_items.append((p, s, lid))
 
     if not py_items and not poly_items:
@@ -546,9 +618,19 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
     s = report["scars"]
     sat = report.get("yaml_benchmark_saturation")
 
+    def _endings(counts: Mapping[str, int]) -> str:
+        items = list(counts.items())
+        shown = ", ".join(f"{ending} ({n}f)" for ending, n in items[:5])
+        extra = len(items) - 5
+        return f"{shown} (+{extra} more)" if extra > 0 else shown
+
+    left_out = {**_nothing_left_out(), **(report.get("files_left_out") or {})}
+    passed_over = int(left_out["over_the_limit"]) + len(left_out["too_large"]) + len(left_out["unreadable"])
+    files = f"{report['files_scanned']} of {report['files_scanned'] + passed_over}" if passed_over else report["files_scanned"]
     lines: list[str] = [
-        f"PRISM X-RAY · {report['repo_name']} ({report['files_scanned']} files · {report['elapsed_ms']} ms · zero external deps)",
+        f"PRISM X-RAY · {report['repo_name']} ({files} files · {report['elapsed_ms']} ms · zero external deps)",
         "=" * 78,
+        *([_left_out_line(left_out)] if passed_over else []),
         "",
         "1. TOKEN COMPRESSION (LOSSLESS SKELETON)",
         f"   Raw tokens        : {c['raw_tokens']:,} ({c['total_events']:,} symbols across {c['files_parsed']} files)",
@@ -569,9 +651,11 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
                 "",
                 "2. ARCHITECTURE & DEPENDENCY GRAPH",
                 f"   Graph shape       : {a['nodes']} source modules · {a['tests']} test files · {a['lcc_size']}-node core · Fiedler={a['fiedler_value']} (K*={a['natural_subsystems_k']})",
-                f"   Dependency cycles : {a['dependency_cycles']} cycle(s) spanning {a['cycle_nodes']} module(s)",
             ]
         )
+        if a.get("languages_not_read"):
+            lines.append(f"   Not in the graph  : {_endings(a['languages_not_read'])} · it reads Python, JavaScript/TypeScript, C/C++, Rust and Swift")
+        lines.append(f"   Dependency cycles : {a['dependency_cycles']} cycle(s) spanning {a['cycle_nodes']} module(s)")
         for cyc in a["top_cycles"]:
             chain = " <-> ".join(cyc["files"][:4])
             if len(cyc["files"]) > 4:
@@ -601,7 +685,14 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         lines.append(
             f"   ADR-0017 Ledger   : {gl.get('tallies_count', 0)} guard rule(s) tracked | disqualified (fail-visible): {dq_s}"
         )
-    if s["total"] == 0:
+    if s.get("languages_read_in_part"):
+        lines.append(f"   Checked in part   : {_endings(s['languages_read_in_part'])} · most of these checks read Python only")
+    if unread := s.get("python_files_not_read"):
+        more = f" and {len(unread) - 3} more" if len(unread) > 3 else ""
+        lines.append(f"   Not checked       : {', '.join(unread[:3])}{more} · Python {sys.version_info[0]}.{sys.version_info[1]} cannot read this")
+    if not report["files_scanned"]:
+        lines.append("   Nothing checked — no file was read.")
+    elif s["total"] == 0:
         lines.append("   Clean — zero deterministic reliability, security, eval, or dataset scars flagged.")
     else:
         shown = 0
@@ -654,48 +745,66 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "Next step: run `prism mcp-config` to attach Prism's <1k-token MCP server to Claude Code / Cursor / Antigravity.",
+            "Next step: run `prism mcp-config` to attach Prism's <1k-token MCP server to Claude Code / Cursor / VS Code / Antigravity.",
         ]
     )
     return "\n".join(lines)
 
 
+def _server_command() -> list[str]:
+    """Start this install's server without importing anything from the folder it is started in."""
+    here = Path(sys.executable).parent
+    if os.name == "nt":  # no PATH search: on Windows it starts in the current folder
+        places = (here / "prism-mcp.exe", here / "Scripts" / "prism-mcp.exe")
+        found = next((str(place) for place in places if place.is_file()), None)
+    else:
+        found = str(here / "prism-mcp") if (here / "prism-mcp").is_file() else shutil.which("prism-mcp")
+    if found:
+        return [found]
+    return [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-m", "prism.mcp_server"]
+
+
+def _quote_for_windows(arg: str) -> str:
+    """Quote one argument so cmd and PowerShell both pass it on unchanged."""
+    if arg != "--" and re.fullmatch(r"[\w.:\\/-]+", arg):  # PowerShell drops a bare -- before a tool npm installed
+        return arg
+    if "$" in arg or "`" in arg:  # PowerShell expands $name and backticks inside double quotes
+        return "'%s'" % arg.replace("'", "''")
+    return '"%s"' % arg.rstrip("\\")
+
+
+def _paste_line(args: Sequence[str], *, windows: bool | None = None) -> str:
+    """The command to paste into a terminal."""
+    use_windows = (os.name == "nt") if windows is None else windows
+    return " ".join(map(_quote_for_windows, args)) if use_windows else shlex.join(args)
+
+
 def render_mcp_config(
-    root: str | Path = ".",
+    root: str | Path | Sequence[str | Path] = ".",
     *,
     client: str = "all",
     audit_log: str | Path | None = None,
 ) -> str:
-    """Render ready-to-paste MCP server setup snippets for popular coding agents."""
-    root_str = str(Path(root).resolve())
-    audit_str = str(Path(audit_log).expanduser()) if audit_log else ""
-    sibling_bin = Path(sys.executable).parent / "prism-mcp"
-    prism_mcp_bin = str(sibling_bin) if sibling_bin.is_file() else shutil.which("prism-mcp")
-    audit_args = ["--audit-log", audit_str] if audit_str else []
-    audit_cli = f" --audit-log {shlex.quote(audit_str)}" if audit_str else ""
-    if prism_mcp_bin:
-        cmd = prism_mcp_bin
-        args = ["--root", root_str, *audit_args]
-        q_bin = shlex.quote(prism_mcp_bin)
-        q_root = shlex.quote(root_str)
-        claude_cmd = f"claude mcp add prism -- {q_bin} --root {q_root}{audit_cli}"
-        codex_cmd = f"codex mcp add prism -- {q_bin} --root {q_root}{audit_cli}"
-    else:
-        cmd = sys.executable
-        args = ["-m", "prism.mcp_server", "--root", root_str, *audit_args]
-        q_py = shlex.quote(sys.executable)
-        q_root = shlex.quote(root_str)
-        claude_cmd = f"claude mcp add prism -- {q_py} -m prism.mcp_server --root {q_root}{audit_cli}"
-        codex_cmd = f"codex mcp add prism -- {q_py} -m prism.mcp_server --root {q_root}{audit_cli}"
+    """Render client setup snippets for one workspace or an ordered list of workspaces."""
+    roots = [root] if isinstance(root, (str, os.PathLike)) else root
+    if not roots:
+        raise ValueError("Specify at least one workspace root")
+    cmd, *args = _server_command()
+    for folder in roots:
+        args.extend(["--root", str(Path(folder).resolve())])
+    if audit_log:
+        args.extend(["--audit-log", str(Path(audit_log).expanduser())])
+    claude_cmd = _paste_line(["claude", "mcp", "add", "prism", "--", cmd, *args])
+    codex_cmd = _paste_line(["codex", "mcp", "add", "prism", "--", cmd, *args])
 
-    mcp_json = json.dumps(
-        {"mcpServers": {"prism": {"command": cmd, "args": args}}},
-        indent=2,
-    )
+    server = {"command": cmd, "args": args}
+    mcp_json = json.dumps({"mcpServers": {"prism": server}}, indent=2)
+    copilot_json = json.dumps({"mcpServers": {"prism": {"type": "stdio", **server, "tools": ["*"]}}}, indent=2)
+    visual_studio_json = json.dumps({"servers": {"prism": {"type": "stdio", **server}}}, indent=2)
     codex_toml = (
         "[mcp_servers.prism]\n"
-        f"command = {json.dumps(cmd)}\n"
-        f"args = [{', '.join(json.dumps(a) for a in args)}]\n"
+        f"command = {json.dumps(cmd, ensure_ascii=False)}\n"
+        f"args = [{', '.join(json.dumps(a, ensure_ascii=False) for a in args)}]\n"
         "enabled = true"
     )
 
@@ -703,8 +812,13 @@ def render_mcp_config(
         return claude_cmd
     if client == "codex":
         return f"{codex_cmd}\n\n# Or add to ~/.codex/config.toml:\n{codex_toml}"
+    if client == "vscode":
+        return copilot_json
+    if client == "visualstudio":
+        return visual_studio_json
     if client in ("cursor", "antigravity", "json"):
         return mcp_json
+    visual_studio = f"\n# 5. Visual Studio (.vs\\mcp.json in the solution folder)\n{visual_studio_json}\n" if os.name == "nt" else ""
     return (
         "# 1. Claude Code (one-line CLI install)\n"
         f"{claude_cmd}\n\n"
@@ -713,11 +827,16 @@ def render_mcp_config(
         "#    Or in ~/.codex/config.toml:\n"
         f"{codex_toml}\n\n"
         "# 3. Cursor (.cursor/mcp.json), Antigravity, Windsurf, or Claude Desktop\n"
-        f"{mcp_json}\n"
+        f"{mcp_json}\n\n"
+        "# 4. VS Code with Copilot (.mcp.json)\n"
+        f"{copilot_json}\n"
+        f"{visual_studio}"
     )
 
 
+@ends_quietly
 def xray_main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     ap = argparse.ArgumentParser(
         prog="prism xray",
         description="Run a zero-dep 60-second token compression, dependency-cycle, and scar X-Ray.",
@@ -738,6 +857,7 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
         help="Exit with status 1 if any critical scar is detected (CI gate mode)",
     )
     args = ap.parse_args(list(argv) if argv is not None else None)
+    _require_path(ap, args.path)
 
     report = run_repo_xray(
         args.path,
@@ -759,12 +879,12 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
 def _mcp_config_main(argv: Sequence[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="prism mcp-config",
-        description="Print ready-to-paste MCP server setup for Claude Code, Codex CLI, Cursor, and Antigravity.",
+        description="Print ready-to-paste MCP server setup for Claude Code, Codex CLI, Cursor, VS Code, Visual Studio, and Antigravity.",
     )
-    ap.add_argument("--root", default=".", help="Workspace root directory (default: .)")
+    ap.add_argument("--root", action="append", help="Workspace root directory (repeatable, defaults to .)")
     ap.add_argument(
         "--client",
-        choices=("all", "claude", "codex", "cursor", "antigravity", "json"),
+        choices=("all", "claude", "codex", "cursor", "vscode", "visualstudio", "antigravity", "json"),
         default="all",
     )
     ap.add_argument(
@@ -773,7 +893,25 @@ def _mcp_config_main(argv: Sequence[str]) -> int:
         help="Optional append-only SHA-256 hash-chained audit ledger path (e.g. .prism_hub/telemetry/mcp_audit.jsonl)",
     )
     args = ap.parse_args(list(argv))
-    print(render_mcp_config(args.root, client=args.client, audit_log=args.audit_log))
+    print(render_mcp_config(args.root or ".", client=args.client, audit_log=args.audit_log))
+    seen_roots: set[str] = set()
+    for root in args.root or ():
+        if root in seen_roots:
+            continue
+        seen_roots.add(root)
+        try:
+            mode = os.stat(Path(root).resolve()).st_mode
+        except ValueError:
+            print(f"note: there is no folder {root}, and the server does not start without it", file=sys.stderr)
+            continue
+        except OSError as exc:
+            if _is_missing_path_error(exc):
+                print(f"note: there is no folder {root}, and the server does not start without it", file=sys.stderr)
+            else:
+                print(f"note: cannot access {root}: {exc}", file=sys.stderr)
+            continue
+        if not stat.S_ISDIR(mode):
+            print(f"note: there is no folder {root}, and the server does not start without it", file=sys.stderr)
     return 0
 
 
@@ -803,16 +941,22 @@ def _timelapse_main(argv: Sequence[str]) -> int:
     ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
     args = ap.parse_args(list(argv))
 
+    problems = [git_problem(args.repo, sha) for sha in args.fix_shas or ["HEAD"]]
+    if all(problems):
+        ap.error(problems[0])
     if args.file_path and args.symbol:
-        reports = [
-            trace_security_timelapse(
-                args.repo,
-                args.file_path,
-                args.symbol,
-                fix_shas=args.fix_shas,
-                max_commits=max(1, args.max_commits),
-            )
-        ]
+        try:
+            reports = [
+                trace_security_timelapse(
+                    args.repo,
+                    args.file_path,
+                    args.symbol,
+                    fix_shas=args.fix_shas,
+                    max_commits=max(1, args.max_commits),
+                )
+            ]
+        except ValueError as exc:
+            ap.error(str(exc))
     elif args.fix_shas:
         reports = trace_commit_timelapses(
             args.repo,
@@ -822,6 +966,8 @@ def _timelapse_main(argv: Sequence[str]) -> int:
         )
     else:
         ap.error("Provide either (--file and --symbol) or at least one --fix <sha>.")
+    if not reports:
+        print("No changed Python function to trace.", file=sys.stderr)
 
     if args.as_json:
         print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2))
@@ -884,6 +1030,9 @@ def _fingerprint_main(argv: Sequence[str]) -> int:
     if not args.subcmd:
         ap.print_help()
         return 0
+    trip_paths = (args.trip_path,) if getattr(args, "trip_path", None) else ()
+    for path in (*getattr(args, "paths", ()), *getattr(args, "against", ()), *trip_paths):
+        _require_path(ap, path)
 
     if args.subcmd == "verify":
         ver = verify_audit_chain(args.audit_log)
@@ -1000,17 +1149,20 @@ def _focus_main(argv: Sequence[str]) -> int:
     ap.add_argument("--no-git", action="store_true", help="Disable git co-change channel")
     ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
     args = ap.parse_args(list(argv))
+    _require_path(ap, args.repo, folder=True)
 
+    left_out = _nothing_left_out()
     res = focus_repo(
         args.repo,
         args.task,
+        left_out=left_out,
         max_files=max(1, args.max_files),
         use_git_cochange=not bool(args.no_git),
         max_commits=max(1, args.max_commits),
         top_k=max(1, args.top_k),
     )
     if args.as_json:
-        print(json.dumps(res.to_dict(), indent=2))
+        print(json.dumps({**res.to_dict(), "files_left_out": left_out}, indent=2))
         return 0
 
     ch_s = ", ".join(res.active_channels) if res.active_channels else "none"
@@ -1018,6 +1170,11 @@ def _focus_main(argv: Sequence[str]) -> int:
         f"PRISM FOCUS (N-Lambdaphone) · {Path(args.repo).resolve().name} "
         f"| {len(res.hits)}/{res.total_files} files | channels=[{ch_s}] | cochange_commits={res.cochange_commits_scanned}"
     )
+    err = (res.cochange_error or "").strip()
+    if err:
+        print(f"  git history not read: {err.splitlines()[0]}")
+    if note := _left_out_line(left_out, "--max-files, or 32 MB in all"):
+        print(f"  {note}")
     print("=" * 78)
     if not res.hits:
         print("  (no lexical/graph/co-change hits matched this task)")
@@ -1039,23 +1196,26 @@ def _phase_delta_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("paths", nargs="+", type=Path, help="Files or folders to audit.")
     parser.add_argument("--min-delta", type=float, default=0.0, help="Only report symbols with phase_delta >= MIN_DELTA (default: 0.0).")
     parser.add_argument("--top", type=int, default=25, help="Maximum findings to display in text mode (default: 25).")
+    parser.add_argument("--max-files", type=int, default=400, help="Maximum files to look at in each folder (default: 400).")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Emit machine-readable JSON.")
     parser.add_argument("--fail-on-lie", action="store_true", help="Exit 1 if any critical_lie finding is detected.")
     args = parser.parse_args(argv)
 
     all_findings = []
+    left_out = _nothing_left_out()
     for root in args.paths:
-        if not root.exists():
-            parser.error(f"no such file or folder: {root}")
-        sources = _collect_xray_sources(root)
+        _require_path(parser, root)
+        sources = _collect_xray_sources(root, max_files=max(1, args.max_files), left_out=left_out)
         for rel, src in sources.items():
             all_findings.extend(audit_source_phase_delta(src, rel, min_delta=args.min_delta))
 
     all_findings.sort(key=lambda f: (-f.phase_delta, f.path, f.start_line))
     if args.as_json:
-        print(json.dumps({"scanned": len(all_findings), "findings": [f.to_dict() for f in all_findings]}, indent=2))
+        print(json.dumps({"scanned": len(all_findings), "files_left_out": left_out, "findings": [f.to_dict() for f in all_findings]}, indent=2))
     else:
         print(format_phase_delta_report(all_findings, top_k=args.top))
+        if note := _left_out_line(left_out):
+            print(f"\n{note}")
     if args.fail_on_lie and any(f.severity == "critical_lie" for f in all_findings):
         return 1
     return 0
@@ -1093,9 +1253,18 @@ def _narrative_main(argv: Sequence[str] | None = None) -> int:
     for p in args.paths:
         name_counts[p.name] = name_counts.get(p.name, 0) + 1
     for p in args.paths:
-        if not p.is_file():
+        try:
+            is_file = p.is_file()
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or p} ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        if not is_file:
             parser.error(f"not a readable file: {p}")
-        text = p.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = read_text_file(p)
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or p} ({type(exc).__name__})", file=sys.stderr)
+            return 1
         src_key = str(p) if name_counts.get(p.name, 0) > 1 else p.name
         sources_map[src_key] = text
         reports.append(
@@ -1162,18 +1331,54 @@ def _chem_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-rows", type=int, default=40, help="Maximum function rows to display (default: 40).")
     args = parser.parse_args(list(argv) if argv is not None else None)
     for raw_p in args.paths:
-        if not Path(raw_p).exists():
-            parser.error(f"path not found: {raw_p}")
-    if args.binary and not Path(args.binary).is_file():
-        parser.error(f"not a readable binary file: {args.binary}")
+        try:
+            Path(raw_p).stat()
+        except OSError as exc:
+            if _is_missing_path_error(exc):
+                parser.error(f"path not found: {raw_p}")
+            print(f"error: unreadable input path(s): {exc.filename or raw_p} ({type(exc).__name__})", file=sys.stderr)
+            return 1
+    if args.binary:
+        try:
+            bin_ok = stat.S_ISREG(Path(args.binary).stat().st_mode)
+        except OSError as exc:
+            if _is_missing_path_error(exc):
+                bin_ok = False
+            else:
+                print(f"error: unreadable input path(s): {exc.filename or args.binary} ({type(exc).__name__})", file=sys.stderr)
+                return 1
+        if not bin_ok:
+            parser.error(f"not a readable binary file: {args.binary}")
     if args.max_rows < 1:
         parser.error("--max-rows must be >= 1")
-    rep = analyze_paths_chemistry(args.paths, binary_path=args.binary)
+    try:
+        rep = analyze_paths_chemistry(args.paths, binary_path=args.binary)
+    except OSError as exc:
+        bad = exc.filename or ", ".join(str(p) for p in args.paths)
+        print(f"error: unreadable input path(s): {bad} ({type(exc).__name__})", file=sys.stderr)
+        return 1
     if args.json:
         print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_chemistry_report(rep, max_rows=args.max_rows))
     return 0
+
+
+def _require_paths_accessible(paths: Sequence[str], parser: argparse.ArgumentParser) -> bool:
+    for raw_p in paths:
+        try:
+            Path(raw_p).stat()
+        except OSError as exc:
+            if _is_missing_path_error(exc):
+                parser.error(f"path not found: {raw_p}")
+            print(f"error: unreadable input path(s): {exc.filename or raw_p} ({type(exc).__name__})", file=sys.stderr)
+            return False
+    return True
+
+
+def _print_unreadable(rep: Mapping[str, Any]) -> None:
+    if unreadable := rep.get("unreadable_paths"):
+        print(f"\nNot looked at: {_first_names(unreadable)}")
 
 
 def _topology_main(argv: Sequence[str] | None = None) -> int:
@@ -1187,9 +1392,8 @@ def _topology_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=10, help="Maximum waveguide seams to report (default: 10).")
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    for raw_p in args.paths:
-        if not Path(raw_p).exists():
-            parser.error(f"path not found: {raw_p}")
+    if not _require_paths_accessible(args.paths, parser):
+        return 1
     if args.top < 1:
         parser.error("--top must be >= 1")
     rep = analyze_paths_topology(args.paths, top_k=args.top)
@@ -1200,6 +1404,7 @@ def _topology_main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_topology_report(rep))
+        _print_unreadable(rep)
     return 0
 
 
@@ -1214,9 +1419,8 @@ def _thermo_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=10, help="Maximum entries per section to report (default: 10).")
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    for raw_p in args.paths:
-        if not Path(raw_p).exists():
-            parser.error(f"path not found: {raw_p}")
+    if not _require_paths_accessible(args.paths, parser):
+        return 1
     if args.top < 1:
         parser.error("--top must be >= 1")
     rep = analyze_paths_thermo(args.paths, top_k=args.top)
@@ -1227,6 +1431,7 @@ def _thermo_main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_thermo_report(rep))
+        _print_unreadable(rep)
     return 0
 
 
@@ -1242,9 +1447,8 @@ def _isomers_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=12, help="Maximum entries per section to report (default: 12).")
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    for raw_p in args.paths:
-        if not Path(raw_p).exists():
-            parser.error(f"path not found: {raw_p}")
+    if not _require_paths_accessible(args.paths, parser):
+        return 1
     if args.min_ops < 1:
         parser.error("--min-ops must be >= 1")
     if args.top < 1:
@@ -1257,7 +1461,19 @@ def _isomers_main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_isomer_report(rep))
+        _print_unreadable(rep)
     return 0
+
+
+def _typed_id(text: str, *, windows: bool | None = None) -> str:
+    """Event ids use ``/`` on every platform, and shells often prefix ``.\\`` or ``./``."""
+    out = text.strip()
+    use_windows = (os.name == "nt") if windows is None else windows
+    if use_windows:
+        out = out.replace("\\", "/")
+    while out.startswith("./"):
+        out = out[2:]
+    return out
 
 
 def _kinetics_main(argv: Sequence[str] | None = None) -> int:
@@ -1282,7 +1498,7 @@ def _kinetics_main(argv: Sequence[str] | None = None) -> int:
         parser.error("--gain must be finite and > 0")
     if args.top < 1:
         parser.error("--top must be >= 1")
-    rep = analyze_paths_kinetics(args.paths, seed=args.seed, gain=args.gain, top_k=args.top)
+    rep = analyze_paths_kinetics(args.paths, seed=_typed_id(args.seed), gain=args.gain, top_k=args.top)
     if rep.get("unreadable_paths"):
         print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
         return 1
@@ -1476,7 +1692,7 @@ def _furnace_main(argv: Sequence[str] | None = None, default_mode: str = "ratche
     if args.seed is not None:
         for raw_s in args.seed:
             for piece in raw_s.split(","):
-                piece = piece.strip()
+                piece = _typed_id(piece)
                 if piece:
                     parsed_seeds.append(piece)
         if not parsed_seeds:
@@ -1699,7 +1915,8 @@ def _print_help() -> None:
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
         "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server (--audit-log PATH)\n"
-        "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / Antigravity\n"
+        "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / VS Code / Antigravity\n"
+        "  prism spl refactor       Freeze tests and verify a product-only branch in SPL\n"
         "  prism log                Compress noisy pytest/compiler/diff logs 10-40x keeping errors\n"
         "  prism narrative <paths>  Opt-in prose/literature spectroscopy (subtext delta, Laplacian hubs, chords)\n"
         "  prism hub                Launch local agent brokerage & Control Deck\n\n"
@@ -1707,10 +1924,17 @@ def _print_help() -> None:
     )
 
 
+@ends_quietly
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw or raw[0] in ("-h", "--help", "help"):
         _print_help()
+        return 0
+    if raw[0] in ("-V", "--version"):
+        from prism.mcp_server import SERVER_VERSION  # the package itself imports this file, so this would be a cycle
+
+        print(f"prism {SERVER_VERSION}")
         return 0
 
     cmd, rest = raw[0], raw[1:]
@@ -1749,6 +1973,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _fingerprint_main(rest)
     if cmd == "mcp-config":
         return _mcp_config_main(rest)
+    if cmd == "spl":
+        from prism.spl_refactor import main as spl_main
+        return spl_main(rest)
     if cmd == "skeleton":
         from prism.skeleton import main as skel_main
         return int(skel_main(rest) or 0)

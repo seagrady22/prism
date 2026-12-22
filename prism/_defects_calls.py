@@ -5,6 +5,7 @@ import ast
 import re
 from typing import Any
 
+from prism import _tree_walk
 from prism._defects_flow import _PythonFlowState, _iter_func_body_nodes
 from prism._defects_regex import (
     _PATH_PREFIX_HINTS,
@@ -140,7 +141,7 @@ def _check_if_assert_compare(node: ast.AST, flow: _PythonFlowState) -> None:
                 has_stateful_call = any(
                     isinstance(sub, ast.Call)
                     and not (isinstance(sub.func, ast.Name) and sub.func.id in _PURE_CALL_NAMES)
-                    for sub in ast.walk(cur.test)
+                    for sub in _tree_walk.walk(cur.test)
                 )
                 if not has_stateful_call:
                     cond_dump = ast.dump(cur.test)
@@ -226,7 +227,9 @@ def _check_try_double_os_close(node: ast.Try, flow: _PythonFlowState) -> None:
         if h.name:
             rebound_in_handler.add(h.name)
         close_counts_in_handler: dict[str, int] = {}
-        for hsub in ast.walk(h):
+        for hsub in _tree_walk.walk(h):
+            if isinstance(hsub, ast.ExceptHandler) and hsub.name:
+                rebound_in_handler.add(hsub.name)
             c_fd = _is_os_close_call(hsub)
             if c_fd is not None:
                 close_counts_in_handler[c_fd] = close_counts_in_handler.get(c_fd, 0) + 1
@@ -295,7 +298,7 @@ def _check_try_double_os_close(node: ast.Try, flow: _PythonFlowState) -> None:
                         f"`os.close({fd_nm})` called both mid-try and in `except` handler (EBADF / CWE-675 FD-reuse risk)",
                         "atomic_persistence_and_fds",
                     )
-            for child in ast.iter_child_nodes(cur_node):
+            for child in _tree_walk.iter_child_nodes(cur_node):
                 _walk_except_for_close(child, g_none, g_neg, g_not_flag, g_pos_flag)
 
         for hst in h.body:
@@ -469,7 +472,7 @@ def _check_call_tarfile_extract(node: ast.Call, flow: _PythonFlowState) -> bool:
     )
     is_local_zipfile_var = False
     if recv_name is not None:
-        for znode in ast.walk(flow.tree):
+        for znode in _tree_walk.walk(flow.tree):
             if isinstance(znode, ast.With) and getattr(znode, "lineno", 0) <= node.lineno <= getattr(znode, "end_lineno", 0):
                 for zitem in znode.items:
                     if (
@@ -705,7 +708,7 @@ _DUNDER_FILE_REFLECT_NAMES: frozenset[str] = frozenset(
 def _is_dunder_file_tainted(tree: ast.AST) -> bool:
     """Fail-closed check for any static or reflective binding/mutation of ``__file__`` in the module."""
     safe_getattr_ids: set[int] = set()
-    for n in ast.walk(tree):
+    for n in _tree_walk.walk(tree):
         if (
             isinstance(n, ast.Call)
             and isinstance(n.func, ast.Name)
@@ -718,7 +721,7 @@ def _is_dunder_file_tainted(tree: ast.AST) -> bool:
             and n.args[1].value not in _DUNDER_FILE_REFLECT_NAMES
         ):
             safe_getattr_ids.add(id(n.func))
-    for n in ast.walk(tree):
+    for n in _tree_walk.walk(tree):
         if isinstance(n, ast.Name):
             if n.id == "__file__" and isinstance(n.ctx, (ast.Store, ast.Del)):
                 return True
@@ -908,10 +911,10 @@ def _extract_loop_var(target: ast.AST, via_enum: bool) -> str | None:
 def _store_names(node: ast.AST) -> set[str]:
     names = {
         sub.id
-        for sub in ast.walk(node)
+        for sub in _tree_walk.walk(node)
         if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del))
     }
-    for sub in ast.walk(node):
+    for sub in _tree_walk.walk(node):
         if type(sub).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):
             for attr in ("name", "rest"):
                 val = getattr(sub, attr, None)
@@ -1092,7 +1095,7 @@ def _check_path_and_zip_guards(flow: _PythonFlowState) -> None:
                 "safe_archive_and_paths",
             )
             return
-        for ch in ast.iter_child_nodes(expr):
+        for ch in _tree_walk.iter_child_nodes(expr):
             _emit_zip_nul_in_expr(ch, zkind, loop_var)
 
     def _scan_loop_body_before_rebind(body: list[ast.stmt], zkind: str, loop_var: str) -> bool:
@@ -1374,7 +1377,7 @@ def _check_path_and_zip_guards(flow: _PythonFlowState) -> None:
             loop_var = _extract_loop_var(node.target, via_enum) if zkind else None
             if zkind and loop_var is not None:
                 _scan_loop_body_before_rebind(node.body, zkind, loop_var)
-        for ch in ast.iter_child_nodes(node):
+        for ch in _tree_walk.iter_child_nodes(node):
             _scan_expr_with_shadow(
                 ch, os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, zip_vars, shadow, in_class_body, enclosing_env
             )
@@ -1587,7 +1590,7 @@ def _check_path_and_zip_guards(flow: _PythonFlowState) -> None:
 
 def emit_ast_defects(flow: _PythonFlowState) -> list[dict[str, Any]]:
     _check_path_and_zip_guards(flow)
-    nodes = flow._emit_candidates if flow._emit_candidates is not None else ast.walk(flow.tree)
+    nodes = flow._emit_candidates if flow._emit_candidates is not None else _tree_walk.walk(flow.tree)
     need_tar = getattr(flow, "_needs_tarfile_check", True)
     need_yaml = getattr(flow, "_needs_yaml_flow", True)
     _If = ast.If

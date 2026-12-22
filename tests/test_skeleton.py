@@ -991,3 +991,17 @@ def test_extract_ast_seam_edges_v18_skeptic_regressions():
     assert "main.py::dup" not in dup_targets
     # Conditional `if flag: from b import hit else: hit = None` preserves import across branches!
     assert "b.py::hit" in dsts("main.py::cond_fallback")
+
+
+def test_calls_below_700_branches_are_still_linked() -> None:
+    """Each `elif` lies inside the one before. Past Python's limit for functions that call themselves, the text decides."""
+    from prism.skeleton import extract_ast_seam_edges
+
+    branches = "".join(f"    elif n == {i}:\n        return pay.rate({i})\n" for i in range(1, 700))
+    sources = {
+        "pay.py": "def rate(hours):\n    return hours * 40\n",
+        "pick.py": f"import pay\n\n\ndef pick(n):\n    if n == 0:\n        return None\n{branches}    return last()\n\n\ndef last():\n    return pay.rate(1)\n",
+    }
+    out, _ = extract_ast_seam_edges([e for p, s in sources.items() for e in extract_skeleton(s, p)], sources)
+    assert {callee for callee, _ in out["pick.py::pick"]} == {"pay.py::rate", "pick.py::last"}
+    assert dict(out["pick.py::last"]) == {"pay.py::rate": "mod_call:pay.rate"}

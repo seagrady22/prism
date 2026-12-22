@@ -6,12 +6,12 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import sys
 import tempfile
 from typing import Any, Mapping, Sequence
 
 from prism._tag_team_governor import _PRISM_PACKAGE_ROOT
+from prism._workers import split_command
 from prism.security_gate import SecurityError
 
 __all__ = [
@@ -315,6 +315,9 @@ _PRISM_MCP_READONLY_TOOLS: str = (
 
 _ALLOWED_PERMISSION_MODES: frozenset[str] = frozenset({"plan", "acceptEdits", "auto", "dontAsk"})
 
+# On Windows, Claude Code has PowerShell beside Bash, or in its place without Git Bash. A rule for one doesn't count for the other
+_SHELL_TOOLS: str = "Bash,PowerShell" if os.name == "nt" else "Bash"
+
 
 def build_claude_argv(
     *,
@@ -338,7 +341,7 @@ def build_claude_argv(
     if readonly or permission_mode == "plan":
         allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob"
     else:
-        allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob,Edit,Write,Bash"
+        allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob,Edit,Write,{_SHELL_TOOLS}"
     argv: list[str] = [
         "claude",
         "-p",
@@ -732,7 +735,23 @@ def validate_worktree_base(
             )
     if repo_root is not None:
         real_repo = Path(os.path.realpath(os.path.expanduser(str(repo_root))))
-        if resolved == real_repo or real_repo in resolved.parents:
+        for parent in (real_repo, *real_repo.parents):
+            try:
+                if (parent / ".git").exists():
+                    real_repo = parent
+                    break
+            except OSError:
+                continue
+        nested = resolved == real_repo or real_repo in resolved.parents
+        if not nested:
+            for cand in (resolved, *resolved.parents):
+                try:
+                    if cand.samefile(real_repo):
+                        nested = True
+                        break
+                except OSError:
+                    continue
+        if nested:
             raise SecurityError(
                 f"Refusing worktree base nested inside repo root {str(real_repo)!r}: "
                 "use a persistent sibling directory outside the repository."
@@ -741,11 +760,8 @@ def validate_worktree_base(
 
 
 def build_gemini_argv(prompt: str | None = None) -> list[str]:
-    """Build argv for invoking the Gemini CLI runner."""
-    argv = ["gemini", "-p"]
-    if prompt is not None:
-        argv.append(str(prompt))
-    return argv
+    """Build argv for invoking the Gemini CLI runner. The brief comes on stdin, but `-p` stops without a value."""
+    return ["gemini", "-p", str(prompt or "Do the task provided on stdin.")]
 
 
 def _resolve_runner_argv(
@@ -799,7 +815,7 @@ def _resolve_runner_argv(
     if runner == "cmd":
         if not cmd_template or not cmd_template.strip():
             raise ValueError("--cmd-template is required when --runner=cmd.")
-        argv = shlex.split(cmd_template)
+        argv = split_command(cmd_template)
         if not argv:
             raise ValueError("--cmd-template parsed to empty command.")
         return argv

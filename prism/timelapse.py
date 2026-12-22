@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, text_of
 from prism.defects import scan_python_defects
 from prism.bands import _compute_text_spectrum
 from prism.skeleton import infer_se_band
@@ -57,9 +58,9 @@ _FULL_SHA_RX = re.compile(r"^[0-9a-f]{40}$")
 def _git_run(repo_dir: Path, args: Sequence[str], *, timeout: int = 60) -> str:
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
     proc = subprocess.run(
-        ["git", "-C", str(repo_dir), *args],
+        [*GIT_PLAIN_NAMES, "-C", str(repo_dir), *args],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         env=env,
         timeout=timeout,
         errors="replace",
@@ -73,6 +74,8 @@ def _parse_file_history_with_paths(repo_dir: Path, rel_path: str, max_commits: i
         repo_dir,
         [
             "log",
+            "--root",
+            "--no-relative",
             "--follow",
             "-m",
             "--name-status",
@@ -116,7 +119,7 @@ def _extract_symbol_node(src: str, symbol: str) -> tuple[str | None, str | None,
     """Return ``(source_slice, normalized_ast_dump, branch_count)`` for ``symbol``."""
     try:
         tree = ast.parse(src)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None, None, 0
 
     lines = src.splitlines()
@@ -146,28 +149,31 @@ def _extract_symbol_node(src: str, symbol: str) -> tuple[str | None, str | None,
 
     # Normalize AST by stripping docstrings and pure type annotations so chore-only edits
     # stay classified as invisible churn rather than behavioral mutations.
-    node_copy = copy.deepcopy(target_node)
-    if (
-        node_copy.body
-        and isinstance(node_copy.body[0], ast.Expr)
-        and isinstance(node_copy.body[0].value, ast.Constant)
-        and isinstance(node_copy.body[0].value.value, str)
-    ):
-        node_copy.body = node_copy.body[1:]
-    node_copy.returns = None
-    for arg in (
-        list(node_copy.args.posonlyargs)
-        + list(node_copy.args.args)
-        + list(node_copy.args.kwonlyargs)
-        + ([node_copy.args.vararg] if node_copy.args.vararg else [])
-        + ([node_copy.args.kwarg] if node_copy.args.kwarg else [])
-    ):
-        arg.annotation = None
-    for sub in ast.walk(node_copy):
-        if isinstance(sub, ast.AnnAssign):
-            sub.annotation = ast.Constant(value=None)
+    try:
+        node_copy = copy.deepcopy(target_node)
+        if (
+            node_copy.body
+            and isinstance(node_copy.body[0], ast.Expr)
+            and isinstance(node_copy.body[0].value, ast.Constant)
+            and isinstance(node_copy.body[0].value.value, str)
+        ):
+            node_copy.body = node_copy.body[1:]
+        node_copy.returns = None
+        for arg in (
+            list(node_copy.args.posonlyargs)
+            + list(node_copy.args.args)
+            + list(node_copy.args.kwonlyargs)
+            + ([node_copy.args.vararg] if node_copy.args.vararg else [])
+            + ([node_copy.args.kwarg] if node_copy.args.kwarg else [])
+        ):
+            arg.annotation = None
+        for sub in ast.walk(node_copy):
+            if isinstance(sub, ast.AnnAssign):
+                sub.annotation = ast.Constant(value=None)
 
-    norm = ast.dump(node_copy, include_attributes=False)
+        norm = ast.dump(node_copy, include_attributes=False)
+    except (RecursionError, MemoryError):
+        norm = slice_src
     branches = sum(
         1
         for n in ast.walk(target_node)
@@ -178,14 +184,14 @@ def _extract_symbol_node(src: str, symbol: str) -> tuple[str | None, str | None,
 
 def _extract_blame_ancestors(repo_dir: Path, fix_sha: str, file_path: str) -> dict[str, int]:
     """Run ``git blame`` on ``<fix_sha>^1`` for the exact hunk lines modified by ``fix_sha``."""
-    diff_out = _git_run(repo_dir, ["diff", "-U0", f"{fix_sha}^1", fix_sha, "--", file_path])
+    diff_out = _git_run(repo_dir, [*GIT_PLAIN_DIFF, "-U0", f"{fix_sha}^1", fix_sha, "--", file_path])
     actual_path = file_path
     if not diff_out:
-        names = _git_run(repo_dir, ["diff-tree", "--no-commit-id", "--name-only", "-r", fix_sha]).splitlines()
+        names = _git_run(repo_dir, ["diff-tree", "--relative", "--no-commit-id", "--name-only", "-r", fix_sha]).splitlines()
         cand = [n for n in names if Path(n).name == Path(file_path).name]
         if cand:
             actual_path = cand[0]
-            diff_out = _git_run(repo_dir, ["diff", "-U0", f"{fix_sha}^1", fix_sha, "--", actual_path])
+            diff_out = _git_run(repo_dir, [*GIT_PLAIN_DIFF, "-U0", f"{fix_sha}^1", fix_sha, "--", actual_path])
     if not diff_out:
         return {}
 
@@ -208,11 +214,13 @@ def _extract_blame_ancestors(repo_dir: Path, fix_sha: str, file_path: str) -> di
     for s, e in ranges[:12]:
         bout = _git_run(
             repo_dir,
-            ["blame", "-l", "-w", "-M", "-L", f"{s},{e}", f"{fix_sha}^1", "--", actual_path],
+            ["blame", "--line-porcelain", "-w", "-M", "-L", f"{s},{e}", f"{fix_sha}^1", "--", actual_path],
         )
         for bl in bout.splitlines():
-            tok = bl.split(" ", 1)[0].lstrip("^")
-            if _FULL_SHA_RX.match(tok):
+            if bl.startswith("\t"):
+                continue
+            tok = bl.split(" ", 1)[0]
+            if _FULL_SHA_RX.match(tok) and tok != "0" * 40:
                 blamed[tok] = blamed.get(tok, 0) + 1
     return blamed
 
@@ -266,9 +274,8 @@ def _batch_read_blobs(repo_dir: Path, specs: Sequence[str], chunk_size: int = 10
                 blobs.append(None)
                 continue
             size = int(header.split(" ")[2])
-            content = raw[pos : pos + size].decode("utf-8", errors="replace")
+            blobs.append(text_of(raw[pos : pos + size]))
             pos += size + 1
-            blobs.append(content)
     return blobs
 
 
@@ -348,7 +355,7 @@ def trace_security_timelapse(
 ) -> dict[str, Any]:
     """Trace a function's complete causal security lifetime and Prism spectrum trajectory."""
     repo_dir = Path(repo_path).resolve()
-    if not (repo_dir / ".git").exists():
+    if not _git_run(repo_dir, ["rev-parse", "--git-dir"]):
         raise FileNotFoundError(f"Not a git repository: {repo_dir}")
 
     history = _parse_file_history_with_paths(repo_dir, file_path, max_commits=max_commits)
@@ -520,17 +527,17 @@ def trace_security_timelapse(
 
 def _discover_symbols_in_commit(repo_dir: Path, sha: str) -> list[tuple[str, str]]:
     """Auto-discover ``(file_path, symbol_name)`` pairs modified by a Python fix commit."""
-    changed = _git_run(repo_dir, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha]).splitlines()
+    changed = _git_run(repo_dir, ["diff-tree", "--relative", "--no-commit-id", "--name-only", "-r", sha]).splitlines()
     prod_py = [
         f
         for f in changed
-        if f.endswith(".py") and infer_se_band(f) not in ("UNIT", "INTEGRATION", "TEST")
+        if f.lower().endswith((".py", ".pyw")) and infer_se_band(f) not in ("UNIT", "INTEGRATION", "TEST")
     ]
     found: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for path in prod_py:
-        diff = _git_run(repo_dir, ["diff", "-U0", f"{sha}^1", sha, "--", path])
-        src = _git_run(repo_dir, ["show", f"{sha}:{path}"])
+        diff = _git_run(repo_dir, [*GIT_PLAIN_DIFF, "-U0", f"{sha}^1", sha, "--", path])
+        [src] = _batch_read_blobs(repo_dir, [f"{sha}:./{path}"])
         if not diff or not src:
             continue
         new_lines: list[int] = []
@@ -542,7 +549,7 @@ def _discover_symbols_in_commit(repo_dir: Path, sha: str) -> list[tuple[str, str
                 new_lines.extend(range(s, s + max(c, 1)))
         try:
             tree = ast.parse(src)
-        except SyntaxError:
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             continue
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

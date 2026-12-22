@@ -30,9 +30,15 @@ from dataclasses import dataclass
 import math
 import os
 import pathlib
+import posixpath
 import re
+import stat
 import subprocess
+import sys
 from typing import Any, Mapping, Sequence
+
+from prism._plain_names import has_signed_names, name_in_code, names_in, names_with_signs
+from prism._safe_io import GIT_PLAIN_NAMES, _is_missing_path_error, _notes_folders, files_below, read_text_file
 
 __all__ = [
     "CodeGraph",
@@ -74,12 +80,12 @@ _JS_IMPORT_RX = re.compile(
     r"""(?:(?:import|export)\s+(?:[^'"]+\s+from\s+)?|require\s*\(\s*)['"](\.[^'"]+)['"]"""
 )
 _JS_IMPORT_STMT_RX = re.compile(
-    r"""(?:(?:^|[;\n])[ \t]*(?P<kw>import|export)\s+(?P<clause>[^'";=]+?)\s+from\s+|"""
-    r"""(?:^|[;\n])[ \t]*import\s+|require\s*\(\s*)['"](?P<spec>\.[^'"]+)['"]"""
+    r"""(?:(?:^|[;\n])[ \t]*(?P<kw>import|export)\s+(?P<clause>[^\s'";=](?:[^'";=]*?[^\s'";=])?)\s+from\s+|"""
+    r"""(?:^|[;\n])[ \t]*import\s+|require\s*\(\s*)['"](?P<spec>\.[^'"]*|[@~]/[^'"]+)['"]"""
 )
 _JS_TYPE_PREFIX_RX = re.compile(r"^type(?:\s|\{|\*)")
-_JS_INLINE_TYPE_SPEC_RX = re.compile(r"^type\s+[A-Za-z_$]")
-_CPP_INCLUDE_RX = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
+_JS_INLINE_TYPE_SPEC_RX = re.compile(r"^type\s+(?:[^\W\d]|\$)")
+_CPP_INCLUDE_RX = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)', re.MULTILINE)
 _RUST_MOD_RX = re.compile(r"^\s*(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", re.MULTILINE)
 _RUST_USE_RX = re.compile(r"\buse\s+(?:crate|super)::([A-Za-z0-9_:]+)")
 _SWIFT_DECL_RX = re.compile(
@@ -103,9 +109,15 @@ _SWIFT_STOP_TYPES: frozenset[str] = frozenset(
     }
 )
 
-_SUPPORTED_GRAPH_EXTS: frozenset[str] = frozenset(
-    {".py", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs", ".swift"}
-)
+_C_SUFFIXES: frozenset[str] = frozenset({".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl"})
+_TS_ENDINGS = (".ts", ".tsx", ".mts", ".cts")
+_TS_DECL_ENDINGS = (".d.ts", ".d.mts", ".d.cts")
+_JS_ENDINGS = (".js", ".jsx", ".mjs", ".cjs")
+_SCRIPT_SUFFIXES: frozenset[str] = frozenset(_TS_ENDINGS + _JS_ENDINGS)
+#: TypeScript imports a file by the name that it has once it is compiled.
+_COMPILED_FROM = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",), ".cjs": (".cts",)}
+_DECL_FROM = {".js": (".d.ts",), ".jsx": (".d.ts",), ".mjs": (".d.mts",), ".cjs": (".d.cts",)}
+_SUPPORTED_GRAPH_EXTS: frozenset[str] = _C_SUFFIXES | _SCRIPT_SUFFIXES | {".py", ".pyw", ".rs", ".swift"}
 
 
 @dataclass(frozen=True)
@@ -122,6 +134,12 @@ class CodeGraph:
     isolated_indices: tuple[int, ...]  # zero-degree source nodes
 
 
+#: Languages whose test files end in CamelCase Test/Tests (PowerShell also uses .Tests.ps1 / .tests.ps1).
+_CAMEL_TEST_SUFFIXES: frozenset[str] = frozenset(
+    {".swift", ".cs", ".vb", ".fs", ".java", ".kt", ".scala", ".php", ".ps1"}
+)
+
+
 def _is_test_rel(rel: str) -> bool:
     raw_parts = rel.replace("\\", "/").split("/")
     parts = [p.lower() for p in raw_parts]
@@ -131,9 +149,11 @@ def _is_test_rel(rel: str) -> bool:
         return True
     if any(rp.endswith("Tests") for rp in raw_parts[:-1]):
         return True
+    raw_stem, dot, raw_ext = raw_name.rpartition(".")
+    ext_low = f".{raw_ext.lower()}" if dot else ""
     if (
         name.startswith("test_")
-        or name.endswith(("_test.py", "_test.go", "_test.rs"))
+        or name.endswith(("_test.py", "_test.pyw", "_test.go", "_test.rs"))
         or name.endswith(
             (
                 ".test.mjs",
@@ -148,9 +168,10 @@ def _is_test_rel(rel: str) -> bool:
                 ".spec.jsx",
                 ".spec.ts",
                 ".spec.tsx",
+                ".tests.ps1",
             )
         )
-        or raw_name.endswith(("Tests.swift", "Test.swift"))
+        or (ext_low in _CAMEL_TEST_SUFFIXES and raw_stem.endswith(("Tests", "Test")))
     ):
         return True
     return False
@@ -182,7 +203,7 @@ def _extract_js_imports_split(txt: str) -> tuple[list[str], list[str], set[str]]
         spec = m.group("spec")
         if clause is not None and _is_type_only_js_clause(clause):
             type_only_specs.append(spec)
-            for ident in _SYM_WORD_RX.findall(clause):
+            for ident in names_in(clause, _SYM_WORD_RX):
                 if ident not in ("type", "from"):
                     type_only_syms.add(ident)
             continue
@@ -222,85 +243,76 @@ def _extract_swift_declared_types(txt: str, stem: str) -> set[str]:
     return syms
 
 
-def _iter_repo_file_entries(
-    root: pathlib.Path,
-    include_subdirs: Sequence[str] | None,
-    max_files: int,
-) -> tuple[list[tuple[pathlib.Path, str, str, str]], bool]:
-    """Walk repo files via `os.scandir` with per-directory `realpath` caching.
-
-    Returns `(entries, has_any_symlinks)` where each entry is `(fp, rel_posix, resolved_str, dir_real)`.
-    """
-    bases = [root / s for s in include_subdirs] if include_subdirs else [root]
-    found: list[tuple[pathlib.Path, str, str, str]] = []
-    seen: set[str] = set()
-    skip_dirs = _SKIP_DIRS
-    exts = _SUPPORTED_GRAPH_EXTS
-    is_posix = os.name == "posix"
-    has_any_symlinks = False
-    path_join = os.path.join
-    path_realpath = os.path.realpath
-
-    for base in bases:
-        if not base.exists() or not base.is_dir():
-            continue
-        base_rel_parts = base.relative_to(root).parts
-        if any(pt in skip_dirs or pt.startswith(".") for pt in base_rel_parts):
-            continue
-        if base.is_symlink():
-            has_any_symlinks = True
-        base_rel_prefix = ("/".join(base_rel_parts) + "/") if base_rel_parts else ""
-        base_real = path_realpath(str(base))
-        stack: list[tuple[str, str, str]] = [(str(base), base_rel_prefix, base_real)]
-        while stack:
-            cur_dir, rel_pref, dir_real = stack.pop()
-            try:
-                it = os.scandir(cur_dir)
-            except OSError:
-                continue
-            with it:
-                for entry in it:
-                    name = entry.name
-                    try:
-                        is_link = entry.is_symlink()
-                    except OSError:
-                        continue
-                    if is_link:
-                        has_any_symlinks = True
-                        continue
-                    try:
-                        is_dir = entry.is_dir(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    if is_dir:
-                        if name not in skip_dirs and not name.startswith("."):
-                            child_real = path_join(dir_real, name) if is_posix else path_realpath(entry.path)
-                            stack.append((entry.path, f"{rel_pref}{name}/", child_real))
-                        continue
-                    dot = name.rfind(".")
-                    if dot <= 0 or name[dot:].lower() not in exts:
-                        continue
-                    try:
-                        if not entry.is_file(follow_symlinks=False):
-                            continue
-                    except OSError:
-                        continue
-                    res_str = path_join(dir_real, name) if is_posix else path_realpath(entry.path)
-                    if res_str in seen:
-                        continue
-                    seen.add(res_str)
-                    found.append((pathlib.Path(entry.path), f"{rel_pref}{name}", res_str, dir_real))
-    found.sort(key=lambda t: t[1])
-    return found[:max_files], has_any_symlinks
-
-
 def _iter_repo_files(
     root: pathlib.Path,
     include_subdirs: Sequence[str] | None,
     max_files: int,
+    suffixes: frozenset[str] = _SUPPORTED_GRAPH_EXTS,
+    left_out: Mapping[str, set[str]] | None = None,
 ) -> list[pathlib.Path]:
-    entries, _ = _iter_repo_file_entries(root, include_subdirs, max_files=max_files)
-    return [fp for fp, _, _, _ in entries]
+    """At most ``max_files`` of them. ``left_out`` gets the names of the others, and of the folders that can't be listed."""
+    left = defaultdict(set) if left_out is None else left_out
+    bases = [root / s for s in include_subdirs] if include_subdirs else [root]
+    found: list[pathlib.Path] = []
+    seen: set[pathlib.Path] = set()
+    for base in bases:
+        try:
+            rel_base = base.relative_to(root)
+        except ValueError:
+            continue
+        if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel_base.parts):
+            continue
+        try:
+            base.stat()
+        except OSError as exc:
+            if _is_missing_path_error(exc):
+                continue
+            s = rel_base.as_posix()
+            left["unreadable"].add(s if s.endswith("/") else f"{s}/")
+            continue
+        shut = _notes_folders(left["unreadable"].add, root)
+        for fp in files_below(base, lambda name: name in _SKIP_DIRS or name.startswith("."), shut):
+            if fp.suffix.lower() not in suffixes:
+                continue
+            rel = fp.relative_to(root)
+            if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel.parts[:-1]):
+                continue
+            try:
+                st = fp.lstat()
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    continue
+                res = fp.resolve()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                left["unreadable"].add(rel.as_posix())
+                continue
+            if res in seen:
+                continue
+            seen.add(res)
+            found.append(fp)
+    found.sort(key=lambda p: p.relative_to(root).as_posix())
+    left["over_the_limit"].update(p.relative_to(root).as_posix() for p in found[max_files:])
+    return found[:max_files]
+
+
+MAX_GRAPH_FILES = 2000
+
+
+def _plain_rel(rel: str) -> str:
+    """`rel` with slashes only, and none in front."""
+    return pathlib.PurePosixPath(rel.replace("\\", "/")).as_posix().lstrip("/")
+
+
+def _root_parts(root: str | pathlib.Path) -> tuple[str, ...]:
+    """Folder names of `root`, without filesystem access or leading drive/slash anchors."""
+    text = str(root)
+    if not text or text == "<memory>":
+        return ()
+    parts = [p for p in pathlib.PurePosixPath(text.replace("\\", "/")).parts if p and p not in ("/", ".")]
+    if parts and len(parts[0]) == 2 and parts[0][1] == ":" and parts[0][0].isalpha():
+        parts = parts[1:]
+    return tuple(parts)
 
 
 def _py_mod_name(rel_posix: str) -> str:
@@ -311,61 +323,38 @@ def _py_mod_name(rel_posix: str) -> str:
     return ".".join(parts)
 
 
+_ORIG_AST_PARSE = ast.parse
+
+
 def _extract_py_imports_from_tree(tree: ast.Module, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
-    """Walk only compound statement blocks of `tree` (never expressions) for `Import`/`ImportFrom`."""
+    """Walk only statement blocks of `tree` in BFS order (matching `ast.walk`) for `Import`/`ImportFrom`.
+
+    A relative import comes as its whole name from the top folder, with a dot in front: `.pkg.submod`."""
     cur_parts = list(pathlib.PurePosixPath(rel_posix).with_suffix("").parts)
     out: list[tuple[str, tuple[str, ...]]] = []
-    stack: list[list[ast.stmt]] = [tree.body]
-    _Import = ast.Import
-    _ImportFrom = ast.ImportFrom
-    while stack:
-        stmts = stack.pop()
-        for node in stmts:
-            nt = type(node)
-            if nt is _Import:
-                for alias in node.names:
-                    if alias.name:
-                        out.append((alias.name, ()))
-            elif nt is _ImportFrom:
-                base = node.module or ""
-                if node.level > 0:
-                    pkg = cur_parts[: -node.level] if node.level <= len(cur_parts) else []
-                    base = ".".join(pkg + ([base] if base else []))
-                if base:
-                    subs = tuple(
-                        f"{base}.{alias.name}"
-                        for alias in node.names
-                        if alias.name and alias.name != "*"
-                    )
-                    out.append((base, subs))
-            else:
-                body = getattr(node, "body", None)
-                if isinstance(body, list):
-                    stack.append(body)
-                    orelse = getattr(node, "orelse", None)
-                    if orelse:
-                        stack.append(orelse)
-                    handlers = getattr(node, "handlers", None)
-                    if handlers:
-                        for h in handlers:
-                            if h.body:
-                                stack.append(h.body)
-                    finalbody = getattr(node, "finalbody", None)
-                    if finalbody:
-                        stack.append(finalbody)
-                else:
-                    cases = getattr(node, "cases", None)
-                    if cases:
-                        for mc in cases:
-                            if mc.body:
-                                stack.append(mc.body)
+    todo: list[ast.AST] = [tree]
+    for node in todo:  # it grows while this runs. Only statements: no expression holds an import, and most nodes are in one
+        for part in ("body", "handlers", "cases", "orelse", "finalbody"):
+            todo.extend(getattr(node, part, ()))
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name:
+                    out.append((alias.name, ()))
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level > len(cur_parts):  # it leads out of the folder
+                continue
+            if node.level > 0:
+                base = "." + ".".join(cur_parts[: -node.level] + ([base] if base else []))
+            start = base.rstrip(".")
+            out.append((base, tuple(f"{start}.{alias.name}" for alias in node.names if alias.name != "*")))
     return out
 
 
 def _extract_py_imports_ast(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
     try:
         tree = ast.parse(txt)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return []
     return _extract_py_imports_from_tree(tree, rel_posix)
 
@@ -470,8 +459,8 @@ def _extract_py_imports_from_fused(
 
 
 _GRAPH_NONPY_EXT_TO_LANG: dict[str, int] = {
-    ".mjs": 1, ".cjs": 1, ".js": 1, ".jsx": 1, ".ts": 1, ".tsx": 1,
-    ".c": 2, ".cc": 2, ".cpp": 2, ".cxx": 2, ".h": 2, ".hpp": 2,
+    ".mjs": 1, ".cjs": 1, ".js": 1, ".jsx": 1, ".ts": 1, ".tsx": 1, ".mts": 1, ".cts": 1,
+    ".c": 2, ".cc": 2, ".cpp": 2, ".cxx": 2, ".h": 2, ".hh": 2, ".hpp": 2, ".hxx": 2, ".inl": 2,
     ".rs": 3,
     ".swift": 4,
     ".go": 5,
@@ -935,11 +924,11 @@ def _extract_py_imports_fast(txt: str, rel_posix: str) -> list[tuple[str, tuple[
                 break
         prefix = txt[k:idx]
         if prefix == "":
-            if stmt_start > ls:
+            if stmt_start > ls or idx > ls:
                 return _extract_py_imports_ast(txt, rel_posix)
             clause_start = idx
         elif prefix.startswith("from") and len(prefix) > 4 and prefix[4] in " \t.\\\r\n":
-            if stmt_start > ls:
+            if stmt_start > ls or k > ls:
                 return _extract_py_imports_ast(txt, rel_posix)
             clause_start = k
         else:
@@ -994,7 +983,7 @@ def _extract_py_imports_fast(txt: str, rel_posix: str) -> list[tuple[str, tuple[
     snippet = "\n".join(clauses)
     try:
         tree = ast.parse(snippet)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return _extract_py_imports_ast(txt, rel_posix)
     return _extract_py_imports_from_tree(tree, rel_posix)
 
@@ -1003,12 +992,13 @@ def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, 
     """Return `(base_mod, (sub_candidates...))` tuples so `from pkg import submod` links
     directly to `pkg/submod.py` without creating artificial star edges to `pkg/__init__.py`.
 
+    A relative import comes as its whole name from the top folder, with a dot in front: `.pkg.submod`.
+
     Uses full-file `ast.parse` (`_extract_py_imports_ast`) for all files with
-    `len(txt) <= _PY_IMPORT_AST_MAX_CHARS` (260,000 chars, strictly covering `run_repo_xray`'s
-    260,000-byte `_ast_cache` ceiling since UTF-8 char length <= byte length) so broken,
-    Python 2, and template `.py` files fail closed to `[]` identically inside and outside
-    `_ast_cache`. Delegates strictly oversized files (`len(txt) > 260_000`) to
-    `_extract_py_imports_fast`.
+    `len(txt) <= _PY_IMPORT_AST_MAX_CHARS` (260,000 chars) and delegates strictly oversized
+    flat-import files (`len(txt) > 260_000`) to `_extract_py_imports_fast` (which falls back
+    to `_extract_py_imports_ast` whenever any import is indented so BFS `ast.walk` order is
+    always preserved).
     """
     if "import" not in txt:
         return []
@@ -1017,87 +1007,178 @@ def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, 
     return _extract_py_imports_fast(txt, rel_posix)
 
 
-def _resolve_py_target(target: str, mod_to_idx: Mapping[str, int]) -> int | None:
-    parts = target.split(".")
-    for L in range(len(parts), 0, -1):
-        cand = ".".join(parts[:L])
-        if cand in mod_to_idx:
-            return mod_to_idx[cand]
-    return None
+#: How many folders of a path count when a name is looked up.
+_DEEPEST = 16
 
 
-def _resolve_rel_js(src_fp: pathlib.Path, raw_imp: str, by_res: Mapping[pathlib.Path, int]) -> int | None:
-    cand_base = (src_fp.parent / raw_imp).resolve()
-    candidates = [cand_base]
-    if not cand_base.suffix:
-        for ext in (".mjs", ".js", ".ts", ".tsx", ".jsx", ".cjs"):
-            candidates.append(cand_base.with_suffix(ext))
-            candidates.append(cand_base / f"index{ext}")
-    for c in candidates:
-        if c in by_res:
-            return by_res[c]
-    return None
+class _FilesByName:
+    """Finds the file that an `#include` or an import names among the files of the graph, and never asks the disk: there,
+    a line like `#include "\\\\server\\share\\x.h"` in somebody's project would make Windows sign in to that server."""
 
+    def __init__(self, rels: Sequence[str], root: Sequence[str] = ()) -> None:
+        """`rels` are the files, and `root` the parts of the path of the folder that they are in, as far as it is known."""
+        self.rels = rels
+        self.root = list(root)
+        self.slashed = [f"/{rel}".lower() for rel in rels]
+        self.at: dict[str, list[int]] = defaultdict(list)
+        self.same_name: dict[str, list[int]] = defaultdict(list)
+        self.importable: set[str] = set()  # what a script can import: files with and without their ending, folders with an index
+        self.packages: set[str] = set()
+        self.modules: dict[str, int] = {}
+        for i, path in enumerate(self.slashed):
+            self.at[path[1:]].append(i)
+            self.same_name[posixpath.basename(path)].append(i)
+            stem, ending = posixpath.splitext(path[1:])
+            self.importable.update((path[1:], stem))
+            if ending in (".ts", ".mts", ".cts") and stem.endswith(".d"):
+                self.importable.add(stem[:-2])
+            if posixpath.basename(stem) == "index":
+                self.importable.add(posixpath.dirname(stem) or ".")
+            if ending in (".py", ".pyw"):
+                module = _py_mod_name(rels[i])
+                if ending == ".py" or module not in self.modules:
+                    self.modules[module] = i
+                if posixpath.basename(stem) == "__init__":
+                    self.packages.add(posixpath.dirname(rels[i]))
+        self.module_ends: dict[str, int | None] = {}  # `shop.rates` for src/shop/rates.py, None when two modules end that way
+        for module, i in self.modules.items():
+            parts = module.split(".")
+            for k in range(max(1, len(parts) - _DEEPEST), len(parts) - 1):
+                end = ".".join(parts[k:])
+                self.module_ends[end] = None if end in self.module_ends else i
 
-_SKIP_DIRS_LOWER: frozenset[str] = frozenset(d.lower() for d in _SKIP_DIRS)
+    def _at(self, path: str, self_idx: int | None) -> int | None:
+        """The file at `path` in any letter case, as on Windows. Of two that differ only in that, the one written like it."""
+        found = [i for i in self.at.get(path.lower(), ()) if i != self_idx]
+        found = [i for i in found if self.rels[i] == path] or found
+        return found[0] if len(found) == 1 else None
 
+    def _path(self, *parts: str) -> str:
+        """The joined path. One that leaves the folder and comes back is made whole: in `shop`, ../shop/rates is rates."""
+        path = posixpath.normpath(posixpath.join(*parts))
+        names = path.split("/")
+        up = names.count("..")
+        if up and len(self.root) >= up and self.root[-up:] == names[up : 2 * up]:
+            return "/".join(names[2 * up :]) or "."
+        return path
 
-def _resolve_rel_str_fast(
-    dir_real: str,
-    rel_dir_depth: int,
-    raw_rel: str,
-    *,
-    has_dir_symlinks: bool,
-) -> str:
-    """Resolve `dir_real / raw_rel` with zero syscalls when guaranteed inside symlink-free walked tree."""
-    if "\x00" in raw_rel:
-        return ""
-    if not has_dir_symlinks and os.name == "posix" and not os.path.isabs(raw_rel):
-        depth = rel_dir_depth
-        stayed_inside = True
-        for seg in raw_rel.split("/"):
-            if not seg or seg == ".":
+    def _below_root(self, parts: Sequence[str]) -> list[str] | None:
+        """`shop/api/rates` as seen from the folder `shop/api`: just `rates`. None when it isn't in there."""
+        for k in range(min(len(parts), len(self.root), _DEEPEST), 0, -1):
+            if self.root[-k:] == list(parts[:k]):
+                return list(parts[k:])
+        return None
+
+    def header(self, rel: str, opening: str, named: str, self_idx: int | None) -> int | None:
+        """The header that an `#include` in `rel` names. Compilers on Windows take a backslash, so this does too."""
+        raw = named.replace("\\", "/")
+        if not raw or raw[0] == "/" or (raw[1:2] == ":" and raw[0].isalpha()):  # a place on the disk
+            return None
+        named = posixpath.normpath(raw)
+        if opening == "<" and "/" not in named:  # <string.h> is the system's, whatever the project calls its own files
+            return None
+        parts = named.split("/")
+        suffix = "/".join(parts[parts.count("..") :])
+        base_key = posixpath.basename(suffix).lower()
+        if base_key not in self.same_name:
+            return None
+        folder = rel
+        for _ in range(_DEEPEST):  # beside `rel`, then in each folder above it, as if that were on the compiler's list
+            folder = posixpath.dirname(folder)
+            i = self._at(self._path(folder, named), self_idx)
+            if i is not None:
+                return i
+            if not folder:
+                break
+        if folder:
+            i = self._at(self._path("", named), self_idx)
+            if i is not None:
+                return i
+        found = [i for i in self.same_name[base_key] if i != self_idx]
+        if not found:
+            return None
+        if opening == "<" or len(found) > 1:
+            lower_suffix = f"/{suffix.lower()}"
+            found = [i for i in found if self.slashed[i].endswith(lower_suffix)]
+        if len(found) > 1:
+            exact_suffix = f"/{suffix}"
+            found = [i for i in found if f"/{self.rels[i]}".endswith(exact_suffix)] or found
+        return found[0] if len(found) == 1 else None
+
+    def script(self, rel: str, named: str, self_idx: int | None) -> int | None:
+        """The file that an import in `rel` names, looked for as TypeScript, Node.js and the bundlers do.
+
+        `@/` and `~/` stand for the top folder of the project, or for its `src` or `app`."""
+        named = named.split("?", 1)[0].split("#", 1)[0]
+        if not named:
+            return None
+        folder = posixpath.dirname(rel)
+        is_folder = named.rpartition("/")[2] in ("", ".", "..")  # './rates/' isn't rates.ts
+        if named[0] == ".":
+            paths = [self._path(folder, named)]
+        else:
+            above = folder.split("/")[:_DEEPEST] if folder else []
+            paths = [self._path(*above[:k], part, named[2:]) for k in range(len(above) + 1) for part in ("", "src", "app")]
+            below = self._below_root(named[2:].split("/"))
+            paths += [] if below is None else ["/".join(below) or "."]
+        for path in paths:
+            stem, ending = posixpath.splitext(path)
+            if path.lower() not in self.importable and stem.lower() not in self.importable:
                 continue
-            if seg == "..":
-                depth -= 1
-                if depth < 0:
-                    stayed_inside = False
-                    break
+            end_low = ending.lower()
+            sources = [stem + e for e in _COMPILED_FROM.get(end_low, ())]
+            decls = [stem + e for e in _DECL_FROM.get(end_low, ())]
+            if rel.lower().endswith(_TS_ENDINGS):
+                names, endings = [*sources, path, *decls], _TS_ENDINGS + _JS_ENDINGS + _TS_DECL_ENDINGS
             else:
-                if seg.lower() in _SKIP_DIRS_LOWER or seg.startswith("."):
-                    stayed_inside = False
-                    break
-                depth += 1
-        if stayed_inside:
-            return os.path.normpath(os.path.join(dir_real, raw_rel))
-    return os.path.realpath(os.path.join(dir_real, raw_rel))
+                names, endings = [path, *sources, *decls], _JS_ENDINGS + _TS_ENDINGS + _TS_DECL_ENDINGS
+            inside = "" if path == "." else f"{path}/"
+            files = [] if is_folder else [*names, *(path + e for e in endings)]
+            for name in (*files, *(f"{inside}index{e}" for e in endings)):
+                i = self._at(name, self_idx)
+                if i is not None:
+                    return i
+        return None
 
+    def python_tops(self, rel: str) -> list[str]:
+        """Where Python may start to look for an import in `rel`: in each folder above it that is no package, and its `src`."""
+        folders = rel.split("/")[:-1][:_DEEPEST]
+        starts = [folders[:k] for k in range(len(folders) + 1) if not k or "/".join(folders[:k]) not in self.packages]
+        return ["".join(f"{part}." for part in start + more) for start in starts for more in ([], ["src"])]
 
-def _resolve_rel_js_str(
-    dir_real: str,
-    rel_dir_depth: int,
-    raw_imp: str,
-    by_res_str: Mapping[str, int],
-    *,
-    has_dir_symlinks: bool,
-) -> int | None:
-    cand_base = _resolve_rel_str_fast(dir_real, rel_dir_depth, raw_imp, has_dir_symlinks=has_dir_symlinks)
-    j = by_res_str.get(cand_base)
-    if j is not None:
-        return j
-    bname = os.path.basename(cand_base)
-    dot = bname.rfind(".")
-    has_suffix = dot > 0 and dot < len(bname) - 1
-    if not has_suffix:
-        sep = os.sep
-        for ext in (".mjs", ".js", ".ts", ".tsx", ".jsx", ".cjs"):
-            j = by_res_str.get(cand_base + ext)
-            if j is not None:
-                return j
-            j = by_res_str.get(f"{cand_base}{sep}index{ext}")
-            if j is not None:
-                return j
-    return None
+    def module(self, tops: Sequence[str], base: str, sub: str = "") -> int | None:
+        """The module of `import base`, or of `from base import x`, where `sub` is `base.x` and may be a module too."""
+        relative = base[0] == "."
+        standard = not relative and base.split(".", 1)[0] in sys.stdlib_module_names
+        if relative or standard:  # `import logging` is Python's own, and not the app/logging.py beside the file
+            tops = [""] if relative or "" not in self.packages else []
+
+        def find(name: str) -> int | None:
+            for top in tops:
+                if top + name in self.modules:
+                    return self.modules[top + name]
+            below = None if relative else self._below_root(name.split("."))
+            return None if below is None else self.modules.get(".".join(below))
+
+        names = [name.lstrip(".") for name in (sub, base) if name]
+        for name in names:
+            i = find(name)
+            if i is not None:
+                return i
+        name = names[-1]
+        for _ in range(_DEEPEST):
+            name = name.rpartition(".")[0]
+            if not name:
+                break
+            i = find(name)
+            if i is not None:
+                return i
+        if not relative and not standard:
+            for name in names:
+                i = self.module_ends.get(name)
+                if i is not None:
+                    return i
+        return None
 
 
 def build_code_graph(
@@ -1105,44 +1186,45 @@ def build_code_graph(
     *,
     include_subdirs: Sequence[str] | None = None,
     test_subdirs: Sequence[str] | None = None,
-    max_files: int = 2000,
+    max_files: int = MAX_GRAPH_FILES,
+    left_out: Mapping[str, set[str]] | None = None,
     _sources_cache: Mapping[str, str] | None = None,
     _ast_cache: Mapping[str, ast.Module | None] | None = None,
     _fused_imports: Mapping[str, list[tuple[str, tuple[str, ...]]]] | None = None,
 ) -> CodeGraph:
-    """Build directed + undirected dependency graph across Python, JS/TS/MJS, C/C++, and Rust."""
+    """Build directed + undirected dependency graph across Python, JS/TS/MJS, C/C++, and Rust.
+
+    ``left_out`` gets names of what isn't in it: files past ``max_files`` under "over_the_limit",
+    and folders that can't be listed under "unreadable".
+    """
     root_p = pathlib.Path(root).resolve()
-    all_entries, has_dir_symlinks = _iter_repo_file_entries(root_p, include_subdirs, max_files=max_files)
-    if include_subdirs:
-        has_dir_symlinks = True
+    all_fps = _iter_repo_files(root_p, include_subdirs, max_files=max_files, left_out=left_out)
     if test_subdirs:
-        extra_entries, extra_symlinks = _iter_repo_file_entries(root_p, test_subdirs, max_files=max_files)
-        has_dir_symlinks = True
-        _ = extra_symlinks
-        seen_all = {e[2] for e in all_entries}
-        for ent in extra_entries:
-            if ent[2] not in seen_all:
-                all_entries.append(ent)
-                seen_all.add(ent[2])
-        all_entries.sort(key=lambda t: t[1])
+        extra_tests = _iter_repo_files(root_p, test_subdirs, max_files=max_files, left_out=left_out)
+        seen_all = {p.resolve() for p in all_fps}
+        for fp in extra_tests:
+            if fp.resolve() not in seen_all:
+                all_fps.append(fp)
+                seen_all.add(fp.resolve())
+        all_fps.sort(key=lambda p: p.relative_to(root_p).as_posix())
 
-    src_entries: list[tuple[pathlib.Path, str, str, str]] = []
-    test_entries: list[tuple[pathlib.Path, str, str, str]] = []
-    for ent in all_entries:
-        if _is_test_rel(ent[1]):
-            test_entries.append(ent)
+    src_fps: list[pathlib.Path] = []
+    test_fps: list[pathlib.Path] = []
+    for fp in all_fps:
+        rel = fp.relative_to(root_p).as_posix()
+        if _is_test_rel(rel):
+            test_fps.append(fp)
         else:
-            src_entries.append(ent)
+            src_fps.append(fp)
 
-    src_fps = [e[0] for e in src_entries]
-    test_fps = [e[0] for e in test_entries]
-    nodes = tuple(e[1] for e in src_entries)
-    test_nodes = tuple(e[1] for e in test_entries)
+    nodes = tuple(fp.relative_to(root_p).as_posix() for fp in src_fps)
+    test_nodes = tuple(fp.relative_to(root_p).as_posix() for fp in test_fps)
+    if left_out is not None:
+        left_out["over_the_limit"].difference_update(nodes, test_nodes)
     n = len(nodes)
 
     # Lookup indices for multi-language resolution
-    mod_to_idx: dict[str, int] = {}
-    by_res_str: dict[str, int] = {}
+    files = _FilesByName(nodes, _root_parts(root_p))
     by_basename: dict[str, list[int]] = defaultdict(list)
     rust_stem_to_idx: dict[str, int] = {}
     swift_sym_owners: dict[str, set[int]] = defaultdict(set)
@@ -1165,12 +1247,13 @@ def build_code_graph(
 
     # Stage 8d: batch-scan non-Python JS/TS, C/C++, Rust, Swift files in one C++20 call
     native_graph_imports: dict[str, dict[int, list[str]]] = {}
-    nonpy_raw_bytes: dict[str, bytes] = {}
+    nonpy_sources_cache: dict[str, str] = {}
+    unreadable_rels: set[str] = set()
     if has_graph_native:
         graph_batch_in: list[tuple[str, str | bytes, int, int]] = []
         seen_nonpy_rels: set[str] = set()
-        for is_src, entries in ((True, src_entries), (False, test_entries)):
-            for fp, rel, _res, _dreal in entries:
+        for is_src, fp_list, rel_list in ((True, src_fps, nodes), (False, test_fps, test_nodes)):
+            for fp, rel in zip(fp_list, rel_list):
                 if rel in seen_nonpy_rels:
                     continue
                 suf = fp.suffix.lower()
@@ -1179,13 +1262,16 @@ def build_code_graph(
                     continue
                 seen_nonpy_rels.add(rel)
                 if _sources_cache is not None and rel in _sources_cache:
-                    payload: str | bytes = _sources_cache[rel]
+                    payload = _sources_cache[rel]
                 else:
-                    raw_b = _read_norm_utf8_bytes(fp)
-                    if raw_b is None:
+                    try:
+                        payload = read_text_file(fp)
+                    except OSError:
+                        unreadable_rels.add(rel)
+                        if left_out is not None:
+                            left_out["unreadable"].add(rel)
                         continue
-                    nonpy_raw_bytes[rel] = raw_b
-                    payload = raw_b
+                    nonpy_sources_cache[rel] = payload
                 fl = (GRAPH_F_SWIFT_DECLS | GRAPH_F_SWIFT_REFS) if (suf == ".swift" and is_src) else (
                     GRAPH_F_SWIFT_REFS if suf == ".swift" else 0
                 )
@@ -1195,15 +1281,11 @@ def build_code_graph(
             if got_g is not None:
                 native_graph_imports = got_g
 
-    for i, (fp, rel, res_str, _dreal) in enumerate(src_entries):
-        by_res_str[res_str] = i
+    for i, fp in enumerate(src_fps):
+        rel = nodes[i]
         by_basename[fp.name].append(i)
         suf = fp.suffix.lower()
-        if suf == ".py":
-            mod = _py_mod_name(rel)
-            if mod:
-                mod_to_idx[mod] = i
-        elif suf == ".rs":
+        if suf == ".rs":
             rust_stem_to_idx[fp.stem] = i
         elif suf == ".swift":
             g_entry = native_graph_imports.get(rel)
@@ -1216,12 +1298,17 @@ def build_code_graph(
             else:
                 if _sources_cache is not None and rel in _sources_cache:
                     stxt = _sources_cache[rel]
-                elif rel in nonpy_raw_bytes:
-                    stxt = nonpy_raw_bytes[rel].decode("utf-8", errors="replace")
+                elif rel in nonpy_sources_cache:
+                    stxt = nonpy_sources_cache[rel]
+                elif rel in unreadable_rels:
+                    stxt = ""
                 else:
                     try:
-                        stxt = fp.read_text(encoding="utf-8", errors="replace")
+                        stxt = read_text_file(fp)
                     except OSError:
+                        unreadable_rels.add(rel)
+                        if left_out is not None:
+                            left_out["unreadable"].add(rel)
                         stxt = ""
                 swift_sources_cache[i] = stxt
                 for sym in _extract_swift_declared_types(stxt, fp.stem):
@@ -1232,109 +1319,93 @@ def build_code_graph(
     }
 
     py_tmp_sources: dict[str, str] = {}
-    py_raw_bytes: dict[str, bytes] = {}
-    native_py_imports: dict[str, list[tuple[str, tuple[str, ...]]]] = dict(_fused_imports) if _fused_imports else {}
-    py_batch_in: list[tuple[str, str | bytes]] = []
-    seen_py_rels: set[str] = set()
-    has_py_native = stage4_lib is not None and hasattr(stage4_lib, "prism_extract_py_imports_raw_batch")
-    for fp, rel, _res, _dreal in (*src_entries, *test_entries):
-        if fp.suffix.lower() != ".py" or rel in seen_py_rels:
-            continue
-        seen_py_rels.add(rel)
-        if _ast_cache is not None and rel in _ast_cache:
-            continue
-        if rel in native_py_imports:
-            continue
-        if _sources_cache is not None and rel in _sources_cache:
-            txt = _sources_cache[rel]
+    native_py_imports: dict[str, list[tuple[str, tuple[str, ...]]]] = (
+        dict(_fused_imports) if (_fused_imports and ast.parse is _ORIG_AST_PARSE) else {}
+    )
+    has_py_native = (
+        stage4_lib is not None
+        and ast.parse is _ORIG_AST_PARSE
+        and hasattr(stage4_lib, "prism_extract_py_imports_raw_batch")
+    )
+    if has_py_native:
+        py_batch_in: list[tuple[str, str | bytes]] = []
+        seen_py_rels: set[str] = set()
+        for fp, rel in (*zip(src_fps, nodes), *zip(test_fps, test_nodes)):
+            if fp.suffix.lower() not in (".py", ".pyw") or rel in seen_py_rels:
+                continue
+            seen_py_rels.add(rel)
+            if _ast_cache is not None and rel in _ast_cache:
+                continue
+            if rel in native_py_imports:
+                continue
+            if _sources_cache is not None and rel in _sources_cache:
+                txt = _sources_cache[rel]
+            else:
+                try:
+                    txt = read_text_file(fp)
+                except OSError:
+                    unreadable_rels.add(rel)
+                    if left_out is not None:
+                        left_out["unreadable"].add(rel)
+                    continue
+                py_tmp_sources[rel] = txt
             if "import" not in txt:
                 native_py_imports[rel] = []
-            elif has_py_native and len(txt) <= _PY_IMPORT_AST_MAX_CHARS:
+            elif len(txt) <= _PY_IMPORT_AST_MAX_CHARS:
                 py_batch_in.append((rel, txt))
-        elif has_py_native:
-            raw_b = _read_norm_utf8_bytes(fp)
-            if raw_b is None:
-                continue
-            if b"import" not in raw_b:
-                native_py_imports[rel] = []
-                continue
-            if len(raw_b) <= _PY_IMPORT_AST_MAX_CHARS:
-                py_raw_bytes[rel] = raw_b
-                py_batch_in.append((rel, raw_b))
-            else:
-                txt = raw_b.decode("utf-8", errors="replace")
-                py_tmp_sources[rel] = txt
-                if len(txt) <= _PY_IMPORT_AST_MAX_CHARS:
-                    py_batch_in.append((rel, txt))
-        else:
-            try:
-                txt = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            py_tmp_sources[rel] = txt
-    if py_batch_in:
-        got = _extract_py_imports_batch_stage4_native(py_batch_in)
-        if got is not None:
-            native_py_imports.update(got)
+        if py_batch_in:
+            got = _extract_py_imports_batch_stage4_native(py_batch_in)
+            if got is not None:
+                native_py_imports.update(got)
 
-    def _find_targets_for_file(fp: pathlib.Path, rel: str, dir_real: str, self_idx: int | None) -> Counter[int]:
+    def _find_targets_for_file(fp: pathlib.Path, rel: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
         suf = fp.suffix.lower()
-        if suf == ".py":
+        if suf in (".py", ".pyw"):
             if _ast_cache is not None and rel in _ast_cache:
                 cached_tree = _ast_cache[rel]
                 py_imps = _extract_py_imports_from_tree(cached_tree, rel) if cached_tree is not None else []
             elif rel in native_py_imports:
                 py_imps = native_py_imports[rel]
+            elif rel in unreadable_rels:
+                return hits
             else:
                 if _sources_cache is not None and rel in _sources_cache:
                     txt = _sources_cache[rel]
                 elif rel in py_tmp_sources:
                     txt = py_tmp_sources[rel]
-                elif rel in py_raw_bytes:
-                    txt = py_raw_bytes[rel].decode("utf-8", errors="replace")
                 else:
                     try:
-                        txt = fp.read_text(encoding="utf-8", errors="replace")
+                        txt = read_text_file(fp)
                     except OSError:
+                        if left_out is not None:
+                            left_out["unreadable"].add(rel)
                         return hits
                 py_imps = _extract_py_imports(txt, rel)
+            tops = files.python_tops(rel)
             for base, subs in py_imps:
-                if not subs:
-                    j = _resolve_py_target(base, mod_to_idx)
-                    if j is not None and j != self_idx:
-                        hits[j] += 1
-                    continue
-                for sub in subs:
-                    # Prefer exact submodule match; fall back to `base` only if `sub` is a symbol inside `base`.
-                    j = mod_to_idx.get(sub)
-                    if j is None:
-                        j = _resolve_py_target(base, mod_to_idx)
+                for sub in subs or ("",):
+                    j = files.module(tops, base, sub)
                     if j is not None and j != self_idx:
                         hits[j] += 1
             return hits
 
-        rel_dir_depth = rel.count("/")
         g_entry = native_graph_imports.get(rel)
         if g_entry is not None:
-            if suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
+            if suf in _SCRIPT_SUFFIXES:
                 for raw_imp in g_entry.get(GRAPH_TOK_JS_RUNTIME_SPEC, ()):
-                    j = _resolve_rel_js_str(dir_real, rel_dir_depth, raw_imp, by_res_str, has_dir_symlinks=has_dir_symlinks)
-                    if j is not None and j != self_idx:
+                    j = files.script(rel, raw_imp, self_idx)
+                    if j is not None:
                         hits[j] += 1
-            elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
+            elif suf in _C_SUFFIXES:
                 for inc in g_entry.get(GRAPH_TOK_CPP_INCLUDE, ()):
-                    if "\x00" in inc:
-                        continue
-                    cand = _resolve_rel_str_fast(dir_real, rel_dir_depth, inc, has_dir_symlinks=has_dir_symlinks)
-                    j_hit = by_res_str.get(cand)
-                    if j_hit is not None and j_hit != self_idx:
-                        hits[j_hit] += 1
-                    else:
-                        bname = pathlib.PurePosixPath(inc).name
-                        matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
-                        if len(matches) == 1:
-                            hits[matches[0]] += 1
+                    j = files.header(rel, '"', inc, self_idx)
+                    if j is not None:
+                        hits[j] += 1
+                for inc in g_entry.get(12, ()):
+                    j = files.header(rel, "<", inc, self_idx)
+                    if j is not None:
+                        hits[j] += 1
             elif suf == ".rs":
                 for mod_name in g_entry.get(GRAPH_TOK_RUST_MOD, ()):
                     j = rust_stem_to_idx.get(mod_name)
@@ -1351,36 +1422,33 @@ def build_code_graph(
                         hits[j] += 1
             return hits
 
+        if rel in unreadable_rels:
+            return hits
         if self_idx is not None and self_idx in swift_sources_cache:
             txt = swift_sources_cache[self_idx]
         elif _sources_cache is not None and rel in _sources_cache:
             txt = _sources_cache[rel]
-        elif rel in nonpy_raw_bytes:
-            txt = nonpy_raw_bytes[rel].decode("utf-8", errors="replace")
+        elif rel in nonpy_sources_cache:
+            txt = nonpy_sources_cache[rel]
         else:
             try:
-                txt = fp.read_text(encoding="utf-8", errors="replace")
+                txt = read_text_file(fp)
             except OSError:
+                if left_out is not None:
+                    left_out["unreadable"].add(rel)
                 return hits
-        if suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
+        if suf in _SCRIPT_SUFFIXES:
             for raw_imp in _extract_js_runtime_imports(txt):
-                j = _resolve_rel_js_str(dir_real, rel_dir_depth, raw_imp, by_res_str, has_dir_symlinks=has_dir_symlinks)
-                if j is not None and j != self_idx:
+                j = files.script(rel, raw_imp, self_idx)
+                if j is not None:
                     hits[j] += 1
-        elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
-            for m in _CPP_INCLUDE_RX.finditer(txt):
-                inc = m.group(1)
-                if "\x00" in inc:
-                    continue
-                cand = _resolve_rel_str_fast(dir_real, rel_dir_depth, inc, has_dir_symlinks=has_dir_symlinks)
-                j_hit = by_res_str.get(cand)
-                if j_hit is not None and j_hit != self_idx:
-                    hits[j_hit] += 1
-                else:
-                    bname = pathlib.PurePosixPath(inc).name
-                    matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
-                    if len(matches) == 1:
-                        hits[matches[0]] += 1
+        elif suf in _C_SUFFIXES:
+            norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
+            for m in _CPP_INCLUDE_RX.finditer(norm_txt):
+                q, a = m.groups()
+                j = files.header(rel, '"' if q is not None else "<", q if q is not None else a, self_idx)
+                if j is not None:
+                    hits[j] += 1
         elif suf == ".rs":
             for m in _RUST_MOD_RX.finditer(txt):
                 j = rust_stem_to_idx.get(m.group(1))
@@ -1402,8 +1470,8 @@ def build_code_graph(
     dir_weights: dict[tuple[int, int], float] = defaultdict(float)
     undir_weights: dict[tuple[int, int], float] = defaultdict(float)
 
-    for i, (fp, rel, _res, dreal) in enumerate(src_entries):
-        hits = _find_targets_for_file(fp, rel, dreal, i)
+    for i, fp in enumerate(src_fps):
+        hits = _find_targets_for_file(fp, nodes[i], i)
         for j, cnt in hits.items():
             w = float(cnt)
             dir_weights[(i, j)] += w
@@ -1442,8 +1510,8 @@ def build_code_graph(
 
     # Map every test file to the source files it imports/references
     test_to_src: dict[str, tuple[str, ...]] = {}
-    for fp, trel, _res, dreal in test_entries:
-        hits = _find_targets_for_file(fp, trel, dreal, None)
+    for fp, trel in zip(test_fps, test_nodes):
+        hits = _find_targets_for_file(fp, trel, None)
         # Fallback name match (e.g. test_foo.py -> foo.py, foo.test.mjs -> foo.mjs) when no explicit import matched
         if not hits:
             stem = fp.stem
@@ -1457,7 +1525,7 @@ def build_code_graph(
                 stem = stem[:-5]
             elif stem.endswith("Test"):
                 stem = stem[:-4]
-            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".swift", ".cpp", ".c"):
+            for cand_ext in (".py", ".pyw", ".mjs", ".js", ".ts", ".rs", ".swift", ".cpp", ".c"):
                 cands = by_basename.get(stem + cand_ext, ())
                 if len(cands) == 1:
                     hits[cands[0]] += 1
@@ -2271,10 +2339,11 @@ def analyze_modal_mismatch(
 
     try:
         proc = subprocess.run(
-            ["git", "log", f"-n{max_commits}", "--name-only", "--pretty=format:===COMMIT==="],
+            [*GIT_PLAIN_NAMES, "log", f"-n{max_commits}", "--relative", "--name-only", "--pretty=format:===COMMIT===", "--", "."],
             cwd=str(root_p),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
         )
     except (OSError, subprocess.SubprocessError):
@@ -2437,6 +2506,11 @@ def build_code_graph_from_sources(
     n = len(nodes)
     node_idx = {k: i for i, k in enumerate(nodes)}
 
+    files = _FilesByName([_plain_rel(rel) for rel in nodes], _root_parts(root))
+    by_basename: dict[str, list[int]] = defaultdict(list)
+    rust_stem_to_idx: dict[str, int] = {}
+    swift_sym_owners: dict[str, set[int]] = defaultdict(set)
+
     # Build distinctive symbol -> defining file index map for cross-language directed edges
     sym_owners: dict[str, set[int]] = defaultdict(set)
     if events_by_path:
@@ -2446,10 +2520,11 @@ def build_code_graph_from_sources(
                 eid = getattr(ev, "event_id", "")
                 if kind in ("doc", "imports", "block") or "::" not in eid:
                     continue
-                raw_sym = eid.rsplit("::", 1)[1].split("@", 1)[0]
-                short_sym = raw_sym.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
-                for cand in (raw_sym, short_sym):
-                    if len(cand) >= 4 and cand.lower() not in _GENERIC_SYM_STOP and _SYM_WORD_RX.fullmatch(cand):
+                raw_sym = name_in_code(ev)
+                if raw_sym == "module.exports" and kind != "method":
+                    continue
+                for cand in (raw_sym, raw_sym.rsplit(".", 1)[-1]):
+                    if cand.lower() not in _GENERIC_SYM_STOP and names_in(cand, _SYM_WORD_RX, (cand,)) == [cand]:
                         sym_owners[cand].add(i)
     # Only keep symbols uniquely (or cleanly) owned by 1-2 source files to avoid noise
     unique_sym_owners: dict[str, tuple[int, ...]] = {
@@ -2457,6 +2532,7 @@ def build_code_graph_from_sources(
         for sym, owners in sym_owners.items()
         if 1 <= len(owners) <= 2
     }
+    with_signs = names_with_signs(unique_sym_owners)
 
     from prism._native_loader import (
         GRAPH_F_JS_SPLIT,
@@ -2481,24 +2557,28 @@ def build_code_graph_from_sources(
     native_graph_mem: dict[str, dict[int, list[str]]] = {}
     if stage4_lib_mem is not None:
         py_mem_in: list[tuple[str, str]] = []
+        py_plain_to_rel: dict[str, str] = {}
         graph_mem_in: list[tuple[str, str, int, int]] = []
         want_syms_flag = GRAPH_F_SYM_WORDS if unique_sym_owners else 0
         for is_src, rel_seq in ((True, nodes), (False, test_nodes)):
             for rel in rel_seq:
-                pp_m = pathlib.PurePosixPath(rel.replace("\\", "/"))
+                plain_m = _plain_rel(rel)
+                pp_m = pathlib.PurePosixPath(plain_m)
                 suf_m = pp_m.suffix.lower()
                 txt_m = sources_by_path.get(rel, "")
-                if suf_m == ".py":
-                    if "import" not in txt_m:
-                        native_py_mem[rel] = []
-                    elif "\\" not in rel and len(txt_m) <= _PY_IMPORT_AST_MAX_CHARS:
-                        py_mem_in.append((rel, txt_m))
-                    if want_syms_flag:
+                if suf_m in (".py", ".pyw"):
+                    if ast.parse is _ORIG_AST_PARSE:
+                        if "import" not in txt_m:
+                            native_py_mem[rel] = []
+                        elif len(txt_m) <= _PY_IMPORT_AST_MAX_CHARS and plain_m not in py_plain_to_rel:
+                            py_plain_to_rel[plain_m] = rel
+                            py_mem_in.append((plain_m, txt_m))
+                    if want_syms_flag and txt_m.isascii():
                         graph_mem_in.append((rel, txt_m, GRAPH_LANG_GENERIC, want_syms_flag))
                 else:
                     lid = _GRAPH_NONPY_EXT_TO_LANG.get(suf_m)
                     if lid is not None and lid != 5:
-                        fl = want_syms_flag
+                        fl = want_syms_flag if txt_m.isascii() else 0
                         if lid == 1:  # JS/TS
                             fl |= GRAPH_F_JS_SPLIT
                         elif lid == 4:  # Swift
@@ -2506,33 +2586,23 @@ def build_code_graph_from_sources(
                             if is_src:
                                 fl |= GRAPH_F_SWIFT_DECLS
                         graph_mem_in.append((rel, txt_m, lid, fl))
-                    elif want_syms_flag:
+                    elif want_syms_flag and txt_m.isascii():
                         graph_mem_in.append((rel, txt_m, GRAPH_LANG_GENERIC, want_syms_flag))
         if py_mem_in:
             got_pm = _extract_py_imports_batch_stage4_native(py_mem_in)
             if got_pm is not None:
-                native_py_mem.update(got_pm)
+                for plain_m, imps in got_pm.items():
+                    native_py_mem[py_plain_to_rel[plain_m]] = imps
         if graph_mem_in:
             got_gm = _extract_graph_imports_batch_stage8d(graph_mem_in)
             if got_gm is not None:
                 native_graph_mem = got_gm
 
-    mod_to_idx: dict[str, int] = {}
-    by_posix: dict[str, int] = {}
-    by_basename: dict[str, list[int]] = defaultdict(list)
-    rust_stem_to_idx: dict[str, int] = {}
-    swift_sym_owners: dict[str, set[int]] = defaultdict(set)
-
     for i, rel in enumerate(nodes):
         pp = pathlib.PurePosixPath(rel.replace("\\", "/"))
-        by_posix[pp.as_posix()] = i
         by_basename[pp.name].append(i)
         suf = pp.suffix.lower()
-        if suf == ".py":
-            mod = _py_mod_name(pp.as_posix())
-            if mod:
-                mod_to_idx[mod] = i
-        elif suf == ".rs":
+        if suf == ".rs":
             rust_stem_to_idx[pp.stem] = i
         elif suf == ".swift":
             g_entry_s = native_graph_mem.get(rel)
@@ -2552,44 +2622,21 @@ def build_code_graph_from_sources(
 
     def _find_targets_in_memory(rel: str, txt: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
-        pp = pathlib.PurePosixPath(rel.replace("\\", "/"))
-        suf = pp.suffix.lower()
+        plain = _plain_rel(rel)
+        suf = pathlib.PurePosixPath(plain).suffix.lower()
         type_only_js_targets: set[int] = set()
         runtime_js_targets: set[int] = set()
         type_only_js_syms: set[str] = set()
         g_entry = native_graph_mem.get(rel)
-        if suf == ".py":
-            py_imps_mem = native_py_mem[rel] if rel in native_py_mem else _extract_py_imports(txt, pp.as_posix())
+        if suf in (".py", ".pyw"):
+            tops = files.python_tops(plain)
+            py_imps_mem = native_py_mem[rel] if rel in native_py_mem else _extract_py_imports(txt, plain)
             for base, subs in py_imps_mem:
-                if not subs:
-                    j = _resolve_py_target(base, mod_to_idx)
+                for sub in subs or ("",):
+                    j = files.module(tops, base, sub)
                     if j is not None and j != self_idx:
                         hits[j] += 1
-                    continue
-                for sub in subs:
-                    j = mod_to_idx.get(sub)
-                    if j is None:
-                        j = _resolve_py_target(base, mod_to_idx)
-                    if j is not None and j != self_idx:
-                        hits[j] += 1
-        elif suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
-            def _resolve_in_mem_js(raw_imp: str) -> int | None:
-                cand_base = str(pp.parent.joinpath(raw_imp))
-                norm_parts: list[str] = []
-                for part in cand_base.replace("\\", "/").split("/"):
-                    if not part or part == ".":
-                        continue
-                    if part == ".." and norm_parts:
-                        norm_parts.pop()
-                    else:
-                        norm_parts.append(part)
-                norm_base = "/".join(norm_parts)
-                for ext in ("", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.js"):
-                    j = by_posix.get(norm_base + ext)
-                    if j is not None and j != self_idx:
-                        return j
-                return None
-
+        elif suf in _SCRIPT_SUFFIXES:
             if g_entry is not None:
                 rt_specs = g_entry.get(GRAPH_TOK_JS_RUNTIME_SPEC, [])
                 type_specs = g_entry.get(GRAPH_TOK_JS_TYPE_SPEC, [])
@@ -2597,32 +2644,31 @@ def build_code_graph_from_sources(
             else:
                 rt_specs, type_specs, type_only_js_syms = _extract_js_imports_split(txt)
             for raw_imp in rt_specs:
-                j = _resolve_in_mem_js(raw_imp)
+                j = files.script(plain, raw_imp, self_idx)
                 if j is not None:
                     hits[j] += 1
                     runtime_js_targets.add(j)
             for raw_imp in type_specs:
-                j = _resolve_in_mem_js(raw_imp)
+                j = files.script(plain, raw_imp, self_idx)
                 if j is not None:
                     type_only_js_targets.add(j)
-        elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
+        elif suf in _C_SUFFIXES:
             if g_entry is not None:
                 for inc in g_entry.get(GRAPH_TOK_CPP_INCLUDE, ()):
-                    if "\x00" in inc:
-                        continue
-                    bname = pathlib.PurePosixPath(inc).name
-                    matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
-                    if len(matches) == 1:
-                        hits[matches[0]] += 1
+                    j = files.header(plain, '"', inc, self_idx)
+                    if j is not None:
+                        hits[j] += 1
+                for inc in g_entry.get(12, ()):
+                    j = files.header(plain, "<", inc, self_idx)
+                    if j is not None:
+                        hits[j] += 1
             else:
-                for m in _CPP_INCLUDE_RX.finditer(txt):
-                    inc = m.group(1)
-                    if "\x00" in inc:
-                        continue
-                    bname = pathlib.PurePosixPath(inc).name
-                    matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
-                    if len(matches) == 1:
-                        hits[matches[0]] += 1
+                norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
+                for m in _CPP_INCLUDE_RX.finditer(norm_txt):
+                    q, a = m.groups()
+                    j = files.header(plain, '"' if q is not None else "<", q if q is not None else a, self_idx)
+                    if j is not None:
+                        hits[j] += 1
         elif suf == ".rs":
             if g_entry is not None:
                 for mod_name in g_entry.get(GRAPH_TOK_RUST_MOD, ()):
@@ -2661,11 +2707,17 @@ def build_code_graph_from_sources(
         # barrels stay zero-weight while preserving genuine cross-language runtime symbol calls.
         if unique_sym_owners:
             skip_targets = type_only_js_targets - runtime_js_targets
-            if g_entry is not None:
+            rel_with_signs = with_signs if (with_signs and has_signed_names(rel)) else ()
+            if g_entry is not None and not rel_with_signs and txt.isascii():
                 words: set[str] | list[str] = g_entry.get(GRAPH_TOK_SYM_WORD, ())
             else:
-                sym_scan_txt = _strip_js_type_only_imports(txt) if suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx") else txt
-                words = set(_SYM_WORD_RX.findall(sym_scan_txt)) - type_only_js_syms
+                sym_scan_txt = _strip_js_type_only_imports(txt) if suf in _SCRIPT_SUFFIXES else txt
+                raw_words = names_in(sym_scan_txt, _SYM_WORD_RX, rel_with_signs)
+                if suf in (".py", ".pyi", ".pyw") and not sym_scan_txt.isascii():
+                    from unicodedata import normalize
+                    words = {w if w.isascii() else normalize("NFKC", w) for w in raw_words} - type_only_js_syms
+                else:
+                    words = set(raw_words) - type_only_js_syms
             for w in words:
                 owners = unique_sym_owners.get(w)
                 if not owners:
@@ -2693,7 +2745,7 @@ def build_code_graph_from_sources(
             for suff in ("_test", ".test", ".spec", "Tests", "Test"):
                 if stem.endswith(suff):
                     stem = stem[: -len(suff)]
-            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".swift", ".go", ".cpp", ".cc", ".c"):
+            for cand_ext in (".py", ".pyw", ".mjs", ".js", ".ts", ".rs", ".swift", ".go", ".cpp", ".cc", ".c"):
                 cands = by_basename.get(stem + cand_ext, ())
                 if len(cands) == 1:
                     hits[cands[0]] += 1
@@ -2723,11 +2775,14 @@ def _build_symbol_graph(
     sym_to_idxs: dict[str, list[int]] = defaultdict(list)
     short_names: list[str] = []
     for i, (_, ev) in enumerate(code_evs):
-        raw_sym = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0]
-        short = raw_sym.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        raw_sym = name_in_code(ev)
+        short = raw_sym.rsplit(".", 1)[-1]
         short_names.append(short)
-        if len(short) >= 3 and short.lower() not in _GENERIC_SYM_STOP:
+        if raw_sym == "module.exports" and getattr(ev, "kind", "") != "method":
+            continue
+        if len(short) > 1 and short.lower() not in _GENERIC_SYM_STOP:
             sym_to_idxs[short].append(i)
+    with_signs = names_with_signs(sym_to_idxs)
 
     dir_weights: dict[tuple[int, int], float] = defaultdict(float)
     lines_cache = {p: txt.splitlines() for p, txt in sources_by_path.items()}
@@ -2735,7 +2790,14 @@ def _build_symbol_graph(
         src_lines = lines_cache.get(p, ())
         body = "\n".join(src_lines[max(0, ev.start_line - 1) : ev.end_line])
         own = short_names[i]
-        for w in set(_SYM_WORD_RX.findall(body)):
+        p_with_signs = with_signs if (with_signs and has_signed_names(p)) else ()
+        raw_words = names_in(body, _SYM_WORD_RX, p_with_signs)
+        if p.lower().endswith((".py", ".pyi", ".pyw")) and not body.isascii():
+            from unicodedata import normalize
+            body_words = {w if w.isascii() else normalize("NFKC", w) for w in raw_words}
+        else:
+            body_words = set(raw_words)
+        for w in body_words:
             if w == own:
                 continue
             targets = sym_to_idxs.get(w)

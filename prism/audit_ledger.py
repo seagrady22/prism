@@ -12,7 +12,8 @@ append-only JSONL frame carrying:
 Security / Blue-Team properties:
   - Refuses symlinks (`O_NOFOLLOW` where available + explicit `is_symlink()` check)
   - Owner-only `0o600` file permissions on creation
-  - Process-local `RLock` + POSIX `fcntl.flock` exclusive lock around read-tail + append
+  - Process-local `RLock` + an exclusive lock between processes around read-tail + append
+    (`fcntl.flock`, or `msvcrt.locking` on Windows)
   - Pure Python stdlib (depends only on leaf module `prism.driver_lang`).
 """
 from __future__ import annotations
@@ -25,13 +26,16 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any, Mapping, Sequence
 
 try:
     import fcntl
-except ImportError:  # pragma: no cover - Windows fallback
+except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
+    import msvcrt
 
+from prism._safe_io import open_text
 from prism.driver_lang import (
     DriverManeuver,
     DriverTrip,
@@ -55,6 +59,34 @@ __all__ = [
 
 AUDIT_SCHEMA = "prism.audit.v1"
 GENESIS_HASH = "GENESIS"
+
+
+_LOCK_BYTE = 0x7FFFFFFE  # Windows locks bytes, and others cannot read a locked one, so lock one far past the end
+
+
+def _lock_file(fd: int) -> None:
+    """Wait for the ledger, which other servers may be writing too."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+    give_up = time.monotonic() + 10
+    while True:
+        os.lseek(fd, _LOCK_BYTE, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return
+        except OSError:
+            if time.monotonic() > give_up:
+                raise
+            time.sleep(0.002)
+
+
+def _unlock_file(fd: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    else:
+        os.lseek(fd, _LOCK_BYTE, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 def _utc_now_iso() -> str:
@@ -319,13 +351,15 @@ class PrismAuditLedger:
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         fd = os.open(str(self.path), flags, 0o600)
+        locked = False
         try:
-            try:
-                os.chmod(fd, 0o600)
-            except OSError:
-                pass
-            if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+            if os.name != "nt":  # Windows has no owner-only mode, and before Python 3.13 no chmod for an open file
+                try:
+                    os.chmod(fd, 0o600)
+                except OSError:
+                    pass
+            _lock_file(fd)
+            locked = True
             with os.fdopen(fd, "r+", encoding="utf-8", closefd=False) as fobj:
                 last_seq, prev_hash = self._read_tail_state(fobj)
                 entry_body["seq"] = last_seq + 1
@@ -344,9 +378,9 @@ class PrismAuditLedger:
             self._write_errors += 1
             raise
         finally:
-            if fcntl is not None:
+            if locked:
                 try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    _unlock_file(fd)
                 except OSError:
                     pass
             try:
@@ -361,7 +395,7 @@ def load_audit_entries(path: str | Path) -> list[dict[str, Any]]:
     if not p.is_file():
         return []
     entries: list[dict[str, Any]] = []
-    with p.open("r", encoding="utf-8", errors="replace") as fh:
+    with open_text(p) as fh:
         for ln in fh:
             s = ln.strip()
             if not s:
@@ -393,7 +427,7 @@ def verify_audit_chain(path: str | Path) -> AuditChainVerification:
     last_ts = ""
     models: set[str] = set()
 
-    with p.open("r", encoding="utf-8", errors="replace") as fh:
+    with open_text(p) as fh:
         for line_no, raw in enumerate(fh, start=1):
             s = raw.strip()
             if not s:

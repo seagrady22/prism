@@ -22,6 +22,7 @@ import pathlib
 import re
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import files_below, read_text_file
 from prism.recursive import POLES_12, compute_file_12x12_matrix, hermitian_purity
 from prism.skeleton import estimate_tokens
 
@@ -91,8 +92,8 @@ _CPP_FILE_SUFFIXES: frozenset[str] = frozenset(
 )
 
 
-class _FuncMetricsVisitor(ast.NodeVisitor):
-    """Collect structural compute vs I/O vs dynamic-Python AST metrics for one function."""
+class _FuncMetricsVisitor:
+    """Collect structural compute vs I/O vs dynamic-Python AST metrics for one function iteratively."""
 
     def __init__(self) -> None:
         self.loop_depth = 0
@@ -110,91 +111,61 @@ class _FuncMetricsVisitor(ast.NodeVisitor):
         self.has_nested_def = False
         self.calls: list[str] = []
 
-    def _visit_loop(self, node: ast.AST) -> None:
-        self.total_loops += 1
-        self.loop_depth += 1
-        if self.loop_depth > self.max_loop_depth:
-            self.max_loop_depth = self.loop_depth
-        self.generic_visit(node)
-        self.loop_depth -= 1
-
-    def visit_For(self, node: ast.For) -> None:
-        self._visit_loop(node)
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self.has_async = True
-        self._visit_loop(node)
-
-    def visit_While(self, node: ast.While) -> None:
-        self._visit_loop(node)
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        self.comprehensions += 1
-        self._visit_loop(node)
-
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        self.comprehensions += 1
-        self._visit_loop(node)
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        self.comprehensions += 1
-        self._visit_loop(node)
-
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self.comprehensions += 1
-        self._visit_loop(node)
-
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        self.arith_ops += 1
-        self.generic_visit(node)
-
-    def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        self.arith_ops += 1
-        self.generic_visit(node)
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.subscripts += 1
-        self.generic_visit(node)
-
-    def visit_If(self, node: ast.If) -> None:
-        self.branches += 1
-        self.generic_visit(node)
-
-    def visit_Yield(self, node: ast.Yield) -> None:
-        self.has_yield = True
-        self.generic_visit(node)
-
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        self.has_yield = True
-        self.generic_visit(node)
-
-    def visit_Await(self, node: ast.Await) -> None:
-        self.has_async = True
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        cname = ""
-        if isinstance(node.func, ast.Name):
-            cname = node.func.id
-        elif isinstance(node.func, ast.Attribute):
-            cname = node.func.attr
-        if cname:
-            self.calls.append(cname)
-            if cname in ("eval", "exec", "__import__", "setattr", "getattr"):
-                self.has_eval_exec = True
-                self.io_or_dynamic_calls += 2
-            elif cname in _IO_OR_GLUE_CALLS:
-                self.io_or_dynamic_calls += 1
-            elif cname in _COMPUTE_HINTS:
-                self.compute_calls += 1
-        self.generic_visit(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.has_nested_def = True
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.has_nested_def = True
-        self.has_async = True
+    def visit(self, root: ast.AST) -> None:
+        stk: list[ast.AST | None] = [root]
+        while stk:
+            node = stk.pop()
+            if node is None:
+                self.loop_depth -= 1
+                continue
+            if isinstance(node, ast.FunctionDef):
+                self.has_nested_def = True
+                continue
+            if isinstance(node, ast.AsyncFunctionDef):
+                self.has_nested_def = True
+                self.has_async = True
+                continue
+            if isinstance(
+                node,
+                (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp),
+            ):
+                if isinstance(node, ast.AsyncFor):
+                    self.has_async = True
+                elif isinstance(node, (ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp)):
+                    self.comprehensions += 1
+                self.total_loops += 1
+                self.loop_depth += 1
+                if self.loop_depth > self.max_loop_depth:
+                    self.max_loop_depth = self.loop_depth
+                stk.append(None)
+            elif isinstance(node, (ast.BinOp, ast.AugAssign)):
+                self.arith_ops += 1
+            elif isinstance(node, ast.Subscript):
+                self.subscripts += 1
+            elif isinstance(node, ast.If):
+                self.branches += 1
+            elif isinstance(node, (ast.Yield, ast.YieldFrom)):
+                self.has_yield = True
+            elif isinstance(node, ast.Await):
+                self.has_async = True
+            elif isinstance(node, ast.Call):
+                cname = ""
+                if isinstance(node.func, ast.Name):
+                    cname = node.func.id
+                elif isinstance(node.func, ast.Attribute):
+                    cname = node.func.attr
+                if cname:
+                    self.calls.append(cname)
+                    if cname in ("eval", "exec", "__import__", "setattr", "getattr"):
+                        self.has_eval_exec = True
+                        self.io_or_dynamic_calls += 2
+                    elif cname in _IO_OR_GLUE_CALLS:
+                        self.io_or_dynamic_calls += 1
+                    elif cname in _COMPUTE_HINTS:
+                        self.compute_calls += 1
+            children = list(ast.iter_child_nodes(node))
+            for child in reversed(children):
+                stk.append(child)
 
 
 def analyze_python_function_for_cpp(
@@ -295,7 +266,7 @@ def tag_python_file_for_cpp(source: str, rel_path: str) -> list[dict[str, Any]]:
     """Parse one Python file and tag all top-level functions and class methods."""
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return []
     lines = source.splitlines()
     out: list[dict[str, Any]] = []
@@ -323,17 +294,23 @@ def tag_repo_for_py_to_cpp(
     else:
         all_rel = sorted(
             str(p.relative_to(root).as_posix())
-            for p in root.rglob("*")
-            if p.is_file() and ".git" not in p.parts and "__pycache__" not in p.parts
+            for p in files_below(root, lambda name: name in (".git", "__pycache__"))
+            if (p.name.lower().endswith((".py", ".pyw")) or p.suffix.lower() in _CPP_FILE_SUFFIXES)
+            and p.is_file()
+            and ".git" not in p.parts
+            and "__pycache__" not in p.parts
         )
 
-    py_files = [f for f in all_rel if f.endswith(".py") and not pathlib.Path(f).name.startswith("test_")][:max_py_files]
+    py_files = [f for f in all_rel if f.lower().endswith((".py", ".pyw")) and not pathlib.Path(f).name.startswith("test_")][:max_py_files]
     cpp_files = [f for f in all_rel if pathlib.Path(f).suffix.lower() in _CPP_FILE_SUFFIXES]
     is_hybrid = bool(py_files and cpp_files)
 
     all_funcs: list[dict[str, Any]] = []
     for rel in py_files:
-        txt = (root / rel).read_text(errors="replace")
+        try:
+            txt = read_text_file(root / rel)
+        except OSError:
+            continue
         all_funcs.extend(tag_python_file_for_cpp(txt, rel))
 
     counts = {

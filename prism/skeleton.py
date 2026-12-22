@@ -31,15 +31,22 @@ import argparse
 import ast
 import hashlib
 import math
+import os
 import re
+import stat
 import struct
 import sys
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
+from prism._comments import language_of, without_comments_and_strings
+from prism._powershell import PowerShellFile, names_in_powershell, type_in_powershell
+from prism._plain_names import _any_word_rx, calls_in_one_case, has_signed_names, in_one_case, name_in_code, names_in, names_with_signs
+from prism._safe_io import _first_names, _is_missing_path_error, _utf8_output, ends_quietly, files_below, read_text_file
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
 from prism.skeleton_types import (
@@ -65,6 +72,7 @@ from prism.skeleton_types import (
     split_source_lines,
 )
 
+from prism._plain_names import extract_with_plain_names
 from prism.lang_builtin import (
     _CPP_SUFFIXES,
     _GO_MASK_RX,
@@ -206,17 +214,39 @@ def _span_start(node: ast.stmt, lines: Sequence[str], floor: int = 0) -> int:
     return start
 
 
+def _safe_unparse(node: ast.AST) -> str:
+    """`ast.unparse(node)`, falling back to `'...'` when a deep expression hits Python's recursion limit."""
+    try:
+        return ast.unparse(node)
+    except (RecursionError, MemoryError):
+        return "..."
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    """O(1) check for `if __name__ == '__main__':` without walking arbitrarily deep `if` conditions."""
+    return (
+        isinstance(test, ast.Compare)
+        and isinstance(test.left, ast.Name)
+        and test.left.id == "__name__"
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and len(test.comparators) == 1
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value == "__main__"
+    )
+
+
 def _def_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    decs = " ".join(f"@{ast.unparse(d)}" for d in node.decorator_list)
-    ret = f" -> {ast.unparse(node.returns)}" if node.returns else ""
-    sig = f"{decs + ' ' if decs else ''}{'async ' if isinstance(node, ast.AsyncFunctionDef) else ''}def {node.name}({ast.unparse(node.args)}){ret}"
+    decs = " ".join(f"@{_safe_unparse(d)}" for d in node.decorator_list)
+    ret = f" -> {_safe_unparse(node.returns)}" if node.returns else ""
+    sig = f"{decs + ' ' if decs else ''}{'async ' if isinstance(node, ast.AsyncFunctionDef) else ''}def {node.name}({_safe_unparse(node.args)}){ret}"
     doc = _first_doc_line(node)
     return sig + (f"  # {doc}" if doc else "")
 
 
 def _class_signature(node: ast.ClassDef) -> str:
-    decs = " ".join(f"@{ast.unparse(d)}" for d in node.decorator_list)
-    bases = [ast.unparse(b) for b in node.bases] + [ast.unparse(k) for k in node.keywords]
+    decs = " ".join(f"@{_safe_unparse(d)}" for d in node.decorator_list)
+    bases = [_safe_unparse(b) for b in node.bases] + [_safe_unparse(k) for k in node.keywords]
     sig = f"{decs + ' ' if decs else ''}class {node.name}" + (f"({', '.join(bases)})" if bases else "")
     doc = _first_doc_line(node)
     return sig + (f"  # {doc}" if doc else "")
@@ -296,8 +326,8 @@ def _statement_events(
                 end = max(end, int(nxt.end_lineno or nxt.lineno))
                 i += 1
             floor = end
-            add(", ".join(ast.unparse(t).strip("()") for t in targets), "const", start, end, _first_line(node, lines))
-        elif isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'":
+            add(", ".join(_safe_unparse(t).strip("()") for t in targets), "const", start, end, _first_line(node, lines))
+        elif isinstance(node, ast.If) and _is_main_guard(node.test):
             add("__main__", "block", start, end, _first_line(node, lines))
         else:
             add(f"{type(node).__name__.lower()}@L{node.lineno}", "block", start, end, _first_line(node, lines))
@@ -624,6 +654,9 @@ def _extract_python_skeletons_from_fused(
     return res
 
 
+_ORIG_AST_PARSE = ast.parse
+
+
 def extract_python_skeleton(
     source: str,
     path: str,
@@ -638,7 +671,7 @@ def extract_python_skeleton(
     if not source:
         return ()
     evs: tuple[SkeletonEvent, ...] | None = None
-    if tree is None:
+    if tree is None and ast.parse is _ORIG_AST_PARSE:
         evs = _extract_python_skeleton_stage4_native(source, path, band)
     if evs is None:
         lines = _split_lines_lf(source)
@@ -647,12 +680,12 @@ def extract_python_skeleton(
         if tree is None:
             try:
                 tree = ast.parse(source)
-            except (SyntaxError, ValueError) as exc:
+            except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
                 msg = getattr(exc, "msg", None) or str(exc)
                 lineno = getattr(exc, "lineno", None)
                 sig = f"(not parsed: {msg} at line {lineno})" if lineno else f"(not parsed: {msg})"
                 return (_make_event(path, f"{path}::__file__", "file", 1, len(lines), sig, lines, band),)
-        native_evs = _extract_python_skeleton_native(source, path, tree, band)
+        native_evs = _extract_python_skeleton_native(source, path, tree, band) if ast.parse is _ORIG_AST_PARSE else None
         evs = native_evs if native_evs is not None else tuple(_statement_events(tree.body, path, lines, band))
     if not evs:
         lines = _split_lines_lf(source)
@@ -856,6 +889,17 @@ for _export_name, (_mod_name, _fn_name) in LANG_WRAPPERS.items():
 del _export_name, _mod_name, _fn_name
 
 
+# These read letters outside A to Z themselves, some of them in their keywords
+KNOWS_OTHER_LETTERS = frozenset({
+    "extract_bsl_onescript_skeleton",
+    "extract_catala_concerto_ergo_skeleton",
+    "extract_dhall_skeleton",
+    "extract_fennel_skeleton",
+    "extract_python_skeleton",
+    "extract_wenyan_nadeshiko_kumir_skeleton",
+})
+
+
 def extract_skeleton(
     source: str,
     path: str,
@@ -874,7 +918,9 @@ def extract_skeleton(
         return ()
     if tree is not None and fn is extract_python_skeleton:
         return extract_python_skeleton(source, path, band=band, tree=tree)
-    return fn(source, path, band=band)
+    if source.isascii() or fn_name in KNOWS_OTHER_LETTERS:
+        return fn(source, path, band=band)
+    return extract_with_plain_names(fn, source, path, band)
 
 
 
@@ -882,11 +928,12 @@ extract_file_skeleton = extract_skeleton
 
 
 _CALL_EDGE_DECL_RX = re.compile(
-    r"^\s*(?:(?:export|pub|async|static|inline)\s+)*(?:def|class|function|fn|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+    r"^\s*(?:(?:export|pub|async|static|inline)\s+)*(?:def|class|function|fn|struct)\s+([^\W\d]\w*)"
 )
 
 
 _FILE_IDENT_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
+_CALLABLE_IN_VB = ("func", "function", "method")
 _PATH_PART_SPLIT_RX = re.compile(r"[-.]+")
 
 
@@ -990,24 +1037,30 @@ def extract_call_edges(
     sym_by_path_methods: dict[tuple[str, str], list[tuple[str, str, str, bool]]] = {}
     sym_by_cls_leaf: dict[tuple[str, str], list[tuple[str, str, str, bool]]] = {}
     all_syms: set[str] = set()
+    languages = {path: language_of(path, src) for path, src in sources_by_path.items() if src}
 
     for ev in events:
         if "::" not in ev.event_id or ev.kind in ("doc", "imports", "block"):
             continue
-        raw_sym = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0]
+        raw_sym = name_in_code(ev)
+        if raw_sym == "module.exports" and ev.kind != "method":  # each CommonJS file writes it, and none calls another's
+            continue
         short_sym = raw_sym.rsplit(".", 1)[-1]
         owner_cls = raw_sym.rsplit(".", 1)[0] if "." in raw_sym else ""
         # Treat Python single-underscore AND name-mangled `__x` (non-dunder) as private
         is_private = short_sym.startswith("_") and not (
             short_sym.startswith("__") and short_sym.endswith("__")
         )
-        for sym in {raw_sym, short_sym}:
-            if len(sym) >= 3 and sym not in (
+        names: Iterable[str] = {raw_sym, short_sym}
+        if languages.get(ev.path) == "powershell":
+            names, owner_cls = names_in_powershell(ev.kind, short_sym), type_in_powershell(owner_cls)
+        for sym in names:
+            if len(sym) >= (3 if sym.isascii() else 2) and sym not in (
                 "imports", "__all__", "__doc__", "__main__", "__file__", "__init__",
                 "extern_c", "anonymous_namespace", "_fields", "static_assert", "using",
             ):
                 all_syms.add(sym)
-                if owner_cls and sym == short_sym:
+                if owner_cls and sym != raw_sym:
                     m_entry = (ev.event_id, ev.path, owner_cls, is_private)
                     sym_methods_all.setdefault(sym, []).append(m_entry)
                     sym_by_path_cls.setdefault((sym, ev.path, owner_cls), []).append(m_entry)
@@ -1023,13 +1076,39 @@ def extract_call_edges(
 
     if not all_syms:
         return {}
+    with_signs = names_with_signs(all_syms)
+    powershell = {path: PowerShellFile(sources_by_path[path], path) for path, lang in languages.items() if lang == "powershell"}
+    ps_scoped_spans: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for ev in events:
+        if ev.path in powershell and ev.kind in ("func", "method", "class"):
+            ps_scoped_spans[ev.path].append((ev.start_line, ev.container_end_line or ev.end_line))
+    ps_file_sets = {path: pf.file_names_set(ps_scoped_spans.get(path, ())) for path, pf in powershell.items()}
+    # To VB `gettotal` is `GetTotal`: how its functions are spelled, and which lines call one in whatever case
+    spellings: dict[str, set[str]] = defaultdict(set)
+    for ev in events:
+        if ev.kind in _CALLABLE_IN_VB and languages.get(ev.path) == "vb":
+            sym = name_in_code(ev).rsplit(".", 1)[-1]
+            if sym in all_syms:
+                spellings[in_one_case(sym)].add(sym)
+    calls_at: dict[str, list[tuple[int, str, bool]]] = {}
+    for path, lang in languages.items():
+        if lang == "vb":
+            code = without_comments_and_strings(sources_by_path[path], path) or ""
+            calls_at[path] = [call for call in calls_in_one_case(code, lang) if call[1] in spellings]
 
     lines_by_path: dict[str, list[str]] = {
         path: split_source_lines(src) for path, src in sources_by_path.items() if src
     }
-    file_idents_by_path: dict[str, set[str]] = {
-        path: set(_FILE_IDENT_RX.findall(src)) for path, src in sources_by_path.items() if src
-    }
+    file_idents_by_path: dict[str, set[str]] = {}
+    for path, src in sources_by_path.items():
+        if not src:
+            continue
+        idents = names_in(src, _FILE_IDENT_RX)
+        if not src.isascii() and path.lower().endswith((".py", ".pyi", ".pyw")):
+            from unicodedata import normalize
+            file_idents_by_path[path] = {t if t.isascii() else normalize("NFKC", t) for t in idents}
+        else:
+            file_idents_by_path[path] = set(idents)
     # Derive importable module reference keys (supports pkg/__init__.py, pkg/index.ts, io.py, date-utils.ts)
     mod_keys_by_path: dict[str, tuple[str, ...]] = {}
     for path in sources_by_path:
@@ -1056,14 +1135,18 @@ def extract_call_edges(
         file_lines = lines_by_path.get(ev.path)
         if not file_lines:
             continue
-        own_raw = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0] if "::" in ev.event_id else ""
+        own_raw = name_in_code(ev)
         own_short = own_raw.rsplit(".", 1)[-1]
         if own_short == "__all__" or own_raw.startswith("__all__"):
             continue
         own_cls = own_raw.rsplit(".", 1)[0] if "." in own_raw else ""
         own_syms = {s for s in (own_raw, own_short) if s}
-        ev_lines = file_lines[ev.start_line - 1 : ev.end_line]
+        # `Write-Log` or `Function:LastRow` in another file is another function. A class can be in two: `Partial Class Form1`
+        own_is_itself = own_short in with_signs or (ev.kind != "class" and f":{own_raw}" in ev.event_id.rsplit("::", 1)[-1])
+        ps_file = powershell.get(ev.path)
+        ev_lines = file_lines[ev.start_line - 1 : ev.end_line] if ps_file is None else []
         is_py_ev = ev.path.lower().endswith((".py", ".pyi", ".pyw"))
+        ev_with_signs = with_signs if (with_signs and has_signed_names(ev.path)) else ()
         # Strip own declared symbol from its declaration line(s) and strip comments so
         # two unrelated `def main()` functions or `// hit();` comments never fabricate call edges.
         tokens: set[str] = set()
@@ -1072,12 +1155,57 @@ def extract_call_edges(
             code_ln, in_blk = _strip_line_comments_for_edges(ln, is_py_ev, in_blk)
             if not code_ln:
                 continue
-            ln_toks = set(_WORD_RX.findall(code_ln))
+            raw_toks = names_in(code_ln, _WORD_RX, ev_with_signs)
+            if is_py_ev and not code_ln.isascii():
+                from unicodedata import normalize
+                ln_toks = {t if t.isascii() else normalize("NFKC", t) for t in raw_toks}
+            else:
+                ln_toks = set(raw_toks)
             if own_short and own_short in ln_toks:
                 m_decl = _CALL_EDGE_DECL_RX.match(code_ln)
-                if m_decl is not None and m_decl.group(1) == own_short:
+                # An accent of its own, as in `e` + U+0301, ends `\w`: read the full word at the declaration site
+                declared = False
+                if m_decl is not None:
+                    decl_name = m_decl.group(1)
+                    if is_py_ev and not decl_name.isascii():  # to Python `ｆｏｏ` is `foo`
+                        from unicodedata import normalize
+                        decl_name = normalize("NFKC", decl_name)
+                    if decl_name == own_short:
+                        declared = True
+                    elif not own_short.isascii():
+                        m_full = _any_word_rx().match(code_ln, m_decl.start(1))
+                        if m_full is not None:
+                            full_name = m_full.group(0)
+                            if is_py_ev and not full_name.isascii():
+                                from unicodedata import normalize
+                                full_name = normalize("NFKC", full_name)
+                            declared = full_name == own_short
+                if declared or own_is_itself:
                     ln_toks -= own_syms
             tokens |= ln_toks
+        if ps_file is not None:
+            own_cls = type_in_powershell(own_cls)
+            used = ps_file.used_in(ev.start_line, ev.end_line, ev.kind, key_name=own_short) - set(
+                () if own_cls else names_in_powershell(ev.kind, own_short)
+            )
+            # A variable that the file sets at script scope is its own, not one of another file
+            file_own = ps_file_sets.get(ev.path, ())
+            tokens = {name for name in used if name not in file_own or (name, ev.path) in sym_by_path_nonmethod}
+        calls = calls_at.get(ev.path, [])
+        span_calls = calls[bisect_left(calls, (ev.start_line, "", False)) : bisect_left(calls, (ev.end_line + 1, "", False))]
+        unqualified = {name for _line, name, qualified in span_calls if not qualified}
+        qualified_names = {name for _line, name, qualified in span_calls if qualified}
+        for called in unqualified:
+            spelled = spellings[called]
+            here = {s for s in spelled if (s, ev.path) in sym_by_path_nonmethod or (s, ev.path) in sym_by_path_methods}
+            tokens -= spelled
+            if called != in_one_case(own_short):  # otherwise it calls itself
+                tokens |= here or spelled
+        for called in qualified_names:
+            spelled = spellings[called]
+            here = {s for s in spelled if (s, ev.path) in sym_by_path_nonmethod or (s, ev.path) in sym_by_path_methods}
+            other = spelled - here
+            tokens |= other or spelled
         caller_file_idents = file_idents_by_path.get(ev.path, set())
 
         for tok in tokens:
@@ -1164,6 +1292,8 @@ _SEAM_LANG_FAMILIES: Mapping[str, str] = MappingProxyType(
         ".js": "js_ts", ".jsx": "js_ts", ".mjs": "js_ts", ".cjs": "js_ts",
         ".ts": "js_ts", ".tsx": "js_ts", ".mts": "js_ts", ".cts": "js_ts",
         ".c": "c_cpp", ".h": "c_cpp", ".cc": "c_cpp", ".cpp": "c_cpp", ".cxx": "c_cpp", ".hh": "c_cpp", ".hpp": "c_cpp",
+        ".ps1": "powershell", ".psm1": "powershell", ".psd1": "powershell",
+        ".bas": "vb6", ".cls": "vb6", ".frm": "vb6", ".ctl": "vb6", ".vba": "vb6",
         ".rs": "rust", ".go": "go", ".java": "java", ".kt": "kotlin", ".swift": "swift", ".rb": "ruby", ".cs": "csharp",
     }
 )
@@ -1171,9 +1301,12 @@ _SEAM_LANG_FAMILIES: Mapping[str, str] = MappingProxyType(
 
 def _seam_short_name(ev: Any) -> str:
     eid = str(ev.event_id)
+    fp = str(getattr(ev, "path", "") or "")
+    if fp and eid.startswith(f"{fp}#"):
+        return _AT_LINE_RX.sub("", eid[len(fp) + 1 :])
     if "::" in eid:
         return _AT_LINE_RX.sub("", eid.rsplit("::", 1)[1])
-    return str(ev.name)
+    return _AT_LINE_RX.sub("", eid.rsplit("#", 1)[-1])  # a Markdown heading: README.md#install
 
 
 def _seam_lang_family(path: str) -> str:
@@ -1209,24 +1342,22 @@ def _match_py_corpus_path(
     """Resolve a module prefix against corpus paths with Python package (`__init__.py`) precedence."""
     if not rel_prefix:
         return None
-    # Python gives packages (`pkg/__init__.py`) precedence over sibling module files (`pkg.py`)!
+    # Python gives packages (`pkg/__init__.py`) precedence over sibling module files (`pkg.py`), and `.py` over `.pyw`!
     cand_init = rel_prefix + "/__init__.py"
-    if cand_init in known_paths_set:
-        return cand_init
     cand_py = rel_prefix + ".py"
-    if cand_py in known_paths_set:
-        return cand_py
+    cands = (cand_init, cand_init + "w", cand_py, cand_py + "w")
+    for cand in cands:
+        if cand in known_paths_set:
+            return cand
     # Only fall back to suffix matching when non-stdlib (prevents `import json` matching `vendor/json.py`)
     if not is_relative and top_root and top_root in sys.stdlib_module_names:
         return None
     if cand_py.startswith("/"):
         return None
-    for kp in sorted_known_paths:
-        if kp.endswith("/" + cand_init) or kp == cand_init:
-            return kp
-    for kp in sorted_known_paths:
-        if kp.endswith("/" + cand_py) or kp == cand_py:
-            return kp
+    for cand in cands:
+        for kp in sorted_known_paths:
+            if kp.endswith("/" + cand) or kp == cand:
+                return kp
     return None
 
 
@@ -1640,6 +1771,16 @@ def _extract_ast_seam_edges_native(
     return out_edges, in_edges, fallback_py_events
 
 
+def _norm_seam_path(p: str) -> str:
+    """Normalize Windows separators, leading `./`, and Windows drive-letter case for seam lookup."""
+    s = p.replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    if len(s) >= 2 and s[1] == ":" and s[0].isascii() and s[0].isalpha():
+        s = s[0].lower() + s[1:]
+    return s
+
+
 def extract_ast_seam_edges(
     events: Sequence[SkeletonEvent],
     sources_by_path: Mapping[str, str],
@@ -1649,8 +1790,9 @@ def extract_ast_seam_edges(
     package precedence, method-scope isolation, and parameter/local/lambda/comprehension
     shadowing) and same-language-family fallback via hardened `extract_call_edges` for
     non-Python files. Returns `(out_edges, in_edges)`."""
-    sorted_known_paths = sorted(sources_by_path.keys())
-    known_paths_set = set(sorted_known_paths)
+    # An import is looked up with `/`, so `pkg\\helper.pyw` counts as `pkg/helper.pyw` here
+    known_paths_set = {_norm_seam_path(p) for p in sources_by_path}
+    sorted_known_paths = sorted(known_paths_set)
     by_path_name: dict[tuple[str, str], str] = {}
     py_events_by_path: dict[str, list[SkeletonEvent]] = defaultdict(list)
     non_py_events: list[SkeletonEvent] = []
@@ -1661,8 +1803,8 @@ def extract_ast_seam_edges(
     # Bind last definition in ascending line order (matches Python's runtime module binding!)
     for ev in sorted(events, key=lambda e: (e.path, e.start_line, e.event_id)):
         if ev.kind in callable_kinds:
-            by_path_name[(ev.path, _seam_short_name(ev))] = ev.event_id
-        if Path(ev.path).suffix.lower() in (".py", ".pyi"):
+            by_path_name[(_norm_seam_path(ev.path), _seam_short_name(ev))] = ev.event_id
+        if Path(ev.path).suffix.lower() in (".py", ".pyw", ".pyi"):
             py_events_by_path[ev.path].append(ev)
         else:
             non_py_events.append(ev)
@@ -1673,22 +1815,24 @@ def extract_ast_seam_edges(
     only_py_paths: set[str] | None = None
     native_done = False
 
-    s4_seam = _extract_ast_seam_edges_stage4_native(
-        events, sources_by_path, sorted_known_paths, py_events_by_path, callable_kinds
-    )
-    if s4_seam is not None:
-        out_edges, in_edges, fallback_py_events, valid_py_fallbacks = s4_seam
-        if valid_py_fallbacks:
-            only_py_paths = set(valid_py_fallbacks)
-        else:
-            native_done = True
-    else:
-        native_seam = _extract_ast_seam_edges_native(
-            events, sources_by_path, sorted_known_paths, py_events_by_path, non_py_events, callable_kinds
+    raw_known_paths = sorted(sources_by_path.keys())
+    if ast.parse is _ORIG_AST_PARSE:
+        s4_seam = _extract_ast_seam_edges_stage4_native(
+            events, sources_by_path, raw_known_paths, py_events_by_path, callable_kinds
         )
-        if native_seam is not None:
-            out_edges, in_edges, fallback_py_events = native_seam
-            native_done = True
+        if s4_seam is not None:
+            out_edges, in_edges, fallback_py_events, valid_py_fallbacks = s4_seam
+            if valid_py_fallbacks:
+                only_py_paths = set(valid_py_fallbacks)
+            else:
+                native_done = True
+        else:
+            native_seam = _extract_ast_seam_edges_native(
+                events, sources_by_path, raw_known_paths, py_events_by_path, non_py_events, callable_kinds
+            )
+            if native_seam is not None:
+                out_edges, in_edges, fallback_py_events = native_seam
+                native_done = True
 
     def _add_edge(src_id: str, dst_id: str, reason: str, seen: set[str]) -> None:
         if dst_id == src_id or dst_id in seen:
@@ -1704,10 +1848,11 @@ def extract_ast_seam_edges(
     # 1) Exact AST parse ONCE per Python file (all files, or only per-file Stage 4 valid-Python fallbacks)
     if not native_done:
         track_touched = only_py_paths is not None
-        for path, p_evs in sorted(py_events_by_path.items()):
-            if only_py_paths is not None and path not in only_py_paths:
+        for raw_path, p_evs in sorted(py_events_by_path.items(), key=lambda item: _norm_seam_path(item[0])):
+            if only_py_paths is not None and raw_path not in only_py_paths:
                 continue
-            src = sources_by_path.get(path, "")
+            path = _norm_seam_path(raw_path)
+            src = sources_by_path.get(raw_path, "")
             try:
                 tree = ast.parse(src)
             except (SyntaxError, RecursionError, ValueError, MemoryError):
@@ -1958,6 +2103,12 @@ def extract_ast_seam_edges(
                 is_class_ev = isinstance(def_node, ast.ClassDef)
                 seen: set[str] = set()
 
+                def _walk_scope(stmts: Sequence[ast.stmt], **scope: Any) -> None:
+                    try:
+                        _walk_scope_stmts(stmts, **scope)
+                    except (RecursionError, MemoryError):  # nested too deeply: the calls in its text count
+                        fallback_py_events.append(ev)
+
                 if is_class_ev:
                     # 1) Resolve base classes strictly in module scope (NEVER polluted by method-body imports!)
                     for base in def_node.bases:
@@ -1992,7 +2143,7 @@ def extract_ast_seam_edges(
                     cls_non_method_stmts = [
                         s for s in def_node.body if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
                     ]
-                    _walk_scope_stmts(
+                    _walk_scope(
                         cls_non_method_stmts,
                         src_id=ev.event_id,
                         cls_target=ev_short,
@@ -2005,7 +2156,7 @@ def extract_ast_seam_edges(
                     )
                     for m_node in def_node.body:
                         if isinstance(m_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                            _walk_scope_stmts(
+                            _walk_scope(
                                 m_node.body,
                                 src_id=ev.event_id,
                                 cls_target=ev_short,
@@ -2018,7 +2169,7 @@ def extract_ast_seam_edges(
                             )
                 else:
                     assert isinstance(def_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    _walk_scope_stmts(
+                    _walk_scope(
                         def_node.body,
                         src_id=ev.event_id,
                         cls_target=owner_cls,
@@ -2035,7 +2186,9 @@ def extract_ast_seam_edges(
         py_ev_rank = {
             ev.event_id: idx
             for idx, ev in enumerate(
-                e for _, pe in sorted(py_events_by_path.items()) for e in pe
+                e
+                for _, pe in sorted(py_events_by_path.items(), key=lambda item: _norm_seam_path(item[0]))
+                for e in pe
             )
         }
         fallback_rank = len(py_ev_rank)
@@ -2755,52 +2908,84 @@ class FrozenPrefixSession:
 
 
 def _is_sensitive_file(path: Path) -> bool:
-    name = path.name.lower()
-    return (
-        name in _SENSITIVE_NAMES
-        or name.startswith(".env.")
-        or path.suffix.lower() in _SENSITIVE_SUFFIXES
-    )
+    for part in path.parts:
+        low = part.lower()
+        if (
+            low in _SENSITIVE_NAMES
+            or low.startswith(".env.")
+            or Path(low).suffix in _SENSITIVE_SUFFIXES
+        ):
+            return True
+    return False
 
 
-def _walk(path: Path) -> Iterator[Path]:
-    """Yield supported non-sensitive files strictly inside `path` (refusing escaping/sensitive symlinks and >2 MB files)."""
+def _is_blocked_path(path: Path) -> bool:
     from prism.security_gate import _matches_deny_list
 
-    def _is_blocked(p: Path) -> bool:
-        return _is_sensitive_file(p) or _matches_deny_list(str(p))
+    return _is_sensitive_file(path) or _matches_deny_list(str(path))
 
-    if path.is_file():
-        try:
-            resolved = path.resolve()
-            if not _is_blocked(path) and not _is_blocked(resolved) and resolved.stat().st_size <= MAX_SOURCE_BYTES:
-                yield path
-        except OSError:
-            pass
+
+def _walk(path: Path, skipped: Callable[[str, OSError | str], object] = lambda name, why: None) -> Iterator[Path]:
+    """Yield supported non-sensitive files strictly inside `path` (refusing escaping/sensitive symlinks and >2 MB files).
+
+    `skipped` gets the name of what is too large or can't be read, with the reason.
+    """
+    def _shut(exc: OSError) -> None:
+        if exc.filename:
+            p = Path(os.fsdecode(exc.filename))
+            if not _is_blocked_path(p):
+                s = p.as_posix()
+                skipped(s if s.endswith("/") else f"{s}/", exc)
+
+    if _is_blocked_path(path):
         return
-    root_res = path.resolve()
-    for p in sorted(path.rglob("*")):
-        rel_parts = p.relative_to(path).parts
-        if any(part in _SKIP_DIRS or part.startswith(".") for part in rel_parts[:-1]):
+    too_large = f"over {MAX_SOURCE_BYTES // 1_000_000} MB"
+    try:
+        st_path = path.stat()
+        root_res = path.resolve()
+        if stat.S_ISREG(st_path.st_mode):
+            if not _is_blocked_path(root_res):
+                if root_res.stat().st_size <= MAX_SOURCE_BYTES:
+                    yield path
+                else:
+                    skipped(path.as_posix(), too_large)
+            return
+        candidates = sorted(
+            p
+            for p in files_below(path, lambda name: name in _SKIP_DIRS or name.startswith("."), _shut)
+            if p.suffix.lower() in SUPPORTED_SKELETON_SUFFIXES or p.name in SUPPORTED_SKELETON_FILENAMES
+        )
+    except OSError as exc:
+        skipped(path.as_posix(), exc)
+        return
+    for p in candidates:
+        if _is_blocked_path(p):
             continue
-        if not p.is_file() or _is_blocked(p):
+        try:
+            st_p = p.stat()
+        except FileNotFoundError:
             continue
-        if p.suffix.lower() not in SUPPORTED_SKELETON_SUFFIXES and p.name not in SUPPORTED_SKELETON_FILENAMES:
+        except OSError as exc:
+            skipped(p.as_posix(), exc)
+            continue
+        if not stat.S_ISREG(st_p.st_mode):
             continue
         try:
             resolved = p.resolve()
-            if not resolved.is_relative_to(root_res):
-                continue
-            if _is_blocked(resolved):
+            if not resolved.is_relative_to(root_res) or _is_blocked_path(resolved):
                 continue
             if resolved.stat().st_size > MAX_SOURCE_BYTES:
+                skipped(p.as_posix(), too_large)
                 continue
-        except OSError:
+        except OSError as exc:
+            skipped(p.as_posix(), exc)
             continue
         yield p
 
 
+@ends_quietly
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(
         prog="python -m prism",
         description="Print a token skeleton of code and Markdown files: one line per entry, with its line range.",
@@ -2815,11 +3000,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     sources: dict[str, str] = {}
+    left_out: dict[str, set[str]] = {}
+
+    def skipped(name: str, why: OSError | str) -> None:
+        left_out.setdefault(str(getattr(why, "strerror", None) or why), set()).add(name)
+
     for root in args.paths:
-        if not root.exists():
-            parser.error(f"no such file or folder: {root}")
-        for f in _walk(root):
-            sources[f.as_posix()] = f.read_text(encoding="utf-8", errors="replace")
+        try:
+            root.stat()
+        except OSError as exc:
+            if _is_missing_path_error(exc):
+                parser.error(f"no such file or folder: {root}")
+            if not _is_blocked_path(root):
+                skipped(root.as_posix(), exc)
+            continue
+        for f in _walk(root, skipped):
+            try:
+                sources[f.as_posix()] = read_text_file(f)
+            except OSError as exc:
+                skipped(f.as_posix(), exc)
+    for why, names in left_out.items():
+        print(f"Skipped {_first_names(sorted(names))}: {why}", file=sys.stderr)
     events = [ev for rel, src in sources.items() for ev in extract_skeleton(src, rel)]
     if not events:
         print("No supported code or Markdown entries found.", file=sys.stderr)

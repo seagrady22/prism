@@ -357,6 +357,26 @@ def _ptr_u8(buf: ctypes.Array | bytearray | None) -> Any:
     return ctypes.cast(buf, ctypes.c_void_p).value
 
 
+def _safe_unparse(node: ast.AST) -> str:
+    try:
+        return ast.unparse(node)
+    except (RecursionError, MemoryError):
+        return "..."
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    return (
+        isinstance(test, ast.Compare)
+        and isinstance(test.left, ast.Name)
+        and test.left.id == "__name__"
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and len(test.comparators) == 1
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value == "__main__"
+    )
+
+
 def _arr_ptr(arr: array, ctype: Any) -> Any:
     if len(arr) == 0:
         return None
@@ -576,18 +596,18 @@ def build_ast_tape(
                 did = emit_node(d, in_ann=False)
                 ch_pairs.append((did, ROLE_DECORATORS))
                 if include_skeleton and skel_stmt:
-                    add_meta(did, META_UNPARSE, ast.unparse(d))
+                    add_meta(did, META_UNPARSE, _safe_unparse(d))
             add_child(node.args, ROLE_PARAM_ARGS, child_in_ann=False)
             add_list(node.body, ROLE_BODY, child_in_ann=False)
             if node.returns is not None:
                 rid = emit_node(node.returns, in_ann=include_defects, ann_depth=0)
                 ch_pairs.append((rid, ROLE_RETURNS))
                 if include_skeleton and skel_stmt:
-                    add_meta(rid, META_UNPARSE, ast.unparse(node.returns))
+                    add_meta(rid, META_UNPARSE, _safe_unparse(node.returns))
             if hasattr(node, "type_params"):
                 add_list(node.type_params, ROLE_TYPE_PARAMS, child_in_ann=False)
             if include_skeleton and skel_stmt:
-                add_meta(nid, META_DEF_ARGS_UNP, ast.unparse(node.args))
+                add_meta(nid, META_DEF_ARGS_UNP, _safe_unparse(node.args))
                 doc = ast.get_docstring(node)
                 if doc and doc.strip():
                     add_meta(nid, META_DOC_FIRST, doc.strip().splitlines()[0].strip())
@@ -596,17 +616,17 @@ def build_ast_tape(
                 did = emit_node(d, in_ann=False)
                 ch_pairs.append((did, ROLE_DECORATORS))
                 if include_skeleton and skel_stmt:
-                    add_meta(did, META_UNPARSE, ast.unparse(d))
+                    add_meta(did, META_UNPARSE, _safe_unparse(d))
             for b in node.bases:
                 bid = emit_node(b, in_ann=False)
                 ch_pairs.append((bid, ROLE_BASES))
                 if include_skeleton and skel_stmt:
-                    add_meta(bid, META_UNPARSE, ast.unparse(b))
+                    add_meta(bid, META_UNPARSE, _safe_unparse(b))
             for kw in node.keywords:
                 kid = emit_node(kw, in_ann=False)
                 ch_pairs.append((kid, ROLE_KEYWORDS))
                 if include_skeleton and skel_stmt:
-                    add_meta(kid, META_UNPARSE, ast.unparse(kw))
+                    add_meta(kid, META_UNPARSE, _safe_unparse(kw))
             add_list(node.body, ROLE_BODY, child_in_ann=False, child_skel_stmt=skel_stmt)
             if hasattr(node, "type_params"):
                 add_list(node.type_params, ROLE_TYPE_PARAMS, child_in_ann=False)
@@ -623,19 +643,19 @@ def build_ast_tape(
                 tid = emit_node(t, in_ann=False)
                 ch_pairs.append((tid, ROLE_TARGETS))
                 if include_skeleton and skel_stmt:
-                    add_meta(tid, META_UNPARSE, ast.unparse(t))
+                    add_meta(tid, META_UNPARSE, _safe_unparse(t))
             add_child(node.value, ROLE_VALUE, child_in_ann=False)
         elif cls is ast.AugAssign:
             tid = emit_node(node.target, in_ann=False)
             ch_pairs.append((tid, ROLE_TARGET))
             if include_skeleton and skel_stmt:
-                add_meta(tid, META_UNPARSE, ast.unparse(node.target))
+                add_meta(tid, META_UNPARSE, _safe_unparse(node.target))
             add_child(node.value, ROLE_VALUE, child_in_ann=False)
         elif cls is ast.AnnAssign:
             tid = emit_node(node.target, in_ann=False)
             ch_pairs.append((tid, ROLE_TARGET))
             if include_skeleton and skel_stmt:
-                add_meta(tid, META_UNPARSE, ast.unparse(node.target))
+                add_meta(tid, META_UNPARSE, _safe_unparse(node.target))
             add_child(node.annotation, ROLE_ANNOTATION, child_in_ann=include_defects, child_ann_depth=0)
             add_child(node.value, ROLE_VALUE, child_in_ann=False)
         elif cls is ast.For or cls is ast.AsyncFor:
@@ -650,10 +670,8 @@ def build_ast_tape(
         elif cls is ast.If:
             tid = emit_node(node.test, in_ann=False)
             ch_pairs.append((tid, ROLE_TEST))
-            if include_skeleton and skel_stmt:
-                u = ast.unparse(node.test)
-                if u == "__name__ == '__main__'":
-                    add_meta(tid, META_UNPARSE, u)
+            if include_skeleton and skel_stmt and _is_main_guard(node.test):
+                add_meta(tid, META_UNPARSE, "__name__ == '__main__'")
             add_list(node.body, ROLE_BODY, child_in_ann=False)
             add_list(node.orelse, ROLE_ORELSE, child_in_ann=False)
             if include_defects and id(node) in elif_chain_ifs:
@@ -836,7 +854,7 @@ def build_ast_tape(
             doc = ast.get_docstring(ast.Module(body=[tree.body[0]], type_ignores=[])) or ""
             first_doc = doc.strip().splitlines()[0] if doc.strip() else '"""'
             add_meta(doc0_id, META_DOC_FIRST, first_doc)
-    except (UnicodeEncodeError, RecursionError, ValueError):
+    except (UnicodeEncodeError, RecursionError, MemoryError, ValueError):
         return None
 
     # Optional lazy comment stripping + `# noqa: S506` token scan

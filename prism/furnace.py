@@ -135,13 +135,6 @@ _FURNACE_SKIP_DIRS: frozenset[str] = frozenset(
         "target", "dist", "build", ".prism_hub", ".prism_tag_team",
     }
 )
-_FURNACE_SOURCE_EXTS: frozenset[str] = frozenset(
-    {
-        ".py", ".pyi", ".rs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp",
-        ".go", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".swift", ".java",
-        ".kt", ".rb", ".php", ".sh", ".sql", ".md", ".toml", ".json",
-    }
-)
 
 _CALL_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*$")
 _FREQ_HZ_RX = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(hz|khz|mhz|ghz)$", re.IGNORECASE | re.ASCII)
@@ -2409,11 +2402,12 @@ def analyze_paths_focus(
 ) -> dict[str, Any]:
     """Safely collect regular source files from `paths` and apply Gor'kov acoustic focusing."""
     from prism._safe_io import safe_collect_source_files
+    from prism.lang_registry import PROGRAM_SUFFIXES
 
     sources, unreadable = safe_collect_source_files(
         paths,
         skip_dirs=_FURNACE_SKIP_DIRS,
-        allowed_suffixes=_FURNACE_SOURCE_EXTS,
+        allowed_suffixes=PROGRAM_SUFFIXES | {".md", ".toml", ".json"},
     )
     if not sources:
         return {
@@ -2661,9 +2655,12 @@ _INFLATE_LANG_FAMILIES: Mapping[str, str] = MappingProxyType(
 
 def _inflate_short_name(ev: Any) -> str:
     eid = str(ev.event_id)
+    fp = str(getattr(ev, "path", "") or "")
+    if fp and eid.startswith(f"{fp}#"):
+        return _AT_LINE_RX.sub("", eid[len(fp) + 1 :])
     if "::" in eid:
         return _AT_LINE_RX.sub("", eid.rsplit("::", 1)[1])
-    return str(ev.name)
+    return _AT_LINE_RX.sub("", eid.rsplit("#", 1)[-1])  # a Markdown heading: README.md#install
 
 
 def _inflate_lang_family(path: str) -> str:

@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use Prism or reference its technical whitepaper or benchmarks, please cite it as below."
 type: software
 title: "Prism: Spectral Signal Processing, Physical Chemistry, and Density-Paged Periodic Prime Compression for Pre-LLM Code Intelligence"
-version: "0.18.1"
+version: "0.19.0"
 date-released: "2026-12-18"
 authors:
   - family-names: "Grady"

@@ -177,7 +177,8 @@ def test_fluor_cli_fifo_safety_and_exports(
     f_tox = tmp_path / "wild_tox.py"
     f_tox.write_text("import os\ndef boom(c):\n    os.system(c)\n    eval(c)\n", encoding="utf-8")
     fifo = tmp_path / "trap_fifo.py"
-    os.mkfifo(fifo)
+    if hasattr(os, "mkfifo"):  # Windows has no named pipes in folders
+        os.mkfifo(fifo)
 
     # CLI `prism fluor --json` skips FIFO safely & catches uncaged toxin
     rc = cli_main(["fluor", str(tmp_path), "--laser", "all", "--json"])
@@ -185,7 +186,7 @@ def test_fluor_cli_fifo_safety_and_exports(
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True
     assert out["files_analyzed"] == 1
-    assert str(f_tox) in out["uncaged_toxins"]
+    assert f_tox.as_posix() in out["uncaged_toxins"]
 
     # Alias `prism stain --laser 584nm` (red laser!)
     rc_a = cli_main(["stain", str(f_tox), "--laser", "584nm"])

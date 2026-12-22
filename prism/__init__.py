@@ -8,9 +8,48 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.18.1"
+__version__ = "0.19.0"
 
+import os as _os
+import sys as _sys
 from types import MappingProxyType as _MappingProxyType
+
+# `python -m prism` puts the current folder before Python's own library. A project's secrets.py or random.py would run
+# there in place of Python's, so the folder goes before anything else is imported. Prism's own repository may stay.
+def _drop_project_cwd_on_dash_m() -> None:
+    if _sys.argv[:1] != ["-m"]:
+        return
+    if getattr(_sys.flags, "safe_path", False) or getattr(_sys.flags, "isolated", False):
+        return
+    if len(_sys.orig_argv) <= len(_sys.argv):
+        return
+    raw = _sys.orig_argv[-len(_sys.argv)]
+    if raw.startswith("-"):
+        m_pos = raw.find("m")
+        if m_pos < 1 or any(ch not in "bBdEiIOPqsSuvx" for ch in raw[1:m_pos]):
+            return
+        module = raw[m_pos + 1 :]
+    else:
+        module = raw
+    if module.split(".", 1)[0] != "prism":
+        return
+    try:
+        cwd = _os.getcwd()
+    except OSError:
+        return
+    if _sys.path[:1] != [cwd]:
+        return
+    repo_root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    try:
+        same_repo = _os.path.samefile(_sys.path[0], repo_root)
+    except OSError:
+        same_repo = _os.path.normcase(_os.path.realpath(_sys.path[0])) == _os.path.normcase(_os.path.realpath(repo_root))
+    if not same_repo:
+        del _sys.path[0]
+
+
+_drop_project_cwd_on_dash_m()
+del _drop_project_cwd_on_dash_m
 
 ONTOLOGY_MAP = _MappingProxyType(
     {

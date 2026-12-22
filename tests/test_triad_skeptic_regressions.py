@@ -7,6 +7,7 @@ and Eidophone/Timelapse.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -138,7 +139,11 @@ def test_cli_render_mcp_config_quotes_spaces_and_xray_max_files(tmp_path: Path) 
     spaced = tmp_path / "my repo with spaces"
     spaced.mkdir()
     rendered = render_mcp_config(spaced, client="all")
-    quoted = shlex.quote(str(spaced.resolve()))
+    quoted = f'"{spaced.resolve()}"' if os.name == "nt" else shlex.quote(str(spaced.resolve()))
+    assert "claude mcp add prism" in rendered
+    assert "codex mcp add prism" in rendered
+    assert "[mcp_servers.prism]" in rendered
+    assert '"mcpServers"' in rendered
     assert quoted in rendered
 
     # max_files=1 must not ZeroDivisionError
@@ -335,7 +340,7 @@ def test_tag_team_rollback_ownership_fault_verdict_writable_audit_and_baton(
     res = run_tag_team(
         plan1,
         runner="cmd",
-        cmd_template=f"{sys.executable} -c 'print(\"hi\")'",
+        cmd_template=f"\"{sys.executable}\" -c 'print(\"hi\")'",
         execute=True,
         worktree_base=wt_base,
         state_dir=state_rb,
@@ -345,6 +350,34 @@ def test_tag_team_rollback_ownership_fault_verdict_writable_audit_and_baton(
     assert res["ok"] is False
     assert sentinel.exists()
     assert sentinel.read_text(encoding="utf-8") == "DO NOT WIPE ME\n"
+
+    # 1b. Nor may it take the branch of an earlier run with the same id
+    subprocess.run(["git", "branch", "tag-team/r-earlier/w1"], cwd=repo, check=True)
+    plan_again = _make_plan(repo, [_make_worker_plan("w1")], run_id="r-earlier")
+    again = run_tag_team(plan_again, runner="cmd", cmd_template="none", execute=True, worktree_base=wt_base, state_dir=tmp_path / "state_again")
+    assert "already exists" in again["results"][0]["error"]
+    subprocess.run(["git", "rev-parse", "--verify", "refs/heads/tag-team/r-earlier/w1"], cwd=repo, check=True)
+
+    # 1c. On Windows git may go on after its time is up, and finish. Then too, nothing of it stays
+    limits, real_run = [], subprocess.run
+
+    def too_slow(argv: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+        done = real_run(argv, **options)
+        if "add" in argv:
+            limits.append(options["timeout"])
+            raise subprocess.TimeoutExpired(argv, options["timeout"])
+        return done
+
+    with monkeypatch.context() as patch:
+        patch.setattr("prism.tag_team.subprocess.run", too_slow)
+        plan_slow = _make_plan(repo, [_make_worker_plan("w1")], run_id="r-slow")
+        slow = run_tag_team(
+            plan_slow, runner="cmd", cmd_template="none", execute=True, timeout_seconds=77, worktree_base=wt_base, state_dir=tmp_path / "state_slow"
+        )
+    assert "TimeoutExpired" in slow["results"][0]["error"]
+    assert limits == [77]  # as long as the worker itself may take
+    assert not (wt_base / "r-slow-w1").exists()
+    assert real_run(["git", "rev-parse", "--verify", "--quiet", "refs/heads/tag-team/r-slow/w1"], cwd=repo, capture_output=True).returncode != 0
 
     # 2. Explicit `verdict: FAULT` with exit code 0 must FAIL worker and halt Stage 2
     plan2 = _make_plan(
@@ -359,7 +392,7 @@ def test_tag_team_rollback_ownership_fault_verdict_writable_audit_and_baton(
     res2 = run_tag_team(
         plan2,
         runner="cmd",
-        cmd_template=f"{sys.executable} -c 'print(\"verdict: FAULT\\nblocking bug\")'",
+        cmd_template=f"\"{sys.executable}\" -c 'print(\"verdict: FAULT\\nblocking bug\")'",
         execute=True,
         state_dir=state_fault,
         readonly=True,
@@ -378,7 +411,7 @@ def test_tag_team_rollback_ownership_fault_verdict_writable_audit_and_baton(
     res_w = run_tag_team(
         _make_plan(repo, [_make_worker_plan("w1")], run_id="r-writable"),
         runner="cmd",
-        cmd_template=f"{sys.executable} -c 'print(\"done\")'",
+        cmd_template=f"\"{sys.executable}\" -c 'print(\"done\")'",
         execute=True,
         worktree_base=None,
         state_dir=state_w,
@@ -394,7 +427,7 @@ def test_tag_team_rollback_ownership_fault_verdict_writable_audit_and_baton(
     res3 = run_tag_team(
         plan_ok,
         runner="cmd",
-        cmd_template=f"{sys.executable} -c 'print(\"verdict: HOLDS\")'",
+        cmd_template=f"\"{sys.executable}\" -c 'print(\"verdict: HOLDS\")'",
         execute=True,
         state_dir=state_fault,  # Reusing failed state_dir!
         readonly=True,
@@ -467,7 +500,7 @@ def test_hub_dispatch_missing_binary_and_replay_silent_timeout(tmp_path: Path) -
         repo,
         base_sha,
         [arm],
-        verify_cmd=f"{sys.executable} -c 'assert True'",
+        verify_cmd=f'"{sys.executable}" -c "assert True"',
         custom_agent_cmd=[sys.executable, str(sleeper)],
         timeout_seconds=1,
         verbose=False,
@@ -727,3 +760,130 @@ def test_eidophone_surfaces_fiedler_convergence_and_timelapse_honesty(tmp_path: 
     no_fix = trace_security_timelapse(repo, "app.py", "load", fix_shas=[])
     assert no_fix["archetype"] == "NO_FIX_SPECIFIED"
     assert no_fix["first_fix_date"] is None
+
+
+def test_a_failed_worktree_says_why(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """git names the path first and the reason last, so a long path must not push the reason out."""
+    monkeypatch.setattr("prism.tag_team.validate_worktree_base", lambda p, repo_root=None: Path(p).resolve())
+    run = subprocess.run
+
+    def refusing(argv: list[str], **options: object) -> subprocess.CompletedProcess:
+        if "worktree" in argv:
+            return subprocess.CompletedProcess(argv, 128, "", f"fatal: cannot create directory at '{'deep/' * 60}': Filename too long\n")
+        return run(argv, **options)
+
+    monkeypatch.setattr("prism.tag_team.subprocess.run", refusing)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    plan = _make_plan(tmp_path, [_make_worker_plan("w1")], run_id="r")
+    run_tag_team(plan, runner="cmd", cmd_template="none", execute=True, worktree_base=tmp_path / "trees", state_dir=tmp_path / "state", readonly=False)
+
+    (board,) = (tmp_path / "state").rglob("board.jsonl")
+    assert "Filename too long" in board.read_text(encoding="utf-8")
+
+    # Whitespace-only stderr must fall back to stdout tail
+    def refusing_stdout(argv: list[str], **options: object) -> subprocess.CompletedProcess:
+        if "worktree" in argv:
+            return subprocess.CompletedProcess(argv, 128, f"{'x' * 300}stdout reason tail\n", "  \n")
+        return run(argv, **options)
+
+    monkeypatch.setattr("prism.tag_team.subprocess.run", refusing_stdout)
+    plan2 = _make_plan(tmp_path, [_make_worker_plan("w1")], run_id="r2")
+    run_tag_team(plan2, runner="cmd", cmd_template="none", execute=True, worktree_base=tmp_path / "trees2", state_dir=tmp_path / "state2", readonly=False)
+    (board2,) = (tmp_path / "state2").rglob("board.jsonl")
+    assert "stdout reason tail" in board2.read_text(encoding="utf-8")
+
+
+def test_add_worktree_hardening_dangling_symlink_partial_cleanup_and_bounded_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_add_worktree must preserve pre-existing files/dangling symlinks, never mask errors during cleanup,
+    clean up unregistered partial checkouts without pruning unrelated worktrees, and bound cleanup timeouts."""
+    from prism.tag_team import _add_worktree
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    real_run = subprocess.run
+    git_cfg = ["-c", "user.name=t", "-c", "user.email=t@t.local", "-c", "commit.gpgsign=false"]
+    real_run(["git", "-C", str(repo), "init", "-q"], check=True)
+    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+    real_run(["git", "-C", str(repo), "add", "."], check=True)
+    real_run(["git", "-C", str(repo), *git_cfg, "commit", "-qm", "init"], check=True)
+
+    trees = tmp_path / "trees"
+    trees.mkdir()
+
+    # 1. Pre-existing regular file and dangling symlink must NOT be claimed or deleted
+    existing_file = trees / "existing-file"
+    existing_file.write_text("keep\n", encoding="utf-8")
+    res_file = _add_worktree(str(repo), existing_file, "tag-team/r-file/w1", timeout=60)
+    assert res_file.returncode != 0
+    assert existing_file.is_file() and existing_file.read_text(encoding="utf-8") == "keep\n"
+
+    dangling = trees / "existing-dangling"
+    try:
+        dangling.symlink_to(tmp_path / "missing-target")
+    except OSError:
+        dangling = None
+    if dangling is not None:
+        res_link = _add_worktree(str(repo), dangling, "tag-team/r-link/w1", timeout=60)
+        assert res_link.returncode != 0
+        assert os.path.islink(dangling)
+
+    # 2. Non-git directory (rev-parse rc=128) must NOT invoke cleanup commands
+    not_repo = tmp_path / "not_repo"
+    not_repo.mkdir()
+    seen_nonrepo: list[list[str]] = []
+
+    def spy_nonrepo(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        seen_nonrepo.append(argv)
+        return real_run(argv, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("prism.tag_team.subprocess.run", spy_nonrepo)
+        res_nonrepo = _add_worktree(str(not_repo), trees / "never", "tag-team/r-no/w1", timeout=60)
+    assert res_nonrepo.returncode != 0
+    assert not any("remove" in a or ("branch" in a and "-D" in a) for a in seen_nonrepo)
+
+    # 3. Partial checkout (missing .git file) + cleanup TimeoutExpired must preserve original failure,
+    #    bound cleanup timeouts to <=30s, remove the failed dir + registration + branch, and preserve unrelated worktrees
+    other_wt = trees / "unrelated-wt"
+    real_run(["git", "-C", str(repo), "worktree", "add", "-b", "keep-other", str(other_wt), "HEAD"], check=True)
+    # Remove unrelated-wt's directory to verify global `git worktree prune` is NOT called
+    import shutil as _shutil
+
+    _shutil.rmtree(other_wt)
+
+    partial = trees / "partial-wt"
+    recorded_timeouts: list[tuple[str, object]] = []
+
+    def simulate_partial_and_remove_timeout(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        if "worktree" in argv and "add" in argv:
+            recorded_timeouts.append(("add", kw.get("timeout")))
+            real_run(argv, **kw)
+            # Break the worktree registration by deleting its .git pointer file
+            (partial / ".git").unlink()
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: checkout interrupted\n")
+        if "worktree" in argv and "remove" in argv:
+            recorded_timeouts.append(("remove", kw.get("timeout")))
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout", 30))
+        if "branch" in argv and "-D" in argv:
+            recorded_timeouts.append(("branch", kw.get("timeout")))
+        return real_run(argv, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("prism.tag_team.subprocess.run", simulate_partial_and_remove_timeout)
+        res_partial = _add_worktree(str(repo), partial, "tag-team/r-part/w1", timeout=120)
+
+    assert res_partial.returncode == 128
+    assert "checkout interrupted" in res_partial.stderr
+    assert ("add", 120) in recorded_timeouts
+    assert ("remove", 30.0) in recorded_timeouts
+    assert ("branch", 30.0) in recorded_timeouts
+    assert not os.path.lexists(partial)
+    assert real_run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", "refs/heads/tag-team/r-part/w1"],
+        capture_output=True,
+    ).returncode == 1
+    wt_list = real_run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout
+    assert "tag-team/r-part/w1" not in wt_list
+    assert "refs/heads/keep-other" in wt_list  # unrelated worktree registration untouched!

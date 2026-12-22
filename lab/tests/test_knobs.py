@@ -1,6 +1,7 @@
 """Tests for Prism Agent Knob Deck, Telemetry Ledger & Optimization Pattern Analyzer."""
 from __future__ import annotations
 
+import os
 import json
 import subprocess
 import sys
@@ -352,7 +353,8 @@ def test_knobs_security_confinement_session_id_and_gate_timeout(tmp_path):
         ok.run_gate([])
     passed, ev_to = ok.run_gate([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.15)
     assert passed is False and ev_to.after["returncode"] == -1
-    assert stat.S_IMODE(log.stat().st_mode) == 0o600
+    if os.name != "nt":  # Windows has no file modes
+        assert stat.S_IMODE(log.stat().st_mode) == 0o600
 
 
 def test_rework_risk_presets_comparator_and_cli_risk_command(tmp_path):

@@ -19,8 +19,8 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 
 def test_v5_version_and_27_language_suffixes() -> None:
-    assert SERVER_VERSION == "0.18.1"
-    assert PARSER_CACHE_VERSION == "prism-skel-v403"
+    assert SERVER_VERSION == "0.19.0"
+    assert PARSER_CACHE_VERSION == "prism-skel-v407"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8820,7 +8820,7 @@ def test_tier170_extractors() -> None:
     ugm = "## Los móviles y ordenadores como habitaciones (segunda parte)\n=> /p2\n"
     ugevs = extract_skeleton(ugm, "post.gmi")
     _assert_disjoint_invariants(ugevs, len(ugm.splitlines()))
-    assert any("gmi:h2_Los_moviles_y_ordenadores_como_habitaciones_segunda_parte" in e.event_id for e in ugevs)
+    assert any("gmi:h2_Los_móviles_y_ordenadores_como_habitaciones_segunda_parte" in e.event_id for e in ugevs)
 
 
 def test_tier171_extractors() -> None:

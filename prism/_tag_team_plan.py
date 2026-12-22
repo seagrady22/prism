@@ -10,9 +10,11 @@ from pathlib import Path
 import secrets
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import text_of, walk_folders
 from prism._tag_team_runners import TagTeamPlan, TagTeamWorkerPlan
 from prism.dsp_fx import ambisonic_bformat_encode, build_repo_ir, measure_imd_crosstalk
 from prism.lambdaphone import build_git_cochange, focus_lambdaphones
+from prism.lang_registry import PROGRAM_SUFFIXES
 from prism.mcp_server import PrismMCPServer
 from prism.security_gate import SecurityError, _matches_deny_list
 from prism.skeleton import estimate_tokens
@@ -31,13 +33,11 @@ __all__ = [
     "_format_plan_table",
 ]
 
-_CODE_EXTS: frozenset[str] = frozenset(
+_CODE_EXTS: frozenset[str] = PROGRAM_SUFFIXES | frozenset(
     {
-        ".py", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
-        ".ts", ".tsx", ".js", ".jsx", ".mjs", ".rs", ".sql", ".md", ".sh",
-        ".s", ".asm", ".ld", ".lds", ".mk", ".kconfig", ".config",
+        ".md", ".ld", ".lds", ".mk", ".kconfig", ".config",
         ".dts", ".dtsi", ".dtso", ".nix", ".bb", ".bbclass", ".spec",
-        ".ebuild", ".patch", ".diff", ".go", ".swift", ".scm", ".yaml", ".yml", ".toml", ".json",
+        ".ebuild", ".patch", ".diff", ".yaml", ".yml", ".toml", ".json",
     }
 )
 _EXACT_TARGET_NAMES: frozenset[str] = frozenset(
@@ -127,7 +127,7 @@ def discover_target_paths(
         if os.path.isfile(real_c):
             _add_file(real_c)
         elif os.path.isdir(real_c):
-            for dirpath, dirnames, filenames in os.walk(real_c):
+            for dirpath, dirnames, filenames in walk_folders(real_c):
                 if len(found) >= max_files:
                     break
                 dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIR_NAMES and not d.startswith("."))
@@ -249,10 +249,11 @@ def _select_tag_team_files(
         try:
             with open(fp, "rb") as fh:
                 raw_b = fh.read(min(1_048_576, max_scan_bytes - total_bytes))
-            if b"\x00" in raw_b[:8192]:
+            text = text_of(raw_b)
+            if text is None:
                 continue
             total_bytes += len(raw_b)
-            rel_sources[rel] = raw_b.decode("utf-8", errors="replace")
+            rel_sources[rel] = text
         except OSError:
             continue
 
@@ -297,6 +298,8 @@ def _select_tag_team_files(
             for h in focus_res.hits[:12]
         ],
     }
+    if focus_res.cochange_error:
+        meta["cochange_error"] = focus_res.cochange_error
     if fallback_reason:
         meta["fallback"] = fallback_reason
     return selected, meta
@@ -927,6 +930,9 @@ def _format_plan_table(plan: TagTeamPlan) -> str:
             f"  Focus:   N-Lambdaphone {lf.get('selected_files', plan.total_files)}/{lf.get('scanned_files', plan.total_files)} "
             f"files ({ch_s}, cochange_commits={lf.get('cochange_commits', 0)})"
         )
+        err = str(lf.get("cochange_error") or "").strip()
+        if err:
+            lines.append(f"           git history not read: {err.splitlines()[0]}")
     lines.append("  Shards (disjoint write ownership + auto prism-mcp confinement):")
     for w in plan.workers:
         dep = f" after={','.join(w.depends_on)}" if w.depends_on else ""

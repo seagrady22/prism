@@ -19,9 +19,11 @@ import argparse
 import json
 import math
 import os
+import queue
 import re
-import selectors
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -32,6 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _is_junction, _utf8_output, ends_quietly, git_prefix, git_problem, read_text_file
+from prism._workers import Workers, find_program, resolve_argv, stop_worker
 from prism.driver_lang import (
     DriverManeuver,
     DriverTrip,
@@ -92,6 +96,8 @@ _CLAUDE_ALLOWED_TOOLS: str = (
     "Bash(git diff:*),Bash(git status:*),"
     "Bash(wc:*),Bash(head:*),Bash(tail:*),Bash(sed -n:*),Bash(grep:*)"
 )
+if os.name == "nt":  # PowerShell needs rules of its own, though none for reading files or `git diff`
+    _CLAUDE_ALLOWED_TOOLS += ",Bash(py -m pytest:*),PowerShell(pytest:*),PowerShell(python -m pytest:*),PowerShell(py -m pytest:*)"
 
 
 @dataclass(frozen=True)
@@ -272,7 +278,7 @@ def build_prism_context_block(
             continue
         if not fp.is_file():
             continue
-        txt = fp.read_text(encoding="utf-8", errors="replace")
+        txt = read_text_file(fp)
         file_events = extract_file_skeleton(txt, rp)
         if not file_events:
             continue
@@ -308,14 +314,14 @@ def build_prism_context_block(
 
 def _git_diff_stats(worktree: Path) -> tuple[str, tuple[str, ...], int, int]:
     diff_txt = subprocess.check_output(
-        ["git", "-C", str(worktree), "diff", "--no-color"],
-        text=True,
+        [*GIT_PLAIN_NAMES, "-C", str(worktree), *GIT_PLAIN_DIFF],
+        encoding="utf-8",
         errors="replace",
     )
     # Include untracked files list for awareness
     untracked = subprocess.check_output(
-        ["git", "-C", str(worktree), "ls-files", "--others", "--exclude-standard"],
-        text=True,
+        [*GIT_PLAIN_NAMES, "-C", str(worktree), "ls-files", "--others", "--exclude-standard"],
+        encoding="utf-8",
         errors="replace",
     ).splitlines()
     files: list[str] = []
@@ -367,8 +373,8 @@ def compute_patch_delta(
         return {}
     try:
         gold_diff = subprocess.check_output(
-            ["git", "-C", str(repo), "diff", "--no-color", base_commit, gold_commit],
-            text=True,
+            [*GIT_PLAIN_NAMES, "-C", str(repo), *GIT_PLAIN_DIFF, base_commit, gold_commit],
+            encoding="utf-8",
             errors="replace",
         )
     except subprocess.CalledProcessError:
@@ -406,6 +412,45 @@ def compute_patch_delta(
     }
 
 
+_CHECK_SECONDS = 180
+
+
+def _run_check(command: str, cwd: Path, env: Mapping[str, str]) -> tuple[int, str]:
+    """Run a check through the shell. Past the limit, stop it and everything it started, and count it as failed."""
+    proc = subprocess.Popen(
+        command,
+        shell=True,
+        cwd=str(cwd),
+        env=dict(env),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        start_new_session=True,
+    )
+    try:
+        out, _ = proc.communicate(timeout=_CHECK_SECONDS)
+        return proc.returncode, out
+    except subprocess.TimeoutExpired as exc:
+        stop_worker(proc)
+        try:
+            out, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired as exc2:
+            raw = exc2.output if exc2.output is not None else exc.output
+            out = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else (raw or "")
+        except (OSError, ValueError):
+            raw = exc.output
+            out = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else (raw or "")
+        return 124, f"{out}\nstopped after {_CHECK_SECONDS} seconds"
+    except BaseException:
+        stop_worker(proc)
+        try:
+            proc.wait(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise
+
+
 def _evaluate_output_set(
     repo: Path,
     wt_dir: Path,
@@ -419,25 +464,11 @@ def _evaluate_output_set(
             for tfp in spec.inject_files:
                 out_p = wt_dir / tfp
                 backups[out_p] = out_p.read_bytes() if out_p.exists() else None
-                content = subprocess.check_output(
-                    ["git", "-C", str(repo), "show", f"{spec.commit}:{tfp}"],
-                    text=True,
-                    errors="replace",
-                )
+                content = _file_at(repo, spec.commit, tfp)
                 out_p.parent.mkdir(parents=True, exist_ok=True)
-                out_p.write_text(content, encoding="utf-8")
+                out_p.write_bytes(content)
 
-        vr = subprocess.run(
-            spec.verify_cmd,
-            shell=True,
-            cwd=str(wt_dir),
-            env=dict(env),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=180,
-        )
-        out = vr.stdout
+        exit_code, out = _run_check(spec.verify_cmd, wt_dir, env)
         counts: dict[str, int] = {"passed": 0, "failed": 0, "errors": 0}
         for num_s, kind in _PYTEST_SUMMARY_RX.findall(out):
             k = "errors" if kind.startswith("error") else kind
@@ -455,8 +486,8 @@ def _evaluate_output_set(
 
         tail_lines = [ln for ln in out.splitlines() if ln.strip()][-4:]
         return {
-            "passed": vr.returncode == 0,
-            "exit_code": vr.returncode,
+            "passed": exit_code == 0,
+            "exit_code": exit_code,
             "tests_passed": counts["passed"],
             "tests_failed": counts["failed"] + counts["errors"],
             "failed_tests": failed_nodes[:12],
@@ -472,18 +503,56 @@ def _evaluate_output_set(
                 out_p.write_bytes(orig)
 
 
+def _file_at(repo: Path, commit: str, path: str) -> bytes:
+    """A file of a commit. Its path starts at ``repo``, which can be a folder of a larger repository."""
+    rel = str(path).replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return subprocess.check_output(["git", "-C", str(repo), "show", f"{commit}:{git_prefix(repo)}{rel}"])
+
+
 def _gold_files(repo: Path, gold_commit: str) -> set[str]:
     if not gold_commit:
         return set()
     try:
         out = subprocess.check_output(
-            ["git", "-C", str(repo), "show", "--name-only", "--format=", gold_commit],
-            text=True,
+            [*GIT_PLAIN_NAMES, "-C", str(repo), "show", "--relative", "--name-only", "--format=", gold_commit],
+            encoding="utf-8",
             errors="replace",
         )
         return {ln.strip() for ln in out.splitlines() if ln.strip()}
     except subprocess.CalledProcessError:
         return set()
+
+
+def _remove_tree(root: Path) -> None:
+    """Delete a folder, making read-only entries writable without ever following symlinks or junctions."""
+    root_abs = Path(os.path.abspath(root))
+
+    def _make_writable(p: str) -> None:
+        if not p:
+            return
+        p_abs = Path(os.path.abspath(p))
+        if not p_abs.is_relative_to(root_abs) or os.path.islink(p) or _is_junction(p):
+            return
+        mode = 0o700 if os.path.isdir(p) else (stat.S_IWRITE | stat.S_IREAD)
+        os.chmod(p, mode)
+
+    def retry(delete: Any, path: str, _error: Any) -> None:
+        try:
+            _make_writable(os.path.dirname(path))
+            _make_writable(path)
+            delete(path)
+        except OSError:
+            pass
+
+    for _ in range(2):
+        if not root.exists() and not root.is_symlink():
+            return
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(root, onexc=retry)
+        else:
+            shutil.rmtree(root, onerror=retry)
 
 
 def _materialize_hermetic_snapshot(
@@ -508,7 +577,8 @@ def _materialize_hermetic_snapshot(
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         try:
             with tarfile.open(tar_path, "r") as tf:
@@ -547,10 +617,16 @@ def _materialize_hermetic_snapshot(
         elif target.exists():
             target.unlink(missing_ok=True)
 
-    subprocess.run(["git", "-C", str(dest), "init", "-q"], check=True)
-    subprocess.run(["git", "-C", str(dest), "config", "user.email", "replay@prism.local"], check=True)
-    subprocess.run(["git", "-C", str(dest), "config", "user.name", "Prism Replay"], check=True)
-    subprocess.run(["git", "-C", str(dest), "add", "-A"], check=True)
+    subprocess.run(["git", "-c", "init.templateDir=", "-C", str(dest), "init", "-q"], check=True)
+    for key, value in (
+        ("user.email", "replay@prism.local"),
+        ("user.name", "Prism Replay"),
+        ("commit.gpgsign", "false"),  # the person's key is not for this user
+        ("core.hooksPath", "/dev/null"),  # nor are their hooks
+        ("core.longpaths", "true"),  # the copy lies deeper than the repository, and Windows' git stops at 260 characters
+    ):
+        subprocess.run(["git", "-C", str(dest), "config", key, value], check=True)
+    subprocess.run(["git", "-C", str(dest), "add", "-f", "-A"], check=True)
     subprocess.run(["git", "-C", str(dest), "commit", "-q", "--no-verify", "-m", "prism replay base"], check=True)
 
 
@@ -678,7 +754,7 @@ def _parse_claude_stream_line(
             elif bt == "tool_use":
                 tname = str(blk.get("name") or "tool")
                 inp = blk.get("input") or {}
-                hint = str(inp.get("file_path") or inp.get("path") or inp.get("command") or "")[:48]
+                hint = wd.relative(str(inp.get("file_path") or inp.get("path") or inp.get("command") or ""))[:48]
                 tools.append(f"{tname}({hint})" if hint else tname)
                 _record_replay_maneuver(
                     driver_trace,
@@ -812,9 +888,7 @@ def _parse_agy_stream_line(
                 or params.get("CommandLine")
                 or ""
             )
-            if "/wt/" in raw_hint:
-                raw_hint = raw_hint.split("/wt/", 1)[1]
-            path_hint = raw_hint[:80]
+            path_hint = wd.relative(raw_hint)[:80]
             out_str = str(tinfo.get("output") or "").strip()
             low_out = out_str.lower()
             is_edit = tname in (
@@ -868,6 +942,87 @@ def _parse_agy_stream_line(
     return False, ""
 
 
+_CODEX_SHELLS: frozenset[str] = frozenset(
+    {"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "pwsh", "powershell", "cmd"}
+)
+_WINDOWS_SHELLS: frozenset[str] = frozenset({"pwsh", "powershell", "cmd"})
+
+_QUOTED_RX = re.compile(r'''"(?:[^"\\]|\\.)*"?|'[^']*'?''')
+
+
+def _next_shell_token(command: str, pos: int) -> tuple[str, int] | None:
+    """Read one shell prefix token from ``pos``, honoring quotes in strict O(N) time."""
+    n = len(command)
+    while pos < n and command[pos].isspace():
+        pos += 1
+    if pos >= n:
+        return None
+    start = pos
+    while pos < n and not command[pos].isspace():
+        ch = command[pos]
+        if ch == "'":
+            end = command.find("'", pos + 1)
+            if end < 0:
+                return None
+            pos = end + 1
+        elif ch == '"':
+            pos += 1
+            while pos < n and command[pos] != '"':
+                pos += 2 if command[pos] == "\\" and pos + 1 < n else 1
+            if pos >= n:
+                return None
+            pos += 1
+        else:
+            pos += 1
+    return command[start:pos], pos
+
+
+def _strip_outer_quotes(tok: str) -> str:
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("'", '"'):
+        return tok[1:-1]
+    return tok
+
+
+def _typed_command(command: str) -> str:
+    """The command without the shell around it, with which Codex reports it. On Windows that is a path of about 60 characters."""
+    first = _next_shell_token(command, 0)
+    if first is None:
+        return command
+    head_tok, pos = first
+    try:
+        head_parts = shlex.split(head_tok, posix="\\" not in _QUOTED_RX.sub("", head_tok))
+    except ValueError:
+        return command
+    if not head_parts:
+        return command
+    exe = re.split(r"[\\/]", _strip_outer_quotes(head_parts[0]))[-1].lower().removesuffix(".exe")
+    if exe not in _CODEX_SHELLS:
+        return command
+
+    while pos < len(command):
+        nxt = _next_shell_token(command, pos)
+        if nxt is None:
+            return command
+        tok, pos = nxt
+        if tok.lower() in ("-command", "/c", "-lc", "-c"):
+            tail = command[pos:].lstrip()
+            if not tail:
+                return command
+            # Codex quotes each word with a backslash in it and doubles the backslash.
+            # Check only the payload after the switch so an unquoted Windows shell path
+            # does not disable POSIX decoding of a quoted payload, and POSIX shells
+            # always decode backslash escapes.
+            posix_tail = exe not in _WINDOWS_SHELLS or "\\" not in _QUOTED_RX.sub("", tail)
+            try:
+                rest = shlex.split(tail, posix=posix_tail)
+            except ValueError:
+                return command
+            if not rest:
+                return command
+            return _strip_outer_quotes(rest[0]) if len(rest) == 1 and not posix_tail else " ".join(rest)
+    return command
+
+
 def _parse_codex_stream_line(
     line: str,
     wd: TrajectoryWatchdog,
@@ -919,7 +1074,7 @@ def _parse_codex_stream_line(
                     )
                 return (v.status == "trip"), ", ".join(v.reasons)
         elif itype == "command_execution":
-            cmd_str = str(item.get("command") or "")[:64]
+            cmd_str = wd.relative(_typed_command(str(item.get("command") or "")))[:64]
             out_s = str(item.get("aggregated_output") or "")[:240]
             _record_replay_maneuver(
                 driver_trace,
@@ -992,7 +1147,7 @@ def _worktree_has_diff(wt_dir: Path) -> bool:
     try:
         out = subprocess.check_output(
             ["git", "-C", str(wt_dir), "status", "--porcelain"],
-            text=True,
+            encoding="utf-8",
             errors="replace",
         )
         return bool(out.strip())
@@ -1012,7 +1167,7 @@ def _build_stage2_reset_prompt(
     """Build a fresh-context Stage-2 continuation prompt from Stage 1's State-Packet Reset + optional Prism map."""
     try:
         diff_stat = subprocess.check_output(
-            ["git", "-C", str(wt_dir), "diff", "--stat"], text=True, errors="replace"
+            [*GIT_PLAIN_NAMES, "-C", str(wt_dir), *GIT_PLAIN_DIFF, "--stat"], encoding="utf-8", errors="replace"
         ).strip()
     except subprocess.CalledProcessError:
         diff_stat = ""
@@ -1049,6 +1204,7 @@ def _run_backend_stage(
     watchdog_abort: bool,
     checkpoint_gate: bool = False,
     custom_agent_cmd: Sequence[str] | None,
+    workers: Workers,
     timeout_seconds: int,
     verbose: bool,
     driver_trace: list[dict[str, Any]] | None = None,
@@ -1101,13 +1257,42 @@ def _run_backend_stage(
 
         threading.Thread(target=_eat, daemon=True).start()
 
+    def _send_prompt_bg(stream: Any) -> None:
+        """Give a tool its prompt on stdin: Windows takes no command line over 32,767 characters."""
+        if stream is None:
+            return
+
+        def _write() -> None:
+            try:
+                with stream:
+                    stream.write(prompt.encode("utf-8", errors="replace"))
+            except (OSError, ValueError):
+                pass  # the tool ended before it had read everything
+
+        threading.Thread(target=_write, daemon=True).start()
+
     def _iter_lines_deadline(proc_obj: subprocess.Popen[bytes], dl: float) -> Any:
-        assert proc_obj.stdout is not None
-        fd = proc_obj.stdout.fileno()
-        sel = selectors.DefaultSelector()
+        """The worker's output line by line, then None if the deadline passed first."""
+        stdout = proc_obj.stdout
+        assert stdout is not None
+        chunks: queue.SimpleQueue[bytes] = queue.SimpleQueue()
+        stop_pump = threading.Event()
+
+        def _pump() -> None:  # a thread, because select() cannot wait on a pipe on Windows
+            chunk = b"."
+            while chunk and not stop_pump.is_set():
+                try:
+                    chunk = stdout.read1(4096)
+                except (OSError, ValueError):
+                    chunk = b""
+                if stop_pump.is_set():
+                    break
+                chunks.put(chunk)
+
+        threading.Thread(target=_pump, daemon=True).start()
         buf = b""
+        ended = False
         try:
-            sel.register(fd, selectors.EVENT_READ)
             while True:
                 while b"\n" in buf:
                     raw_ln, buf = buf.split(b"\n", 1)
@@ -1116,33 +1301,57 @@ def _run_backend_stage(
                 if rem <= 0:
                     yield None
                     return
-                ready = sel.select(timeout=min(0.25, rem))
-                if ready:
-                    chunk = os.read(fd, 4096)
-                    if not chunk:
-                        if buf:
-                            yield buf.decode("utf-8", errors="replace")
-                        return
-                    buf += chunk
-                elif proc_obj.poll() is not None:
-                    while sel.select(timeout=0):
-                        chunk = os.read(fd, 4096)
-                        if not chunk:
-                            break
-                        buf += chunk
-                    while b"\n" in buf:
-                        raw_ln, buf = buf.split(b"\n", 1)
-                        yield (raw_ln + b"\n").decode("utf-8", errors="replace")
+                try:
+                    chunk = chunks.get(timeout=min(0.25, rem))
+                except queue.Empty:
+                    if not ended:
+                        ended = proc_obj.poll() is not None
+                        continue
+                    chunk = b""  # it ended and went quiet, though something it started still holds the pipe
+                if not chunk:
                     if buf:
                         yield buf.decode("utf-8", errors="replace")
                     return
+                buf += chunk
         finally:
-            sel.close()
+            stop_pump.set()
+
+    def _end(proc_obj: subprocess.Popen[bytes]) -> None:
+        """Stop a worker early. On Windows that has to reach what it started too: an npm tool is a program behind another."""
+        if os.name == "nt":
+            stop_worker(proc_obj)
+        else:
+            proc_obj.terminate()
+
+    def _finish_proc(
+        proc_obj: subprocess.Popen[bytes],
+        dl: float,
+        was_aborted: bool,
+        reason: str,
+    ) -> tuple[bool, str]:
+        if not was_aborted:
+            rem = max(0.05, dl - time.monotonic())
+            try:
+                proc_obj.wait(timeout=rem)
+                return was_aborted, reason
+            except subprocess.TimeoutExpired:
+                was_aborted = True
+                reason = f"timeout:{timeout_seconds}s"
+                _end(proc_obj)
+        try:
+            proc_obj.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            stop_worker(proc_obj)
+            try:
+                proc_obj.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        return was_aborted, reason
 
     if custom_agent_cmd:
         cmd = list(custom_agent_cmd)
-        proc = subprocess.Popen(
-            cmd,
+        proc = workers.start(
+            resolve_argv(cmd),
             cwd=str(wt_dir),
             env={**env, "PRISM_REPLAY_PROMPT": prompt},
             stdout=subprocess.PIPE,
@@ -1155,7 +1364,7 @@ def _run_backend_stage(
             if ln is None:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
             tripped, reason = _parse_claude_stream_line(
                 ln,
@@ -1176,28 +1385,23 @@ def _run_backend_stage(
             if do_abort:
                 aborted = True
                 trip_reason = final_reason
-                proc.terminate()
+                _end(proc)
                 break
             if time.monotonic() > deadline:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     if backend == "claude":
-        claude_bin = shutil.which("claude")
+        claude_bin = find_program("claude")
         if not claude_bin:
             raise FileNotFoundError("`claude` CLI not found on PATH.")
         cmd = [
             claude_bin,
             "-p",
-            prompt,
             "--output-format",
             "stream-json",
             "--verbose",
@@ -1210,22 +1414,24 @@ def _run_backend_stage(
         ]
         if model:
             cmd.extend(["--model", model])
-        proc = subprocess.Popen(
-            cmd,
+        proc = workers.start(
+            resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=False,
         )
         assert proc.stdout is not None
+        _send_prompt_bg(proc.stdin)
         _drain_pipe_bg(proc.stderr)
         deadline = time.monotonic() + timeout_seconds
         for ln in _iter_lines_deadline(proc, deadline):
             if ln is None:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
             tripped, reason = _parse_claude_stream_line(
                 ln,
@@ -1242,28 +1448,24 @@ def _run_backend_stage(
             if do_abort:
                 aborted = True
                 trip_reason = final_reason
-                proc.terminate()
+                _end(proc)
                 break
             if time.monotonic() > deadline:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     if backend == "agy":
-        agy_bin = shutil.which("agy")
+        agy_bin = find_program("agy")
         if not agy_bin:
             raise FileNotFoundError("`agy` CLI not found on PATH.")
         cmd = [
             agy_bin,
             "-p",
-            prompt,
+            "Do the task provided on stdin.",
             "--output-format",
             "stream-json",
             "--mode",
@@ -1275,22 +1477,24 @@ def _run_backend_stage(
         ]
         if model:
             cmd.extend(["--model", model])
-        proc = subprocess.Popen(
-            cmd,
+        proc = workers.start(
+            resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=False,
         )
         assert proc.stdout is not None
+        _send_prompt_bg(proc.stdin)
         _drain_pipe_bg(proc.stderr)
         deadline = time.monotonic() + timeout_seconds
         for ln in _iter_lines_deadline(proc, deadline):
             if ln is None:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
             tripped, reason = _parse_agy_stream_line(
                 ln,
@@ -1307,28 +1511,24 @@ def _run_backend_stage(
             if do_abort:
                 aborted = True
                 trip_reason = final_reason
-                proc.terminate()
+                _end(proc)
                 break
             # Hard turn guard for `agy` (respects checkpoint_gate ceiling)
             if wd.verdict().assistant_turns >= hard_turn_cap:
                 aborted = True
                 trip_reason = f"max_turns:{hard_turn_cap}"
-                proc.terminate()
+                _end(proc)
                 break
             if time.monotonic() > deadline:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     if backend == "codex":
-        codex_bin = shutil.which("codex")
+        codex_bin = find_program("codex")
         if not codex_bin:
             raise FileNotFoundError("`codex` CLI not found on PATH.")
         codex_model = model or "gpt-6.3-astra"
@@ -1345,25 +1545,27 @@ def _run_backend_stage(
             'approval_policy="never"',
             "-m",
             codex_model,
-            prompt,
+            "-",
         ]
         codex_state: dict[str, Any] = {}
-        proc = subprocess.Popen(
-            cmd,
+        proc = workers.start(
+            resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=False,
         )
         assert proc.stdout is not None
+        _send_prompt_bg(proc.stdin)
         _drain_pipe_bg(proc.stderr)
         deadline = time.monotonic() + timeout_seconds
         for ln in _iter_lines_deadline(proc, deadline):
             if ln is None:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
             tripped, reason = _parse_codex_stream_line(
                 ln,
@@ -1379,23 +1581,19 @@ def _run_backend_stage(
             if do_abort:
                 aborted = True
                 trip_reason = final_reason
-                proc.terminate()
+                _end(proc)
                 break
             if wd.verdict().assistant_turns >= hard_turn_cap:
                 aborted = True
                 trip_reason = f"max_turns:{hard_turn_cap}"
-                proc.terminate()
+                _end(proc)
                 break
             if time.monotonic() > deadline:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     raise ValueError(f"Unsupported agent_backend: {backend!r}")
@@ -1426,6 +1624,7 @@ def run_replay_arm(
     tmp_root = Path(tempfile.mkdtemp(prefix=f"prism_replay_{re.sub(r'[^a-zA-Z0-9_-]', '_', arm.name)}_"))
     wt_dir = tmp_root / "wt"
     env = sanitized_replay_env()
+    workers = Workers()
     t0 = time.monotonic()
 
     try:
@@ -1476,6 +1675,7 @@ def run_replay_arm(
         wd = TrajectoryWatchdog(
             config=arm.watchdog_config or WatchdogConfig(max_assistant_turns=arm.max_turns),
             goal=arm.prompt[:180],
+            folder=wt_dir,
         )
         wd.observe("user", effective_prompt)
         usage_out: dict[str, Any] = dict(prism_meta)
@@ -1508,6 +1708,7 @@ def run_replay_arm(
                 watchdog_abort=arm.watchdog_abort or arm.reset_on_watchdog_trip,
                 checkpoint_gate=arm.watchdog_checkpoint_gate,
                 custom_agent_cmd=custom_agent_cmd,
+                workers=workers,
                 timeout_seconds=timeout_seconds,
                 verbose=verbose,
                 driver_trace=driver_trace,
@@ -1546,6 +1747,7 @@ def run_replay_arm(
                 stage2_wd = TrajectoryWatchdog(
                     config=WatchdogConfig(max_assistant_turns=arm.stage2_max_turns),
                     goal=arm.prompt[:180],
+                    folder=wt_dir,
                 )
                 stage2_wd.observe("user", s2_prompt)
                 if verbose:
@@ -1565,6 +1767,7 @@ def run_replay_arm(
                     arm_label=f"{arm.name}:S2",
                     watchdog_abort=False,
                     custom_agent_cmd=custom_agent_cmd,
+                    workers=workers,
                     timeout_seconds=timeout_seconds,
                     verbose=verbose,
                     driver_trace=driver_trace,
@@ -1616,14 +1819,10 @@ def run_replay_arm(
         # Inject held-out gold test files from parent repo ONLY AFTER the agent finishes
         if gold_commit and gold_test_files:
             for tfp in gold_test_files:
-                content = subprocess.check_output(
-                    ["git", "-C", str(repo), "show", f"{gold_commit}:{tfp}"],
-                    text=True,
-                    errors="replace",
-                )
+                content = _file_at(repo, gold_commit, tfp)
                 out_p = wt_dir / tfp
                 out_p.parent.mkdir(parents=True, exist_ok=True)
-                out_p.write_text(content, encoding="utf-8")
+                out_p.write_bytes(content)
 
         # Gold commit file overlap
         gold_j: float | None = None
@@ -1658,19 +1857,9 @@ def run_replay_arm(
         verify_rc = -1
         verify_tail = "(skipped)"
         if verify_cmd.strip():
-            vr = subprocess.run(
-                verify_cmd,
-                shell=True,
-                cwd=str(wt_dir),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=180,
-            )
-            verify_rc = vr.returncode
-            verify_passed = vr.returncode == 0
-            tail_lines = [ln for ln in vr.stdout.splitlines() if ln.strip()][-4:]
+            verify_rc, verify_out = _run_check(verify_cmd, wt_dir, env)
+            verify_passed = verify_rc == 0
+            tail_lines = [ln for ln in verify_out.splitlines() if ln.strip()][-4:]
             verify_tail = " | ".join(tail_lines)[:240]
         elif horizon_results:
             last_h = list(horizon_results.values())[-1]
@@ -1743,8 +1932,11 @@ def run_replay_arm(
             driver_trip_pdn=trip_pdn,
         )
     finally:
-        if not keep_worktree:
-            shutil.rmtree(tmp_root, ignore_errors=True)
+        try:
+            workers.stop()  # none is left running, unless Ctrl+C or an error ended this early
+        finally:
+            if not keep_worktree:
+                _remove_tree(tmp_root)
 
 
 def run_replay_suite(
@@ -1836,7 +2028,9 @@ def format_comparison_table(results: Sequence[ReplayResult]) -> str:
     return "\n".join(lines)
 
 
+@ends_quietly
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(description="Prism Counterfactual Prompt-Token Replay & Live Debugger.")
     parser.add_argument("--spec", type=Path, required=True, help="JSON replay spec file (repo, base_commit, verify_cmd, arms).")
     parser.add_argument("--dry-run", action="store_true", help="Create worktrees, lint prompts, run verify_cmd without calling an LLM.")
@@ -1845,53 +2039,79 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-json", type=Path, help="Optional path to save full JSON comparison report.")
     args = parser.parse_args(argv)
 
-    spec = json.loads(args.spec.read_text(encoding="utf-8"))
-    repo = Path(spec["repo"])
-    arms = []
-    for a in spec["arms"]:
-        wd_cfg = None
-        if isinstance(a.get("watchdog_config"), dict):
-            wc = a["watchdog_config"]
-            wd_cfg = WatchdogConfig(
-                max_assistant_turns=int(wc.get("max_assistant_turns", a.get("max_turns", 20))),
-                warn_assistant_turns=int(wc.get("warn_assistant_turns", 15)),
-                stuck_tool_jaccard=float(wc.get("stuck_tool_jaccard", 0.70)),
-                max_stuck_tool_loops=int(wc.get("max_stuck_tool_loops", 2)),
-                min_rolling_novelty_pct=float(wc.get("min_rolling_novelty_pct", 22.0)),
-                novelty_window=int(wc.get("novelty_window", 5)),
-                novelty_min_turns=int(wc.get("novelty_min_turns", 10)),
-                max_cumulative_tokens=int(wc.get("max_cumulative_tokens", 450_000)),
+    try:
+        spec = json.loads(read_text_file(args.spec))
+    except (OSError, ValueError) as exc:
+        parser.error(f"cannot read {args.spec}: {exc}")
+    if not isinstance(spec, dict):
+        parser.error(f"cannot read {args.spec}: spec must be a JSON object")
+    try:
+        repo_val = spec["repo"]
+        base_commit = spec["base_commit"]
+        if not isinstance(repo_val, str) or not isinstance(base_commit, str):
+            raise TypeError("repo and base_commit must be strings")
+        gold_commit = spec.get("gold_commit", "")
+        if gold_commit is not None and not isinstance(gold_commit, str):
+            raise TypeError("gold_commit must be a string")
+        raw_arms = spec["arms"]
+        if not isinstance(raw_arms, list):
+            raise TypeError("arms must be a list")
+        repo = Path(repo_val)
+    except (KeyError, TypeError, ValueError) as exc:
+        parser.error(f"cannot read {args.spec}: invalid spec ({exc})")
+    for commit in filter(None, (base_commit, gold_commit)):
+        if problem := git_problem(repo, commit):
+            parser.error(problem)
+    try:
+        arms = []
+        for a in raw_arms:
+            if not isinstance(a, dict):
+                raise TypeError("each arm must be a JSON object")
+            wd_cfg = None
+            if isinstance(a.get("watchdog_config"), dict):
+                wc = a["watchdog_config"]
+                wd_cfg = WatchdogConfig(
+                    max_assistant_turns=int(wc.get("max_assistant_turns", a.get("max_turns", 20))),
+                    warn_assistant_turns=int(wc.get("warn_assistant_turns", 15)),
+                    stuck_tool_jaccard=float(wc.get("stuck_tool_jaccard", 0.70)),
+                    max_stuck_tool_loops=int(wc.get("max_stuck_tool_loops", 2)),
+                    min_rolling_novelty_pct=float(wc.get("min_rolling_novelty_pct", 22.0)),
+                    novelty_window=int(wc.get("novelty_window", 5)),
+                    novelty_min_turns=int(wc.get("novelty_min_turns", 10)),
+                    max_cumulative_tokens=int(wc.get("max_cumulative_tokens", 450_000)),
+                )
+            arms.append(
+                ReplayArm(
+                    name=a["name"],
+                    prompt=a["prompt"],
+                    use_prism=bool(a.get("use_prism", False)),
+                    prism_paths=tuple(a.get("prism_paths", ())),
+                    prism_budget_tokens=int(a.get("prism_budget_tokens", 1800)),
+                    max_turns=int(a.get("max_turns", 20)),
+                    watchdog_abort=bool(a.get("watchdog_abort", False)),
+                    watchdog_config=wd_cfg,
+                    model=str(a.get("model", "")),
+                    agent_backend=str(a.get("agent_backend", "")),
+                    reset_on_watchdog_trip=bool(a.get("reset_on_watchdog_trip", False)),
+                    watchdog_checkpoint_gate=bool(a.get("watchdog_checkpoint_gate", True)),
+                    stage2_max_turns=int(a.get("stage2_max_turns", 12)),
+                    stage2_backend=str(a.get("stage2_backend", "")),
+                    stage2_model=str(a.get("stage2_model", "")),
+                    stage2_use_prism=bool(a.get("stage2_use_prism", True)),
+                    stage2_prism_budget_tokens=int(a.get("stage2_prism_budget_tokens", 2200)),
+                )
             )
-        arms.append(
-            ReplayArm(
-                name=a["name"],
-                prompt=a["prompt"],
-                use_prism=bool(a.get("use_prism", False)),
-                prism_paths=tuple(a.get("prism_paths", ())),
-                prism_budget_tokens=int(a.get("prism_budget_tokens", 1800)),
-                max_turns=int(a.get("max_turns", 20)),
-                watchdog_abort=bool(a.get("watchdog_abort", False)),
-                watchdog_config=wd_cfg,
-                model=str(a.get("model", "")),
-                agent_backend=str(a.get("agent_backend", "")),
-                reset_on_watchdog_trip=bool(a.get("reset_on_watchdog_trip", False)),
-                watchdog_checkpoint_gate=bool(a.get("watchdog_checkpoint_gate", True)),
-                stage2_max_turns=int(a.get("stage2_max_turns", 12)),
-                stage2_backend=str(a.get("stage2_backend", "")),
-                stage2_model=str(a.get("stage2_model", "")),
-                stage2_use_prism=bool(a.get("stage2_use_prism", True)),
-                stage2_prism_budget_tokens=int(a.get("stage2_prism_budget_tokens", 2200)),
+        out_sets = [
+            OutputSetSpec(
+                name=o["name"],
+                verify_cmd=o["verify_cmd"],
+                commit=str(o.get("commit", "")),
+                inject_files=tuple(o.get("inject_files", ())),
             )
-        )
-    out_sets = [
-        OutputSetSpec(
-            name=o["name"],
-            verify_cmd=o["verify_cmd"],
-            commit=str(o.get("commit", "")),
-            inject_files=tuple(o.get("inject_files", ())),
-        )
-        for o in spec.get("output_sets", ())
-    ]
+            for o in spec.get("output_sets", ())
+        ]
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        parser.error(f"cannot read {args.spec}: invalid spec ({exc})")
     results = run_replay_suite(
         repo,
         spec["base_commit"],

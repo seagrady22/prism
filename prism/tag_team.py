@@ -36,7 +36,7 @@ using Reiss & McPherson DSP primitives from `prism.dsp_fx` and `prism.log_filter
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, replace
 import datetime
 import hashlib
@@ -46,15 +46,19 @@ from pathlib import Path
 import re
 import secrets
 import shlex
-import signal
+import shutil
+import stat
 import subprocess
 import sys
+import textwrap
 import tempfile
 import threading
 import time
 from typing import Any, Mapping, Protocol, Sequence
 
 
+from prism._safe_io import _is_junction, _utf8_output, ends_quietly
+from prism._workers import Workers, resolve_argv, stop_worker
 from prism._tag_team_baton import (
     _BOARD_LOCK,
     _GIT_WORKTREE_LOCK,
@@ -174,6 +178,144 @@ __all__ = [
     "Fixup",
     "KillerCaseRegistry",
 ]
+
+
+def _path_present(path: Path) -> bool:
+    """True when *path* exists on disk — including dangling symlinks — or cannot be probed."""
+    try:
+        os.lstat(path)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _remove_owned_path(path: Path) -> None:
+    """Delete a failed worktree path we created, without following symlinks or junctions."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return
+    if _is_junction(str(path)):
+        try:
+            os.rmdir(path)
+        except OSError:
+            pass
+        return
+    root_abs = Path(os.path.abspath(path))
+
+    def _make_writable(p: str) -> None:
+        if not p:
+            return
+        p_abs = Path(os.path.abspath(p))
+        if not p_abs.is_relative_to(root_abs) or os.path.islink(p) or _is_junction(p):
+            return
+        os.chmod(p, 0o700 if os.path.isdir(p) else (stat.S_IWRITE | stat.S_IREAD))
+
+    def retry(delete: Any, p: str, _error: Any) -> None:
+        try:
+            _make_writable(os.path.dirname(p))
+            _make_writable(p)
+            delete(p)
+        except OSError:
+            pass
+
+    for _ in range(2):
+        if not _path_present(path):
+            return
+        try:
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=retry)
+            else:
+                shutil.rmtree(path, onerror=retry)
+        except OSError:
+            pass
+
+
+def _drop_stale_worktree_entry(root: str, tree: Path, git: Any, *, limit: float) -> None:
+    """Remove only the `.git/worktrees/<entry>` metadata pointing at *tree*, leaving other worktrees alone."""
+    try:
+        common = git("rev-parse", "--git-common-dir", limit=limit)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if common.returncode != 0:
+        return
+    raw_common = common.stdout.strip()
+    if not raw_common:
+        return
+    common_dir = Path(raw_common)
+    if not common_dir.is_absolute():
+        common_dir = Path(root) / common_dir
+    wt_admin = common_dir / "worktrees"
+    if not wt_admin.is_dir():
+        return
+    target = os.path.normcase(os.path.realpath(tree))
+    try:
+        entries = list(wt_admin.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            raw = (entry / "gitdir").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        pointed = Path(raw)
+        if not pointed.is_absolute():
+            pointed = (entry / pointed).resolve()
+        if os.path.normcase(os.path.realpath(pointed.parent)) == target:
+            _remove_owned_path(entry)
+
+
+def _add_worktree(root: str, tree: Path, branch: str, *, folder: str = "", timeout: float) -> subprocess.CompletedProcess[str]:
+    """``git worktree add``. When that fails, git leaves the branch behind, and sometimes the files too: take them back."""
+    cleanup_timeout = min(30.0, max(1.0, float(timeout)))
+
+    def git(*args: str, limit: float = timeout) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", root, *args], capture_output=True, encoding="utf-8", errors="replace", timeout=limit)
+
+    ours = False
+    if not _path_present(tree):
+        rev = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", limit=cleanup_timeout)
+        ours = rev.returncode == 1
+
+    made = None
+    verified = False
+    try:
+        made = git("worktree", "add", "-b", branch, str(tree), "HEAD", limit=timeout)
+        if made.returncode == 0 and folder:
+            target = tree / folder
+            if not target.is_dir():  # a worker would find nothing there
+                made = subprocess.CompletedProcess(made.args, 1, "", f"{folder} is not in the last commit")
+            elif not Path(os.path.realpath(target)).is_relative_to(Path(os.path.realpath(tree))):
+                made = subprocess.CompletedProcess(made.args, 1, "", f"{folder} escapes the worktree")
+        verified = made.returncode == 0
+        return made
+    finally:
+        if ours and not verified:  # never what an earlier run made
+            removed = False
+            try:
+                rem = git("worktree", "remove", "--force", "--force", str(tree), limit=cleanup_timeout)
+                removed = rem.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if not removed or _path_present(tree):
+                _remove_owned_path(tree)
+                _drop_stale_worktree_entry(root, tree, git, limit=cleanup_timeout)
+            try:
+                git("branch", "-D", branch, limit=cleanup_timeout)
+            except (OSError, subprocess.SubprocessError):
+                pass
 
 
 def run_tag_team(
@@ -332,12 +474,15 @@ def run_tag_team(
         },
     )
 
+    workers = Workers()
+
     def _run_one(w: TagTeamWorkerPlan, w_runner: str) -> dict[str, Any]:
         t0 = time.perf_counter()
         cwd = plan.root
         wt_path: Path | None = None
         wt_created = False
         base_sha = ""
+        folder = ""  # where plan.root lies in its repository, such as services/pay/
         worker_tel: dict[str, Any] | None = None
         summary_excerpt = ""
         audit_log_path = base_state / f"{w.worker_id}.prism_audit.jsonl"
@@ -366,6 +511,7 @@ def run_tag_team(
                 "stage": w.stage,
                 "owned_paths": w.owned_paths,
                 "base_sha": base_sha,
+                "folder": folder,
                 "ok": res_dict["ok"],
                 "exit_code": res_dict["exit_code"],
                 "duration_s": res_dict["duration_s"],
@@ -398,15 +544,18 @@ def run_tag_team(
                     wt_root.mkdir(parents=True, exist_ok=True)
                     cand_wt = wt_root / f"{plan.run_id}-{w.worker_id}"
                     branch = f"tag-team/{plan.run_id}/{w.worker_id}"
-                    sha_p = subprocess.run(["git", "-C", plan.root, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
-                    if sha_p.returncode == 0:
-                        base_sha = sha_p.stdout.strip()
-                    wt_proc = subprocess.run(
-                        ["git", "-C", plan.root, "worktree", "add", "-b", branch, str(cand_wt), "HEAD"],
+                    sha_p = subprocess.run(
+                        ["git", "-C", plan.root, "rev-parse", "HEAD", "--show-prefix"],
                         capture_output=True,
-                        text=True,
-                        timeout=30,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=10,
                     )
+                    if sha_p.returncode == 0:
+                        head_line, _, rest = sha_p.stdout.partition("\n")
+                        base_sha = head_line.strip()
+                        folder = rest[:-1] if rest.endswith("\n") else rest
+                    wt_proc = _add_worktree(plan.root, cand_wt, branch, folder=folder, timeout=max(30, timeout_seconds))
             except Exception as exc:
                 summary_excerpt = f"worktree add error: {type(exc).__name__}: {exc}"[:240]
                 return _finish({
@@ -421,7 +570,15 @@ def run_tag_team(
                     "duration_s": round(time.perf_counter() - t0, 2),
                 })
             if wt_proc.returncode != 0:
-                summary_excerpt = f"worktree add failed: {(wt_proc.stderr or wt_proc.stdout).strip()[:240]}"
+                detail = (wt_proc.stderr or "").strip() or (wt_proc.stdout or "").strip()
+                summary_excerpt = f"worktree add failed: {detail[-240:]}"
+                if "Filename too long" in detail:  # Windows, where git stops at 260 characters unless told otherwise
+                    hint = (
+                        "A shorter --worktree-base helps, or: git config core.longpaths true"
+                        if os.name == "nt"
+                        else "A shorter --worktree-base helps"
+                    )
+                    summary_excerpt += f"\n{hint}"
                 return _finish({
                     "worker_id": w.worker_id,
                     "stage": w.stage,
@@ -435,7 +592,7 @@ def run_tag_team(
                 })
             wt_path = cand_wt
             wt_created = True
-            cwd = str(wt_path)
+            cwd = str(wt_path / folder)
 
         mcp_cfg_path: Path | None = None
         worker_session_label = f"{plan.run_id}:{w.worker_id}"
@@ -487,28 +644,34 @@ def run_tag_team(
         (base_state / f"{w.worker_id}.brief.md").write_text(w.brief_text, encoding="utf-8")
         _append_board(board_path, {"ts": time.time(), "event": "worker_start", "worker_id": w.worker_id, "runner": w_runner, "cwd": cwd})
 
+        worker_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8:replace"}
         try:
-            proc = subprocess.Popen(
-                worker_argv,
+            proc = workers.start(
+                resolve_argv(worker_argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=cwd,
-                text=True,
-                start_new_session=True,
+                env=worker_env,
+                encoding="utf-8",
+                errors="replace",
             )
             try:
                 stdout_txt, stderr_txt = proc.communicate(input=w.brief_text, timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                # Kill entire process group so prism-mcp grandchild never holds pipes open
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
-                    proc.kill()
+            except subprocess.TimeoutExpired as exc:
+                # Kill everything it started too, so a prism-mcp grandchild never holds the pipes open
+                stop_worker(proc)
                 try:
                     part_out, part_err = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired as exc2:
+                    raw_out_exc = exc2.output if exc2.output is not None else exc.output
+                    raw_err_exc = exc2.stderr if exc2.stderr is not None else exc.stderr
+                    part_out = raw_out_exc.decode("utf-8", errors="replace") if isinstance(raw_out_exc, bytes) else (raw_out_exc or "")
+                    part_err = raw_err_exc.decode("utf-8", errors="replace") if isinstance(raw_err_exc, bytes) else (raw_err_exc or "")
                 except Exception:
-                    part_out, part_err = "", ""
+                    raw_out_exc, raw_err_exc = exc.output, exc.stderr
+                    part_out = raw_out_exc.decode("utf-8", errors="replace") if isinstance(raw_out_exc, bytes) else (raw_out_exc or "")
+                    part_err = raw_err_exc.decode("utf-8", errors="replace") if isinstance(raw_err_exc, bytes) else (raw_err_exc or "")
                 (base_state / f"{w.worker_id}.raw.log").write_text(
                     (part_out or "") + ("\n--- STDERR ---\n" + part_err if part_err else ""),
                     encoding="utf-8",
@@ -623,34 +786,40 @@ def run_tag_team(
     halted_stage: int | None = None
 
     def _is_cancelled() -> bool:
-        return cancel_event is not None and cancel_event.is_set()
+        return workers.stopped or (cancel_event is not None and cancel_event.is_set())
 
     def _run_unless_cancelled(item: tuple[TagTeamWorkerPlan, str]) -> dict[str, Any] | None:
         # QGIS-style partial cancel: a queued worker that has not started is skipped outright.
         return None if _is_cancelled() else _run_one(item[0], item[1])
 
     cancelled = False
-    for st in stages:
-        if _is_cancelled():
-            cancelled = True
-            break
-        stage_workers = [item for item in exec_workers if item[0].stage == st]
-        stage_res: list[dict[str, Any]] = []
-        with ThreadPoolExecutor(max_workers=min(max_par, len(stage_workers))) as pool:
-            futs = [pool.submit(_run_unless_cancelled, item) for item in stage_workers]
-            for fut in as_completed(futs):
-                res = fut.result()
-                if res is not None:
-                    stage_res.append(res)
-        results.extend(stage_res)
-        # Only a cancel that actually skipped work counts (a late set after the last stage is a no-op).
-        if _is_cancelled() and len(results) < len(exec_workers):
-            cancelled = True
-            break
-        # Gate Stage N+1 on Stage N succeeding (enforces depends_on!)
-        if not all(r["ok"] for r in stage_res):
-            halted_stage = st
-            break
+    try:
+        for st in stages:
+            if _is_cancelled():
+                cancelled = True
+                break
+            stage_workers = [item for item in exec_workers if item[0].stage == st]
+            stage_res: list[dict[str, Any]] = []
+            with ThreadPoolExecutor(max_workers=min(max_par, len(stage_workers))) as pool:
+                try:
+                    waiting = {pool.submit(_run_unless_cancelled, item) for item in stage_workers}
+                    while waiting:  # Windows hears Ctrl+C only between two waits
+                        done, waiting = wait(waiting, timeout=0.5, return_when=FIRST_COMPLETED)
+                        stage_res.extend(res for res in (fut.result() for fut in done) if res is not None)
+                except BaseException:
+                    workers.stop()
+                    raise
+            results.extend(stage_res)
+            # Only a cancel that actually skipped work counts (a late set after the last stage is a no-op).
+            if _is_cancelled() and len(results) < len(exec_workers):
+                cancelled = True
+                break
+            # Gate Stage N+1 on Stage N succeeding (enforces depends_on!)
+            if not all(r["ok"] for r in stage_res):
+                halted_stage = st
+                break
+    finally:
+        workers.stop()  # all have ended. On Windows, what they left running would otherwise end with Prism
 
     results.sort(key=lambda r: (r["stage"], r["worker_id"]))
     baton = build_relay_baton(base_state)
@@ -691,7 +860,9 @@ def run_tag_team(
 run_swarm = run_tag_team
 
 
+@ends_quietly
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(
         prog="tag-team",
         description="Zero-dependency Prism Tag-Team CLI: coordinate Claude + Gemini + Codex (GPT-6.3 Astra) over prism-mcp with Ambisonics/VBAP + IMD isolation.",
@@ -855,6 +1026,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"  [S{r['stage']}]{r_tag:<8} {r['worker_id']:<28} | ok={r['ok']} exit={r['exit_code']} "
                     f"| {r['duration_s']}s{c_s} | log={r.get('raw_log_tokens', 0)}->{r.get('compressed_log_tokens', 0)}t"
                 )
+                if r.get("error"):  # this worker was never started, or did not end by itself
+                    print(textwrap.indent(r["error"], "      "))
+            for worker, files in (res.get("out_of_scope_writes") or {}).items():
+                print(f"  {worker} changed files that were not its own: {', '.join(files)}")
+            for file, workers in (res.get("overlapping_writes") or {}).items():
+                print(f"  {file} was changed by {' and '.join(workers)}")
         return 0 if res["ok"] else 1
     except (SecurityError, ValueError, FileNotFoundError) as exc:
         sys.stderr.write(f"tag-team error: {exc}\n")

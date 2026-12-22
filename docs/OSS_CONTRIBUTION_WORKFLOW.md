@@ -44,10 +44,10 @@ Prism runs **100% locally on CPU** with **zero third-party runtime dependencies*
 
 ```bash
 # Run X-Ray (compression map + dependency cycles + deterministic AST scars) without installing
-uvx --from prism-tokens prism xray .
+uvx --from git+https://github.com/seagrady22/prism prism xray .
 
 # Or install directly
-pip install prism-tokens
+pip install git+https://github.com/seagrady22/prism
 prism xray . --json
 ```
 
@@ -101,7 +101,7 @@ flowchart TB
     subgraph EDGES["Hydrated Outer Peripherals (Lazy O(1) Dispatch)"]
         BUILTIN["lang_builtin.py (8 core structural extractors)"]
         REG["lang_registry.py (O(1) wrapper table + skeleton.pyi)"]
-        TIERS["244 lang_tier*.py packs (1,246 light extractors · 5,900 suffixes)"]
+        TIERS["244 lang_tier*.py packs (1,246 light extractors · 5,901 suffixes)"]
     end
 
     subgraph EXEC["Airgapped Execution Plane (SPL Companion)"]
@@ -119,7 +119,7 @@ flowchart TB
 |---|---:|---|---|
 | **Crystal Spine** (`skeleton_types`, `_safe_io`, `_numeric`, `bands`, `_lang_common`, `skeleton`) | `6` | Always | Pure Python 3.10+ stdlib, acyclic leaf imports, `0` duplicated helper clones (`893` AST duplicates eliminated across `245` files). |
 | **Core Analyzers & Lenses** (`defects` + `_defects_*`, `tag_team` + `_tag_team_*`, `mcp_server`, `cli`, `primes`, `furnace`, `fluor`, `resonance`, etc.) | `66` (`72` total w/ Spine) | On command / tool call | Every analyzer is a focused leaf; cleanly ships as a **`3.2 MiB` read-only `/opt/prism-pkg` overlay** inside airgapped SPL microVMs using **`0 / 256`** of a job's untrusted input-file budget. |
-| **Hydrated Polyglot Peripherals** (`lang_builtin.py`, `lang_registry.py`, `lang_tier*.py`) | `246` | Lazily on suffix match | O(1) dispatch over `8` core structural + `1,246` lightweight extractors (`5,900` suffixes) without bloating core RAM, import time, or SPL rootfs images. |
+| **Hydrated Polyglot Peripherals** (`lang_builtin.py`, `lang_registry.py`, `lang_tier*.py`) | `246` | Lazily on suffix match | O(1) dispatch over `8` core structural + `1,246` lightweight extractors (`5,901` suffixes) without bloating core RAM, import time, or SPL rootfs images. |
 
 ---
 

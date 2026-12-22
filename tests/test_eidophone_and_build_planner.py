@@ -1,17 +1,23 @@
 """Tests for Code Eidophone (`prism/eidophone.py`) and Minimal-Build Planner (`prism/build_planner.py`)."""
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
+import pytest
+
+from prism import autocomplete, bands, cli, llm_anatomy
 from prism.autocomplete import scan_open_triads
 from prism.build_planner import compute_blast_cone, plan_minimal_builds, plan_repo_tickets
 from prism.eidophone import (
+    _extract_py_imports,
     analyze_modal_mismatch,
     build_code_graph,
     find_rootless_cycles,
     solve_laplacian_modes,
     sweep_eidophone,
 )
+from prism.llm_anatomy import audit_triad_repo_spectral
 
 
 def _make_two_lobe_repo(root: Path) -> None:
@@ -312,3 +318,95 @@ def test_prism_own_package_has_zero_dependency_cycles() -> None:
     assert "STANDALONE_LANG_TIER15_OK" in proc.stdout
 
 
+def test_imports_are_found_in_every_kind_of_statement_in_the_order_of_ast_walk() -> None:
+    source = """
+import top
+if a:
+    import in_if
+else:
+    import in_else
+for x in y:
+    import in_for
+else:
+    import in_for_else
+while a:
+    import in_while
+with a:
+    from in_with import b
+try:
+    import in_try
+except A:
+    import in_except
+else:
+    import in_try_else
+finally:
+    import in_finally
+match a:
+    case 1:
+        import in_case
+def f():
+    import in_function
+    class C:
+        import in_class
+        async def g():
+            async with a:
+                import deep
+"""
+    want = [
+        node.module if isinstance(node, ast.ImportFrom) else node.names[0].name
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+    ]
+    assert [name for name, _ in _extract_py_imports(source, "pkg/mod.py")] == want
+    assert len(want) == 15
+
+
+def test_the_repo_audit_builds_the_graph_once_unless_it_left_files_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("a", "b", "c", "test_a"):
+        (tmp_path / f"{name}.py").write_text("import a\n", encoding="utf-8")
+    built: list[str] = []
+
+    def counted(root: Path, **options: object):
+        built.append(str(root))
+        return build_code_graph(root, **options)
+
+    monkeypatch.setattr(autocomplete, "build_code_graph", counted)
+    audit_triad_repo_spectral(tmp_path)
+    assert not built
+    audit_triad_repo_spectral(tmp_path, max_files=2)  # the triad scan has a limit of its own, and sees every file
+    assert len(built) == 1
+
+
+def test_xray_reads_each_skeleton_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sources = {"pay.py": "def pay(hours):\n    return hours * 2\n", "run.ps1": "function Get-Total {\n  42\n}\n", "notes.md": "# Plan\n\nText\n", "empty.py": "# a\n"}
+    for name, text in sources.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    read: list[str] = []
+    extract = llm_anatomy.extract_skeleton
+    monkeypatch.setattr(llm_anatomy, "extract_skeleton", lambda source, path: read.append(path) or extract(source, path))
+    cli.run_repo_xray(tmp_path, include_llm=False)
+    assert sorted(read) == sorted(sources)
+    # Entries that are there already give the same figures
+    events = {path: llm_anatomy.extract_llm_skeleton(text, path, reclassify_bands=False) for path, text in sources.items()}
+    density = llm_anatomy.measure_compression_density
+    for hint in ("", "eval"):
+        expected = density(sources, vertex_hint=hint)
+        assert density(sources, vertex_hint=hint, events_by_path=events) == expected
+        # Partial or empty caches fall back cleanly instead of raising KeyError
+        assert density(sources, vertex_hint=hint, events_by_path={}) == expected
+        assert density(sources, vertex_hint=hint, events_by_path={"empty.py": events["empty.py"]}) == expected
+
+
+def test_the_spectrum_classifies_each_word_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = "def pay(hours, rate):\n    return hours * rate + hours\n" * 20
+    seen: list[str] = []
+    classify = bands._stdlib_classify_pole
+    monkeypatch.setattr(bands, "_stdlib_classify_pole", lambda word: seen.append(word) or classify(word))
+
+    found = bands._stdlib_assess_spectrum(text, "pay.py")
+
+    assert sorted(seen) == sorted(set(seen))
+    words = [word for word in bands._TOK_RX.findall(text) if bands._SEMANTIC_TOK_RX.match(word)]
+    assert found["semantic_tokens"] == len(words)
+    poles = [classify(word) for word in words]
+    assert found["pole_shares"] == {pole: round(poles.count(pole) / len(words), 4) for pole in bands._POLES_12}

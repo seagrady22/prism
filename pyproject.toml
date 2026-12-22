@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prism-tokens"
-version = "0.18.1"
-description = "Give your coding agent the whole repo without paying for the whole repo: 4-8x smaller code maps with 100% byte-exact source hydration on demand. Zero-dependency CLI and <1k-token MCP server with 8 core structural extractors and 1,246 lightweight extractors across 5,900 file suffixes."
+version = "0.19.0"
+description = "Give your coding agent the whole repo without paying for the whole repo: 4-8x smaller code maps with 100% byte-exact source hydration on demand. Zero-dependency CLI and <1k-token MCP server with 8 core structural extractors and 1,246 lightweight extractors across 5,901 file suffixes."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -39,6 +39,8 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]

@@ -29,25 +29,27 @@ from __future__ import annotations
 import argparse
 import copy
 import hmac
+import http.client
 import json
 import os
 import re
 import secrets
-import selectors
+import select
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import _require_path, _utf8_output, _utf8_stdio, ends_quietly, read_text_file
+from prism._workers import Workers, find_program, resolve_argv, split_command, stop_worker
 from prism.skeleton import (
     MAX_SOURCE_BYTES,
     SkeletonEvent,
@@ -102,7 +104,7 @@ def start_broker_process(
     env = os.environ.copy()
     prism_root = str(Path(__file__).resolve().parents[1])
     existing_pp = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{prism_root}:{existing_pp}" if existing_pp else prism_root
+    env["PYTHONPATH"] = f"{prism_root}{os.pathsep}{existing_pp}" if existing_pp else prism_root
     safe_flag = ["-P"] if sys.version_info >= (3, 11) else []
     cmd = [
         sys.executable,
@@ -125,44 +127,50 @@ def start_broker_process(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         env=env,
         cwd=str(repo_root.resolve()),
     )
 
-    deadline = time.monotonic() + startup_timeout
-    bound_port: int | None = None
-    assert proc.stdout is not None
-    sel = selectors.DefaultSelector()
-    try:
-        sel.register(proc.stdout, selectors.EVENT_READ)
-        while time.monotonic() < deadline:
-            rem = max(0.01, min(0.1, deadline - time.monotonic()))
-            ready = sel.select(timeout=rem)
-            if ready:
-                line = proc.stdout.readline()
-                if line:
-                    stripped = line.strip()
-                    if stripped.startswith("LISTENING "):
-                        addr = stripped.split(" ", 1)[1]
-                        bound_port = int(addr.rsplit(":", 1)[1])
-                        break
-                elif proc.poll() is not None:
-                    err = proc.stderr.read() if proc.stderr else ""
-                    raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
-            elif proc.poll() is not None:
-                err = proc.stderr.read() if proc.stderr else ""
-                raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
-    finally:
-        sel.close()
+    ports: list[int] = []
 
-    if bound_port is None:
-        proc.terminate()
+    def _read_port() -> None:
+        assert proc.stdout is not None
+        for line in iter(proc.stdout.readline, ""):
+            if line.startswith("LISTENING "):
+                ports.append(int(line.strip().rsplit(":", 1)[1]))
+                return
+
+    reader = threading.Thread(target=_read_port, daemon=True)  # select() cannot wait on a pipe on Windows
+    reader.start()
+    reader.join(startup_timeout)
+    if not ports:
+        err = ""
         try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        raise TimeoutError("Timed out waiting for the broker to bind its port")
+            try:
+                proc.wait(timeout=0 if reader.is_alive() else 3)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
+                raise TimeoutError("Timed out waiting for the broker to bind its port") from None
+            err = proc.stderr.read() if proc.stderr else ""
+            raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
+        finally:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+    bound_port = ports[0]
 
     token_file = _token_path((state_dir or repo_root / ".prism_hub").resolve(), bound_port)
     return proc, bound_port, token_file.read_text(encoding="utf-8").strip()
@@ -236,7 +244,7 @@ def detect_installed_adapters() -> dict[str, dict[str, Any]]:
             except Exception:
                 ok, path = False, None
         else:
-            path = shutil.which(ad.binary)
+            path = find_program(ad.binary)
             ok = path is not None
         out[key] = {"available": ok, "path": path, "install_hint": ad.install_hint}
     out["tmux"] = {"available": shutil.which("tmux") is not None, "path": shutil.which("tmux")}
@@ -307,7 +315,7 @@ def _load_node_sources(repo_root: Path, files: Sequence[str]) -> tuple[dict[str,
             continue
         if path.stat().st_size > MAX_SOURCE_BYTES:
             raise ValueError(f"{rel!r} exceeds the {MAX_SOURCE_BYTES:,}-byte per-file limit.")
-        txt = path.read_text(encoding="utf-8", errors="replace")
+        txt = read_text_file(path)
         sources[norm] = txt
         events.extend(extract_skeleton(txt, norm))
     return sources, events
@@ -371,7 +379,8 @@ def _resolve_tmux_pane(session: str, agent: str) -> str:
         return fallback
     proc = subprocess.run(
         ["tmux", "list-panes", "-t", session, "-F", "#{pane_id}\t#{pane_title}"],
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         timeout=10,
     )
@@ -401,7 +410,7 @@ class NodeBroker:
             _validate_tmux_session(allowed_tmux_session) if allowed_tmux_session is not None else None
         )
         for sub in (self.state_dir, self.state_dir / "packets", self.state_dir / "logs"):
-            sub.mkdir(parents=True, exist_ok=True)
+            sub.mkdir(mode=0o700, parents=True, exist_ok=True)  # Windows takes the mode here, not from chmod
             try:
                 os.chmod(sub, 0o700)
             except OSError:
@@ -410,6 +419,7 @@ class NodeBroker:
         if not ignore.exists():  # packets hold source skeletons; logs and tokens are private
             ignore.write_text("# Written by prism.hub: nothing in here belongs in git.\n*\n", encoding="utf-8")
         self._lock = threading.RLock()
+        self.workers = Workers()
         self.nodes: dict[str, NodeSpec] = {}
         self.asks: dict[str, AskItem] = {}
         self._ask_seq = 0
@@ -597,45 +607,75 @@ class NodeBroker:
         with self._lock:
             node.status = "running"
 
+        worker_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8:replace"}
         try:
-            proc_p = subprocess.Popen(
-                argv,
+            proc_p = self.workers.start(
+                resolve_argv(argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=worker_env,
                 cwd=self.repo_root,
-                start_new_session=True,
             )
-            try:
-                out_raw, err_raw = proc_p.communicate(input=packet, timeout=timeout)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc_p.pid, signal.SIGKILL)
-                except OSError:
-                    proc_p.kill()
-                try:
-                    proc_p.communicate(timeout=5)
-                except Exception:
-                    pass
-                with self._lock:
-                    node.status = "error"
-                    node.found = f"worker timed out after {timeout:.0f}s"
-                return {
-                    "node_id": node_id,
-                    "status": "error",
-                    "returncode": -1,
-                    "found": node.found,
-                    "output_tail": "",
-                }
         except FileNotFoundError:
             with self._lock:
                 node.status = "error"
                 node.found = f"adapter executable not found: {argv[0]!r}"
+                node.output_tail = ""
             return {
                 "node_id": node_id,
                 "status": "error",
                 "returncode": 127,
+                "found": node.found,
+                "output_tail": "",
+            }
+        except (OSError, ValueError) as exc:
+            with self._lock:
+                node.status = "error"
+                node.found = f"worker could not run: {exc}"[:240]
+                node.output_tail = ""
+            return {
+                "node_id": node_id,
+                "status": "error",
+                "returncode": 126,
+                "found": node.found,
+                "output_tail": "",
+            }
+        try:
+            out_raw, err_raw = proc_p.communicate(input=packet, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_worker(proc_p)
+            try:
+                proc_p.communicate(timeout=5)
+            except Exception:
+                pass
+            with self._lock:
+                node.status = "error"
+                node.found = f"worker timed out after {timeout:.0f}s"
+                node.output_tail = ""
+            return {
+                "node_id": node_id,
+                "status": "error",
+                "returncode": -1,
+                "found": node.found,
+                "output_tail": "",
+            }
+        except (OSError, ValueError) as exc:
+            stop_worker(proc_p)
+            try:
+                proc_p.communicate(timeout=5)
+            except Exception:
+                pass
+            with self._lock:
+                node.status = "error"
+                node.found = f"worker could not run: {exc}"[:240]
+                node.output_tail = ""
+            return {
+                "node_id": node_id,
+                "status": "error",
+                "returncode": 126,
                 "found": node.found,
                 "output_tail": "",
             }
@@ -693,6 +733,7 @@ class _Refused(Exception):
 class HubServer(ThreadingHTTPServer):
     """The broker's HTTP server. Holds this launch's token and removes its token file on close."""
 
+    allow_reuse_address = os.name != "nt"  # on Windows a second hub could take the port of one that runs
     token: str = ""
     token_file: Path | None = None
 
@@ -778,6 +819,25 @@ def make_http_server(
             if length > MAX_BODY_BYTES:
                 raise _Refused(413, f"Body over {MAX_BODY_BYTES:,} bytes.")
             return self.rfile.read(length) if length > 0 else b""
+
+        def _skip_body(self) -> None:
+            """Read what is left of a refused request. If it arrives after we hang up, Windows drops our answer."""
+            stop = time.monotonic() + 2
+            max_drain = max(MAX_BODY_BYTES + 65_536, 4 * 1024 * 1024)
+            drained = 0
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                while drained < max_drain:
+                    rem = stop - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self.connection.settimeout(rem)
+                    chunk = self.rfile.read1(65_536)
+                    if not chunk:
+                        break
+                    drained += len(chunk)
+            except OSError:
+                pass
 
         def _check_caller(self) -> None:
             """Raise `_Refused` unless the request comes from a local client holding the token."""
@@ -881,6 +941,7 @@ def make_http_server(
                     self._send(404, {"error": f"Unknown route {self.path}"})
             except _Refused as refused:
                 self._send(refused.status, {"error": str(refused)})
+                self._skip_body()
             except PermissionError as exc:
                 self._send(403, {"error": str(exc)})
             except (KeyError, ValueError, TypeError) as exc:
@@ -989,15 +1050,26 @@ def _api(
     *,
     token: str,
 ) -> dict[str, Any]:
-    url = f"http://127.0.0.1:{port}{path}"
+    """Ask the hub on this computer. ``urllib`` would send the request, and the token, through a company's proxy."""
+    hub = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json", TOKEN_HEADER: token}
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    give_up = time.monotonic() + DEFAULT_DISPATCH_TIMEOUT + 30  # a worker may use all its time before the hub answers
     try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise SystemExit(f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}") from exc
+        hub.request(method, path, data, {"Content-Type": "application/json", TOKEN_HEADER: token})
+        while not select.select([hub.sock], [], [], 0.5)[0]:  # in steps, because Windows hears Ctrl+C only between them
+            if time.monotonic() > give_up:
+                raise TimeoutError("it took too long")
+        if hub.sock is not None:
+            hub.sock.settimeout(max(0.5, give_up - time.monotonic()))
+        resp = hub.getresponse()
+        answer = resp.read().decode("utf-8", errors="replace")
+    except (OSError, http.client.HTTPException) as exc:
+        raise SystemExit(f"No answer from the hub on port {port}: {exc}. Is it still running?") from None
+    finally:
+        hub.close()
+    if resp.status >= 400:
+        raise SystemExit(f"HTTP {resp.status}: {answer}")
+    return json.loads(answer)
 
 
 def _client_state_dir(args: argparse.Namespace) -> Path:
@@ -1046,6 +1118,7 @@ def _interactive_deck(port: int, token: str, *, state_dir: Path, tmux_session: s
         "| dispatch <ID> [--pane] [--dry-run] | duck <ID> <key_id> | answer <ASK|ID> <text> | quit"
     )
     print(f"Prism Hub Control Deck — {usage}")
+    _utf8_stdio(sys.stdin, "replace")
     while True:
         try:
             raw = input("prism> ").strip()
@@ -1056,7 +1129,7 @@ def _interactive_deck(port: int, token: str, *, state_dir: Path, tmux_session: s
         if raw in ("quit", "exit", "q"):
             return 0
         try:
-            parts = shlex.split(raw)
+            parts = split_command(raw)
             cmd = parts[0]
             if cmd == "status":
                 _print_status(_api(port, "GET", "/status", token=token))
@@ -1088,7 +1161,7 @@ def _run_ag_sdk_stdin() -> int:
     except ImportError:
         print("ASK: google-antigravity SDK is not installed yet (`pip install google-antigravity`), or switch node to `--agent claude` / install `agy` CLI.")
         return 0
-    prompt = sys.stdin.read()
+    prompt = _utf8_stdio(sys.stdin, "replace").read()
 
     async def _go() -> None:
         cfg = LocalAgentConfig(
@@ -1106,7 +1179,9 @@ def _run_ag_sdk_stdin() -> int:
     return 0
 
 
+@ends_quietly
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(description="Prism Hub — Local Node Broker & Hyper CLI for Claude + Antigravity.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -1162,8 +1237,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "_run-ag-sdk":
         return _run_ag_sdk_stdin()
     if args.cmd == "serve":
+        _require_path(parser, args.repo, folder=True)  # or a folder with a misspelled name is made, and served
         broker = NodeBroker(args.repo, state_dir=args.state_dir, allowed_tmux_session=args.tmux_session)
-        srv = make_http_server(broker, host=args.host, port=args.port)
+        try:
+            srv = make_http_server(broker, host=args.host, port=args.port)
+        except OSError as exc:
+            raise SystemExit(f"The hub cannot start on port {args.port}: {exc}. Is another one running there? --port takes another port.") from None
         bind_host, bind_port = srv.server_address[:2]
         # Exit through `finally` on SIGTERM too, so the token file goes with the hub.
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -1174,7 +1253,10 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             pass
         finally:
-            srv.server_close()
+            try:
+                broker.workers.stop()  # nobody is left to hear their answers
+            finally:
+                srv.server_close()
         return 0
     if args.cmd == "hyper":
         script = render_hyper_workspace_script(str(args.repo.resolve()), port=args.port)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -420,6 +421,8 @@ def test_skeptic_regressions_physical_lines_untruncated_counts_and_delim_paths(t
             assert "CHIRAL_ORDER(sanitize_before_write): z.py:" in w.brief_text
 
     # P2: Filename containing `::` must still match owning worker for ISOMER_CLONE
+    if os.name == "nt":
+        return  # no file name there can hold a colon
     d2 = tmp_path / "delim"
     d2.mkdir()
     body = "def calc(x):\n    return x + x + x + x + x + x + x + x\n"

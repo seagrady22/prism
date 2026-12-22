@@ -23,10 +23,12 @@ from __future__ import annotations
 import argparse
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
+import functools
 import hashlib
 import importlib
 import json
 import math
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -35,8 +37,10 @@ import stat
 import sys
 import threading
 import time
+import traceback
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
+from prism._safe_io import _utf8_output, _utf8_stdio, decoded, ends_quietly, walk_folders
 from prism.audit_ledger import PrismAuditLedger
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -97,6 +101,7 @@ from prism.llm_anatomy import (
     scan_dataset_pipeline_scars,
     scan_eval_grader_scars,
 )
+from prism.id_codec import pack_files, pack_ids, unpack_files
 from prism.log_filter import compress_log
 from prism.recursive import analyze_additive_duality, analyze_batch_synergy, recursive_prism
 from prism.synth import (
@@ -153,7 +158,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.18.1"
+SERVER_VERSION = "0.19.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -169,7 +174,11 @@ SERVER_INSTRUCTIONS = (
     "(<=400 tok raw passthrough; multi-file batches engage shared-bus ducking), "
     "fetch exact spans/lines/constants with prism_hydrate before editing, hold "
     "KV-cache prefixes with prism_session, compress test/build output with prism_log, "
-    "and inspect compiled .wasm/.dylib/.so/.o files with prism_binary."
+    "and inspect compiled .wasm/.dylib/.so/.o files with prism_binary. "
+    "For reversible identifiers use prism_skeleton(pack='dense'), then prism_hydrate "
+    "with path and packed_ids to list names or add event_ids for exact spans. "
+    "Opt-in pack='lossless' includes source for small, unnamed or ambiguous files. "
+    "Use path and packed_ids on fallback_files to recover the exact text or request lines."
 )
 
 # ---------------------------------------------------------------------------
@@ -191,6 +200,7 @@ MIN_MAX_TOKENS = 64                 # lower bound for prism_skeleton max_tokens
 DEFAULT_PACKET_BUDGET = 4_000
 DEFAULT_FOCUS_TOP_K = 8                 # N-Lambdaphone auto-focus ceiling when prism_packet receives a directory
 MAX_FOCUS_SCAN_FILES = 600              # bounded directory scan ceiling before N-Lambdaphone top-K selection
+MAX_COUNTED_LEFT_OUT = 2_000            # how far to count the files of a folder that are over a limit
 MAX_FOCUS_SCAN_BYTES = 16_000_000       # 16 MB cumulative text read cap during N-Lambdaphone focusing
 DEFAULT_SKELETON_MAX_TOKENS = 4_000     # safe inline default (< Claude Code tool-result spill cap)
 DEFAULT_PASSTHROUGH_BELOW_TOKENS = 400  # GEX-5078 raw passthrough floor (p90 <1.0x = 414 tok)
@@ -233,6 +243,32 @@ def _is_within_root(real_path: str, real_root: str) -> bool:
         return False
 
 
+def _drive_path(path: str, *, windows: bool | None = None) -> str:
+    r"""``path`` with its drive written ``C:``. Git Bash prints ``/c/repo``, and some programs ``\\?\C:\repo``."""
+    use_windows = (os.name == "nt") if windows is None else windows
+    if use_windows:
+        if match := re.match(r"\\\\[?.]\\([a-z]:[\\/].*)", path, re.IGNORECASE):
+            return match[1]
+        if match := re.match(r"/([a-z])(?=/|$)(.*)", path, re.IGNORECASE):
+            return f"{match[1]}:{match[2] or '/'}"
+    return path
+
+
+def _on_another_host(path: str, roots: Sequence[str], *, windows: bool | None = None) -> bool:
+    r"""Whether ``path`` is a Windows network path on a share that holds none of ``roots``.
+
+    Checked on the text alone: Windows contacts ``\\host\share`` as soon as a path on it is looked up.
+    """
+    use_windows = (os.name == "nt") if windows is None else windows
+    text = path.replace("/", "\\").lower()
+    if not use_windows or not text.startswith(("\\\\", "\\??\\")) or re.match(r"\\[\\?][.?]\\[a-z]:\\", text):
+        return False  # not a network path, or one that spells out a drive of this PC, such as \\?\C:\
+    share = ntpath.splitdrive(ntpath.normpath(text))[0]
+    if not share:
+        return True
+    return share not in {ntpath.splitdrive(root)[0].lower() for root in roots}
+
+
 def _resolve_roots(
     cli_roots: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
@@ -255,7 +291,7 @@ def _resolve_roots(
     roots: list[str] = []
     seen: set[str] = set()
     for entry in raw_entries:
-        expanded = os.path.expanduser(entry)
+        expanded = os.path.expanduser(_drive_path(entry))
         real = os.path.realpath(expanded)
         if not os.path.isdir(real):
             if cli_roots:
@@ -990,6 +1026,7 @@ class _FileFingerprint:
     real_path: str
     mtime_ns: int
     sha256: str
+    charset: str = ""  # if it is an older one than Unicode
 
 
 @dataclass
@@ -1004,6 +1041,134 @@ class _SessionRecord:
     event_last_turn: dict[str, int] = field(default_factory=dict)
     last_band_ref: list[str] = field(default_factory=list)
     envelope_state: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class _LeftOut:
+    """The files in folders that a call did not take. Without a word on them, part of a project passes for all of it."""
+
+    more: int = 0  # over the limit
+    limit: str = ""  # what a call takes
+    too_large: list[str] = field(default_factory=list)
+    unreadable: list[str] = field(default_factory=list)
+
+    def note(self, *, names: bool = True) -> str:
+        parts = []
+        if self.more:
+            count = f"{self.more:,}{'+' if self.more >= MAX_COUNTED_LEFT_OUT else ''}"
+            parts.append(f"{count} more {'file' if self.more == 1 else 'files'}: {self.limit}. Name folders or files to see others")
+        for files, why in ((self.too_large, "too large"), (self.unreadable, "can't be read")):
+            if files:
+                shown = ", ".join(files[:5]) + (f" and {len(files) - 5:,} more" if len(files) > 5 else "")
+                parts.append(f"{shown if names else len(files)} ({why})")
+        return "; ".join(parts)
+
+
+def _but(left: _LeftOut) -> str:
+    """For an error: the files that are there, but too large or not readable."""
+    note = left.note()
+    return f", but {note}" if note else ""
+
+
+def _says_what_it_left_out(tool: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """For a tool that takes folders: its answer has ``files_left_out`` if it did not take all of their files."""
+
+    @functools.wraps(tool)
+    def run(self: "PrismMCPServer", arguments: dict[str, Any]) -> dict[str, Any]:
+        left_out = _LeftOut()
+        result = tool(self, arguments, left_out)
+        note = left_out.note(names=arguments.get("blind") is not True)
+        return {**result, "files_left_out": note} if note else result
+
+    return run
+
+
+# Packed identifiers are scoped to canonical paths even when event labels are
+# shorter, e.g. the same relative path in two allowed repositories.
+def _packed_names(events: Sequence[SkeletonEvent]) -> tuple[str, ...]:
+    names = tuple(e.event_id.removeprefix(e.path) for e in events)
+    if not names or any(not name for name in names) or len(set(names)) != len(names):
+        raise ValueError("Empty or ambiguous identifier set. Use a regular skeleton and line ranges.")
+    return names
+
+
+def _packed_records(packet: str) -> dict[str, tuple[str, tuple[str, ...] | str]]:
+    if not isinstance(packet, str) or len(packet) > 4 * MAX_BUDGET_TOKENS + 2:
+        raise ValueError("Invalid or oversized packed_ids")
+    return unpack_files(packet, max_files=MAX_FILES_PER_CALL)
+
+
+def _packed_value(events: Sequence[SkeletonEvent], text: str, floor: int | None) -> tuple[str, ...] | str:
+    if floor is None:
+        return _packed_names(events)
+    if estimate_tokens(text) <= floor:
+        return text
+    try:
+        names = _packed_names(events)
+    except ValueError:
+        return text
+    if any("\n" in name for name in names) or sum(len(k.encode()) + 1 for k in names) >= len(text.encode()):
+        return text
+    return names
+
+
+def _fallback_span(path: str, text: str, allow_large: bool) -> dict[str, Any]:
+    """Retain exact line endings and the final newline, even for an empty file."""
+    tokens = estimate_tokens(text)
+    if text:
+        breaks = text.count("\n") + text.count("\r") - text.count("\r\n")
+        start_line = 1
+        lines = breaks + int(not text.endswith(("\n", "\r")))
+    else:
+        start_line = 0
+        lines = 0
+    span = {
+        "path": path, "event_id": path + "#source", "tokens": tokens,
+        "start_line": start_line, "end_line": lines,
+    }
+    result = {"ok": True, "path": path, "fallback": True, "missing_ids": [], "partial": False}
+    if tokens > LARGE_CONTAINER_TOKENS and not allow_large:
+        return {
+            **result, "spans": [], "total_tokens": 0,
+            "guarded_containers": [{**span, "hint": "Request lines or use allow_large=true."}],
+        }
+    return {**result, "spans": [{**span, "source": text}], "total_tokens": tokens}
+
+
+def _packed_selection(
+    names: tuple[str, ...], events: Sequence[SkeletonEvent], requested: Sequence[str],
+) -> list[str]:
+    """Only exact names or 1-based ordinals. Never autocorrect a packed lookup."""
+    if len(requested) > 32:
+        raise ValueError("Request at most 32 packed IDs at a time")
+    exact = {name: e.event_id for name, e in zip(names, events)}
+    selected: list[str] = []
+    for key in requested:
+        if key in exact:
+            selected.append(exact[key])
+        elif re.fullmatch(r"@[1-9][0-9]{0,8}", key) and int(key[1:]) <= len(events):
+            selected.append(events[int(key[1:]) - 1].event_id)
+        else:
+            raise ValueError("Unknown packed identifier or ordinal")
+    return list(dict.fromkeys(selected))
+
+
+def _own_files() -> set[tuple[str, int, int]] | None:
+    """Prism's own files, when each was written, and its size. That changes when pip or git puts another version there."""
+    try:
+        with os.scandir(os.path.dirname(__file__)) as entries:
+            found: set[tuple[str, int, int]] = set()
+            for e in entries:
+                if not e.name.endswith(".py"):
+                    continue
+                try:
+                    st = e.stat()
+                except OSError:
+                    continue
+                found.add((e.name, st.st_mtime_ns, st.st_size))
+            return found
+    except OSError:  # run from a zip file or directory unreadable
+        return None
 
 
 class PrismMCPServer:
@@ -1025,6 +1190,7 @@ class PrismMCPServer:
         self._root_aliases: dict[str, str] = _build_root_aliases(self.allowed_roots)
         self.max_sessions = max(1, int(max_sessions))
         self.debug = bool(debug)
+        self._files_at_start = _own_files()
         self._lock = threading.RLock()
         self._sessions: OrderedDict[str, _SessionRecord] = OrderedDict()
         env_src = env if env is not None else os.environ
@@ -1084,10 +1250,14 @@ class PrismMCPServer:
                 self._mem_event_cache.popitem(last=False)
         return evs
 
-    def _log(self, msg: str) -> None:
-        if self.debug:
+    def _log(self, msg: str, *, always: bool = False) -> None:
+        if not (self.debug or always):
+            return
+        try:
             sys.stderr.write(f"[prism-mcp] {msg}\n")
             sys.stderr.flush()
+        except (AttributeError, OSError, ValueError):  # nobody reads it
+            pass
 
     def _record_audit_call(
         self,
@@ -1149,7 +1319,7 @@ class PrismMCPServer:
         if "\x00" in raw_path:
             raise SecurityError("Access denied: invalid path.")
 
-        cleaned = raw_path.strip()
+        cleaned = _drive_path(raw_path.strip())
 
         # Check unconditional deny-list on the raw/logical path FIRST (catches non-existent .env / .claude/projects / .xlsx)
         if _matches_deny_list(cleaned):
@@ -1158,6 +1328,8 @@ class PrismMCPServer:
         expanded = os.path.expanduser(cleaned)
         if expanded != cleaned and _matches_deny_list(expanded):
             raise SecurityError("Access denied: path matches security deny-list.")
+        if _on_another_host(expanded, self.allowed_roots):
+            raise SecurityError("Access denied: path escapes allowed roots.")
 
         if os.path.isabs(expanded):
             real = os.path.realpath(expanded)
@@ -1213,7 +1385,7 @@ class PrismMCPServer:
         return label, real
 
     def _read_safe_file_meta(self, raw_path: str) -> tuple[str, str, str, int, _FileFingerprint]:
-        """Validate and read a single bounded UTF-8 text file.
+        """Validate and read a single bounded text file.
 
         Returns ``(canonical_label, compact_event_label, text, byte_len, fingerprint)``.
         """
@@ -1229,11 +1401,15 @@ class PrismMCPServer:
         if st.st_size > file_cap:
             raise ValueError(f"File {label!r} exceeds per-file size limit ({file_cap:,} bytes).")
 
-        with open(real, "rb") as fh:
-            raw = fh.read(file_cap + 1)
+        try:
+            with open(real, "rb") as fh:
+                raw = fh.read(file_cap + 1)
+        except OSError as exc:
+            raise FileNotFoundError(f"Unable to read file: {label} ({exc.strerror or type(exc).__name__})") from exc
         if len(raw) > file_cap:
             raise ValueError(f"File {label!r} exceeds per-file size limit ({file_cap:,} bytes).")
         if raw.startswith((b"\xff\xfe", b"\xfe\xff")) and not raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+            charset = ""
             try:
                 text = raw.decode("utf-16")
             except UnicodeDecodeError as exc:
@@ -1243,28 +1419,56 @@ class PrismMCPServer:
         else:
             if b"\x00" in raw[:8192]:
                 raise ValueError(f"Binary file refused: {label}")
-            text = raw.decode("utf-8", errors="replace")
+            text, charset = decoded(raw)
         compact = self._compact_event_label(real, matched_root)
         fp = _FileFingerprint(
             label=label,
             real_path=real,
             mtime_ns=st.st_mtime_ns,
             sha256=hashlib.sha256(raw).hexdigest(),
+            charset=charset,
         )
         return label, compact, text, len(raw), fp
 
     def _read_safe_file(self, raw_path: str) -> tuple[str, str, int]:
-        """Validate and read a single bounded UTF-8 text file -> ``(label, text, byte_len)``."""
+        """Validate and read a single bounded text file -> ``(label, text, byte_len)``."""
         label, _, text, byte_len, _ = self._read_safe_file_meta(raw_path)
         return label, text, byte_len
 
-    def _expand_directory_entries(self, raw_path: str, max_count: int) -> list[str]:
-        """Safely expand a directory argument into bounded, sorted, non-sensitive source files."""
+    def _expand_directory_entries(
+        self,
+        raw_path: str,
+        max_count: int,
+        left_out: _LeftOut | None = None,
+        named: frozenset[str] = frozenset(),
+        seen: set[str] | None = None,
+    ) -> list[str]:
+        """Safely expand a directory argument into bounded, sorted, non-sensitive source files.
+
+        ``left_out`` takes note of the others. ``named`` are files that the call has already.
+        """
+        left = _LeftOut() if left_out is None else left_out
+        seen_files = set(named) if seen is None else seen
         label, real, matched_root = self._resolve_allowed_file_with_root(raw_path)
         if not os.path.isdir(real):
             return [raw_path]
         found: list[str] = []
-        for dirpath, dirnames, filenames in os.walk(real, followlinks=False):
+        has_named = False
+        more_here = 0
+        before_tl = len(left.too_large)
+        before_ur = len(left.unreadable)
+
+        def _shut(exc: OSError) -> None:
+            if not exc.filename:
+                return
+            fn = os.fspath(exc.filename)
+            if _matches_deny_list(fn):
+                return
+            lbl = f"{self._canonical_label(fn, matched_root)}/"
+            if lbl not in left.unreadable:
+                left.unreadable.append(lbl)
+
+        for dirpath, dirnames, filenames in walk_folders(real, onerror=_shut):
             rel_parts = set(Path(os.path.relpath(dirpath, real)).parts)
             inside_src = bool(rel_parts & _DIR_EXPAND_SOURCE_ANCESTORS)
             # Prune hidden/build/denied directories in-place before descending
@@ -1296,28 +1500,46 @@ class PrismMCPServer:
                 real_f = os.path.realpath(cand_f)
                 if not _is_within_root(real_f, matched_root) or _matches_deny_list(cand_f) or _matches_deny_list(real_f):
                     continue
+                if real_f in seen_files:
+                    has_named = True
+                    continue
                 try:
                     st = os.stat(real_f)
                 except OSError:
+                    seen_files.add(real_f)
+                    left.unreadable.append(self._canonical_label(real_f, matched_root))
                     continue
                 file_cap = MAX_MD_FILE_BYTES if Path(real_f).suffix.lower() in _MD_SUFFIXES else MAX_FILE_BYTES
-                if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > file_cap:
+                if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+                    continue
+                if st.st_size > file_cap:
+                    seen_files.add(real_f)
+                    left.too_large.append(self._canonical_label(real_f, matched_root))
+                    continue
+                if len(found) >= max_count:
+                    seen_files.add(real_f)
+                    left.more += 1
+                    more_here += 1
+                    if left.more >= MAX_COUNTED_LEFT_OUT:
+                        return found
                     continue
                 try:
                     with open(real_f, "rb") as _fh:
                         _head = _fh.read(8192)
                 except OSError:
+                    seen_files.add(real_f)
+                    left.unreadable.append(self._canonical_label(real_f, matched_root))
                     continue
                 if b"\x00" in _head and not (
                     _head.startswith((b"\xff\xfe", b"\xfe\xff"))
                     and not _head.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"))
                 ):
                     continue
+                seen_files.add(real_f)
                 found.append(real_f)
-                if len(found) >= max_count:
-                    return found
-        if not found:
-            raise ValueError(f"Directory {label!r} contains no supported non-sensitive source files.")
+        if not (found or has_named or more_here):
+            here = _LeftOut(too_large=left.too_large[before_tl:], unreadable=left.unreadable[before_ur:])
+            raise ValueError(f"Directory {label!r} contains no supported non-sensitive source files{_but(here)}.")
         return found
 
     def _focus_packet_paths(
@@ -1327,6 +1549,7 @@ class PrismMCPServer:
         *,
         focus_top_k: int | None = None,
         min_files: int = 1,
+        left_out: _LeftOut | None = None,
     ) -> tuple[Any, dict[str, Any] | None]:
         """Focus directory/multi-file inputs via N-Lambdaphone before packet compression.
 
@@ -1360,12 +1583,14 @@ class PrismMCPServer:
         explicit_reals: list[str] = []
         candidate_reals: list[tuple[str, str, bool]] = []  # (real_path, matched_root, from_dir)
         seen_reals: set[str] = set()
+        left = _LeftOut() if left_out is None else left_out
+        left.limit = f"prism_packet compares up to {MAX_FOCUS_SCAN_FILES} files and {MAX_FOCUS_SCAN_BYTES // 1_000_000} MB"
+        named = frozenset(real_probe for _, real_probe, _, is_dir in resolved_items if not is_dir)
+        walked_seen: set[str] = set(named)
         for item, real_probe, matched_root, is_dir in resolved_items:
             if is_dir:
-                rem = MAX_FOCUS_SCAN_FILES - len(candidate_reals)
-                if rem <= 0:
-                    break
-                for fp_str in self._expand_directory_entries(item, rem):
+                room = MAX_FOCUS_SCAN_FILES - len(named | seen_reals)
+                for fp_str in self._expand_directory_entries(item, room, left, named, seen=walked_seen):
                     if fp_str not in seen_reals:
                         seen_reals.add(fp_str)
                         candidate_reals.append((fp_str, matched_root, True))
@@ -1392,17 +1617,21 @@ class PrismMCPServer:
         rel_to_real: dict[str, str] = {}
         real_to_rel: dict[str, str] = {}
         scan_bytes = 0
-        for real_f, matched_root, from_dir in candidate_reals:
-            if scan_bytes >= MAX_FOCUS_SCAN_BYTES:
-                break
+        for real_f, matched_root, from_dir in sorted(candidate_reals, key=lambda cand: cand[2]):  # files that were named first
+            if from_dir and scan_bytes >= MAX_FOCUS_SCAN_BYTES:
+                left.more += 1
+                continue
             try:
                 _, _, text, byte_len, _ = self._read_safe_file_meta(real_f)
-            except (ValueError, FileNotFoundError):
+            except (ValueError, FileNotFoundError) as exc:
                 if from_dir:
+                    if isinstance(exc, FileNotFoundError):
+                        left.unreadable.append(self._canonical_label(real_f, matched_root))
                     continue
                 raise
             if scan_bytes + byte_len > MAX_FOCUS_SCAN_BYTES:
                 if from_dir and rel_sources:
+                    left.more += 1
                     continue
                 if not from_dir and not rel_sources:
                     raise ValueError(f"Total read size exceeds focus limit ({MAX_FOCUS_SCAN_BYTES:,} bytes).")
@@ -1489,6 +1718,8 @@ class PrismMCPServer:
                 for h in focus_res.hits
             ],
         }
+        if focus_res.cochange_error:
+            meta["cochange_error"] = focus_res.cochange_error
         if fallback_reason:
             meta["fallback"] = fallback_reason
         return selected_reals, meta
@@ -1496,6 +1727,7 @@ class PrismMCPServer:
     def _load_paths_detailed(
         self,
         raw_paths: Any,
+        left_out: _LeftOut | None = None,
     ) -> tuple[
         list[str],
         dict[str, str],
@@ -1511,36 +1743,44 @@ class PrismMCPServer:
         if len(raw_paths) > MAX_FILES_PER_CALL:
             raise ValueError(f"Too many files ({len(raw_paths)} > {MAX_FILES_PER_CALL}).")
 
-        expanded_inputs: list[tuple[str, bool]] = []
+        left = _LeftOut() if left_out is None else left_out
+        reals: list[str] = []
         for item in raw_paths:
             if not isinstance(item, str) or not item.strip():
                 raise ValueError("Every entry in 'paths' must be a non-empty string.")
-            rem = MAX_FILES_PER_CALL - len(expanded_inputs)
-            if rem <= 0:
-                break
-            _, real_probe, _ = self._resolve_allowed_file_with_root(item)
-            if os.path.isdir(real_probe):
-                for fp_str in self._expand_directory_entries(item, rem):
-                    expanded_inputs.append((fp_str, True))
-            else:
+            reals.append(self._resolve_allowed_file_with_root(item)[1])
+        named = frozenset(real for real in reals if not os.path.isdir(real))  # these have their place, whatever the folders hold
+        expanded_inputs: list[tuple[str, bool]] = []
+        room = MAX_FILES_PER_CALL - len(named)
+        walked_seen: set[str] = set(named)
+        for item, real in zip(raw_paths, reals):
+            if real in named:
                 expanded_inputs.append((item, False))
+                continue
+            left.limit = f"a call takes up to {MAX_FILES_PER_CALL} files and {MAX_TOTAL_BYTES // 1_000_000} MB"
+            taken = self._expand_directory_entries(item, room, left, named, seen=walked_seen)
+            room -= len(taken)
+            expanded_inputs.extend((fp_str, True) for fp_str in taken)
 
         loaded: list[tuple[str, str, str, _FileFingerprint]] = []
         seen_canonical: set[str] = set()
         total_bytes = 0
 
-        for item, from_dir in expanded_inputs:
+        for item, from_dir in sorted(expanded_inputs, key=lambda pair: pair[1]):  # reserve byte budget for named files first
             try:
                 label, compact, text, byte_len, fp = self._read_safe_file_meta(item)
-            except ValueError:
+            except (ValueError, FileNotFoundError) as exc:
                 if from_dir:
+                    if isinstance(exc, FileNotFoundError):
+                        left.unreadable.append(self._resolve_allowed_file(item)[0])
                     continue
                 raise
             if label in seen_canonical:
                 continue
             if total_bytes + byte_len > MAX_TOTAL_BYTES:
                 if from_dir and loaded:
-                    break
+                    left.more += 1
+                    continue
                 raise ValueError(f"Total read size exceeds per-call limit ({MAX_TOTAL_BYTES:,} bytes).")
             total_bytes += byte_len
             seen_canonical.add(label)
@@ -1611,7 +1851,8 @@ class PrismMCPServer:
     # Tool 1: prism_skeleton
     # -----------------------------------------------------------------------
 
-    def tool_prism_skeleton(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    @_says_what_it_left_out
+    def tool_prism_skeleton(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
         raw_paths = arguments.get("paths")
         task = arguments.get("task", "")
         if task is None:
@@ -1671,7 +1912,40 @@ class PrismMCPServer:
             events_by_canonical,
             all_events,
             fingerprints,
-        ) = self._load_paths_detailed(raw_paths)
+        ) = self._load_paths_detailed(raw_paths, left_out)
+
+        if "pack" in arguments:
+            packing = arguments["pack"]
+            if packing not in ("fast", "dense", "lossless"):
+                raise ValueError("'pack' must be 'fast', 'dense' or 'lossless'")
+            if task or raw_keys or band_gains or packet_mode != "skeleton" or include_event_ids or blind_mode:
+                raise ValueError("Packed mode indexes every name. Omit task, filters and blind mode.")
+            # Only the explicit lossless mode can put source text into a packet.
+            floor = passthrough_floor if packing == "lossless" else None
+            records = {
+                fp.label: (fp.sha256, _packed_value(
+                    events_by_canonical[fp.label], sources_by_canonical[fp.label], floor
+                ))
+                for fp in fingerprints
+            }
+            if packing == "lossless":
+                packet = pack_files((p, digest, value) for p, (digest, value) in records.items())
+            else:
+                packet = pack_ids(
+                    ((p, (digest, *names)) for p, (digest, names) in records.items()),
+                    dense=packing == "dense",
+                )
+            tokens = estimate_tokens(packet)
+            if tokens > max_tokens:
+                raise ValueError(f"Packed IDs need {tokens} tokens. Raise max_tokens or split the batch.")
+            if _packed_records(packet) != records:
+                raise ValueError("Packed file round trip failed")
+            fallbacks = [p for p, (_, value) in records.items() if isinstance(value, str)]
+            return {
+                "ok": True, "mode": "packed_ids", "files": files, "packed_ids": packet,
+                "counts": [0 if p in fallbacks else len(records[p][1]) for p in files], "tokens": tokens,
+                **({"fallback_files": fallbacks} if packing == "lossless" else {}),
+            }
 
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under max_tokens
         if packet_mode == "granular":
@@ -1996,7 +2270,10 @@ class PrismMCPServer:
         if not isinstance(include_constants, bool):
             raise ValueError("'include_constants' must be a boolean.")
 
-        if not raw_ids and not raw_lines and not include_constants:
+        packed = "packed_ids" in arguments
+        if packed and ((raw_ids and raw_lines) or include_constants):
+            raise ValueError("Use packed_ids with exact event_ids or fallback lines")
+        if not packed and not raw_ids and not raw_lines and not include_constants:
             raise ValueError("Provide at least one of 'event_ids', 'lines', or 'include_constants=true'.")
 
         allow_large = arguments.get("allow_large", False)
@@ -2018,7 +2295,39 @@ class PrismMCPServer:
         ambiguous_ids: dict[str, list[str]] = {}
         auto_corrected: dict[str, str] = {}
         neg_cache_hits: list[str] = []
-        if raw_ids:
+        charset_note = f"The file is in {fp.charset}, not UTF-8. Keep that when you write it." if fp.charset else ""
+        if packed:
+            # The caller's explicit path has already passed the ordinary root,
+            # suffix and size checks. Never open a path decoded from a packet.
+            record = _packed_records(arguments["packed_ids"]).get(label)
+            if record is None or record[0] != fp.sha256:
+                raise ValueError("Packed path or source digest changed. Repack the file.")
+            value = record[1]
+            if isinstance(value, str):
+                # CRC protects transport integrity, not authenticity. Verify
+                # against the allowed source before returning any client text.
+                if value != text:
+                    raise ValueError("Packed fallback does not match the source")
+                if not raw_lines and not raw_ids:
+                    res = _fallback_span(label, value, allow_large)
+                    if charset_note:
+                        res["note"] = charset_note
+                    return res
+                if raw_ids:
+                    resolved_ids = _packed_selection(_packed_names(events), events, raw_ids)
+            else:
+                if raw_lines:
+                    raise ValueError("Packed line ranges require a fallback file")
+                names = _packed_names(events)
+                if names != value:
+                    raise ValueError("Packed identifier list changed. Repack the file.")
+                if not raw_ids:
+                    res = {"ok": True, "path": label, "event_ids": list(names)}
+                    if charset_note:
+                        res["note"] = charset_note
+                    return res
+                resolved_ids = _packed_selection(names, events, raw_ids)
+        elif raw_ids:
             # FreeBSD/OpenMatrix negative-lookup short-circuit for previously proved misses
             ids_to_lookup: list[str] = []
             for rid in raw_ids:
@@ -2192,6 +2501,8 @@ class PrismMCPServer:
                 f"Guarded {len(guarded_containers)} large container(s) > {LARGE_CONTAINER_TOKENS:,} tok; "
                 "hydrate child_event_ids or pass allow_large=true."
             )
+        if charset_note:
+            notes.append(charset_note)
         if notes:
             result["note"] = " ".join(notes)
         return result
@@ -2200,7 +2511,8 @@ class PrismMCPServer:
     # Tool 3: prism_session
     # -----------------------------------------------------------------------
 
-    def tool_prism_session(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    @_says_what_it_left_out
+    def tool_prism_session(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
         op = arguments.get("op")
         if op not in ("start", "delta", "status", "close"):
             raise ValueError("'op' must be one of: start, delta, status, close.")
@@ -2222,7 +2534,7 @@ class PrismMCPServer:
             if not isinstance(include_event_ids, bool):
                 raise ValueError("'include_event_ids' must be a boolean.")
 
-            files, _, _, sources_by_ev, _, events, fingerprints = self._load_paths_detailed(raw_paths)
+            files, _, _, sources_by_ev, _, events, fingerprints = self._load_paths_detailed(raw_paths, left_out)
             if not events:
                 raise ValueError("No supported skeleton entries found in the provided paths.")
 
@@ -2449,7 +2761,8 @@ class PrismMCPServer:
     # Tool 4: prism_spectrum
     # -----------------------------------------------------------------------
 
-    def tool_prism_spectrum(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    @_says_what_it_left_out
+    def tool_prism_spectrum(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
         raw_paths = arguments.get("paths")
         depth = arguments.get("depth", 1)
         if isinstance(depth, bool) or not isinstance(depth, int) or depth not in (1, 2):
@@ -2462,7 +2775,7 @@ class PrismMCPServer:
             if not isinstance(audit_mode, str) or audit_mode not in ("xray", "llm", "phase_delta"):
                 raise ValueError("'audit' must be 'xray', 'llm', or 'phase_delta'.")
         files, event_labels, sources_by_canonical, sources_by_ev, events_by_canonical, all_events, _ = (
-            self._load_paths_detailed(raw_paths)
+            self._load_paths_detailed(raw_paths, left_out)
         )
 
         per_file: list[dict[str, Any]] = []
@@ -2621,7 +2934,8 @@ class PrismMCPServer:
     # Tool 5: prism_packet
     # -----------------------------------------------------------------------
 
-    def tool_prism_packet(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    @_says_what_it_left_out
+    def tool_prism_packet(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
         raw_paths = arguments.get("paths")
         task = arguments.get("task")
         if not isinstance(task, str) or not task.strip():
@@ -2678,6 +2992,7 @@ class PrismMCPServer:
             task,
             focus_top_k=raw_focus_top_k,
             min_files=2 if packet_mode == "mid_side" else 1,
+            left_out=left_out,
         )
 
         (
@@ -2688,7 +3003,7 @@ class PrismMCPServer:
             events_by_canonical,
             all_events,
             fingerprints,
-        ) = self._load_paths_detailed(effective_paths)
+        ) = self._load_paths_detailed(effective_paths, left_out)
 
         def _scrub_early_blind(payload: dict[str, Any]) -> dict[str, Any]:
             if not blind_mode:
@@ -3931,14 +4246,24 @@ class PrismMCPServer:
                     _tool_text_response(err_payload, is_error=True),
                 )
             except Exception as exc:
-                self._log(f"tool {tool_name} internal error: {type(exc).__name__}: {exc}")
-                err_payload = {"ok": False, "tool": tool_name, "error": "Internal tool error."}
+                frames = traceback.extract_tb(exc.__traceback__)
+                where = f" ({os.path.basename(frames[-1].filename)}:{frames[-1].lineno})" if frames else ""
+                try:
+                    detail = str(exc)
+                except Exception:
+                    detail = "<unprintable>"
+                self._log(f"tool {tool_name} internal error: {type(exc).__name__}: {detail}{where}", always=True)
+                error = "Internal tool error."
+                now = _own_files() if self._files_at_start is not None else None
+                if now is not None and now != self._files_at_start:  # what it loads from now on need not fit what it has loaded
+                    error = "Prism was updated while this server was running. Restart the server, for example by restarting your editor."
+                err_payload = {"ok": False, "tool": tool_name, "error": error}
                 self._record_audit_call(
                     tool_name,
                     raw_args,
                     err_payload,
                     is_error=True,
-                    error_text=f"{type(exc).__name__}: {exc}",
+                    error_text=f"{type(exc).__name__}: {detail}",
                     elapsed_ms=int((time.perf_counter() - t0) * 1000),
                 )
                 return _jsonrpc_result(
@@ -3980,11 +4305,12 @@ _SESSION_ANNOTATIONS: dict[str, Any] = {
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "prism_skeleton",
-        "description": "Skeleton (30+ langs); <=400t raw; blind.",
+        "description": "Skeleton or packed_ids.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
+                "pack": {"type": "string", "enum": ["fast", "dense", "lossless"]},
                 "task": {"type": "string"},
                 "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
                 "band_gains": {"type": "object", "additionalProperties": {"type": "number"}},
@@ -3999,12 +4325,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_hydrate",
-        "description": "Exact source by event_ids, lines, or constants.",
+        "description": "Exact spans or list packed_ids.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
                 "event_ids": {"type": "array", "items": {"type": "string"}},
+                "packed_ids": {"type": "string"},
                 "lines": {"type": "array", "items": {"type": "string"}},
                 "include_constants": {"type": "boolean"},
                 "allow_large": {"type": "boolean"},
@@ -4016,7 +4343,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_session",
-        "description": "Frozen-prefix session (start|delta|status|close).",
+        "description": "Frozen-prefix session.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4073,7 +4400,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_log",
-        "description": "Compress pytest/compiler/diff/bash logs 10-40x.",
+        "description": "Compress build and test logs.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4143,12 +4470,25 @@ def serve_stdio(
 ) -> int:
     """Run the newline-delimited JSON-RPC 2.0 MCP server loop over stdio until EOF."""
     srv = server if server is not None else PrismMCPServer()
-    in_stream = stdin if stdin is not None else sys.stdin
-    out_stream = stdout if stdout is not None else sys.stdout
+    # Decode invalid UTF-8 bytes via surrogateescape so malformed frames (even inside JSON strings)
+    # are rejected with -32700 without stalling the stream or silently substituting U+FFFD.
+    in_stream = stdin if stdin is not None else _utf8_stdio(sys.stdin, "surrogateescape")
+    out_stream = stdout if stdout is not None else _utf8_stdio(sys.stdout, "strict")
+    _out_enc = (getattr(out_stream, "encoding", None) or "utf-8").lower().replace("_", "-")
+    _out_is_utf8 = _out_enc in ("utf-8", "utf8", "utf-8-sig")
 
     def _emit(payload: dict[str, Any]) -> bool:
         try:
-            out_stream.write(json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n")
+            text = json.dumps(payload, separators=(",", ":"), ensure_ascii=not _out_is_utf8) + "\n"
+            if _out_is_utf8:
+                try:
+                    text.encode("utf-8")
+                except UnicodeEncodeError:
+                    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=True) + "\n"
+            try:
+                out_stream.write(text)
+            except UnicodeEncodeError:
+                out_stream.write(json.dumps(payload, separators=(",", ":"), ensure_ascii=True) + "\n")
             out_stream.flush()
             return True
         except BrokenPipeError:
@@ -4170,6 +4510,15 @@ def serve_stdio(
 
         line = raw_line.strip()
         if not line:
+            continue
+
+        # Reject invalid raw UTF-8 wire bytes (decoded as surrogates by surrogateescape)
+        # before json.loads() so bad bytes inside JSON strings cannot be silently mutated.
+        try:
+            line.encode("utf-8")
+        except UnicodeEncodeError:
+            if not _emit(_jsonrpc_error(None, -32700, "Parse error: invalid UTF-8")):
+                break
             continue
 
         # Guard deeply nested JSON frames before json.loads() so iterative decoders (Python 3.15+)
@@ -4225,7 +4574,9 @@ def serve_stdio(
     return 0
 
 
+@ends_quietly
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(
         prog="prism-mcp",
         description="Zero-dependency Blue-Team-hardened Prism MCP stdio server.",

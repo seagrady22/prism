@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import re
 import select
 import shutil
@@ -1437,9 +1438,43 @@ def render_fluid_frame(
 # --------------------------------------------------------- Interactive Terminal Loop
 
 
+def _enable_windows_ansi() -> bool:
+    """Enable ANSI virtual-terminal processing on Windows without clobbering existing console flags."""
+    try:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetStdHandle.argtypes = (ctypes.c_int32,)
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        kernel32.GetConsoleMode.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+        kernel32.GetConsoleMode.restype = ctypes.c_int
+        kernel32.SetConsoleMode.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        kernel32.SetConsoleMode.restype = ctypes.c_int
+        handle = kernel32.GetStdHandle(-11)
+        invalid = ctypes.c_void_p(-1).value
+        if not handle or handle == invalid:
+            return False
+        mode = ctypes.c_uint32(0)
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))
+    except (ImportError, AttributeError, OSError):
+        return False
+
+
 def _poll_key() -> str | None:
     if not sys.stdin.isatty():
         return None
+    if os.name == "nt":  # select takes only sockets there
+        import msvcrt
+        if not msvcrt.kbhit():
+            return None
+        key = msvcrt.getwch()
+        if key in ("\x00", "\xe0"):  # an arrow or function key: two characters
+            if msvcrt.kbhit():
+                msvcrt.getwch()
+            return None
+        return key
     ready, _, _ = select.select([sys.stdin], [], [], 0.0)
     return sys.stdin.read(1) if ready else None
 
@@ -1568,6 +1603,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--frames", type=int, default=None, help="Render N frames then exit.")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI truecolor escapes (pure ASCII).")
     args = parser.parse_args(argv)
+
+    if os.name == "nt":  # the classic console shows color codes as text until a program switches them on
+        _enable_windows_ansi()
 
     telemetry = scan_repo_telemetry(args.repo)
     ts = shutil.get_terminal_size((104, 30))

@@ -1,10 +1,12 @@
 """Comprehensive end-to-end, schema-BND, zero-dep, and Blue-Team security tests for `prism.mcp_server`."""
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -21,8 +23,11 @@ from prism.mcp_server import (
     TOOL_DEFINITIONS,
     PrismMCPServer,
     SecurityError,
+    _drive_path,
+    _on_another_host,
     _resolve_roots,
     _stdlib_assess_spectrum,
+    serve_stdio,
 )
 
 PRISM_ROOT = Path(__file__).resolve().parents[1]
@@ -142,7 +147,7 @@ def _run_stdio_session(
         cmd,
         input="\n".join(wire) + "\n",
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         cwd=str(cwd or PRISM_ROOT),
         env=env,
         timeout=20,
@@ -150,7 +155,8 @@ def _run_stdio_session(
     )
 
     responses: list[dict[str, Any]] = []
-    for raw_line in proc.stdout.splitlines():
+    stdout_lines = proc.stdout[:-1].split("\n") if proc.stdout.endswith("\n") else (proc.stdout.split("\n") if proc.stdout else [])
+    for raw_line in stdout_lines:
         assert raw_line.strip(), "MCP server must never emit blank lines to stdout"
         parsed = json.loads(raw_line)
         assert isinstance(parsed, dict)
@@ -463,6 +469,67 @@ def test_subprocess_e2e_all_five_tools_and_protocol(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(os.name != "nt", reason="only Windows has drives")
+def test_a_drive_path_is_understood_however_it_is_spelled(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    (repo / ".env").write_text("KEY=1\n", encoding="utf-8")
+    (tmp_path / "outside.py").write_text("x = 1\n", encoding="utf-8")
+
+    def spellings(path: Path) -> list[str]:
+        drive, rest = path.drive, str(path)[2:]
+        bash = f"/{drive[0].lower()}{rest}".replace("\\", "/")  # what `pwd` prints in Git Bash
+        return [str(path), path.as_posix(), bash, bash.replace(f"/{drive[0].lower()}/", f"/{drive[0].upper()}/", 1), "\\\\?\\" + str(path)]
+
+    for root in spellings(repo):
+        srv = PrismMCPServer(allowed_roots=[root])
+        for path in spellings(repo / "app.py"):
+            assert srv._resolve_allowed_file(path)[0] == "app.py", (root, path)
+        for refused in (*spellings(repo / ".env"), *spellings(tmp_path / "outside.py")):
+            with pytest.raises(SecurityError):
+                srv._resolve_allowed_file(refused)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows reaches another host through a path")
+def test_a_network_path_is_refused_before_it_is_looked_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "app.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    looked_up: list[str] = []
+    monkeypatch.setattr(os.path, "realpath", lambda path, **_: looked_up.append(str(path)) or str(path))
+    for path in (r"\\host.invalid\share\x.py", "//host.invalid/share/x.py", "//host.invalid/share", r"\/host.invalid/share\x.py",
+                 r"\\host.invalid", r"\\?\UNC\host.invalid\share\x.py", "//?/UNC/host.invalid/share/x.py", r"\\.\UNC\host.invalid\share\x.py",
+                 r"\??\UNC\host.invalid\share\x.py", r"\\?\GLOBALROOT\Device\Mup\host.invalid\share\x.py"):
+        for call in (lambda: srv.tool_prism_skeleton({"paths": [path]}), lambda: srv.tool_prism_packet({"paths": ["app.py", path], "task": "t"}),
+                     lambda: srv.tool_prism_binary({"path": path})):
+            with pytest.raises(SecurityError, match="escapes allowed roots"):
+                call()
+    assert [path for path in looked_up if "host.invalid" in path] == []
+
+    # A repository that is itself on a share, such as one inside WSL, can still be read.
+    roots = [r"\\wsl.localhost\Ubuntu\home\me\repo"]
+    assert not _on_another_host(r"\\WSL.localhost\ubuntu\home\me\repo\app.py", roots)
+    assert not _on_another_host("//wsl.localhost/Ubuntu/home/me/repo/app.py", roots)
+    for local in (r"C:\repo\app.py", r"\\?\C:\repo\app.py", "//./c:/repo/app.py", "app.py", "/app.py"):
+        assert not _on_another_host(local, roots)
+    assert _on_another_host(r"\\wsl.localhost.evil\Ubuntu\home\me\repo\app.py", roots)
+
+
+def test_windows_drive_and_unc_guards_cross_platform() -> None:
+    # Git Bash drive roots (with or without trailing slash) and extended drive paths
+    assert _drive_path("/c", windows=True) == "c:/"
+    assert _drive_path("/c/", windows=True) == "c:/"
+    assert _drive_path("/c/repo/app.py", windows=True) == "c:/repo/app.py"
+    assert _drive_path(r"\\?\C:\repo\app.py", windows=True) == r"C:\repo\app.py"
+    # Raw volume device paths without a backslash after ':' are NOT unwrapped or exempted
+    assert _drive_path(r"\\.\C:", windows=True) == r"\\.\C:"
+    assert _on_another_host(r"\\.\C:", [r"C:\repo"], windows=True) is True
+    assert _on_another_host(r"\\host.invalid", [r"C:\repo"], windows=True) is True
+    assert _on_another_host(r"\\?\UNC\host.invalid\share\a.py", [r"C:\repo"], windows=True) is True
+    assert _on_another_host(r"\\?\C:\repo\app.py", [r"C:\repo"], windows=True) is False
+    assert _on_another_host(r"\\WSL.localhost\ubuntu\home\me\repo\app.py", [r"\\wsl.localhost\Ubuntu\home\me\repo"], windows=True) is False
+
+
 def test_security_refuses_traversal_symlink_escape_and_denylist(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     sibling = tmp_path / "repo_evil"
@@ -754,7 +821,7 @@ def test_auto_raw_passthrough_floor_in_skeleton_and_packet(tmp_path: Path) -> No
     repo = tmp_path / "repo"
     repo.mkdir()
     tiny = repo / "tiny.py"
-    tiny.write_text(SAMPLE_PY, encoding="utf-8")  # ~190 tokens (<= 400 floor)
+    tiny.write_text(SAMPLE_PY, encoding="utf-8", newline="\n")  # ~190 tokens (<= 400 floor)
     big = repo / "big.py"
     big.write_text(_make_large_py(30), encoding="utf-8")  # > 1,000 tokens
 
@@ -809,7 +876,7 @@ def test_unity_passthrough_and_shared_bus_sidechain_ducking_on_small_file_batche
     (repo / "pkg").mkdir(parents=True)
 
     # 5 cohesive small Python files (~200 tok each, all <= 400 floor, ~1,000 tok total < default max_tokens)
-    (repo / "pkg" / "pricing.py").write_text(SAMPLE_PY, encoding="utf-8")
+    (repo / "pkg" / "pricing.py").write_text(SAMPLE_PY, encoding="utf-8", newline="\n")
     siblings: list[str] = ["pkg/pricing.py"]
     for mod, domain in (
         ("weather", "forecast"),
@@ -1336,6 +1403,7 @@ def test_canonical_prism_skill_contract() -> None:
     assert len(lines) <= 40, f"SKILL.md too long: {len(lines)} lines (> 40)"
     assert len(text) < 3500, f"SKILL.md too large: {len(text)} chars (>= 3500)"
     for required in (
+        "mcp__prism__*",  # `prism mcp-config` names the server `prism`
         "prism_skeleton",
         "prism_hydrate",
         "prism_session",
@@ -1501,6 +1569,180 @@ def test_serve_stdio_deep_nesting_and_expanded_blue_team_denylist(tmp_path: Path
     assert len(resps) == 2
     assert resps[0]["error"]["code"] == -32700
     assert resps[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
+@pytest.mark.parametrize(
+    ("encoding", "errors"),
+    [("cp1252", "surrogateescape"), ("utf-8", "strict")],
+    ids=["windows-pipe", "posix-pipe"],
+)
+def test_serve_stdio_speaks_utf8_whatever_the_pipes_default_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str, errors: str
+) -> None:
+    """Windows opens pipes in cp1252, where a reply holding an arrow ended the server."""
+    (tmp_path / "pay.py").write_text('def pay(hours: int) -> int:\n    """Hours → pay."""\n    return hours * 2\n', encoding="utf-8")
+
+    def packet(req_id: int, task: str) -> bytes:
+        params = {"name": "prism_packet", "arguments": {"paths": ["pay.py"], "task": task}}
+        frame = {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": params}
+        return json.dumps(frame, ensure_ascii=False).encode("utf-8")
+
+    typed = "hours → pay, “now”"
+    frames = [
+        packet(1, "hours to pay"),  # the arrow is only in the file, so only in the reply
+        packet(2, typed),
+        b"\xff is not UTF-8",
+        b'{"jsonrpc":"2.0","id":"x\xffy","method":"ping"}',
+        json.dumps({"jsonrpc": "2.0", "id": "half an emoji \ud83d", "method": "ping"}).encode("ascii"),
+        json.dumps({"jsonrpc": "2.0", "id": 5, "method": "ping"}).encode("ascii"),
+    ]
+    out = io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"\n".join(frames) + b"\n"), encoding=encoding, errors=errors))
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out, encoding=encoding, errors=errors))
+
+    assert serve_stdio(PrismMCPServer(allowed_roots=[str(tmp_path)])) == 0
+
+    raw_out = out.getvalue().decode("utf-8")
+    replies = [json.loads(line) for line in raw_out.rstrip("\n").split("\n") if line]
+    assert [r["id"] for r in replies] == [1, 2, None, None, "half an emoji \ud83d", 5]
+    assert "Hours → pay." in _tool_payload(replies[0])[0]["packet"]
+    assert _tool_payload(replies[1])[0]["task"] == typed
+    assert replies[2]["error"]["code"] == -32700
+    assert replies[3]["error"]["code"] == -32700
+
+
+def test_serve_stdio_handles_already_read_stdin_and_cp1252_injected_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Previously read stdin must not fail reconfigure, and cp1252 stdout must emit valid JSON."""
+    # 1. Previously read sys.stdin triggers io.UnsupportedOperation on reconfigure().
+    first = json.dumps({"jsonrpc": "2.0", "id": 0, "method": "ping"}).encode("utf-8")
+    second = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode("utf-8")
+    pre_read_in = io.TextIOWrapper(io.BytesIO(first + b"\n" + second + b"\n"), encoding="utf-8", errors="strict")
+    assert pre_read_in.readline().strip() == first.decode("utf-8")
+    out1 = io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", pre_read_in)
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out1, encoding="utf-8", errors="strict"))
+    assert serve_stdio(PrismMCPServer(allowed_roots=[str(tmp_path)])) == 0
+    replies1 = [json.loads(ln) for ln in out1.getvalue().decode("utf-8").rstrip("\n").split("\n") if ln]
+    assert [r["id"] for r in replies1] == [1]
+
+    # 2. Injected cp1252 stdout (both strict and backslashreplace) emits valid JSON (never \U escapes).
+    frames = [
+        json.dumps({"jsonrpc": "2.0", "id": "arrow → emoji 😀", "method": "ping"}, ensure_ascii=True),
+        json.dumps({"jsonrpc": "2.0", "id": "lone \ud83d", "method": "ping"}, ensure_ascii=True),
+    ]
+    for err_mode in ("strict", "backslashreplace"):
+        out2 = io.BytesIO()
+        in2 = io.StringIO("\n".join(frames) + "\n")
+        cp1252_out = io.TextIOWrapper(out2, encoding="cp1252", errors=err_mode)
+        assert serve_stdio(PrismMCPServer(allowed_roots=[str(tmp_path)]), stdin=in2, stdout=cp1252_out) == 0
+        raw2 = out2.getvalue().decode("ascii")
+        assert "\\U" not in raw2
+        replies2 = [json.loads(ln) for ln in raw2.rstrip("\n").split("\n") if ln]
+        assert [r["id"] for r in replies2] == ["arrow → emoji 😀", "lone \ud83d"]
+
+    # 3. Closed stream passed to _utf8_stdio does not raise ValueError.
+    from prism.mcp_server import _utf8_stdio
+
+    closed_stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    closed_stream.close()
+    assert _utf8_stdio(closed_stream, "strict") is closed_stream
+
+
+_LOG_CALL = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "prism_log", "arguments": {"text": "FAILED tests/test_a.py::test_b\n" * 40}}}
+
+
+def test_a_tool_that_fails_after_an_update_under_the_server_says_to_restart_it(tmp_path: Path) -> None:
+    """pip and git pull put new files under a running server. What it loads from then on may not fit what it has loaded."""
+    copy = tmp_path / "site" / "prism"
+    shutil.copytree(Path(__file__).parents[1] / "prism", copy, ignore=shutil.ignore_patterns("__pycache__"))
+    code = (
+        "import json, pathlib, sys\n"
+        "from prism.mcp_server import PrismMCPServer\n"
+        "server = PrismMCPServer([sys.argv[1]])\n"
+        "pathlib.Path(sys.argv[2]).write_text('from prism._safe_io import a_newer_name\\n')\n"  # prism_log loads it only now
+        "print(json.dumps(server.handle_message(json.loads(sys.argv[3]))))\n"
+    )
+    args = [sys.executable, "-c", code, str(tmp_path), str(copy / "bio_primitives.py"), json.dumps(_LOG_CALL)]
+    (copy / "bio_primitives.py").chmod(0o644)
+    run = subprocess.run(args, env={**os.environ, "PYTHONPATH": str(copy.parent)}, cwd=tmp_path, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+    payload, is_error = _tool_payload(json.loads(run.stdout))
+    assert is_error and "Prism was updated" in payload["error"] and "Restart the server" in payload["error"]
+    assert "cannot import name 'a_newer_name'" in run.stderr and "(bio_primitives.py:1)" in run.stderr
+
+
+def test_an_internal_error_leaves_its_reason_on_stderr_and_not_in_the_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    def fails(args: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("the reason")
+
+    server._tool_handlers["prism_log"] = fails
+    answer = {"ok": False, "tool": "prism_log", "error": "Internal tool error."}
+    assert _tool_payload(server.handle_message(_LOG_CALL)) == (answer, True)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert "RuntimeError: the reason (test_mcp_server.py:" in line
+
+    gone = io.StringIO()
+    gone.close()
+    for nobody in (gone, None):
+        monkeypatch.setattr(sys, "stderr", nobody)
+        assert _tool_payload(server.handle_message(_LOG_CALL)) == (answer, True)
+    monkeypatch.undo()
+
+    server._files_at_start = set()  # updated since then: what the caller did wrong is still what it hears
+    asked = {**_LOG_CALL, "params": {"name": "prism_hydrate", "arguments": {"path": "no_such_file.py", "lines": ["1-3"]}}}
+    payload, is_error = _tool_payload(server.handle_message(asked))
+    assert is_error and "no_such_file.py" in payload["error"] and "updated" not in payload["error"]
+
+
+def test_internal_error_handles_empty_traceback_unprintable_exc_and_same_tick_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import prism.mcp_server as ms
+
+    server = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    answer = {"ok": False, "tool": "prism_log", "error": "Internal tool error."}
+
+    # Empty traceback (e.g. sys.tracebacklimit = 0) and unprintable __str__() must not escape handle_message
+    class _BrokenStrError(RuntimeError):
+        def __str__(self) -> str:
+            raise ValueError("str boom")
+
+    def broken(_args: dict[str, Any]) -> dict[str, Any]:
+        raise _BrokenStrError()
+
+    server._tool_handlers["prism_log"] = broken
+    monkeypatch.setattr(sys, "tracebacklimit", 0, raising=False)
+    monkeypatch.setattr(ms.traceback, "extract_tb", lambda _tb: [])
+    assert _tool_payload(server.handle_message(_LOG_CALL)) == (answer, True)
+    assert "_BrokenStrError: <unprintable>" in capsys.readouterr().err
+    monkeypatch.undo()
+
+    # Transient os.scandir failure at startup or error time must not give false restart advice
+    monkeypatch.setattr(ms.os, "scandir", lambda _p: (_ for _ in ()).throw(OSError("unreadable")))
+    unreadable_server = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    assert unreadable_server._files_at_start is None
+    monkeypatch.undo()
+    unreadable_server._tool_handlers["prism_log"] = lambda _a: (_ for _ in ()).throw(RuntimeError("boom"))
+    assert _tool_payload(unreadable_server.handle_message(_LOG_CALL)) == (answer, True)
+
+    # Same-tick write (unchanged st_mtime_ns, changed st_size) must still detect an update
+    copy = tmp_path / "prism_copy"
+    shutil.copytree(Path(__file__).parents[1] / "prism", copy, ignore=shutil.ignore_patterns("__pycache__"))
+    target = copy / "bio_primitives.py"
+    target.chmod(0o644)
+    monkeypatch.setattr(ms, "__file__", str(copy / "mcp_server.py"))
+    same_tick_server = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    same_tick_server._tool_handlers["prism_log"] = lambda _a: (_ for _ in ()).throw(RuntimeError("boom"))
+    st = target.stat()
+    target.write_text("x = 1\n", encoding="utf-8")
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+    payload, is_error = _tool_payload(same_tick_server.handle_message(_LOG_CALL))
+    assert is_error and "Prism was updated" in payload["error"]
 
 
 def test_security_gate_facade_split_and_compatibility() -> None:

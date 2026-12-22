@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
@@ -1226,7 +1227,7 @@ def _blind_fingerprint(spec: ConceptSpec) -> tuple[str, str]:
         try:
             norm = alpha_normalize_source(body, path=norm_path)
             blind = re.sub(r"\s+", " ", norm.blind_source).strip()
-        except (SyntaxError, ValueError, RecursionError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             blind = re.sub(r"\s+", " ", body).strip()
     else:
         blind = re.sub(r"\s+", " ", body).strip()
@@ -2550,51 +2551,51 @@ def _extract_python_units(path: str, source: str) -> tuple[list[dict[str, Any]],
 
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return [], False
 
     lines = source.splitlines()
     top_imp_nodes = _collect_py_block_imports(tree.body)
     units: list[dict[str, Any]] = []
 
-    def _visit(body: Sequence[ast.stmt], class_prefix: str = "") -> None:
-        for node in body:
-            if isinstance(node, ast.ClassDef):
-                nxt = f"{class_prefix}.{node.name}" if class_prefix else node.name
-                _visit(node.body, class_prefix=nxt)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                qname = f"{class_prefix}.{node.name}" if class_prefix else node.name
-                s_ln = max(1, int(getattr(node, "lineno", 1)))
-                e_ln = max(s_ln, int(getattr(node, "end_lineno", s_ln)))
-                seg = "\n".join(lines[s_ln - 1 : e_ln])
-                uid = f"{path}::{qname}"
-                units.append({
-                    "unit_id": uid,
-                    "name": qname,
-                    "short_name": node.name,
-                    "class_prefix": class_prefix,
-                    "path": path,
-                    "body": seg,
-                    "kind": "method" if class_prefix else "function",
-                    "line_start": s_ln,
-                    "line_end": e_ln,
-                    "raw_calls": (),
-                    "fn_node": node,
-                    "top_imp_nodes": top_imp_nodes,
-                })
-            elif isinstance(node, ast.If):
-                _visit(node.body, class_prefix=class_prefix)
-                _visit(node.orelse, class_prefix=class_prefix)
-            elif isinstance(node, ast.Try):
-                _visit(node.body, class_prefix=class_prefix)
-                for h in node.handlers:
-                    _visit(h.body, class_prefix=class_prefix)
-                _visit(node.orelse, class_prefix=class_prefix)
-                _visit(node.finalbody, class_prefix=class_prefix)
-            elif isinstance(node, (ast.With, ast.AsyncWith)):
-                _visit(node.body, class_prefix=class_prefix)
+    stk: list[tuple[ast.stmt, str]] = [(node, "") for node in reversed(tree.body)]
+    while stk:
+        node, class_prefix = stk.pop()
+        if isinstance(node, ast.ClassDef):
+            nxt = f"{class_prefix}.{node.name}" if class_prefix else node.name
+            stk.extend((child, nxt) for child in reversed(node.body))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            qname = f"{class_prefix}.{node.name}" if class_prefix else node.name
+            s_ln = max(1, int(getattr(node, "lineno", 1)))
+            e_ln = max(s_ln, int(getattr(node, "end_lineno", s_ln)))
+            seg = "\n".join(lines[s_ln - 1 : e_ln])
+            uid = f"{path}::{qname}"
+            units.append({
+                "unit_id": uid,
+                "name": qname,
+                "short_name": node.name,
+                "class_prefix": class_prefix,
+                "path": path,
+                "body": seg,
+                "kind": "method" if class_prefix else "function",
+                "line_start": s_ln,
+                "line_end": e_ln,
+                "raw_calls": (),
+                "fn_node": node,
+                "top_imp_nodes": top_imp_nodes,
+            })
+        elif isinstance(node, ast.If):
+            stk.extend((child, class_prefix) for child in reversed(node.orelse))
+            stk.extend((child, class_prefix) for child in reversed(node.body))
+        elif isinstance(node, ast.Try):
+            stk.extend((child, class_prefix) for child in reversed(node.finalbody))
+            stk.extend((child, class_prefix) for child in reversed(node.orelse))
+            for h in reversed(node.handlers):
+                stk.extend((child, class_prefix) for child in reversed(h.body))
+            stk.extend((child, class_prefix) for child in reversed(node.body))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            stk.extend((child, class_prefix) for child in reversed(node.body))
 
-    _visit(tree.body)
     return units, True
 
 
@@ -2663,7 +2664,7 @@ def analyze_sources_primes(
         total_src_tokens += _est_tokens(text)
 
         suffix = Path(path).suffix.lower()
-        if suffix in (".py", ".pyi"):
+        if suffix in (".py", ".pyw", ".pyi"):
             py_units, ok = _extract_python_units(path, text)
             if ok:
                 raw_units.extend(py_units)
@@ -2794,45 +2795,54 @@ def analyze_sources_primes(
                     elif target is None:
                         external_calls.append(f"{qual}.{cname}")
 
-            def _walk_expr(expr: ast.AST | None, sh: set[str]) -> None:
-                if expr is None:
+            def _walk_expr(root_expr: ast.AST | None, root_sh: set[str]) -> None:
+                if root_expr is None:
                     return
-                if isinstance(expr, ast.Lambda):
-                    _walk_expr(expr.body, sh | _fn_param_names(expr))
-                    return
-                if isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
-                    comp_sh = set(sh)
-                    for gen in expr.generators:
-                        _walk_expr(gen.iter, comp_sh)
-                        comp_sh |= _extract_store_names(gen.target)
-                        for if_cl in gen.ifs:
-                            _walk_expr(if_cl, comp_sh)
-                    if isinstance(expr, ast.DictComp):
-                        _walk_expr(expr.key, comp_sh)
-                        _walk_expr(expr.value, comp_sh)
+                stk: list[tuple[str, Any, set[str]]] = [("expr", root_expr, root_sh)]
+                while stk:
+                    kind, obj, sh = stk.pop()
+                    if kind == "bind":
+                        sh.add(obj)
+                        continue
+                    if kind == "bind_set":
+                        sh |= obj
+                        continue
+                    expr = obj
+                    if expr is None:
+                        continue
+                    if isinstance(expr, ast.Lambda):
+                        stk.append(("expr", expr.body, sh | _fn_param_names(expr)))
+                    elif isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                        comp_sh = set(sh)
+                        if isinstance(expr, ast.DictComp):
+                            stk.append(("expr", expr.value, comp_sh))
+                            stk.append(("expr", expr.key, comp_sh))
+                        else:
+                            stk.append(("expr", expr.elt, comp_sh))
+                        for gen in reversed(expr.generators):
+                            for if_cl in reversed(gen.ifs):
+                                stk.append(("expr", if_cl, comp_sh))
+                            stk.append(("bind_set", _extract_store_names(gen.target), comp_sh))
+                            stk.append(("expr", gen.iter, comp_sh))
+                    elif isinstance(expr, ast.NamedExpr):
+                        stk.append(("bind", expr.target.id, sh))
+                        stk.append(("expr", expr.value, sh))
+                    elif isinstance(expr, ast.Call):
+                        _emit_call(expr, sh)
+                        for kw in reversed(expr.keywords):
+                            stk.append(("expr", kw.value, sh))
+                        for a in reversed(expr.args):
+                            stk.append(("expr", a, sh))
+                        stk.append(("expr", expr.func, sh))
+                    elif isinstance(expr, ast.Dict):
+                        # Exact Python left-to-right dict literal evaluation order: k0, v0, k1, v1, ...
+                        for k, v in reversed(list(zip(expr.keys, expr.values))):
+                            stk.append(("expr", v, sh))
+                            stk.append(("expr", k, sh))
                     else:
-                        _walk_expr(expr.elt, comp_sh)
-                    return
-                if isinstance(expr, ast.NamedExpr):
-                    _walk_expr(expr.value, sh)
-                    sh.add(expr.target.id)
-                    return
-                if isinstance(expr, ast.Call):
-                    _emit_call(expr, sh)
-                    _walk_expr(expr.func, sh)
-                    for a in expr.args:
-                        _walk_expr(a, sh)
-                    for kw in expr.keywords:
-                        _walk_expr(kw.value, sh)
-                    return
-                if isinstance(expr, ast.Dict):
-                    # Exact Python left-to-right dict literal evaluation order: k0, v0, k1, v1, ...
-                    for k, v in zip(expr.keys, expr.values):
-                        _walk_expr(k, sh)
-                        _walk_expr(v, sh)
-                    return
-                for ch in ast.iter_child_nodes(expr):
-                    _walk_expr(ch, sh)
+                        children = list(ast.iter_child_nodes(expr))
+                        for ch in reversed(children):
+                            stk.append(("expr", ch, sh))
 
             def _bind_local(names: set[str]) -> None:
                 for nm in names:
@@ -2934,14 +2944,15 @@ def analyze_sources_primes(
             _walk_stmt_list(stmts)
 
         init_locals = _fn_param_names(fn_node)
-        _walk_fn_scope(
-            fn_node.body,
-            dict(top_mods),
-            dict(top_syms),
-            dict(top_ext_mods),
-            dict(top_ext_syms),
-            init_locals,
-        )
+        with suppress(RecursionError, MemoryError):  # nested too deeply: what was found until then counts
+            _walk_fn_scope(
+                fn_node.body,
+                dict(top_mods),
+                dict(top_syms),
+                dict(top_ext_mods),
+                dict(top_ext_syms),
+                init_locals,
+            )
         return resolved_refs, external_calls
 
     concepts: list[ConceptSpec] = []

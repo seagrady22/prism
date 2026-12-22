@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import pytest
 
 from prism.dsp_fx import doppler_trajectory_shift, update_session_envelope
 from prism.mcp_server import SecurityError
 from prism.tag_team import (
     DEFAULT_CODEX_MODEL,
+    _add_worktree,
     build_claude_argv,
     build_codex_argv,
     build_prism_codex_mcp_toml,
@@ -130,11 +134,18 @@ def test_swarm_plan_spatial_sharding_disjoint_ownership_and_imd_split(tmp_path: 
         assert "@repo_ir[" in w.brief_text
 
 
+def _use_tools(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Make the scripts in ``folder`` the AI tools. Windows does not start a script by its first line, so name Python."""
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ.get('PATH', '')}")
+    if os.name == "nt":
+        monkeypatch.setattr("prism.tag_team.resolve_argv", lambda argv: [sys.executable, str(folder / argv[0]), *argv[1:]])
+
+
 def test_swarm_refuses_volatile_tmp_worktree_base() -> None:
-    with pytest.raises(SecurityError, match="volatile worktree base"):
-        validate_worktree_base("/tmp/prism-swarm-wt")
-    with pytest.raises(SecurityError, match="volatile worktree base"):
-        validate_worktree_base("/private/tmp/prism-swarm-wt")
+    unix_only = ["/tmp", "/private/tmp"] if os.name != "nt" else []  # ordinary folders on Windows
+    for volatile in [tempfile.gettempdir(), *unix_only]:
+        with pytest.raises(SecurityError, match="volatile worktree base"):
+            validate_worktree_base(f"{volatile}/prism-swarm-wt")
 
 
 def test_swarm_dry_run_default_and_exec_cmd_runner_with_board_jsonl(tmp_path: Path) -> None:
@@ -159,7 +170,7 @@ def test_swarm_dry_run_default_and_exec_cmd_runner_with_board_jsonl(tmp_path: Pa
 
     # Explicit execute=True with deterministic stdlib python runner echoes stdin length & logs board.jsonl
     state_dir = tmp_path / "swarm_state"
-    cmd = f"{sys.executable} -c \"import sys; data = sys.stdin.read(); print('OK brief_chars=' + str(len(data)))\""
+    cmd = f"\"{sys.executable}\" -c \"import sys; data = sys.stdin.read(); print('OK brief_chars=' + str(len(data)))\""
     executed = run_swarm(
         plan,
         runner="cmd",
@@ -266,7 +277,7 @@ def test_tag_team_claude_mcp_config_telemetry_relay_and_status(tmp_path: Path) -
     # 3. Relay baton + status inspector + mcp-config CLI subcommand
     plan = plan_swarm(root=repo, targets=["a.py", "test_a.py"], task="audit rate", workers=2, budget_per_worker=1000)
     state_dir = tmp_path / "tt_state"
-    cmd = f"{sys.executable} -c \"import sys; _ = sys.stdin.read(); print('VERDICT: HOLDS')\""
+    cmd = f"\"{sys.executable}\" -c \"import sys; _ = sys.stdin.read(); print('VERDICT: HOLDS')\""
     executed = run_swarm(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=state_dir)
     assert executed["ok"] is True
     assert Path(executed["baton_path"]).is_file()
@@ -307,6 +318,84 @@ def test_ch6_branching_envelope_follower_and_ssl_dual_release() -> None:
     assert 0.5 < e3["level"] < e2["level"]
 
 
+def test_worktrees_of_a_folder_stay_outside_its_whole_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    anchor = Path(os.path.realpath(str(Path(Path.home().anchor))))
+    top = anchor / ".prism_test_nonexistent_repo"  # not in the temp folder, which is refused anyway
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "exists", lambda path: path == top / ".git")
+        with pytest.raises(SecurityError, match="nested inside repo root"):
+            validate_worktree_base(top / "services" / "trees", repo_root=top / "services" / "pay")
+        validate_worktree_base(top.parent / "trees", repo_root=top / "services" / "pay")
+        # Case-alias / filesystem-identity containment (e.g. macOS APFS / Windows NTFS)
+        alias_top = anchor / ".PRISM_TEST_NONEXISTENT_REPO"
+        patch.setattr(Path, "samefile", lambda self, other: self == alias_top and other == top)
+        with pytest.raises(SecurityError, match="nested inside repo root"):
+            validate_worktree_base(alias_top / "services" / "trees", repo_root=top / "services" / "pay")
+
+
+def test_add_worktree_rejects_escaping_symlink_subfolder_and_cleans_up(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    top = tmp_path / "repo"
+    top.mkdir()
+    git = ("git", "-C", str(top), "-c", "user.name=t", "-c", "user.email=t@t.local", "-c", "commit.gpgsign=false")
+    subprocess.run([*git, "init", "-q"], check=True)
+    oid = subprocess.run([*git, "hash-object", "-w", "--stdin"], input=str(outside), text=True, capture_output=True, check=True).stdout.strip()
+    subprocess.run([*git, "update-index", "--add", "--cacheinfo", f"120000,{oid},services/escape"], check=True)
+    subprocess.run([*git, "commit", "-qm", "symlink subfolder"], check=True)
+    wt_before = subprocess.run([*git, "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout
+    br_before = subprocess.run([*git, "branch", "--list"], capture_output=True, text=True, check=True).stdout
+
+    wt_dir = tmp_path / "wt_escape"
+    res = _add_worktree(str(top), wt_dir, "tag-team/test-escape", folder="services/escape/", timeout=30)
+    assert res.returncode != 0
+    assert not wt_dir.exists()
+    assert subprocess.run([*git, "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout == wt_before
+    assert subprocess.run([*git, "branch", "--list"], capture_output=True, text=True, check=True).stdout == br_before
+
+
+def test_subfolder_baton_catches_committed_rename_and_prefix_boundary(tmp_path: Path) -> None:
+    top = tmp_path / "repo"
+    sub = top / "services" / "pay"
+    sib = top / "services" / "pay2"
+    sub.mkdir(parents=True)
+    sib.mkdir(parents=True)
+    git = ("git", "-C", str(top), "-c", "user.name=t", "-c", "user.email=t@t.local", "-c", "commit.gpgsign=false")
+    subprocess.run([*git, "init", "-q"], check=True)
+    (top / "other.py").write_text("secret = 42\n" * 20, encoding="utf-8")
+    (sub / "pay.py").write_text("pay = 0\n", encoding="utf-8")
+    (sib / "extra.py").write_text("x = 0\n", encoding="utf-8")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], check=True)
+    base_sha = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+    subprocess.run([*git, "mv", "other.py", "services/pay/moved.py"], check=True)
+    subprocess.run([*git, "commit", "-qm", "rename"], check=True)
+    (sib / "extra.py").write_text("x = 1\n", encoding="utf-8")
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "board.jsonl").write_text(
+        json.dumps({"event": "plan", "run_id": "r1", "readonly": False, "workers": 1}) + "\n"
+        + json.dumps({
+            "event": "worker_done",
+            "worker_id": "w1",
+            "stage": 1,
+            "owned_paths": ["moved.py"],
+            "base_sha": base_sha,
+            "folder": "services/pay",  # missing trailing slash must not match services/pay2/
+            "worktree": str(top),
+            "ok": True,
+            "exit_code": 0,
+            "duration_s": 0.1,
+        }) + "\n",
+        encoding="utf-8",
+    )
+    baton = build_relay_baton(state)
+    assert not baton["ok"]
+    assert set(baton["out_of_scope_writes"]["w1"]) == {"../../other.py", "../../services/pay2/extra.py"}
+
+
 def test_tag_team_security_weighted_cache_ownership_and_stage_gating(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / "pkg").mkdir(parents=True)
@@ -326,7 +415,7 @@ def test_tag_team_security_weighted_cache_ownership_and_stage_gating(tmp_path: P
 
     # 2. validate_worktree_base refuses /var/tmp and nested repo_root paths (use non-temp path for nesting check)
     with pytest.raises(SecurityError, match="volatile worktree base"):
-        validate_worktree_base("/var/tmp/prism-wt")
+        validate_worktree_base(f"{tempfile.gettempdir() if os.name == 'nt' else '/var/tmp'}/prism-wt")
     non_temp_repo = Path.home() / ".prism_test_nonexistent_repo"
     with pytest.raises(SecurityError, match="nested inside repo root"):
         validate_worktree_base(non_temp_repo / "wt_inside", repo_root=non_temp_repo)
@@ -387,7 +476,7 @@ def test_tag_team_security_weighted_cache_ownership_and_stage_gating(tmp_path: P
     assert plan.imd_splits_applied >= 1
     assert any(w.stage == 2 for w in plan.workers)
     gate_dir = tmp_path / "gate_state"
-    fail_cmd = f"{sys.executable} -c \"import sys; sys.stdin.read(); sys.exit(2)\""
+    fail_cmd = f"\"{sys.executable}\" -c \"import sys; sys.stdin.read(); sys.exit(2)\""
     res = run_swarm(plan, runner="cmd", cmd_template=fail_cmd, execute=True, state_dir=gate_dir)
     assert res["ok"] is False
     assert res["halted_stage"] == 1
@@ -424,7 +513,7 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
     else:
         assert "[mcp_servers.prism]" in toml_txt
         assert "prism.mcp_server" in toml_txt
-        assert str(repo.resolve()) in toml_txt
+        assert json.dumps(str(repo.resolve()), ensure_ascii=False) in toml_txt
 
     # 3. build_codex_argv enforces sandbox security & wires prism-mcp + strict server disables
     with pytest.raises(SecurityError, match="sandbox"):
@@ -524,6 +613,28 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
         assert "[mcp_servers.prism]" in toml_out.read_text(encoding="utf-8")
 
 
+def test_gemini_gets_a_value_for_its_prompt_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gemini's `-p` takes one value and stops without it. The brief comes on stdin."""
+    (tmp_path / "a.py").write_text(CORE_A, encoding="utf-8")
+    plan = plan_swarm(root=tmp_path, targets=["a.py"], task="audit billing rate", workers=1, budget_per_worker=1000)
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_gemini = fake_bin / "gemini"
+    fake_gemini.write_text(
+        f"#!{sys.executable}\n"
+        "import argparse, sys\n"
+        "parser = argparse.ArgumentParser()\n"
+        "parser.add_argument('-p', required=True)\n"
+        "assert parser.parse_args().p.strip() and 'audit billing rate' in sys.stdin.read()\n"
+        "print('VERDICT: HOLDS')\n",
+        encoding="utf-8",
+    )
+    fake_gemini.chmod(0o755)
+    _use_tools(monkeypatch, fake_bin)
+    executed = run_swarm(plan, runner="gemini", execute=True, state_dir=tmp_path / "state")
+    assert [r["ok"] for r in executed["results"]] == [True], executed
+
+
 def test_codex_astra_end_to_end_exec_baton_and_mixed_runner_telemetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -562,7 +673,7 @@ def test_codex_astra_end_to_end_exec_baton_and_mixed_runner_telemetry(tmp_path: 
         encoding="utf-8",
     )
     fake_codex.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ.get('PATH', '')}" if (os := __import__('os')) else str(fake_bin))
+    _use_tools(monkeypatch, fake_bin)
 
     state_dir = tmp_path / "codex_state"
     executed = run_swarm(plan, runner="codex", model="astra", effort="high", execute=True, state_dir=state_dir)
@@ -704,8 +815,7 @@ def test_triad_default_runner_fans_out_claude_and_codex_astra(tmp_path: Path, mo
         encoding="utf-8",
     )
     fake_codex.chmod(0o755)
-    import os as _os
-    monkeypatch.setenv("PATH", f"{fake_bin}:{_os.environ.get('PATH', '')}")
+    _use_tools(monkeypatch, fake_bin)
 
     state_dir = tmp_path / "triad_state"
     executed = run_swarm(plan1, runner="triad", claude_model="opus", codex_model="astra", readonly=True, execute=True, state_dir=state_dir)

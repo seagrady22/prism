@@ -8,14 +8,18 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import socket
 import stat
+import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from prism.hub import TOKEN_HEADER, NodeBroker, make_http_server
+from prism.hub import MAX_BODY_BYTES, TOKEN_HEADER, NodeBroker, main as hub_main, make_http_server
 
 PRISM_ROOT = Path(__file__).resolve().parents[1]
 ROUTES = [
@@ -156,13 +160,14 @@ def test_dotted_paths_inside_the_repo_still_load(tmp_path):
 
 
 def test_the_token_is_fresh_private_and_removed_on_close(tmp_path):
+    _like_a_folder_on_c(tmp_path)
     broker = NodeBroker(PRISM_ROOT, state_dir=tmp_path / "state")
     first = make_http_server(broker, port=0)
     second = make_http_server(broker, port=0)
     try:
         assert first.token != second.token and len(first.token) >= 40
         assert first.token_file.read_text().strip() == first.token
-        assert stat.S_IMODE(first.token_file.stat().st_mode) == 0o600
+        assert _is_private(first.token_file, 0o600)
     finally:
         first.server_close()
         second.server_close()
@@ -173,6 +178,20 @@ def test_the_hub_binds_loopback_only(tmp_path):
     broker = NodeBroker(PRISM_ROOT, state_dir=tmp_path / "state")
     with pytest.raises(ValueError, match="loopback"):
         make_http_server(broker, host="0.0.0.0", port=0)
+
+
+def test_a_second_hub_does_not_take_the_port_of_a_running_one(tmp_path):
+    """Windows lets it, unless told otherwise. Then both run, and the first gets every request meant for the second."""
+    first = make_http_server(NodeBroker(tmp_path / "one"), port=0)
+    port = first.server_address[1]
+    try:
+        with pytest.raises(OSError):
+            make_http_server(NodeBroker(tmp_path / "two"), port=port)
+        with pytest.raises(SystemExit, match=f"cannot start on port {port}"):
+            hub_main(["serve", "--repo", str(tmp_path / "two"), "--port", str(port)])
+    finally:
+        first.server_close()
+    make_http_server(NodeBroker(tmp_path / "two"), port=port).server_close()  # free again at once
 
 
 def test_the_state_dir_keeps_itself_out_of_git(tmp_path):
@@ -204,6 +223,27 @@ def test_negative_content_length_and_chunked_encoding_are_refused(hub):
     assert code == 411
 
 
+def test_a_refusal_reaches_a_client_that_is_still_sending(hub):
+    """The hub refuses these on the headers alone. The body comes later, and the reason must still arrive."""
+    srv, _ = hub
+    for header, body, code in (
+        ({"Transfer-Encoding": "chunked"}, b"0\r\n\r\n", b"411"),
+        ({"Content-Length": str(MAX_BODY_BYTES + 1)}, b"x" * (MAX_BODY_BYTES + 1), b"413"),
+    ):
+        head = "".join(f"{k}: {v}\r\n" for k, v in _trusted(srv, **header).items())
+        with socket.create_connection(srv.server_address[:2], timeout=10) as client:
+            client.sendall(f"POST /nodes HTTP/1.1\r\nHost: 127.0.0.1:{srv.server_address[1]}\r\n{head}\r\n".encode())
+            time.sleep(0.2)  # by now the hub has answered
+            client.sendall(body)
+            reply = b""
+            while b"\r\n" not in reply and len(reply) < 64:
+                chunk = client.recv(64)
+                if not chunk:
+                    break
+                reply += chunk
+            assert reply.startswith(b"HTTP/1.0 " + code), reply
+
+
 def test_tmux_session_injection_and_session_pinning_are_refused(tmp_path):
     broker = NodeBroker(PRISM_ROOT, state_dir=tmp_path / "state", allowed_tmux_session="prism-hub")
     broker.add_node("N1", "probe", agent="claude")
@@ -225,9 +265,26 @@ def test_tmux_session_injection_and_session_pinning_are_refused(tmp_path):
         srv.server_close()
 
 
-def test_state_dir_and_packets_are_private_and_symlink_safe(tmp_path):
-    import os
+ALL_USERS = "*S-1-5-11"  # "Authenticated Users" in every language of Windows
 
+
+def _like_a_folder_on_c(folder: Path) -> None:
+    """On Windows a new folder takes over its parent's rights, and under C:\\ every user may change files."""
+    if os.name == "nt":
+        subprocess.run(["icacls", str(folder), "/grant", f"{ALL_USERS}:(OI)(CI)(M)"], check=True, capture_output=True)
+
+
+def _is_private(path: Path, mode: int) -> bool:
+    if os.name != "nt":
+        return stat.S_IMODE(path.stat().st_mode) == mode
+    if sys.version_info < (3, 12, 4):
+        return True  # Python does not make private folders there yet
+    found = subprocess.run(["icacls", str(path), "/findsid", ALL_USERS], check=True, capture_output=True, text=True)
+    return path.name not in found.stdout
+
+
+def test_state_dir_and_packets_are_private_and_symlink_safe(tmp_path):
+    _like_a_folder_on_c(tmp_path)
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "app.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
@@ -235,8 +292,8 @@ def test_state_dir_and_packets_are_private_and_symlink_safe(tmp_path):
 
     state_dir = tmp_path / "state"
     broker = NodeBroker(repo, state_dir=state_dir)
-    assert stat.S_IMODE(state_dir.stat().st_mode) == 0o700
-    assert stat.S_IMODE((state_dir / "packets").stat().st_mode) == 0o700
+    assert _is_private(state_dir, 0o700)
+    assert _is_private(state_dir / "packets", 0o700)
 
     # Planted symlink at packet destination is unlinked, never followed!
     victim = tmp_path / "victim.txt"
@@ -246,7 +303,7 @@ def test_state_dir_and_packets_are_private_and_symlink_safe(tmp_path):
     broker.add_node("N1", "probe", files=["app.py"])
     assert victim.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
     pkt = state_dir / "packets" / "N1.md"
-    assert not pkt.is_symlink() and stat.S_IMODE(pkt.stat().st_mode) == 0o600
+    assert not pkt.is_symlink() and _is_private(pkt, 0o600)
 
     # Sensitive files, oversized files, and bare-string `files` payloads are refused
     import pytest as _pt
@@ -283,8 +340,9 @@ def test_hyper_script_quotes_metacharacters_and_passes_bash_syntax_check():
 
     tricky_repo = "/tmp/repo with spaces $(echo NOPE) `id`"
     script = render_hyper_workspace_script(tricky_repo, port=8765, session="prism-hub")
-    proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
-    assert proc.returncode == 0, proc.stderr
+    if os.name != "nt":  # the script is for tmux; "bash" on Windows may be the one that starts WSL
+        proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
+        assert proc.returncode == 0, proc.stderr
     assert "--tmux-session prism-hub" in script
 
     with pytest.raises(ValueError, match="Unsafe ag_cmd"):

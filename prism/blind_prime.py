@@ -22,6 +22,7 @@ Zero external dependencies (Python 3.10+ stdlib only).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import io
 import math
 from pathlib import Path
@@ -30,6 +31,8 @@ import textwrap
 import tokenize
 from typing import Any, Mapping, Sequence
 
+from prism._comments import comment_and_string
+from prism._plain_names import _letters
 from prism.platonic_hz import analyze_source_fft
 from prism.skeleton_types import (
     SkeletonEvent,
@@ -245,8 +248,25 @@ _PY_FALLBACK_LEX_RX = re.compile(
     r"|(?P<other>[^A-Za-z0-9_\"'#]+|#)"
 )
 
+
+@lru_cache(maxsize=None)
+def _other_lex_rx(comment: str, string: str) -> re.Pattern[str]:
+    """5. PowerShell, VB, batch, C#, SQL and others, whose comments and strings `prism._comments` knows."""
+    return re.compile(
+        rf"(?P<line_comment>{comment})|(?P<string>{string})|(?P<number>{_NUM_LIT_RX})"
+        r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)|(?P<other>->|::|[^A-Za-z0-9_\"'`/#<@$;&|(:\n\[\]-]+|[\s\S])"
+    )
+
+
+@lru_cache(maxsize=None)
+def _with_other_letters(rx: re.Pattern[str]) -> re.Pattern[str]:
+    """``rx``, but names may have letters beyond A to Z: it would cut `größe` in two and leave `合計` as it is."""
+    name = rf"[^\W\d][{_letters()}]*"
+    return re.compile(rx.pattern.replace("[A-Za-z_][A-Za-z0-9_]*", name).replace("[^A-Za-z0-9_", r"[^\w"), rx.flags)
+
+
 _PY_SUFFIXES: frozenset[str] = frozenset({".py", ".pyi", ".pyw"})
-_JS_LIKE_SUFFIXES: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".sql", ".sh", ".bash", ".zsh", ".rb", ".php"})
+_JS_LIKE_SUFFIXES: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".php"})
 _PROSE_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc"})
 
 # ------------------------------------------------------------------ Data Models
@@ -453,7 +473,11 @@ def _alpha_normalize_python(
 
     _fstr_prefix_rx = re.compile(r"^[rRuUbBfF]*[fF][rRuUbBfF]*['\"]")
     _fstr_expr_rx = re.compile(r"(?<!\{)\{([^{}]+)\}(?!\})")
-    _fstr_ident_rx = re.compile(r"(?P<dot>\.)?(?P<id>[A-Za-z_][A-Za-z0-9_]*)(?P<call>\s*\()?")
+    _fstr_ident_rx = re.compile(
+        r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|(?P<dot>\.)?(?P<id>[A-Za-z_][A-Za-z0-9_]*)(?P<call>\s*\()?"""
+    )
+    if not source.isascii():
+        _fstr_ident_rx = _with_other_letters(_fstr_ident_rx)
 
     def _blind_fstring(raw_lit: str) -> str:
         if not _fstr_prefix_rx.match(raw_lit):
@@ -464,15 +488,38 @@ def _alpha_normalize_python(
             # Split optional format spec (`:02d`) or conversion (`!r`) cleanly at top level
             expr_part = inner
             suffix = ""
-            for sep_idx, ch in enumerate(inner):
-                if ch in ("!", ":"):
-                    expr_part = inner[:sep_idx]
-                    suffix = inner[sep_idx:]
-                    break
+            quote = ""
+            depth = 0
+            i = 0
+            n = len(inner)
+            while i < n:
+                ch = inner[i]
+                if quote:
+                    if ch == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if ch == quote:
+                        quote = ""
+                elif ch in ("'", '"'):
+                    quote = ch
+                elif ch in "([":
+                    depth += 1
+                elif ch in ")]" and depth > 0:
+                    depth -= 1
+                elif depth == 0:
+                    if ch == "!" and inner[i : i + 2] != "!=":
+                        expr_part, suffix = inner[:i], inner[i:]
+                        break
+                    if ch == ":" and inner[i : i + 2] != ":=":
+                        expr_part, suffix = inner[:i], inner[i:]
+                        break
+                i += 1
 
             def _rep_id(im: re.Match[str]) -> str:
-                dot = im.group("dot") or ""
                 ident = im.group("id")
+                if ident is None:
+                    return im.group(0)
+                dot = im.group("dot") or ""
                 call = im.group("call") or ""
                 aliased = rename(ident, False, bool(dot), bool(call))
                 return f"{dot}{aliased}{call}"
@@ -598,14 +645,19 @@ def _alpha_normalize_generic(
         return alias
 
     ext = Path(path).suffix.lower() if path else ""
+    other = comment_and_string(path, source)
     if python_fallback:
         lex_rx = _PY_FALLBACK_LEX_RX
+    elif other is not None:
+        lex_rx = _other_lex_rx(*other)
     elif ext in _PROSE_SUFFIXES:
         lex_rx = _PROSE_LEX_RX
     elif ext in _JS_LIKE_SUFFIXES:
         lex_rx = _JS_LEX_RX
     else:
         lex_rx = _GENERIC_LEX_RX
+    if not source.isascii():
+        lex_rx = _with_other_letters(lex_rx)
 
     def_keywords = ("def", "fn", "func", "function", "class", "struct", "enum", "trait", "interface")
     out_parts: list[str] = []
@@ -619,8 +671,12 @@ def _alpha_normalize_generic(
         if kind in ("block_comment", "line_comment"):
             if strip_comments:
                 comments_stripped += 1
-                if kind == "block_comment" and "\n" in tok:
+                if "\n" in tok:
                     out_parts.append("\n")
+                elif out_parts and (out_parts[-1][-1:].isalnum() or out_parts[-1][-1:] == "_") and m_idx + 1 < n_m:
+                    nxt_ch = matches[m_idx + 1].group(0)[:1]
+                    if nxt_ch.isalnum() or nxt_ch == "_":
+                        out_parts.append(" ")
                 continue
             out_parts.append(tok)
             continue
