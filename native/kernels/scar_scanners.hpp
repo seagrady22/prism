@@ -307,12 +307,20 @@ inline bool snip_utf8(ByteSpan in, size_t limit, Buf<uint8_t>& out) noexcept {
     return str_append_bytes(out, reinterpret_cast<const uint8_t*>("..."), 3u);
 }
 
-inline ByteSpan path_suffix_lower(ByteSpan p, Buf<uint8_t>& buf, bool* out_ok) noexcept {
+inline ByteSpan path_suffix_lower(ByteSpan p, Buf<uint8_t>& buf, bool* out_ok, bool* out_ambiguous = nullptr) noexcept {
     *out_ok = true;
-    // Match POSIX pathlib.Path(p).suffix.lower(): strip trailing '/', treat only '/' as separator.
+    if (out_ambiguous) *out_ambiguous = false;
+    // Match POSIX pathlib.Path(p).suffix.lower(): strip trailing '/' and '/.' segments.
     // Callers that normalize '\\' -> '/' first (ds, eval) pass pnorm directly.
     size_t end = p.len;
-    while (end > 0u && p.ptr[end - 1u] == '/') --end;
+    for (;;) {
+        while (end > 0u && p.ptr[end - 1u] == '/') --end;
+        if (end >= 2u && p.ptr[end - 1u] == '.' && p.ptr[end - 2u] == '/') {
+            end -= 2u;
+            continue;
+        }
+        break;
+    }
     if (end == 0u) return ByteSpan{nullptr, 0};
     size_t slash = end;
     for (size_t i = end; i > 0u; --i) {
@@ -321,10 +329,15 @@ inline ByteSpan path_suffix_lower(ByteSpan p, Buf<uint8_t>& buf, bool* out_ok) n
     size_t name_start = (slash == end) ? 0u : slash + 1u;
     ByteSpan name{p.ptr + name_start, end - name_start};
     if (name.len <= 1u || name.ptr[name.len - 1u] == '.') return ByteSpan{nullptr, 0};
-    // Strip leading dots check (Path(".foo").suffix == "", Path("..py").suffix == "")
+    // Python < 3.14 treats leading-double-dot names like "..pyw" as having suffix ".pyw",
+    // whereas Python >= 3.14 treats them as suffix "". Fail closed to host Python for those rare names.
     size_t lead = 0;
     while (lead < name.len && name.ptr[lead] == '.') ++lead;
     if (lead >= name.len) return ByteSpan{nullptr, 0};
+    if (lead >= 2u) {
+        if (out_ambiguous) *out_ambiguous = true;
+        return ByteSpan{nullptr, 0};
+    }
     size_t dot = name.len;
     for (size_t i = name.len; i > lead; --i) {
         if (name.ptr[i - 1u] == '.') { dot = i - 1u; break; }
@@ -816,8 +829,13 @@ inline PrismStatus scan_non_atomic_writes_batch(
         if (is_test_or_int_band(path, &ok_band)) continue;
         if (!ok_band) return PRISM_ERR_NOMEM;
         bool ok_suf = true;
-        ByteSpan suf = path_suffix_lower(path, suf_buf, &ok_suf);
+        bool ambig_suf = false;
+        ByteSpan suf = path_suffix_lower(path, suf_buf, &ok_suf, &ambig_suf);
         if (!ok_suf) return PRISM_ERR_NOMEM;
+        if (ambig_suf) {
+            out_file_status[fi] = 1u;
+            continue;
+        }
         if (span_eq_cstr(suf, ".lean") || span_eq_cstr(suf, ".agda") ||
             span_eq_cstr(suf, ".thy") || span_eq_cstr(suf, ".idr")) {
             continue;
@@ -1216,8 +1234,13 @@ inline PrismStatus scan_policy_scars_impl(
         if (!ok_band) return PRISM_ERR_NOMEM;
 
         bool ok_suf = true;
-        ByteSpan suf = path_suffix_lower(path, suf_buf, &ok_suf);
+        bool ambig_suf = false;
+        ByteSpan suf = path_suffix_lower(path, suf_buf, &ok_suf, &ambig_suf);
         if (!ok_suf) return PRISM_ERR_NOMEM;
+        if (ambig_suf) {
+            out_file_status[fi] = 1u;
+            continue;
+        }
         bool is_py = span_eq_cstr(suf, ".py") || span_eq_cstr(suf, ".pyw");
         bool need_lines = false;
         bool has_git = src.contains(".git", 4u);
@@ -1847,8 +1870,13 @@ inline PrismStatus scan_dataset_scars_impl(
         ByteSpan pnorm{pnorm_buf.data, pnorm_buf.len};
         if (is_ds_test_path(pnorm)) continue;
         bool ok_suf = true;
-        ByteSpan suf = path_suffix_lower(pnorm, suf_buf, &ok_suf);
+        bool ambig_suf = false;
+        ByteSpan suf = path_suffix_lower(pnorm, suf_buf, &ok_suf, &ambig_suf);
         if (!ok_suf) return PRISM_ERR_NOMEM;
+        if (ambig_suf) {
+            out_file_status[fi] = 1u;
+            continue;
+        }
         if (span_eq_cstr(suf, ".md") || span_eq_cstr(suf, ".markdown") ||
             span_eq_cstr(suf, ".rst") || span_eq_cstr(suf, ".txt")) {
             continue;
@@ -2460,8 +2488,13 @@ inline PrismStatus scan_eval_scars_impl(
         for (size_t i = 0; i < f.path.len; ++i) pnorm_buf.push(f.path.ptr[i] == '\\' ? '/' : f.path.ptr[i]);
         ByteSpan pnorm{pnorm_buf.data, pnorm_buf.len};
         bool ok_suf = true;
-        ByteSpan suf = path_suffix_lower(pnorm, suf_buf, &ok_suf);
+        bool ambig_suf = false;
+        ByteSpan suf = path_suffix_lower(pnorm, suf_buf, &ok_suf, &ambig_suf);
         if (!ok_suf) return PRISM_ERR_NOMEM;
+        if (ambig_suf) {
+            out_file_status[fi] = 1u;
+            continue;
+        }
         bool is_py = span_eq_cstr(suf, ".py") || span_eq_cstr(suf, ".pyw");
         if (!is_py && !span_eq_cstr(suf, ".yaml") && !span_eq_cstr(suf, ".yml") &&
             !span_eq_cstr(suf, ".js") && !span_eq_cstr(suf, ".ts") &&

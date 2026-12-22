@@ -206,11 +206,12 @@ def _scan_defects_stage4_native(
             status_arr = (ctypes.c_uint8 * m)()
             out = PrismDefectBatchOut(struct_size=ctypes.sizeof(PrismDefectBatchOut))
             elig_set = {p for p, _ in eligible}
-            st = lib.prism_batch_scan_defects(py_batch, disq_flags, 0, ctypes.byref(out), status_arr)
-            if st == PRISM_OK:
-                findings: list[dict[str, Any]] = []
-                untaped: list[tuple[str, str]] = []
-                try:
+            findings: list[dict[str, Any]] = []
+            untaped: list[tuple[str, str]] = []
+            st = -1
+            try:
+                st = lib.prism_batch_scan_defects(py_batch, disq_flags, 0, ctypes.byref(out), status_arr)
+                if st == PRISM_OK:
                     sbuf = out.str_buf
                     slen = int(out.str_len)
                     raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
@@ -230,8 +231,9 @@ def _scan_defects_stage4_native(
                             "recipe_id": raw[it.recipe_off : it.recipe_off + it.recipe_len].decode("utf-8"),
                             "snippet": raw[it.snippet_off : it.snippet_off + it.snippet_len].decode("utf-8"),
                         })
-                finally:
-                    lib.prism_free_defect_batch(ctypes.byref(out))
+            finally:
+                lib.prism_free_defect_batch(ctypes.byref(out))
+            if st == PRISM_OK:
                 for orig_path, orig_src in eligible:
                     if status_arr[py_idx_map[orig_path]] != 0:
                         untaped.append((orig_path, orig_src))
@@ -240,7 +242,6 @@ def _scan_defects_stage4_native(
                     findings.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
                     return findings[:max_findings], []
                 return findings, untaped
-            lib.prism_free_defect_batch(ctypes.byref(out))
 
     base_flags = PARSE_FLAG_DEFECTS | host_py_parse_flags() | disq_flags
     files_arr, keep, enc_ok_idx, enc_fail_idx = pack_raw_py_files(eligible, base_flags)
@@ -251,12 +252,11 @@ def _scan_defects_stage4_native(
     status_arr = (ctypes.c_uint8 * m)()
     out = PrismDefectBatchOut(struct_size=ctypes.sizeof(PrismDefectBatchOut))
     c_cap = 0 if untaped else max(0, max_findings)
-    st = lib.prism_scan_python_defects_raw_batch(files_arr, m, c_cap, ctypes.byref(out), status_arr)
-    if st != PRISM_OK:
-        lib.prism_free_defect_batch(ctypes.byref(out))
-        return None
     findings = []
     try:
+        st = lib.prism_scan_python_defects_raw_batch(files_arr, m, c_cap, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
         sbuf = out.str_buf
         slen = int(out.str_len)
         raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
@@ -341,12 +341,11 @@ def _scan_defects_native(
     out = PrismDefectBatchOut(struct_size=ctypes.sizeof(PrismDefectBatchOut))
     # If untaped fallback files exist, defer max_findings cap until after merge.
     c_cap = 0 if untaped else max(0, max_findings)
-    st = lib.prism_scan_python_defects_tape_batch(tape_arr, len(bundles), c_cap, ctypes.byref(out))
-    if st != PRISM_OK:
-        lib.prism_free_defect_batch(ctypes.byref(out))
-        return None
     findings: list[dict[str, Any]] = []
     try:
+        st = lib.prism_scan_python_defects_tape_batch(tape_arr, len(bundles), c_cap, ctypes.byref(out))
+        if st != PRISM_OK:
+            return None
         sb = out.str_buf
         for i in range(out.count):
             it = out.items[i]

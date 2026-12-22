@@ -4315,6 +4315,8 @@ inline PrismStatus scan_python_defects_tape_one(
         return out ? PRISM_ERR_ABI_MISMATCH : PRISM_ERR_INVALID_ARG;
     }
     out->items = nullptr; out->count = 0; out->str_buf = nullptr; out->str_len = 0;
+    if (!tape) return PRISM_ERR_INVALID_ARG;
+    if (tape->struct_size < sizeof(PrismAstTape)) return PRISM_ERR_ABI_MISMATCH;
     TapeView tv;
     bool tv_oom = false;
     if (!tv.init(tape, &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
@@ -4350,6 +4352,7 @@ inline PrismStatus scan_python_defects_tape_batch_ex(
     Buf<uint32_t> order;
     if (!order.reserve(tape_count)) return PRISM_ERR_NOMEM;
     for (size_t i = 0; i < tape_count; ++i) {
+        if (tapes[i].struct_size < sizeof(PrismAstTape)) return PRISM_ERR_ABI_MISMATCH;
         if (tapes[i].path.len > 0 && !tapes[i].path.ptr) return PRISM_ERR_INVALID_ARG;
         order.push(static_cast<uint32_t>(i));
     }

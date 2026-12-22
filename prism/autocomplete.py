@@ -586,14 +586,13 @@ def _scan_non_atomic_native(
         ev_arr[k] = PrismNonAtomicEventIn(fi, ei, sl, el)
     status_arr = (ctypes.c_uint8 * m)()
     out = PrismNonAtomicBatchOut(struct_size=ctypes.sizeof(PrismNonAtomicBatchOut))
-    st = lib.prism_scan_non_atomic_writes_batch(
-        files_arr, m, ev_arr, len(ev_in_list), ctypes.byref(out), status_arr
-    )
-    if st != PRISM_OK:
-        lib.prism_free_non_atomic_batch(ctypes.byref(out))
-        return None
     findings = []
     try:
+        st = lib.prism_scan_non_atomic_writes_batch(
+            files_arr, m, ev_arr, len(ev_in_list), ctypes.byref(out), status_arr
+        )
+        if st != PRISM_OK:
+            return None
         for i in range(out.count):
             it = out.items[i]
             if status_arr[it.file_index] != 0:
@@ -825,12 +824,11 @@ def _scan_policy_native(
             idx_arr[fi] = py_idx_map.get(sorted_items[orig_i][0], PRISM_NONE_U32)
     status_arr = (ctypes.c_uint8 * m)()
     out = PrismPolicyBatchOut(struct_size=ctypes.sizeof(PrismPolicyBatchOut))
-    st = lib.prism_scan_policy_scars_fused(files_arr, m, py_batch, idx_arr, ctypes.byref(out), status_arr)
-    if st != PRISM_OK:
-        lib.prism_free_policy_batch(ctypes.byref(out))
-        return None
     by_orig: dict[int, list[dict[str, Any]]] = {}
     try:
+        st = lib.prism_scan_policy_scars_fused(files_arr, m, py_batch, idx_arr, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
         sbuf = out.str_buf
         slen = int(out.str_len)
         raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""

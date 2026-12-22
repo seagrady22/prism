@@ -360,13 +360,12 @@ def _extract_python_skeleton_native(
     if bundle is None:
         return None
     out = PrismSkelBatchOut(struct_size=ctypes.sizeof(PrismSkelBatchOut))
-    st = lib.prism_extract_python_skeleton_tape(ctypes.byref(bundle.tape), SKEL_OPT_COMPUTE_TERMS, ctypes.byref(out))
-    if st != PRISM_OK:
-        lib.prism_free_skel_batch(ctypes.byref(out))
-        return None
     evs: list[SkeletonEvent] = []
     src_lines: list[str] | None = None
     try:
+        st = lib.prism_extract_python_skeleton_tape(ctypes.byref(bundle.tape), SKEL_OPT_COMPUTE_TERMS, ctypes.byref(out))
+        if st != PRISM_OK:
+            return None
         sb = out.str_buf
         for i in range(out.count):
             it = out.items[i]
@@ -620,11 +619,10 @@ def _extract_python_skeleton_stage4_native(
         src=sb,
     )
     out = PrismSkelBatchOut(struct_size=ctypes.sizeof(PrismSkelBatchOut))
-    st = lib.prism_extract_python_skeleton_raw(ctypes.byref(fin), SKEL_OPT_COMPUTE_TERMS, ctypes.byref(out))
-    if st != PRISM_OK:
-        lib.prism_free_skel_batch(ctypes.byref(out))
-        return None
     try:
+        st = lib.prism_extract_python_skeleton_raw(ctypes.byref(fin), SKEL_OPT_COMPUTE_TERMS, ctypes.byref(out))
+        if st != PRISM_OK:
+            return None
         evs = _materialize_skel_batch(out, path, source=source)
     finally:
         lib.prism_free_skel_batch(ctypes.byref(out))
@@ -663,13 +661,12 @@ def _extract_python_skeletons_from_fused(
         out_arr[i].struct_size = bsz
     status_arr = (ctypes.c_uint8 * m)()
     opts = (SKEL_OPT_COMPUTE_TERMS if compute_terms else 0) | (SKEL_OPT_LLM_BAND if want_llm_bands else 0)
-    st = lib.prism_batch_extract_skeleton(py_batch, opts, out_arr, status_arr)
-    if st != PRISM_OK:
-        if want_llm_bands and out_llm_bands is not None:
-            out_llm_bands.clear()
-        lib.prism_free_skel_batches(out_arr, m)
-        return {}
     try:
+        st = lib.prism_batch_extract_skeleton(py_batch, opts, out_arr, status_arr)
+        if st != PRISM_OK:
+            if want_llm_bands and out_llm_bands is not None:
+                out_llm_bands.clear()
+            return {}
         res: dict[str, tuple[SkeletonEvent, ...]] = {}
         lmap = out_llm_bands if want_llm_bands else None
         for i in range(m):
@@ -1649,28 +1646,27 @@ def _extract_ast_seam_edges_stage4_native(
 
     status_arr = (ctypes.c_uint8 * file_count)()
     out = PrismSeamEdgeBatchOut(struct_size=ctypes.sizeof(PrismSeamEdgeBatchOut))
-    st = lib.prism_extract_ast_seam_edges_raw(
-        files_arr, file_count, ev_arr, len(ev_list), std_arr, len(stdlib_names), ctypes.byref(out), status_arr
-    )
-    if st != PRISM_OK:
-        lib.prism_free_seam_batch(ctypes.byref(out))
-        return None
-
-    # Check per-file fallback statuses BEFORE returning!
-    for fi, path in enumerate(all_paths):
-        if status_arr[fi] != 0 and path in py_events_by_path:
-            src = sources_by_path.get(path, "")
-            try:
-                ast.parse(src)
-            except (SyntaxError, RecursionError, ValueError, MemoryError):
-                fallback_py_events.extend(py_events_by_path[path])
-            else:
-                # Valid Python that Stage 4 couldn't parse: caller must handle via pure-Python AST (never regex ref_call).
-                valid_py_fallbacks.append(path)
-
-    out_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    in_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
     try:
+        st = lib.prism_extract_ast_seam_edges_raw(
+            files_arr, file_count, ev_arr, len(ev_list), std_arr, len(stdlib_names), ctypes.byref(out), status_arr
+        )
+        if st != PRISM_OK:
+            return None
+
+        # Check per-file fallback statuses BEFORE returning!
+        for fi, path in enumerate(all_paths):
+            if status_arr[fi] != 0 and path in py_events_by_path:
+                src = sources_by_path.get(path, "")
+                try:
+                    ast.parse(src)
+                except (SyntaxError, RecursionError, ValueError, MemoryError):
+                    fallback_py_events.extend(py_events_by_path[path])
+                else:
+                    # Valid Python that Stage 4 couldn't parse: caller must handle via pure-Python AST (never regex ref_call).
+                    valid_py_fallbacks.append(path)
+
+        out_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        in_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
         sb = out.str_buf
         for i in range(out.count):
             it = out.items[i]
@@ -1782,16 +1778,15 @@ def _extract_ast_seam_edges_native(
         return None
 
     out = PrismSeamEdgeBatchOut(struct_size=ctypes.sizeof(PrismSeamEdgeBatchOut))
-    st = lib.prism_extract_ast_seam_edges_tape(
-        tapes_arr, file_count, ev_arr, len(ev_list), std_arr, len(stdlib_names), ctypes.byref(out)
-    )
-    if st != PRISM_OK:
-        lib.prism_free_seam_batch(ctypes.byref(out))
-        return None
-
-    out_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    in_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
     try:
+        st = lib.prism_extract_ast_seam_edges_tape(
+            tapes_arr, file_count, ev_arr, len(ev_list), std_arr, len(stdlib_names), ctypes.byref(out)
+        )
+        if st != PRISM_OK:
+            return None
+
+        out_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        in_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
         sb = out.str_buf
         for i in range(out.count):
             it = out.items[i]

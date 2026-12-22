@@ -384,14 +384,13 @@ def _extract_py_imports_batch_stage4_native(
     enc_rels = [item_list[i][0] for i in enc_ok_idx]
     status_arr = (ctypes.c_uint8 * m)()
     out = PrismPyImportBatchOut(struct_size=ctypes.sizeof(PrismPyImportBatchOut))
-    st = lib.prism_extract_py_imports_raw_batch(files_arr, m, ctypes.byref(out), status_arr)
-    if st != PRISM_OK:
-        lib.prism_free_py_import_batch(ctypes.byref(out))
-        return None
-    result: dict[str, list[tuple[str, tuple[str, ...]]]] = {
-        enc_rels[k]: [] for k in range(m) if status_arr[k] == 0
-    }
     try:
+        st = lib.prism_extract_py_imports_raw_batch(files_arr, m, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
+        result: dict[str, list[tuple[str, tuple[str, ...]]]] = {
+            enc_rels[k]: [] for k in range(m) if status_arr[k] == 0
+        }
         sbuf = out.str_buf
         slen = int(out.str_len)
         raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
@@ -428,14 +427,13 @@ def _extract_py_imports_from_fused(
         return {}
     status_arr = (ctypes.c_uint8 * m)()
     out = PrismPyImportBatchOut(struct_size=ctypes.sizeof(PrismPyImportBatchOut))
-    st = lib.prism_batch_extract_imports(py_batch, ctypes.byref(out), status_arr)
-    if st != PRISM_OK:
-        lib.prism_free_py_import_batch(ctypes.byref(out))
-        return {}
-    result: dict[str, list[tuple[str, tuple[str, ...]]]] = {
-        py_paths[k]: [] for k in range(m) if status_arr[k] == 0
-    }
     try:
+        st = lib.prism_batch_extract_imports(py_batch, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return {}
+        result: dict[str, list[tuple[str, tuple[str, ...]]]] = {
+            py_paths[k]: [] for k in range(m) if status_arr[k] == 0
+        }
         sbuf = out.str_buf
         slen = int(out.str_len)
         raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
@@ -495,14 +493,13 @@ def _extract_graph_imports_batch_stage8d(
     enc_rels = [item_list[i][0] for i in enc_ok_idx]
     status_arr = (ctypes.c_uint8 * m)()
     out = PrismGraphImportBatchOut(struct_size=ctypes.sizeof(PrismGraphImportBatchOut))
-    st = lib.prism_extract_graph_imports_batch(files_arr, m, ctypes.byref(out), status_arr)
-    if st != PRISM_OK:
-        lib.prism_free_graph_import_batch(ctypes.byref(out))
-        return None
-    result: dict[str, dict[int, list[str]]] = {
-        enc_rels[k]: {} for k in range(m) if status_arr[k] == 0
-    }
     try:
+        st = lib.prism_extract_graph_imports_batch(files_arr, m, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
+        result: dict[str, dict[int, list[str]]] = {
+            enc_rels[k]: {} for k in range(m) if status_arr[k] == 0
+        }
         sbuf = out.str_buf
         slen = int(out.str_len)
         raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""

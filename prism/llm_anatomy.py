@@ -1014,12 +1014,11 @@ def _scan_eval_native(
             idx_arr[fi] = py_idx_map.get(sorted_items[orig_i][0], PRISM_NONE_U32)
     status_arr = (ctypes.c_uint8 * m)()
     out = PrismEvalBatchOut(struct_size=ctypes.sizeof(PrismEvalBatchOut))
-    st = lib.prism_scan_eval_scars_fused(files_arr, m, ledger_flags, py_batch, idx_arr, ctypes.byref(out), status_arr)
-    if st != PRISM_OK:
-        lib.prism_free_eval_batch(ctypes.byref(out))
-        return None
     findings: list[dict[str, Any]] = []
     try:
+        st = lib.prism_scan_eval_scars_fused(files_arr, m, ledger_flags, py_batch, idx_arr, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
         sbuf = out.str_buf
         slen = int(out.str_len)
         raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
@@ -1392,18 +1391,17 @@ def _scan_dataset_native(
             idx_arr[fi] = py_idx_map.get(sorted_items[orig_i][0], PRISM_NONE_U32)
     status_arr = (ctypes.c_uint8 * m)()
     out = PrismDatasetBatchOut(struct_size=ctypes.sizeof(PrismDatasetBatchOut))
-    st = lib.prism_scan_dataset_scars_fused(files_arr, m, py_batch, idx_arr, ctypes.byref(out), status_arr)
-    if st != PRISM_OK:
-        lib.prism_free_dataset_batch(ctypes.byref(out))
-        return None
     findings: list[dict[str, Any]] = []
-    has_dedup = bool(out.has_any_dedup)
-    has_decontam = bool(out.has_any_decontam)
-    has_pii = bool(out.has_any_pii)
-    bmask = int(out.decontam_bench_mask)
-    benches = {CANONICAL_BENCH_NAMES[b] for b in range(12) if bmask & (1 << b)}
-    first_pipe: int | None = ok_idx[out.first_pipeline_file_idx] if out.has_pipeline_file else None
     try:
+        st = lib.prism_scan_dataset_scars_fused(files_arr, m, py_batch, idx_arr, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
+        has_dedup = bool(out.has_any_dedup)
+        has_decontam = bool(out.has_any_decontam)
+        has_pii = bool(out.has_any_pii)
+        bmask = int(out.decontam_bench_mask)
+        benches = {CANONICAL_BENCH_NAMES[b] for b in range(12) if bmask & (1 << b)}
+        first_pipe: int | None = ok_idx[out.first_pipeline_file_idx] if out.has_pipeline_file else None
         sbuf = out.str_buf
         slen = int(out.str_len)
         raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""

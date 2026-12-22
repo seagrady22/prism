@@ -26,6 +26,16 @@ inline bool append_import_pool_bytes(
     return true;
 }
 
+inline bool py_import_rel_path_supported(prism::ds::ByteSpan rel_path) noexcept {
+    // Reject absolute POSIX anchors ('/...') and embedded '\n' (which collides with
+    // the '\n'-delimited subs_buf ABI wire format) so Python's PurePosixPath handles them identically.
+    if (rel_path.len > 0u && rel_path.ptr[0] == '/') return false;
+    for (size_t i = 0u; i < rel_path.len; ++i) {
+        if (rel_path.ptr[i] == '\n') return false;
+    }
+    return true;
+}
+
 inline bool extract_py_imports_from_arena(
     const PyAstArena& A,
     uint32_t root,
@@ -189,6 +199,10 @@ inline PrismStatus extract_py_imports_raw_batch(
         if (f.src.len == 0) continue;
         if (f.path.len > 0 && !f.path.ptr) return PRISM_ERR_INVALID_ARG;
         if (!f.src.ptr) return PRISM_ERR_INVALID_ARG;
+        if (!py_import_rel_path_supported(prism::ds::ByteSpan{f.path.ptr, f.path.len})) {
+            out_file_status[i] = 1u;
+            continue;
+        }
         int max_py_minor = 15;
         if (f.flags & PRISM_PARSE_FLAG_MAX_PY310) max_py_minor = 10;
         else if (f.flags & PRISM_PARSE_FLAG_MAX_PY311) max_py_minor = 11;

@@ -804,7 +804,7 @@ extern "C" PRISM_API PrismStatus prism_batch_extract_imports(
     for (size_t i = 0; i < batch->count; ++i) {
         const ParsedPyEntry& e = batch->entries[i];
         if (e.src_buf.len == 0u) continue;
-        if (!e.parsed_ok) {
+        if (!e.parsed_ok || !prism::py::py_import_rel_path_supported(prism::ds::ByteSpan{e.path_buf.data, e.path_buf.len})) {
             out_file_status[i] = 1u;
             continue;
         }

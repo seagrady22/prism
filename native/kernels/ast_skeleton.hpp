@@ -1015,6 +1015,8 @@ inline PrismStatus extract_python_skeleton_tape_reused(
     out->count = 0;
     out->str_buf = nullptr;
     out->str_len = 0;
+    if (!tape) return PRISM_ERR_INVALID_ARG;
+    if (tape->struct_size < sizeof(PrismAstTape)) return PRISM_ERR_ABI_MISMATCH;
     bool tv_oom = false;
     if (!tv.init_ex(tape, !trusted, false, &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
     if (tv.src_lines.len == 0) return PRISM_OK;
@@ -2012,6 +2014,7 @@ inline PrismStatus extract_ast_seam_edges_tape(
     Buf<ByteSpan> norm_paths;
     if (!norm_paths.reserve(file_count)) return PRISM_ERR_NOMEM;
     for (size_t fi = 0; fi < file_count; ++fi) {
+        if (tapes[fi].struct_size < sizeof(PrismAstTape)) return PRISM_ERR_ABI_MISMATCH;
         ByteSpan p{tapes[fi].path.ptr, tapes[fi].path.len};
         if (p.len > 0 && !p.ptr) return PRISM_ERR_INVALID_ARG;
         ByteSpan np = ctx.norm_seam_path(p);

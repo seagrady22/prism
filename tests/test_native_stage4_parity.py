@@ -1264,4 +1264,116 @@ def test_step2_p1_to_p5_parity_regressions(monkeypatch, tmp_path: Path):
     assert dict(dup_in_nat) == dict(dup_in_py)
 
 
+def test_triad_audit_regression_fixes(monkeypatch):
+    """Regressions from Read-Only Triad audit: newline/leading-slash py_imports, scar '/.'/'..PYW', ABI struct_size order, free-on-exc, skeleton.pyi sync."""
+    import ast
+    import ctypes
+    import sys
+
+    from prism import _native_loader as nl
+    from prism import autocomplete as ac_mod
+    from prism import eidophone as eid_mod
+    from prism import llm_anatomy as la_mod
+    from prism import skeleton as sk_mod
+
+    lib = _require_stage4()
+
+    # 1) Newline in directory name + leading '/' in py_imports: exact parity with pure Python
+    nl_srcs = {
+        "pkg\nname/a.pyw": "from . import rates\n",
+        "pkg\nname/rates.pyw": "def rate():\n    return 1\n",
+    }
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    g_nat = eid_mod.build_code_graph_from_sources(nl_srcs)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    g_py = eid_mod.build_code_graph_from_sources(nl_srcs)
+    assert g_nat == g_py
+    assert g_nat.directed_edges == ((0, 1, 1.0),)
+
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    raw_imp = eid_mod._extract_py_imports_batch_stage4_native([
+        ("/a/q.pyw", "from . import rates\n"),
+        ("pkg\nname/a.pyw", "from . import rates\n"),
+        ("pkg/a.pyw", "from . import rates\n"),
+    ])
+    assert raw_imp is not None
+    assert "/a/q.pyw" not in raw_imp
+    assert "pkg\nname/a.pyw" not in raw_imp
+    assert raw_imp["pkg/a.pyw"] == [(".pkg", (".pkg.rates",))]
+
+    # 2) Scar scanners: trailing '/.' and leading '..PYW' parity on Py3.10..Py3.15+
+    scar_cases = (
+        (la_mod.scan_eval_grader_scars, "exact_match(x)\n"),
+        (la_mod.scan_dataset_pipeline_scars, "generate_synthetic_data(x)\n"),
+        (ac_mod.scan_policy_scars, "if x in DENY_LIST:\n    raise ValueError()\n"),
+    )
+    for p in ("eval.pyw/.", "eval.pyw/./.", "..PYW", "corpus/..pyw", "eval.PYW"):
+        for fn, src in scar_cases:
+            monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+            nat_r = fn({p: src})
+            monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+            py_r = fn({p: src})
+            assert nat_r == py_r, f"{fn.__name__}({p!r}): nat={nat_r} != py={py_r}"
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+
+    # 3) C ABI struct_size validated BEFORE reading path.ptr/path.len
+    PRISM_ERR_ABI_MISMATCH = 2
+    bad_t = nl.PrismAstTape(struct_size=4)
+    bad_t.path.len = 1
+    ev_in = nl.PrismSeamEventIn()
+    seam_out = nl.PrismSeamEdgeBatchOut(struct_size=ctypes.sizeof(nl.PrismSeamEdgeBatchOut))
+    assert lib.prism_extract_ast_seam_edges_tape(
+        ctypes.byref(bad_t), 1, ctypes.byref(ev_in), 1, None, 0, ctypes.byref(seam_out)
+    ) == PRISM_ERR_ABI_MISMATCH
+    def_out = nl.PrismDefectBatchOut(struct_size=ctypes.sizeof(nl.PrismDefectBatchOut))
+    assert lib.prism_scan_python_defects_tape(ctypes.byref(bad_t), ctypes.byref(def_out)) == PRISM_ERR_ABI_MISMATCH
+    assert lib.prism_scan_python_defects_tape_batch(ctypes.byref(bad_t), 1, 10, ctypes.byref(def_out)) == PRISM_ERR_ABI_MISMATCH
+    sk_out = nl.PrismSkelBatchOut(struct_size=ctypes.sizeof(nl.PrismSkelBatchOut))
+    assert lib.prism_extract_python_skeleton_tape(ctypes.byref(bad_t), 0, ctypes.byref(sk_out)) == PRISM_ERR_ABI_MISMATCH
+
+    # 4) Exception inside post-call Python block MUST still free native batch
+    freed = {"n": 0}
+
+    class _LeakProbeLib:
+        def prism_extract_py_imports_raw_batch(self, a, n, b, st):
+            return lib.prism_extract_py_imports_raw_batch(a, n, b, st)
+
+        def prism_free_py_import_batch(self, p):
+            freed["n"] += 1
+            lib.prism_free_py_import_batch(p)
+
+    monkeypatch.setattr(nl, "get_stage4_lib", lambda: _LeakProbeLib())
+    fn_code = eid_mod._extract_py_imports_batch_stage4_native.__code__
+
+    def _boom_once(frame, event, arg):
+        if frame.f_code is fn_code and event == "line" and "result" not in frame.f_locals:
+            if "st" in frame.f_locals and frame.f_locals["st"] == 0:
+                raise MemoryError("simulated post-call OOM")
+        return _boom_once
+
+    sys.settrace(_boom_once)
+    try:
+        with pytest.raises(MemoryError, match="simulated post-call OOM"):
+            eid_mod._extract_py_imports_batch_stage4_native([("a.pyw", "import os\n")])
+    finally:
+        sys.settrace(None)
+    assert freed["n"] == 1
+
+    # 5) prism/skeleton.pyi declares every export in prism.skeleton.__all__ (including extract_ac_skeleton)
+    stub = ast.parse((REPO_ROOT / "prism" / "skeleton.pyi").read_text(encoding="utf-8"))
+    pyi_names: set[str] = set()
+    for node in stub.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            pyi_names.add(node.name)
+        elif isinstance(node, ast.ImportFrom):
+            pyi_names.update(a.asname or a.name for a in node.names)
+        elif isinstance(node, ast.Assign):
+            pyi_names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            pyi_names.add(node.target.id)
+    missing = set(sk_mod.__all__) - pyi_names
+    assert not missing, f"prism/skeleton.pyi missing exports: {sorted(missing)}"
+
+
+
 

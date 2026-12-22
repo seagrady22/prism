@@ -4,8 +4,11 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#if !defined(__wasm__)
-#  include <span>
+#if !defined(__wasm__) && defined(__has_include)
+#  if __has_include(<span>)
+#    include <span>
+#    define PRISM_HAS_STD_SPAN 1
+#  endif
 #endif
 
 #include "unicode_tables.hpp"
@@ -13,7 +16,7 @@
 
 namespace prism::ds {
 
-#if defined(__wasm__)
+#if !defined(PRISM_HAS_STD_SPAN)
 template <typename T>
 class Span {
     T* ptr_ = nullptr;
