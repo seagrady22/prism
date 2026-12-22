@@ -604,13 +604,15 @@ def test_staggered_spacetime_cell_single_and_double_hindsight_blind(tmp_path: Pa
 
 def test_per_agent_spl_pool_parallel_pass_and_fail_closed(tmp_path: Path) -> None:
     repo = _make_demo_git_repo(tmp_path)
-    call_log = tmp_path / "spl_calls.log"
+    call_dir = tmp_path / "spl_calls"
+    call_dir.mkdir()
     mock_spl = tmp_path / "mock_spl_host.py"
     mock_spl.write_text(
-        "import json, os, sys\n"
-        f"log_p = {str(call_log)!r}\n"
+        "import json, os, sys, uuid\n"
+        f"call_dir = {str(call_dir)!r}\n"
         "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
-        "with open(log_p, 'a', encoding='utf-8') as fh:\n"
+        "rec = os.path.join(call_dir, f'{os.getpid()}_{uuid.uuid4().hex}.log')\n"
+        "with open(rec, 'w', encoding='utf-8') as fh:\n"
         "    fh.write(cmd + ' ' + ' '.join(sys.argv[2:]) + '\\n')\n"
         "if cmd == 'verify-ledger':\n"
         "    print(json.dumps({'ok': True, 'entries': 4}))\n"
@@ -648,7 +650,7 @@ def test_per_agent_spl_pool_parallel_pass_and_fail_closed(tmp_path: Path) -> Non
     roots = {u["snapshot_role"]: u["snapshot_root"] for u in res_ok["spl_pool"]["units"]}
     assert roots["before"] != roots["after"]
     assert Path(roots["before"]).is_dir() and Path(roots["after"]).is_dir()
-    logged = call_log.read_text(encoding="utf-8").splitlines()
+    logged = [p.read_text(encoding="utf-8").strip() for p in sorted(call_dir.glob("*.log"))]
     assert sum(1 for ln in logged if ln.startswith("run-job ")) == 4
     assert sum(1 for ln in logged if ln.startswith("verify-ledger")) == 1
 
