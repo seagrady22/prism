@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "116448155f4174cc90d01e665089317b64ea4a4e5c3704a26dcb113878e83768",
+  "manifest_sha256": "3d970b0f3d04e27d4f61e90365e835eeed347dc1ca8f1e3280f0c015bcf41639",
   "max_files": 1000,
   "report": {
     "architecture": {
@@ -123,22 +123,22 @@
       "files_parsed": 782,
       "hydration_lossless_pct": 100.0,
       "multiband_ratio": 11.24,
-      "multiband_tokens": 345171,
-      "raw_tokens": 3878481,
+      "multiband_tokens": 345264,
+      "raw_tokens": 3881916,
       "stub_ratio": 5.62,
-      "stub_tokens": 690582,
+      "stub_tokens": 690781,
       "top_languages": [
         {
           "files": 557,
           "language": "python(.py)",
-          "raw_tokens": 2890979,
-          "stub_ratio": 5.66
+          "raw_tokens": 2893736,
+          "stub_ratio": 5.67
         },
         {
           "files": 27,
           "language": "c/c++_header(.h/.hpp)",
-          "raw_tokens": 323218,
-          "stub_ratio": 7.85
+          "raw_tokens": 323226,
+          "stub_ratio": 7.83
         },
         {
           "files": 20,
@@ -155,17 +155,17 @@
         {
           "files": 9,
           "language": "cpp(.cpp)",
-          "raw_tokens": 71181,
-          "stub_ratio": 14.16
+          "raw_tokens": 71830,
+          "stub_ratio": 14.29
         },
         {
           "files": 10,
           "language": "ts/js",
-          "raw_tokens": 54822,
+          "raw_tokens": 54843,
           "stub_ratio": 20.63
         }
       ],
-      "total_events": 16976
+      "total_events": 16981
     },
     "files_left_out": {
       "over_the_limit": 0,
@@ -280,7 +280,7 @@
           "detail": "native/kernels/ast_defects.hpp::prism.ast_def.DefectFlow.run_prescan performs 10 write operations without an explicit transaction/FOR UPDATE boundary",
           "event_id": "native/kernels/ast_defects.hpp::prism.ast_def.DefectFlow.run_prescan",
           "file": "native/kernels/ast_defects.hpp",
-          "lines": "L2750-L2808",
+          "lines": "L2728-L2786",
           "scar_type": "non_atomic_multi_write",
           "severity": "high",
           "write_calls": 10
@@ -289,7 +289,7 @@
           "detail": "native/kernels/ast_skeleton.hpp::prism.ast_skel.walk_seam_stmts performs 8 write operations without an explicit transaction/FOR UPDATE boundary",
           "event_id": "native/kernels/ast_skeleton.hpp::prism.ast_skel.walk_seam_stmts",
           "file": "native/kernels/ast_skeleton.hpp",
-          "lines": "L1799-L1951",
+          "lines": "L1831-L1983",
           "scar_type": "non_atomic_multi_write",
           "severity": "high",
           "write_calls": 8
@@ -298,7 +298,7 @@
           "detail": "native/kernels/ast_defects.hpp::prism.ast_def.DefectFlow.collect_stdlib_bindings performs 6 write operations without an explicit transaction/FOR UPDATE boundary",
           "event_id": "native/kernels/ast_defects.hpp::prism.ast_def.DefectFlow.collect_stdlib_bindings",
           "file": "native/kernels/ast_defects.hpp",
-          "lines": "L1550-L1735",
+          "lines": "L1528-L1713",
           "scar_type": "non_atomic_multi_write",
           "severity": "high",
           "write_calls": 6
@@ -355,7 +355,7 @@
           "minor_band": "UNIT",
           "minor_files": 124,
           "minor_share_of_pair_pct": 98.4,
-          "minor_token_pct": 15.7,
+          "minor_token_pct": 15.8,
           "pressure_to_bnd_r": 0.0,
           "status": "closed"
         },
@@ -464,7 +464,7 @@
         "END": 2.51,
         "ENT": 53.28,
         "ERR": 0.79,
-        "GEN": 1.47,
+        "GEN": 1.48,
         "LNK": 5.06,
         "MAG": 11.77,
         "ORD": 5.34,
@@ -489,7 +489,7 @@
         "MODEL": 77.9,
         "PROCESS": 0.7,
         "TYPES": 0.1,
-        "UNIT": 15.7,
+        "UNIT": 15.8,
         "VIEW": 0.0
       },
       "shannon_entropy_h": 6.529,
@@ -526,9 +526,9 @@
           "file": "native/kernels/scar_scanners.hpp",
           "is_trust_boundary": true,
           "pressure_pct": 20.1,
-          "pressure_to_bnd_r": 4.467,
+          "pressure_to_bnd_r": 4.462,
           "risk_score": 1.0,
-          "semantic_tokens": 14277
+          "semantic_tokens": 14292
         },
         {
           "band": "MODEL",
@@ -554,7 +554,7 @@
       "trust_boundary_r": 1.103,
       "trust_boundary_score": 25,
       "trust_boundary_tru_err_pct": 2.66,
-      "unit_band_pct": 16.0,
+      "unit_band_pct": 16.1,
       "white_light_grade": "F",
       "white_light_score": 18
     },

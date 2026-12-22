@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "5f41a52c7b7f0aa203726cdc0ae669257f3519fdd317daaca0c8868c67437c7a",
+  "manifest_sha256": "f5979b0080ed48dd8d958b029b1ec8b9b6aa12a95637d07bed1a9563255c6be5",
   "report": {
     "architecture": {
       "cycle_nodes": 0,
@@ -57,14 +57,14 @@
       "hydration_lossless_pct": 100.0,
       "multiband_ratio": 11.09,
       "multiband_tokens": 188005,
-      "raw_tokens": 2085074,
+      "raw_tokens": 2085445,
       "stub_ratio": 4.97,
-      "stub_tokens": 419661,
+      "stub_tokens": 419668,
       "top_languages": [
         {
           "files": 344,
           "language": "python(.py)",
-          "raw_tokens": 2045573,
+          "raw_tokens": 2045944,
           "stub_ratio": 5.69
         },
         {
@@ -245,7 +245,7 @@
         }
       ],
       "major_band_pct": 99.7,
-      "mean_risk_score": 0.738,
+      "mean_risk_score": 0.739,
       "minor_band_pct": 0.3,
       "ord_pct": 6.25,
       "poles_12_pct": {
@@ -285,7 +285,7 @@
       "structural_integrity_grade": "F",
       "structural_integrity_score": 20,
       "tru_pct": 0.78,
-      "trust_boundary_bnd_pct": 10.09,
+      "trust_boundary_bnd_pct": 10.08,
       "trust_boundary_files": 63,
       "trust_boundary_grade": "D",
       "trust_boundary_hotspots": [
@@ -321,13 +321,13 @@
         },
         {
           "band": "MODEL",
-          "bnd_pct": 9.2,
+          "bnd_pct": 9.1,
           "file": "skeleton.py",
           "is_trust_boundary": true,
-          "pressure_pct": 15.2,
-          "pressure_to_bnd_r": 1.488,
-          "risk_score": 0.956,
-          "semantic_tokens": 13494
+          "pressure_pct": 15.3,
+          "pressure_to_bnd_r": 1.51,
+          "risk_score": 0.969,
+          "semantic_tokens": 13623
         },
         {
           "band": "MODEL",
@@ -340,7 +340,7 @@
           "semantic_tokens": 1698
         }
       ],
-      "trust_boundary_r": 1.158,
+      "trust_boundary_r": 1.16,
       "trust_boundary_score": 43,
       "trust_boundary_tru_err_pct": 2.3,
       "unit_band_pct": 0.0,

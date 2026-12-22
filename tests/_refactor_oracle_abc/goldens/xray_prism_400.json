@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "116448155f4174cc90d01e665089317b64ea4a4e5c3704a26dcb113878e83768",
+  "manifest_sha256": "3d970b0f3d04e27d4f61e90365e835eeed347dc1ca8f1e3280f0c015bcf41639",
   "max_files": 400,
   "report": {
     "architecture": {
@@ -123,16 +123,16 @@
       "files_parsed": 400,
       "hydration_lossless_pct": 100.0,
       "multiband_ratio": 10.56,
-      "multiband_tokens": 176549,
-      "raw_tokens": 1864652,
+      "multiband_tokens": 176581,
+      "raw_tokens": 1865463,
       "stub_ratio": 5.97,
-      "stub_tokens": 312192,
+      "stub_tokens": 312244,
       "top_languages": [
         {
           "files": 246,
           "language": "python(.py)",
-          "raw_tokens": 1306576,
-          "stub_ratio": 5.64
+          "raw_tokens": 1306947,
+          "stub_ratio": 5.65
         },
         {
           "files": 84,
@@ -143,7 +143,7 @@
         {
           "files": 14,
           "language": "c/c++_header(.h/.hpp)",
-          "raw_tokens": 155952,
+          "raw_tokens": 156371,
           "stub_ratio": 8.0
         },
         {
@@ -161,11 +161,11 @@
         {
           "files": 5,
           "language": "ts/js",
-          "raw_tokens": 20300,
-          "stub_ratio": 18.92
+          "raw_tokens": 20321,
+          "stub_ratio": 18.94
         }
       ],
-      "total_events": 7813
+      "total_events": 7814
     },
     "files_left_out": {
       "over_the_limit": 382,
@@ -327,7 +327,7 @@
           "defects": 6,
           "major_band": "MODEL",
           "major_files": 282,
-          "major_token_pct": 80.6,
+          "major_token_pct": 80.7,
           "minor_band": "TYPES",
           "minor_files": 1,
           "minor_share_of_pair_pct": 0.3,
@@ -449,17 +449,17 @@
         "DOMAIN": 0.0,
         "INTEGRATION": 0.0,
         "INTERACTION": 0.1,
-        "MODEL": 80.6,
+        "MODEL": 80.7,
         "PROCESS": 1.5,
         "TYPES": 0.2,
         "UNIT": 8.6,
         "VIEW": 0.0
       },
-      "shannon_entropy_h": 6.589,
+      "shannon_entropy_h": 6.59,
       "structural_integrity_grade": "F",
       "structural_integrity_score": 9,
       "tru_pct": 0.95,
-      "trust_boundary_bnd_pct": 10.22,
+      "trust_boundary_bnd_pct": 10.21,
       "trust_boundary_files": 119,
       "trust_boundary_grade": "F",
       "trust_boundary_hotspots": [
@@ -489,9 +489,9 @@
           "file": "native/kernels/scar_scanners.hpp",
           "is_trust_boundary": true,
           "pressure_pct": 20.1,
-          "pressure_to_bnd_r": 4.467,
+          "pressure_to_bnd_r": 4.462,
           "risk_score": 1.0,
-          "semantic_tokens": 14277
+          "semantic_tokens": 14292
         },
         {
           "band": "MODEL",
@@ -514,8 +514,8 @@
           "semantic_tokens": 7558
         }
       ],
-      "trust_boundary_r": 1.055,
-      "trust_boundary_score": 30,
+      "trust_boundary_r": 1.056,
+      "trust_boundary_score": 29,
       "trust_boundary_tru_err_pct": 2.54,
       "unit_band_pct": 8.6,
       "white_light_grade": "F",
