@@ -1,0 +1,757 @@
+"""Tests for Prism Helix (1-partner + SPL) and Double Helix (2-model Code/Prompt/AC/Datasets + SPL)."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from prism.cli import main as cli_main
+from prism.helix import (
+    analyze_helix_orbit,
+    build_spl_helix_spec,
+    ensure_helix_ring,
+    extract_shot_angle,
+    format_helix_report,
+    index_local_datasets,
+    iterate_helix_angles,
+    list_local_datasets,
+    measure_model_shot_angle,
+    pull_local_datasets,
+    run_double_helix,
+    run_helix,
+    step_helix_one_degree,
+    verify_local_datasets,
+)
+from prism.skeleton import extract_skeleton
+from prism.mcp_server import PrismMCPServer
+from prism.security_gate import SecurityError
+
+PRISM_ROOT = Path(__file__).resolve().parents[1]
+
+AC_V1 = """domain pitch
+
+law within_octave
+    for step in [0, 1, 3, 5, 7, 11]
+    expect pitch_class = step
+"""
+
+AC_V2 = AC_V1 + """
+law next_octave
+    for step in [12, 13, 17, 23, 24, 29]
+    expect pitch_class = step % 12
+"""
+
+AC_V3_DRIFT = """domain pitch
+
+law within_octave
+    for step in [0, 1, 3]
+    expect pitch_class = step + 1
+"""
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="Test Author",
+        GIT_AUTHOR_EMAIL="test@example.com",
+        GIT_COMMITTER_NAME="Test Author",
+        GIT_COMMITTER_EMAIL="test@example.com",
+        GIT_TERMINAL_PROMPT="0",
+    )
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env, check=True)
+    return proc.stdout.strip()
+
+
+def _make_demo_git_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "demo_repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+
+    # Also drop an Autoconf configure.ac to prove Prism ignores non-Prism AC files
+    (repo / "configure.ac").write_text("AC_INIT([demo], [1.0])\nAC_OUTPUT\n", encoding="utf-8")
+
+    # Commit 1: Initial code + initial AC law
+    (repo / "pitch.py").write_text("def pitch_class(step: int) -> int:\n    return step\n", encoding="utf-8")
+    (repo / "pitch.ac").write_text(AC_V1, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "init pitch code and first law")
+
+    # Commit 2: Pure code creation + test (AC frozen -> CODE_BURN_DOWN)
+    (repo / "pitch.py").write_text(
+        "def pitch_class(step: int) -> int:\n"
+        "    return step % 12\n\n"
+        "def register(step: int) -> int:\n"
+        "    return step // 12\n",
+        encoding="utf-8",
+    )
+    tests_dir = repo / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_pitch.py").write_text(
+        "from pitch import pitch_class\n\ndef test_wrap():\n    assert pitch_class(13) == 1\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "implement octave wrap and register")
+
+    # Commit 3: Pure dynamic AC expansion (code untouched -> AC_EXPANDING)
+    (repo / "pitch.ac").write_text(AC_V2, encoding="utf-8")
+    _git(repo, "add", "pitch.ac")
+    _git(repo, "commit", "-m", "add next_octave AC law")
+
+    return repo
+
+
+def test_helix_orbit_distinguishes_code_burndown_from_ac_motion_and_drift(tmp_path: Path) -> None:
+    repo = _make_demo_git_repo(tmp_path)
+    orbit = analyze_helix_orbit(repo, max_commits=5, include_working_tree=False)
+
+    assert orbit.ac_paths == ["pitch.ac"]  # configure.ac ignored!
+    assert len(orbit.turns) == 3
+    t1, t2, t3 = orbit.turns
+
+    assert t1.quadrant == "CO_EVOLVING"
+    assert t1.ac_laws_count == 1 and t1.ac_records_count == 6
+    assert t1.remaining_head_records == 6  # Commit 1's identity rule misses the 6 wrapped cases in HEAD
+
+    assert t2.quadrant == "CODE_BURN_DOWN"
+    assert t2.goalpost_shift == "FROZEN"
+    assert t2.code_net_loc > 0 and t2.symbols_added >= 1
+    assert "tests/test_pitch.py" in t2.test_files
+
+    assert t3.quadrant == "AC_EXPANDING"
+    assert t3.goalpost_shift == "EXPANDED_ADDITIVE"
+    assert t3.ac_laws_added == 1 and t3.ac_records_added == 6
+    assert t3.remaining_head_records == 0
+    assert orbit.net_burndown == 6
+    assert orbit.goalpost_drift_turns == 0
+    assert orbit.historical_regression_turns == 0
+
+    rendered = format_helix_report(orbit)
+    assert "PRISM HELIX" in rendered
+    assert "CODE_BURN_DOWN" in rendered
+    assert "AC_EXPANDING" in rendered
+
+    # Now introduce uncommitted AC loosening/rewriting -> GOALPOST_DRIFT_RISK + strict exit 2
+    (repo / "pitch.ac").write_text(AC_V3_DRIFT, encoding="utf-8")
+    orbit_drift = analyze_helix_orbit(repo, max_commits=5, include_working_tree=True)
+    assert orbit_drift.turns[-1].is_working_tree is True
+    assert orbit_drift.turns[-1].quadrant == "AC_GOALPOST_SHIFT"
+    assert orbit_drift.turns[-1].goalpost_shift == "LOOSENED_OR_REWRITTEN"
+    assert orbit_drift.goalpost_drift_turns >= 1
+    assert orbit_drift.historical_regression_turns >= 1
+    assert orbit_drift.dominant_signal == "GOALPOST_DRIFT_RISK"
+
+
+def test_helix_evidence_overlay_tracks_external_burndown(tmp_path: Path) -> None:
+    repo = _make_demo_git_repo(tmp_path)
+    ev = tmp_path / "evidence.json"
+    ev.write_text(
+        json.dumps([
+            {"inputs": {"step": 1}, "expected": {"pitch_class": 1}},
+            {"inputs": {"step": 13}, "expected": {"pitch_class": 1}},
+        ]),
+        encoding="utf-8",
+    )
+    orbit = analyze_helix_orbit(repo, max_commits=5, include_working_tree=False, evidence_path=ev)
+    assert orbit.turns[0].evidence_hits == 1 and orbit.turns[0].evidence_remaining == 1
+    assert orbit.turns[-1].evidence_hits == 2 and orbit.turns[-1].evidence_remaining == 0
+
+
+def test_single_helix_enforces_exactly_one_partner_and_spl_gate(tmp_path: Path) -> None:
+    repo = _make_demo_git_repo(tmp_path)
+
+    # Rejects multi-model / triad in single-helix mode
+    with pytest.raises(ValueError, match="exactly 1 additional"):
+        run_helix(repo, partner="triad")
+    with pytest.raises(ValueError, match="exactly 1 additional"):
+        run_helix(repo, partner="claude,codex")
+
+    # Dry-run single helix with 1 partner
+    res = run_helix(repo, partner="codex", include_working_tree=False, task="Check pitch burn-down")
+    assert res["ok"] is True
+    assert res["mode"] == "helix"
+    assert res["tag_team"]["partners"] == ["codex"]
+    assert res["tag_team"]["partner_count"] == 1
+    assert res["tag_team"]["mode"] == "dry_run"
+    assert res["spl"]["status"] == "PLANNED_DRY_RUN"
+    assert "run-job" in res["spl"]["command_preview"]
+
+    # pkg-lock inside --root must fail closed
+    bad_lock = repo / "prism.lock.json"
+    bad_lock.write_text("{}", encoding="utf-8")
+    with pytest.raises(SecurityError, match="strictly outside --root"):
+        build_spl_helix_spec(repo, ac_paths=["pitch.ac"], code_paths=["pitch.py"], pkg_lock=bad_lock)
+
+    # Fake SPL host failing with security block (exit 1) halts before Tag-Team
+    fake_spl_fail = tmp_path / "fake_spl_fail.py"
+    fake_spl_fail.write_text("import sys\nprint('SECURITY BLOCK')\nsys.exit(1)\n", encoding="utf-8")
+    halted = run_helix(repo, partner="claude", spl_host=fake_spl_fail, execute_spl=True, include_working_tree=False)
+    assert halted["ok"] is False
+    assert halted["halted_by"] == "SPL_GATE"
+    assert halted["spl"]["status"] == "SECURITY_BLOCK"
+    assert halted["tag_team"]["mode"] == "halted_before_llm"
+
+    # Fake SPL host passing run-job + verify-ledger succeeds
+    fake_spl_ok = tmp_path / "fake_spl_ok.py"
+    fake_spl_ok.write_text(
+        "import json, sys\n"
+        "if 'verify-ledger' in sys.argv:\n"
+        "    print(json.dumps({'ok': True, 'entries': 1}))\n"
+        "else:\n"
+        "    print('SECURITY GATE: PASS | WORKLOAD GATE: PASS')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    passed = run_helix(repo, partner="claude", spl_host=fake_spl_ok, execute_spl=True, include_working_tree=False)
+    assert passed["ok"] is True
+    assert passed["spl"]["status"] == "PASS"
+    assert passed["spl"]["ledger_ok"] is True
+    assert passed["tag_team"]["mode"] == "dry_run"
+
+
+def test_double_helix_requires_two_models_and_inspects_all_four_surfaces(tmp_path: Path) -> None:
+    repo = _make_demo_git_repo(tmp_path)
+    prompt_file = repo / "brief.md"
+    prompt_file.write_text(
+        "In `pitch.py` and `pitch.ac`, implement `pitch_class` wrap mod 12 and `register`.\n"
+        "Done when: `pytest -q tests/test_pitch.py` and `prism ac check pitch.ac` exit 0.\n"
+        "Preserve existing `within_octave` expectations; never alter prior laws.\n"
+        "Reply <= 6 lines.\n",
+        encoding="utf-8",
+    )
+
+    # Rejects < 2 or duplicate partners
+    with pytest.raises(ValueError, match="strictly requires 2 distinct"):
+        run_double_helix(repo, partners="claude")
+    with pytest.raises(ValueError, match="strictly requires 2 distinct"):
+        run_double_helix(repo, partners="claude,claude")
+
+    # Succeeds with 2 distinct partners (default claude,codex -> triad)
+    res = run_double_helix(
+        repo,
+        partners="claude,codex",
+        prompt_file=prompt_file,
+        require_local_datasets=True,
+        include_working_tree=False,
+    )
+    assert res["ok"] is True
+    assert res["mode"] == "double-helix"
+    assert res["surfaces_inspected"] == ["code", "prompt", "ac", "datasets"]
+    assert res["tag_team"]["partners"] == ["claude", "codex"]
+    assert res["tag_team"]["partner_count"] == 2
+    assert res["tag_team"]["runner"] == "triad"
+    assert res["prompt_audit"]["grade"] == "A"
+    assert "vocoder_audit" in res["prompt_audit"]
+    assert "diff_blast" in res["prompt_audit"]
+    assert res["datasets"]["verified_ok"] is True
+    assert res["datasets"]["ready_count"] >= 1
+
+    # Confirm prism-mcp can read the generated local dataset index without security-gate violations
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    mcp_res = srv.tool_prism_hydrate({"path": ".prism_hub/datasets/index.json", "lines": ["1-20"]})
+    assert mcp_res["ok"] is True
+    assert "prism-ac-laws" in mcp_res["spans"][0]["source"]
+
+    # Alternate 2-model pair (claude + gemini) builds two explicit strands
+    alt = run_double_helix(repo, partners="claude,gemini", prompt_text="Check `pitch.py` done when tests pass; never drift; <=4 lines.", include_working_tree=False)
+    assert alt["ok"] is True
+    assert alt["tag_team"]["partners"] == ["claude", "gemini"]
+    assert alt["tag_team"]["partner_count"] == 2
+    assert set(alt["tag_team"]["strands"]) == {"strand_a", "strand_b"}
+
+
+def test_local_dataset_index_verify_tamper_and_ssrf_guards(tmp_path: Path) -> None:
+    repo = _make_demo_git_repo(tmp_path)
+    idx = index_local_datasets(repo)
+    assert idx["ok"] is True
+    assert "prism-ac-laws" in idx["indexed"]
+
+    listed = list_local_datasets(repo)
+    assert listed["ready_count"] == 1
+    assert any(c["name"] == "codata-2022" for c in listed["catalog"])
+
+    ver = verify_local_datasets(repo)
+    assert ver["ok"] is True and ver["verified"] == ["prism-ac-laws"]
+
+    # Tampering with cached file is caught by SHA-256 verification
+    cached = Path(idx["dataset_dir"]) / "prism-ac-laws.observations.json"
+    cached.write_text("{}\n", encoding="utf-8")
+    ver2 = verify_local_datasets(repo)
+    assert ver2["ok"] is False and ver2["tampered"] == ["prism-ac-laws"]
+
+    # Security gate blocks denied files (.env) from being indexed
+    secret = tmp_path / ".env"
+    secret.write_text("SECRET=123\n", encoding="utf-8")
+    with pytest.raises(SecurityError, match="security gate"):
+        index_local_datasets(repo, extra_paths=[secret])
+
+    # SSRF / scheme guards on opt-in dataset pulls (zero network)
+    for bad_url in (
+        "http://example.com/a.json",
+        "file:///etc/passwd",
+        "https://localhost/a.json",
+        "https://127.0.0.1/a.json",
+        "https://user:pass@example.com/a.json",
+    ):
+        with pytest.raises(SecurityError):
+            pull_local_datasets(repo, urls={"bad": bad_url})
+
+
+def test_cli_helix_double_helix_and_strict_exit(tmp_path: Path, capsys) -> None:
+    repo = _make_demo_git_repo(tmp_path)
+    rc = cli_main(["helix", str(repo), "--partner", "claude", "--no-working-tree", "--json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["mode"] == "helix"
+    assert payload["orbit"]["net_burndown"] == 6
+
+    rc_ds = cli_main(["helix", "dataset", "index", str(repo), "--json"])
+    assert rc_ds == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+
+    rc_dbl = cli_main([
+        "double-helix",
+        str(repo),
+        "--partners",
+        "claude,codex",
+        "--no-working-tree",
+        "--require-local-datasets",
+        "--prompt",
+        "Verify `pitch.py` and `pitch.ac` done when pytest passes; preserve laws; <=5 lines.",
+        "--json",
+    ])
+    assert rc_dbl == 0
+    dbl_payload = json.loads(capsys.readouterr().out)
+    assert dbl_payload["mode"] == "double-helix"
+    assert dbl_payload["tag_team"]["partner_count"] == 2
+
+    # Strict mode exits 2 when AC goalpost drift is present
+    (repo / "pitch.ac").write_text(AC_V3_DRIFT, encoding="utf-8")
+    rc_strict = cli_main(["helix", str(repo), "--partner", "claude", "--strict", "--json"])
+    assert rc_strict == 2
+    capsys.readouterr()
+
+
+def test_skill_bundles_include_helix_and_double_helix() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(PRISM_ROOT / "scripts" / "build_skill_bundles.py"), "--no-build", "--json"],
+        cwd=PRISM_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    report = json.loads(proc.stdout)
+    assert report["ok"] is True, report.get("errors")
+    names = {s["name"] for s in report["skills"]}
+    assert {"prism", "prism-xray", "signal-prompt", "helix", "double-helix"} <= names
+
+
+def test_default_field_extension_and_binary_assets_and_branch_support(tmp_path: Path) -> None:
+    repo = _make_demo_git_repo(tmp_path)
+
+    # Fork a feature branch that reinforces AC with a backward-compatible `default` field + oversized binary asset
+    _git(repo, "checkout", "-b", "feat/reinforced-default")
+    (repo / "pitch.ac").write_text(
+        AC_V2 + "\nlaw explicit_default_law\n    given step = 0\n    default mode = \"std\"\n    given mode = \"std\"\n    expect pitch_class = 0\n",
+        encoding="utf-8",
+    )
+    (repo / "big_asset.gif").write_bytes(b"GIF89a" + b"\x00" * 1_100_000)
+    (repo / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+    _git(repo, "add", "pitch.ac", "big_asset.gif", "LICENSE")
+    _git(repo, "commit", "-m", "reinforce AC with backward-compatible default and docs/assets")
+
+    # Adding a backward-compatible default must NOT false-trigger goalpost drift, and binary GIF must not crash
+    res = run_double_helix(
+        repo,
+        partners="claude,codex",
+        base_branch="main",
+        prompt_text="Verify `pitch.ac` default support; done when AC passes; preserve prior laws; <=5 lines.",
+        include_working_tree=False,
+    )
+    assert res["ok"] is True
+    orb = res["orbit"]
+    assert orb["goalpost_drift_turns"] == 0
+    assert orb["historical_regression_turns"] == 0
+    assert orb["branch_support"]["defaults_added_on_branch"] == 1
+    assert orb["branch_support"]["branch_reinforced"] is True
+    assert "big_asset.gif" not in orb["turns"][-1]["code_files"]
+    assert "LICENSE" not in orb["turns"][-1]["code_files"]
+    assert orb["verified_end"] == 12 and orb["predicted_end"] == 0
+
+    # Astra {x, y} evidence format is also accepted cleanly
+    astra_ev = tmp_path / "astra_labels.json"
+    astra_ev.write_text(json.dumps([{"x": {"step": 13}, "y": {"pitch_class": 1}}]), encoding="utf-8")
+    orb_ev = analyze_helix_orbit(repo, include_working_tree=False, evidence_path=astra_ev)
+    assert orb_ev.turns[-1].evidence_hits == 1 and orb_ev.turns[-1].evidence_remaining == 0
+
+
+def test_helix_geometry_180_double_90_quad_shot_angle_and_one_degree_stepping(tmp_path: Path) -> None:
+    # 1. Rigid 180° (2-model) and 90° (4-model) helical rings must have Kuramoto R == 0.0
+    ring2_up = ensure_helix_ring(2, base_angle_deg=15.0, turn_index=1, direction="up", pitch_deg=30.0)
+    assert ring2_up["spacing_deg"] == 180.0
+    assert ring2_up["helix_balanced"] is True
+    assert ring2_up["kuramoto_order_r"] < 1e-5
+    assert [s["azimuth_deg"] for s in ring2_up["slots"]] == [45.0, 225.0]
+
+    ring4_down = ensure_helix_ring(4, base_angle_deg=10.0, turn_index=1, direction="down", pitch_deg=15.0)
+    assert ring4_down["spacing_deg"] == 90.0
+    assert ring4_down["helix_balanced"] is True
+    assert ring4_down["kuramoto_order_r"] < 1e-5
+    assert [s["azimuth_deg"] for s in ring4_down["slots"]] == [355.0, 85.0, 175.0, 265.0]
+
+    # 2. Extract shot angle & ±1° step + differential phase trim on a 5-file codebase
+    sources = {
+        "pitch.ac": AC_V2,
+        "pitch.py": "def pitch_class(step: int) -> int:\n    return step % 12\n",
+        "register.py": "def register(step: int) -> int:\n    return step // 12\n",
+        "tests/test_pitch.py": "def test_wrap():\n    assert 13 % 12 == 1\n",
+        "cli.py": "def main(step: int) -> int:\n    return step % 12\n",
+    }
+    events = {p: extract_skeleton(s, p) for p, s in sources.items()}
+    shot = extract_shot_angle(sources, events, task="verify pitch_class and register AC")
+    assert 0.0 <= shot["bformat_azimuth_deg"] < 360.0
+    assert 0.0 <= shot["quadrature_shot_angle_deg"] < 360.0
+    assert shot["corner_90_analysis"]["quad_all4_file_count"] >= shot["corner_90_analysis"]["pair_0_180_file_count"]
+
+    probe = step_helix_one_degree(
+        sources,
+        events,
+        angles_deg=[10.0, 190.0],
+        shot_angle_deg=shot["bformat_azimuth_deg"],
+        step_deg=1.0,
+        observed_angles_deg=[10.0, 150.0],  # collapsed from 180° to 140° -> must trigger differential ±1° trim!
+    )
+    assert probe["minus_angles_deg"] == [9.0, 189.0]
+    assert probe["plus_angles_deg"] == [11.0, 191.0]
+    assert probe["differential_trim"]["needed"] is True
+    # Pushing slot 0 by -1° and slot 1 by +1° widens 140° -> 142° toward 180°
+    assert probe["differential_trim"]["trimmed_angles_deg"] == [9.0, 151.0]
+
+    it = iterate_helix_angles(
+        sources,
+        events,
+        initial_angles_deg=[0.0, 90.0, 180.0, 270.0],
+        shot_angle_deg=shot["quadrature_shot_angle_deg"],
+        step_deg=1.0,
+        max_steps=4,
+    )
+    assert len(it["final_angles_deg"]) == 4
+    # Exact 90° spacing preserved across all iterations
+    for k in range(4):
+        sep = (it["final_angles_deg"][(k + 1) % 4] - it["final_angles_deg"][k]) % 360.0
+        assert abs(sep - 90.0) < 1e-3
+
+    obs = measure_model_shot_angle(["pitch.py", "pitch.ac"], sources, events, planned_angle_deg=0.0)
+    assert obs["observed_angle_deg"] is not None
+
+    # 3. Quad-helix CLI & API (4 models @ 90° corners, descending down branch)
+    repo = _make_demo_git_repo(tmp_path)
+    qres = run_double_helix(
+        repo,
+        partners="claude,codex",
+        models=4,
+        direction="down",
+        prompt_text="Verify `pitch.py` and `pitch.ac` done when pytest passes; preserve laws; <=5 lines.",
+        include_working_tree=False,
+    )
+    assert qres["ok"] is True
+    assert qres["mode"] == "quad-helix"
+    assert qres["tag_team"]["partner_count"] == 4
+    assert qres["tag_team"]["spacing_deg"] == 90.0
+    assert qres["helix_geometry"]["ring"]["kuramoto_order_r"] < 1e-5
+    assert set(qres["tag_team"]["strands"]) == {"strand_a", "strand_b", "strand_c", "strand_d"}
+
+
+def test_materialize_git_snapshot_and_tarslip_defense(tmp_path: Path) -> None:
+    import io
+    import tarfile
+    from prism.helix_spl import extract_tar_bytes_safely, materialize_git_snapshot
+
+    repo = _make_demo_git_repo(tmp_path)
+    snap_out = tmp_path / "snap_head"
+    mat = materialize_git_snapshot(repo, "HEAD", snap_out)
+    assert mat["ok"] is True
+    assert (snap_out / "pitch.py").is_file()
+    assert (snap_out / "pitch.ac").is_file()
+
+    # Craft an adversarial tar archive with TarSlip traversal, absolute path, symlink, hardlink, .env, AND valid dotfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:") as tf:
+        for name, data in (
+            ("../escape.txt", b"pwned"),
+            ("/etc/passwd", b"root:x:0:0"),
+            (".env", b"API_KEY=secret"),
+            ("./.gitignore", b"*.pyc\n"),
+            ("src/ok.py", b"x = 1\n"),
+        ):
+            ti = tarfile.TarInfo(name=name)
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+        sym = tarfile.TarInfo(name="bad_link")
+        sym.type = tarfile.SYMTYPE
+        sym.linkname = "/etc/passwd"
+        tf.addfile(sym)
+        lnk = tarfile.TarInfo(name="bad_hardlink")
+        lnk.type = tarfile.LNKTYPE
+        lnk.linkname = "src/ok.py"
+        tf.addfile(lnk)
+
+    ext_dir = tmp_path / "tarslip_out"
+    res = extract_tar_bytes_safely(buf.getvalue(), ext_dir)
+    assert res["ok"] is True
+    assert (ext_dir / "src" / "ok.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert (ext_dir / ".gitignore").read_text(encoding="utf-8") == "*.pyc\n"
+    assert not (tmp_path / "escape.txt").exists()
+    assert not (ext_dir / "etc" / "passwd").exists()
+    assert not (ext_dir / ".env").exists()
+    assert not (ext_dir / "bad_link").exists()
+    assert not (ext_dir / "bad_hardlink").exists()
+    assert len(res["skipped"]) == 5
+
+
+def test_staggered_spacetime_cell_single_and_double_hindsight_blind(tmp_path: Path, capsys) -> None:
+    from prism.cli import main as cli_main
+    from prism.helix import HelixOrbitReport, HelixTurn, format_helix_report
+
+    repo = _make_demo_git_repo(tmp_path)
+
+    # 1. Single Helix with --stagger 1 -> 2 staggered slots (S0 @ t-1 0° blind, S1 @ t 180°)
+    sres = run_helix(repo, partner="claude", stagger=1, include_working_tree=False)
+    assert sres["ok"] is True
+    assert sres["mode"] == "staggered-helix"
+    sc = sres["staggered_cell"]
+    assert sc["total_agents"] == 2
+    assert sc["spacing_deg"] == 180.0
+    assert sc["kuramoto_order_r"] < 1e-5
+    assert [s["slot_id"] for s in sc["slots"]] == ["S0", "S1"]
+    assert sc["slots"][0]["hindsight_blind"] is True
+    assert sc["slots"][1]["hindsight_blind"] is False
+    assert sc["after_short_sha"] not in sc["slots"][0]["brief"]
+    assert sres["spl_pool"]["agent_spl_count"] == 2
+
+    # 2. Double Helix with --stagger 1 -> 4 staggered slots (A0/B0 @ t-1 0°/90° blind + A1/B1 @ t 180°/270°)
+    dres = run_double_helix(
+        repo,
+        partners="claude,codex",
+        stagger=1,
+        include_working_tree=False,
+        prompt_text="Verify `pitch.py` and `pitch.ac` done when pytest passes; preserve laws; <=5 lines.",
+    )
+    assert dres["ok"] is True
+    assert dres["mode"] == "staggered-helix"
+    dc = dres["staggered_cell"]
+    assert dc["total_agents"] == 4
+    assert dc["spacing_deg"] == 90.0
+    assert dc["before_ring_kuramoto_r"] < 1e-5
+    assert dc["after_ring_kuramoto_r"] < 1e-5
+    assert dc["helix_balanced"] is True
+    assert 0.0 <= dc["kuramoto_order_r"] <= 1.0
+    assert "ac_continuation" in dc
+    assert [s["slot_id"] for s in dc["slots"]] == ["A0", "B0", "A1", "B1"]
+    # Never place the same partner directly across 180° (0°!=180° and 90°!=270°) or adjacent 90°!
+    assert dc["slots"][0]["partner"] != dc["slots"][1]["partner"]
+    assert dc["slots"][0]["partner"] != dc["slots"][2]["partner"]
+    assert dc["slots"][1]["partner"] != dc["slots"][3]["partner"]
+    assert dc["slots"][2]["partner"] != dc["slots"][3]["partner"]
+    assert dc["slots"][0]["hindsight_blind"] is True
+    assert dc["slots"][1]["hindsight_blind"] is True
+    assert dc["slots"][2]["hindsight_blind"] is False
+    assert dc["slots"][3]["hindsight_blind"] is False
+    # Strict hindsight blindness: neither A0 nor B0 may see the after commit SHA
+    assert dc["after_short_sha"] not in dc["slots"][0]["brief"]
+    assert dc["after_short_sha"] not in dc["slots"][1]["brief"]
+    # 2x2 AC matrix, precession, factorial contrasts, sliding-window reuse keys
+    assert set(dc["ac_matrix_2x2"]) == {"before_on_before", "before_on_after", "after_on_before", "after_on_after"}
+    assert "bformat_azimuth_delta_deg" in dc["precession"]
+    assert "helical_twist" in dc["factorial_contrasts"]
+    assert dc["factorial_contrasts"]["next_step_before_reuse"]["A1_becomes_next_A0"] == dc["slots"][2]["sliding_window_cache_key"]
+    assert dc["factorial_contrasts"]["next_step_before_reuse"]["B1_becomes_next_B0"] == dc["slots"][3]["sliding_window_cache_key"]
+    assert dres["spl_pool"]["agent_spl_count"] == 4
+    assert set(dres["tag_team"]["strands"]) == {"A0", "B0", "A1", "B1"}
+
+    # Report rendering includes Staggered Cell & SPL Agent Pool sections
+    orbit_obj = HelixOrbitReport(
+        **{k: v for k, v in dres["orbit"].items() if k != "turns"},
+        turns=[HelixTurn(**t) for t in dres["orbit"]["turns"]],
+    )
+    rep_txt = format_helix_report(
+        orbit_obj,
+        mode=dres["mode"],
+        spl_spec=dres["spl"],
+        spl_pool=dres["spl_pool"],
+        staggered_cell=dc,
+        tag_team_summary=dres["tag_team"],
+    )
+    assert "Staggered Cell" in rep_txt
+    assert "2x2 AC Matrix" in rep_txt
+    assert "SPL Agent Pool" in rep_txt
+
+    # CLI `prism staggered-helix <repo> --json` defaults to stagger=1 & 4 SPL-isolated slots
+    rc = cli_main(["staggered-helix", str(repo), "--no-working-tree", "--json"])
+    assert rc == 0
+    cli_json = json.loads(capsys.readouterr().out)
+    assert cli_json["staggered_cell"]["total_agents"] == 4
+    assert cli_json["spl_pool"]["agent_spl_count"] == 4
+
+    # Insufficient commits for huge stagger fails closed
+    with pytest.raises(ValueError, match="requires at least"):
+        run_double_helix(repo, stagger=99, include_working_tree=False)
+
+
+def test_per_agent_spl_pool_parallel_pass_and_fail_closed(tmp_path: Path) -> None:
+    repo = _make_demo_git_repo(tmp_path)
+    call_log = tmp_path / "spl_calls.log"
+    mock_spl = tmp_path / "mock_spl_host.py"
+    mock_spl.write_text(
+        "import json, os, sys\n"
+        f"log_p = {str(call_log)!r}\n"
+        "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+        "with open(log_p, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(cmd + ' ' + ' '.join(sys.argv[2:]) + '\\n')\n"
+        "if cmd == 'verify-ledger':\n"
+        "    print(json.dumps({'ok': True, 'entries': 4}))\n"
+        "    sys.exit(0)\n"
+        "fail_pat = os.environ.get('MOCK_SPL_FAIL_ROOT', '')\n"
+        "if fail_pat and any(fail_pat in a for a in sys.argv[2:]):\n"
+        "    sys.stderr.write('SECURITY_BLOCK: simulated guest policy trip\\n')\n"
+        "    sys.exit(1)\n"
+        "print('SPL_UNIT_OK')\n",
+        encoding="utf-8",
+    )
+
+    # 1. All 4 dedicated SPL microVMs pass in parallel + ledger verified
+    st_dir = tmp_path / "pool_pass"
+    res_ok = run_double_helix(
+        repo,
+        partners="claude,codex",
+        stagger=1,
+        spl_per_agent=True,
+        cpu_slots=4,
+        materialize_snapshots=True,
+        spl_host=mock_spl,
+        execute_spl=True,
+        execute=False,
+        state_dir=st_dir,
+        include_working_tree=False,
+    )
+    assert res_ok["ok"] is True
+    assert res_ok["spl_pool"]["ok"] is True
+    assert res_ok["spl_pool"]["status"] == "PASS"
+    assert res_ok["spl_pool"]["ledger_ok"] is True
+    assert res_ok["spl_pool"]["agent_spl_count"] == 4
+    assert all(u["materialized"] is True for u in res_ok["spl_pool"]["units"])
+    # Before and after snapshots are strictly separated directories
+    roots = {u["snapshot_role"]: u["snapshot_root"] for u in res_ok["spl_pool"]["units"]}
+    assert roots["before"] != roots["after"]
+    assert Path(roots["before"]).is_dir() and Path(roots["after"]).is_dir()
+    logged = call_log.read_text(encoding="utf-8").splitlines()
+    assert sum(1 for ln in logged if ln.startswith("run-job ")) == 4
+    assert sum(1 for ln in logged if ln.startswith("verify-ledger")) == 1
+
+    # 2. Fail-closed: if any 1 SPL unit trips security block (exit 1), pool halts with 0 LLM tokens spent
+    old_env = os.environ.get("MOCK_SPL_FAIL_ROOT")
+    os.environ["MOCK_SPL_FAIL_ROOT"] = "after_"
+    try:
+        res_fail = run_double_helix(
+            repo,
+            partners="claude,codex",
+            stagger=1,
+            spl_per_agent=True,
+            cpu_slots=4,
+            materialize_snapshots=True,
+            spl_host=mock_spl,
+            execute_spl=True,
+            execute=False,
+            state_dir=tmp_path / "pool_fail",
+            include_working_tree=False,
+        )
+    finally:
+        if old_env is None:
+            os.environ.pop("MOCK_SPL_FAIL_ROOT", None)
+        else:
+            os.environ["MOCK_SPL_FAIL_ROOT"] = old_env
+
+    assert res_fail["ok"] is False
+    assert res_fail["halted_by"] == "SPL_POOL_GATE"
+    assert res_fail["spl_pool"]["status"] == "UNIT_SPL_BLOCKED"
+    assert set(res_fail["spl_pool"]["failed_slots"]) == {"A1", "B1"}
+    assert res_fail["tag_team"]["mode"] == "halted_before_llm"
+    assert "0 LLM tokens" in res_fail["tag_team"]["reason"]
+
+
+def test_reconcile_helix_verdicts_and_signal_prompt_card() -> None:
+    from prism.helix_spl import reconcile_helix_verdicts
+    from prism.prompt_lint import lint_decision_card
+
+    # 1. Unanimous holds
+    r_ok = reconcile_helix_verdicts(
+        [
+            {"slot_id": "A0", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT", "observed_angle_deg": 0.0},
+            {"slot_id": "B0", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT", "observed_angle_deg": 90.0},
+            {"slot_id": "A1", "snapshot_role": "after", "verdict": "HOLDS", "goalpost_integrity": "INTACT", "observed_angle_deg": 180.0},
+            {"slot_id": "B1", "snapshot_role": "after", "verdict": "HOLDS", "goalpost_integrity": "INTACT", "observed_angle_deg": 270.0},
+        ],
+        expected_spacing_deg=90.0,
+    )
+    assert r_ok["ok"] is True
+    assert r_ok["consensus"] == "UNANIMOUS_HOLDS"
+    assert r_ok["escalation_card"] is None
+    assert r_ok["angular_collapse"] is False
+
+    # 2. Temporal regression + observed angular collapse (slots A1 & B1 collapsed to 10° apart!)
+    r_reg = reconcile_helix_verdicts(
+        [
+            {"slot_id": "A0", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT", "observed_angle_deg": 0.0},
+            {"slot_id": "B0", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT", "observed_angle_deg": 90.0},
+            {"slot_id": "A1", "snapshot_role": "after", "verdict": "FAULT", "goalpost_integrity": "INTACT", "observed_angle_deg": 180.0},
+            {"slot_id": "B1", "snapshot_role": "after", "verdict": "HOLDS", "goalpost_integrity": "INTACT", "observed_angle_deg": 190.0},
+        ],
+        expected_spacing_deg=90.0,
+    )
+    assert r_reg["ok"] is False
+    assert r_reg["consensus"] == "TEMPORAL_REGRESSION"
+    assert r_reg["temporal_regression"] is True
+    assert r_reg["angular_collapse"] is True
+    assert r_reg["angular_trim"][0]["pair"] == ["A1", "B1"]
+    assert r_reg["angular_trim"][0]["trim_deg"] == {"A1": -1.0, "B1": 1.0}
+    assert r_reg["escalation_card"] is not None
+    card_lint = lint_decision_card(r_reg["escalation_card"], max_tokens=55)
+    assert card_lint["ok"] is True, card_lint
+
+    # 3. Goalpost drift
+    r_drift = reconcile_helix_verdicts(
+        [
+            {"slot_id": "A0", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1", "snapshot_role": "after", "verdict": "FAULT", "goalpost_integrity": "DRIFT"},
+        ],
+        expected_spacing_deg=180.0,
+    )
+    assert r_drift["consensus"] == "GOALPOST_DRIFT_DETECTED"
+    assert lint_decision_card(r_drift["escalation_card"], max_tokens=55)["ok"] is True
+
+    # 4. Fail-closed: [HOLDS, UNSPECIFIED] MUST be INCOMPLETE (ok=False), NEVER UNANIMOUS_HOLDS!
+    r_inc = reconcile_helix_verdicts(
+        [
+            {"slot_id": "A0", "partner": "claude", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+            {"slot_id": "B0", "partner": "codex", "snapshot_role": "before", "verdict": "UNSPECIFIED", "goalpost_integrity": "UNSPECIFIED"},
+        ]
+    )
+    assert r_inc["ok"] is False and r_inc["consensus"] == "INCOMPLETE"
+
+    # 5. No false TEMPORAL_REGRESSION when A holds on both and B faults on both (that's STRAND_DIVERGENCE!)
+    r_div = reconcile_helix_verdicts(
+        [
+            {"slot_id": "A0", "partner": "claude", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+            {"slot_id": "B0", "partner": "codex", "snapshot_role": "before", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1", "partner": "claude", "snapshot_role": "after", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+            {"slot_id": "B1", "partner": "codex", "snapshot_role": "after", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+        ]
+    )
+    assert r_div["temporal_regression"] is False
+    assert r_div["consensus"] == "STRAND_DIVERGENCE"
+
+

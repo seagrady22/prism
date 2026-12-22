@@ -1,0 +1,490 @@
+"""Tests for Option-A In-VM Prism SPL Agent (`prism/spl_agent.py`) and `virtio-serial` secret-proxy relay."""
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from prism.helix import run_double_helix
+from prism.security_gate import SecurityError
+from prism.spl_agent import (
+    DUMMY_KEY_PREFIX,
+    SPLGuestToolbox,
+    StreamProxyTransport,
+    VirtioSecretProxyRelay,
+    assert_zero_real_keys_in_env,
+    build_virtio_qemu_args,
+    parse_agent_verdict,
+    run_spl_agent_loop,
+    validate_proxy_frame,
+)
+
+PRISM_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _make_sample_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "laws").mkdir(parents=True)
+    (repo / "src" / "pitch.py").write_text(
+        "def transpose(step: int) -> str:\n"
+        "    return 'C' if step % 12 == 0 else 'D'\n",
+        encoding="utf-8",
+    )
+    (repo / "laws" / "pitch.ac").write_text(
+        "domain pitch\n\n"
+        "law octave\n"
+        "    for step in [0, 12]\n"
+        "    expect pitch_class = 0\n",
+        encoding="utf-8",
+    )
+    (repo / ".env").write_text("SECRET_TOKEN=must_never_leak\n", encoding="utf-8")
+    return repo
+
+
+def test_assert_zero_real_keys_in_env_and_proxy_frame_validation() -> None:
+    # Safe guest env with revocable dummy key passes
+    assert_zero_real_keys_in_env(
+        {
+            "PATH": "/usr/bin",
+            "SPL_UNIT_DUMMY_KEY": f"{DUMMY_KEY_PREFIX}A0_abc1234",
+        }
+    )
+
+    # Any real provider API key pattern fails closed
+    for env_k, fake_real_key in (
+        ("ANTHROPIC_API_KEY", "sk-ant-api03-abcdefghijklmnopqrstuvwx"),
+        ("OPENAI_API_KEY", "sk-proj-1234567890abcdefghijklmnop"),
+        ("GEMINI_API_KEY", "AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123"),
+    ):
+        with pytest.raises(SecurityError, match="zero-key invariant"):
+            assert_zero_real_keys_in_env({env_k: fake_real_key})
+
+    dummy = f"{DUMMY_KEY_PREFIX}A1_deadbeef"
+    # Valid Anthropic, OpenAI, Gemini frames pass
+    prov, meth, path, hdrs, _ = validate_proxy_frame(
+        {
+            "v": 1,
+            "provider": "anthropic",
+            "method": "POST",
+            "path": "/v1/messages",
+            "headers": {"x-api-key": dummy},
+            "body": {"model": "anthropic-default"},
+        }
+    )
+    assert (prov, meth, path) == ("anthropic", "POST", "/v1/messages")
+    assert hdrs["x-api-key"] == dummy
+
+    assert validate_proxy_frame(
+        {
+            "v": 1,
+            "provider": "openai",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "headers": {"Authorization": f"Bearer {dummy}"},
+            "body": {},
+        }
+    )[0] == "openai"
+
+    assert validate_proxy_frame(
+        {
+            "v": 1,
+            "provider": "gemini",
+            "method": "POST",
+            "path": "/v1beta/models/gemini-2.5-pro:generateContent",
+            "headers": {"x-goog-api-key": dummy},
+            "body": {},
+        }
+    )[0] == "gemini"
+
+    # Invalid frames fail closed
+    bad_frames = [
+        {"v": 2, "provider": "anthropic", "path": "/v1/messages", "headers": {"x-api-key": dummy}},
+        {"v": 1, "provider": "evil", "path": "/v1/messages", "headers": {"x-api-key": dummy}},
+        {"v": 1, "provider": "anthropic", "method": "DELETE", "path": "/v1/messages", "headers": {"x-api-key": dummy}},
+        {"v": 1, "provider": "anthropic", "path": "/v1/messages/../admin", "headers": {"x-api-key": dummy}},
+        {"v": 1, "provider": "anthropic", "path": "/v1/%2e%2e/admin", "headers": {"x-api-key": dummy}},
+        {"v": 1, "provider": "anthropic", "path": "/v2/billing", "headers": {"x-api-key": dummy}},
+        {"v": 1, "provider": "anthropic", "path": "/v1/messages", "headers": {}},
+        {"v": 1, "provider": "anthropic", "path": "/v1/messages", "headers": {"x-api-key": "sk-ant-realkey000000000000"}},
+    ]
+    for bf in bad_frames:
+        with pytest.raises(SecurityError):
+            validate_proxy_frame(bf)
+
+    qargs = build_virtio_qemu_args("/tmp/a0.sock")
+    assert "-chardev" in qargs and "virtio-serial-device" in qargs
+    assert any("server=off" in a for a in qargs)
+    assert any("name=spl.secret.proxy" in a for a in qargs)
+
+    # Forbidden headers (Host / CRLF in header name) fail closed
+    for bad_hdrs in (
+        {"x-api-key": dummy, "Host": "evil.example"},
+        {"x-api-key": dummy, "X-Bad\r\nInject": "1"},
+    ):
+        with pytest.raises(SecurityError):
+            validate_proxy_frame({"v": 1, "provider": "anthropic", "path": "/v1/messages", "headers": bad_hdrs})
+
+
+def test_guest_toolbox_confinement_and_prism_tools(tmp_path: Path) -> None:
+    repo = _make_sample_repo(tmp_path)
+    out_dir = tmp_path / "out"
+    tb = SPLGuestToolbox(repo, out_dir)
+
+    ls = tb.execute("list_files", {})
+    assert ls["ok"] is True
+    assert "src/pitch.py" in ls["files"]
+    assert "laws/pitch.ac" in ls["files"]
+    assert ".env" not in ls["files"]
+
+    sk = tb.execute("prism_skeleton", {"paths": ["src/pitch.py"], "task": "transpose"})
+    assert sk["ok"] is True and "transpose" in sk["skeleton"]
+
+    hy = tb.execute("prism_hydrate", {"path": "src/pitch.py", "lines": ["1-2"]})
+    assert hy["ok"] is True and "def transpose" in hy["spans"][0]["source"]
+
+    ac_chk = tb.execute("prism_ac_check", {"path": "laws/pitch.ac"})
+    assert ac_chk["ok"] is True and ac_chk["domain"] == "pitch" and ac_chk["laws"] == ["octave"]
+
+    ac_as = tb.execute("prism_ac_assess", {"path": "laws/pitch.ac", "inputs": {"step": 0}})
+    assert ac_as["ok"] is True and ac_as["assessment"]["verified"]["pitch_class"] == {"$rational": "0"}
+
+    df = tb.execute("prism_defects", {"paths": ["src/pitch.py"]})
+    assert df["ok"] is True and df["findings"] == []
+
+    wr = tb.execute("write_artifact", {"name": "verdict.txt", "content": "HOLDS\n"})
+    assert wr["ok"] is True and (out_dir / "verdict.txt").read_text(encoding="utf-8") == "HOLDS\n"
+
+    # Security boundaries: path traversal, denied .env, unsafe artifact names, malformed inputs all fail closed
+    assert tb.execute("prism_hydrate", {"path": "../outside.txt"})["ok"] is False
+    assert tb.execute("prism_hydrate", {"path": ".env"})["ok"] is False
+    assert tb.execute("write_artifact", {"name": "../escape.txt", "content": "x"})["ok"] is False
+    assert tb.execute("prism_ac_assess", {"path": "laws/pitch.ac", "inputs": "not_a_dict"})["ok"] is False
+    assert tb.execute("prism_ac_continue", {"path": "laws/pitch.ac", "base": 1})["ok"] is True
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_virtio_relay_and_in_vm_agent_loop_end_to_end(tmp_path: Path) -> None:
+    repo = _make_sample_repo(tmp_path)
+    out_dir = tmp_path / "out"
+    dummy_key = f"{DUMMY_KEY_PREFIX}A1_1234567"
+    seen_requests: list[tuple[str, str]] = []
+
+    class _MockSecretProxyHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            payload = json.loads(raw.decode("utf-8"))
+            seen_requests.append((self.path, self.headers.get("x-api-key", "")))
+
+            turn_idx = len(seen_requests)
+            if turn_idx == 1:
+                body = {
+                    "id": "msg_1",
+                    "type": "message",
+                    "content": [
+                        {"type": "text", "text": "Inspecting pitch.py and pitch.ac inside SPL VM."},
+                        {"type": "tool_use", "id": "t1", "name": "prism_skeleton", "input": {"paths": ["src/pitch.py"]}},
+                        {"type": "tool_use", "id": "t2", "name": "prism_ac_check", "input": {"path": "laws/pitch.ac"}},
+                        {"type": "tool_use", "id": "t3", "name": "prism_ac_assess", "input": {"path": "laws/pitch.ac", "inputs": {"step": 0}}},
+                    ],
+                }
+            else:
+                # Confirm tool results made it back to turn 2
+                assert any(m.get("role") == "user" and isinstance(m.get("content"), list) for m in payload["messages"])
+                body = {
+                    "id": "msg_2",
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "motion: CODE_BURN_DOWN\n"
+                                "goalpost_integrity: INTACT\n"
+                                "next_distinguishing_case: step=-13 -> note=B\n"
+                                "verdict: HOLDS\n"
+                            ),
+                        }
+                    ],
+                }
+            encoded = json.dumps(body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockSecretProxyHandler)
+    port = srv.server_address[1]
+    srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_thread.start()
+
+    # Keep Unix socket path short for macOS 104-char AF_UNIX path limit
+    sock_path = Path("/tmp") / f"prism_spl_relay_{os.getpid()}_{port}.sock"
+    relay = VirtioSecretProxyRelay(sock_path, f"http://127.0.0.1:{port}", expected_dummy_key=dummy_key)
+    relay.start()
+    try:
+        transport = StreamProxyTransport(sock_path)
+        rep = run_spl_agent_loop(
+            provider="anthropic",
+            model="anthropic-default",
+            dummy_key=dummy_key,
+            brief="Verify laws/pitch.ac against src/pitch.py",
+            repo_root=repo,
+            out_dir=out_dir,
+            transport=transport,
+            slot_id="A1",
+            check_guest_env=False,
+        )
+        assert rep["ok"] is True
+        assert rep["tool_calls"] == 3
+        assert all(t["ok"] for t in rep["tool_trace"])
+        assert rep["verdict"]["motion"] == "CODE_BURN_DOWN"
+        assert rep["verdict"]["goalpost_integrity"] == "INTACT"
+        assert rep["verdict"]["verdict"] == "HOLDS"
+        assert "src/pitch.py" in rep["cited_paths"]
+        assert "laws/pitch.ac" in rep["cited_paths"]
+        assert (out_dir / "A1_verdict.json").is_file()
+        assert relay.requests_forwarded == 2
+        assert relay.requests_blocked == 0
+        assert seen_requests == [
+            ("/anthropic/v1/messages", dummy_key),
+            ("/anthropic/v1/messages", dummy_key),
+        ]
+
+        # Mismatched dummy token over Unix socket is blocked with 403
+        bad_resp = transport.send(
+            "anthropic",
+            "/v1/messages",
+            {"x-api-key": f"{DUMMY_KEY_PREFIX}WRONG_SLOT"},
+            {"model": "anthropic-default"},
+        )
+        assert bad_resp["status"] == 403
+        assert relay.requests_blocked == 1
+    finally:
+        relay.stop()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_in_vm_agent_double_helix_dry_run_and_staged_briefs(tmp_path: Path) -> None:
+    # Build tiny 2-commit git repo
+    repo = tmp_path / "gitrepo"
+    repo.mkdir()
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="Test",
+        GIT_AUTHOR_EMAIL="test@example.com",
+        GIT_COMMITTER_NAME="Test",
+        GIT_COMMITTER_EMAIL="test@example.com",
+    )
+
+    def _git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env)
+
+    _git("init", "-b", "main")
+    (repo / "src").mkdir()
+    (repo / "laws").mkdir()
+    (repo / "src" / "pitch.py").write_text("def transpose(step: int) -> str:\n    return 'C'\n", encoding="utf-8")
+    (repo / "laws" / "pitch.ac").write_text(
+        "domain pitch\n\nlaw octave\n    for step in [0, 12]\n    expect pitch_class = 0\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "initial")
+
+    (repo / "src" / "pitch.py").write_text(
+        "def transpose(step: int) -> str:\n    return 'C' if step % 12 == 0 else 'D'\n", encoding="utf-8"
+    )
+    (repo / "laws" / "pitch.ac").write_text(
+        "domain pitch\n\n"
+        "law octave\n"
+        "    for step in [0, 12]\n"
+        "    expect pitch_class = 0\n\n"
+        "law fifth\n"
+        "    for step in [7, 19]\n"
+        "    expect pitch_class = 7\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "add step 12")
+
+    st_dir = tmp_path / "in_vm_state"
+    res = run_double_helix(
+        repo,
+        partners="claude,codex",
+        stagger=1,
+        in_vm_agent=True,
+        materialize_snapshots=True,
+        state_dir=st_dir,
+        include_working_tree=False,
+    )
+    assert res["ok"] is True
+    assert res["spl_pool"]["in_vm_agent"] is True
+    assert res["spl_pool"]["agent_spl_count"] == 4
+    assert res["tag_team"]["mode"] == "in_vm_spl_agent_dry_run"
+    assert set(res["tag_team"]["strands"]) == {"A0", "B0", "A1", "B1"}
+
+    # User working copy MUST NOT have any .helix_brief_*.md files
+    assert not list(repo.glob(".helix_brief_*.md"))
+
+    after_sha = res["staggered_cell"]["after_short_sha"]
+    for u in res["spl_pool"]["units"]:
+        assert u["brief_staged"] is True
+        assert "python3 -m prism.spl_agent" in u["spl"]["guest_cmd"]
+        assert "--proxy-dev /dev/vport0p1" in u["spl"]["guest_cmd"]
+        assert "-device" in u["virtio_proxy"]["qemu_args"]
+        staged_brief = Path(u["snapshot_root"]) / f".helix_brief_{u['slot_id']}.md"
+        assert staged_brief.is_file()
+        if u["hindsight_blind"]:
+            assert after_sha not in staged_brief.read_text(encoding="utf-8")
+
+    # Sanity check parse_agent_verdict handles BOTH `key: VAL` and `key(VAL)` prompt syntax!
+    pv = parse_agent_verdict("Motion: AC_EXPANDING\ngoalpost_integrity = INTACT\nverdict: **HOLDS**\n")
+    assert pv["motion"] == "AC_EXPANDING" and pv["verdict"] == "HOLDS"
+    pv_paren = parse_agent_verdict("motion(CODE_BURN_DOWN)\ngoalpost_integrity(DRIFT)\nverdict(FAULT)\n")
+    assert pv_paren["motion"] == "CODE_BURN_DOWN"
+    assert pv_paren["goalpost_integrity"] == "DRIFT"
+    assert pv_paren["verdict"] == "FAULT"
+
+
+def test_spl_guest_toolbox_prism_ac_probe(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out_dir = tmp_path / "out"
+    repo.mkdir()
+    out_dir.mkdir()
+    ac_src = Path(__file__).resolve().parents[1] / "lab" / "cartography" / "laws" / "pubchem_stoich.ac"
+    (repo / "pubchem.ac").write_text(ac_src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    tb = SPLGuestToolbox(repo, out_dir)
+    res = tb.execute("prism_ac_probe", {"path": "pubchem.ac", "prior_laws": 5, "limit": 3})
+    assert res["ok"] is True
+    assert res["domain"] == "pubchem_stoich"
+    assert len(res["probes"]) == 3
+    assert res["probes"][0]["distinguishes"] is True
+    assert "dbe" in res["probes"][0]["divergent"]
+
+    # One-shot `prism_ac_audit` combines compiled formulas, MDL compression, and diversified empty-space probes!
+    aud = tb.execute("prism_ac_audit", {"path": "pubchem.ac", "prior_laws": 5, "limit": 3})
+    assert aud["ok"] is True
+    assert aud["domain"] == "pubchem_stoich"
+    assert "dbe" in aud["formulas"]
+    assert aud["compression"]["outputs"]["dbe"]["posture"] == "COMPRESSING_LAW"
+    assert aud["probes"] and aud["probes"][0]["distinguishes"] is True
+    assert isinstance(aud["invariants"], list)
+
+    # Cross-output conservation laws flow through in-VM SPL `prism_ac_audit` (Euler V+F-E=2!)
+    plat_src = Path(__file__).resolve().parents[1] / "lab" / "cartography" / "laws" / "platonic_geometry.ac"
+    (repo / "platonic.ac").write_text(plat_src.read_text(encoding="utf-8"), encoding="utf-8")
+    plat_aud = tb.execute("prism_ac_audit", {"path": "platonic.ac", "limit": 3})
+    assert plat_aud["ok"] is True
+    assert any(inv["equation"] == "faces + vertices - edges = 2" for inv in plat_aud["invariants"])
+
+    # Round-trip wire rationals (`{"$rational": "7/10"}`) AND finite JSON floats from `prism_ac_audit`
+    # straight back into `prism_ac_assess`, plus Z-lattice invariant propagation!
+    ec_src = Path(__file__).resolve().parents[1] / "lab" / "cartography" / "laws" / "electrical_circuits.ac"
+    (repo / "circuits.ac").write_text(ec_src.read_text(encoding="utf-8"), encoding="utf-8")
+    ec_aud = tb.execute("prism_ac_audit", {"path": "circuits.ac", "limit": 4})
+    assert ec_aud["ok"] is True
+    assert any(inv["kind"] == "lattice_conservation" and inv["equation"] == "total_bins - neg_bins - pos_bins = 1" for inv in ec_aud["invariants"])
+    knee = next(p for p in ec_aud["probes"] if p["kind"] == "guard_knee")
+    assert knee["inputs"] == {"v_src": {"$rational": "7/10"}}
+
+    rep_rat = tb.execute("prism_ac_assess", {"path": "circuits.ac", "inputs": knee["inputs"]})
+    assert rep_rat["ok"] is True
+    assert rep_rat["assessment"]["predicted"]["v_diode_out"] == {"$rational": "0"}
+
+    rep_flt = tb.execute("prism_ac_assess", {"path": "circuits.ac", "inputs": {"v_src": 1.7}})
+    assert rep_flt["ok"] is True
+    assert rep_flt["assessment"]["predicted"]["v_diode_out"] == {"$rational": "1"}
+
+    # Malformed or non-canonical rationals fail closed cleanly without misreporting contradiction
+    for bad in ({"$rational": "1/0"}, {"$rational": " 1/2 "}, {"$rational": "1e500"}):
+        bad_rat = tb.execute("prism_ac_assess", {"path": "circuits.ac", "inputs": {"v_src": bad}})
+        assert bad_rat["ok"] is False and not bad_rat.get("contradiction")
+
+
+def test_spl_guest_toolbox_prism_ac_diff_and_learn_loop(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out_dir = tmp_path / "out"
+    repo.mkdir()
+    out_dir.mkdir()
+    laws_dir = Path(__file__).resolve().parents[1] / "lab" / "cartography" / "laws"
+    (repo / "codata_si.ac").write_text((laws_dir / "codata_si.ac").read_text(encoding="utf-8"), encoding="utf-8")
+    (repo / "si_molar.ac").write_text((laws_dir / "si_molar_electrochem.ac").read_text(encoding="utf-8"), encoding="utf-8")
+    (repo / "platonic.ac").write_text((laws_dir / "platonic_geometry.ac").read_text(encoding="utf-8"), encoding="utf-8")
+    (repo / "pricing.ac").write_text(
+        "domain pricing\n\n"
+        "law standard\n"
+        "    for x in [1, 2, 3]\n"
+        "    expect cost = 2 * x\n\n"
+        "law bulk_revision\n"
+        "    for x in [10, 20, 30]\n"
+        "    expect cost = x\n",
+        encoding="utf-8",
+    )
+
+    tb = SPLGuestToolbox(repo, out_dir)
+    assert any(spec["name"] == "prism_ac_diff" for spec in tb.tool_specs())
+
+    # 1. File-to-file semantic diff inside confined repo root
+    d_si = tb.execute("prism_ac_diff", {"old_path": "codata_si.ac", "new_path": "si_molar.ac", "limit": 4})
+    assert d_si["ok"] is True
+    assert d_si["old_domain"] == "codata_si_space"
+    assert d_si["new_domain"] == "si_molar_electrochem"
+    assert "h_exp" in d_si["formulas"]["changed"]
+    assert "kb_exp" in d_si["formulas"]["added"]
+    assert d_si["broken_prior_expectations"]
+    assert any(p.get("distinguishes") for p in d_si["probes"])
+    assert "codata_si.ac" in tb.cited_paths and "si_molar.ac" in tb.cited_paths
+
+    # 2. Closed-loop `prism_ac_learn` -> `prism_ac_diff(old_path, new_source=proposed_source)`
+    learned = tb.execute(
+        "prism_ac_learn",
+        {
+            "path": "pricing.ac",
+            "base": 1,
+            "evidence": [
+                {"inputs": {"x": 4}, "expected": {"cost": 8}},
+                {"inputs": {"x": 5}, "expected": {"cost": 10}},
+                {"inputs": {"x": 15}, "expected": {"cost": 15}},
+            ],
+        },
+    )
+    assert learned["ok"] is True and learned["proposals"] >= 1 and learned["proposed_source"]
+    d_loop = tb.execute(
+        "prism_ac_diff",
+        {"old_path": "pricing.ac", "new_source": learned["proposed_source"], "limit": 4},
+    )
+    assert d_loop["ok"] is True
+    assert "cost" in d_loop["formulas"]["changed"]
+    assert d_loop["invariants"]["lost"] == []
+    assert any(p.get("distinguishes") for p in d_loop["probes"])
+
+    # 3. Conservation-law loss veto preview (breaking Euler's V + F - E = 2)
+    broken_euler = (repo / "platonic.ac").read_text(encoding="utf-8").replace(
+        "expect faces = 20", "expect faces = 21"
+    )
+    d_euler = tb.execute("prism_ac_diff", {"old_path": "platonic.ac", "new_source": broken_euler, "limit": 3})
+    assert d_euler["ok"] is True
+    assert "faces + vertices - edges = 2" in d_euler["invariants"]["lost"]
+
+    # 4. Fail-closed confinement and argument validation
+    assert tb.execute("prism_ac_diff", {"old_path": "../outside.ac", "new_path": "pricing.ac"})["ok"] is False
+    assert tb.execute("prism_ac_diff", {"old_path": "pricing.ac", "old_source": "domain a", "new_path": "pricing.ac"})["ok"] is False
+    assert tb.execute("prism_ac_diff", {"old_path": "pricing.ac"})["ok"] is False
+    assert tb.execute("prism_ac_diff", {"old_path": "pricing.ac", "new_source": "x" * 300_000})["ok"] is False
+
+
+
+

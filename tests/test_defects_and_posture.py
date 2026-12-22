@@ -233,8 +233,8 @@ def test_xray_includes_ast_defects_and_security_posture_zero_deps(tmp_path: Path
         "            raise ImportError('blocked')\n"
         "        return None\n"
         "sys.meta_path.insert(0, _Block())\n"
-        "from prism import DEFENSIVE_RECIPES, scan_python_defects, assess_security_posture\n"
-        "assert len(DEFENSIVE_RECIPES) == 7\n"
+        "from prism import DEFENSIVE_RECIPES, scan_python_defects, scan_boundary_defects, assess_security_posture\n"
+        "assert len(DEFENSIVE_RECIPES) == 9\n"
         "print('DEFECTS_ZERO_DEP_OK')\n"
     )
     proc = subprocess.run([sys.executable, "-c", code], cwd=PRISM_ROOT, capture_output=True, text=True, check=True)
@@ -3378,6 +3378,46 @@ def test_mutate_dict_during_iteration_ignores_parameterized_keys() -> None:
     }
     hits = [f for f in scan_python_defects(buggy) if f["scar_type"] == "mutate_dict_during_iteration"]
     assert {(h["file"], h["line"]) for h in hits} == {("dict_views.py", 3), ("dict_views.py", 6)}
+
+
+def test_scan_boundary_defects_catches_nan_bool_and_inverted_clamps_with_zero_prism_fps():
+    """Generalized zero-FP boundary AST rules catch NaN/bool/inverted-clamp traps with 0 FPs on prism/."""
+    from pathlib import Path
+    from prism.defects import DEFENSIVE_RECIPES, scan_boundary_defects
+
+    assert "finite_numeric_and_sentinel_boundaries" in DEFENSIVE_RECIPES
+    assert "atomic_state_and_guard_ordering" in DEFENSIVE_RECIPES
+
+    cases = {
+        "nan_cmp.py": "import math\ndef f(x):\n    return x == float('nan') or x < math.nan\n",
+        "bool_ord.py": "def g(flag):\n    return flag < True or False >= flag\n",
+        "inv_clamp.py": "def clamp(x):\n    return min(5, max(10, x))\n",
+        "inv_chain.py": "def bad_range(x):\n    return 10 <= x <= 5\n",
+        "inv_and.py": "def bad_and(x):\n    return x > 10 and x < 5\n",
+        "dead_or.py": "def dead_or(x):\n    return x < 10 or x > 5\n",
+        "safe_code.py": (
+            "import math\n"
+            "def ok(x, flag):\n"
+            "    if math.isnan(x) or flag is True:\n"
+            "        return 0\n"
+            "    if 0 <= x <= 10 and (x < 0 or x > 10):\n"
+            "        return min(10, max(0, x))\n"
+            "    return max(0, min(10, x))\n"
+        ),
+    }
+    hits = scan_boundary_defects(cases, max_findings=50)
+    by_file = {(h["file"], h["scar_type"]) for h in hits}
+    assert ("nan_cmp.py", "nan_equality_or_order_comparison") in by_file
+    assert ("bool_ord.py", "bool_ordered_comparison") in by_file
+    assert ("inv_clamp.py", "inverted_numeric_clamp_or_range") in by_file
+    assert ("inv_chain.py", "inverted_numeric_clamp_or_range") in by_file
+    assert ("inv_and.py", "inverted_numeric_clamp_or_range") in by_file
+    assert ("dead_or.py", "inverted_numeric_clamp_or_range") in by_file
+    assert not any(h["file"] == "safe_code.py" for h in hits)
+
+    prism_root = Path(__file__).resolve().parents[1] / "prism"
+    prism_srcs = {str(p.relative_to(prism_root.parent)): p.read_text(encoding="utf-8") for p in sorted(prism_root.rglob("*.py"))}
+    assert scan_boundary_defects(prism_srcs, max_findings=50) == []
 
 
 

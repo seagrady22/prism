@@ -8,7 +8,7 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.19.0"
+__version__ = "0.20.0"
 
 import os as _os
 import sys as _sys
@@ -158,6 +158,7 @@ __all__ = [
     "audit_triad_repo_spectral",
     "DEFENSIVE_RECIPES",
     "scan_python_defects",
+    "scan_boundary_defects",
     "assess_security_posture",
     "assess_patch_quality",
     "format_timelapse_report",
@@ -486,6 +487,73 @@ __all__ = [
     "analyze_sources_primes",
     "analyze_paths_primes",
     "format_prime_report",
+    "HELIX_MODES",
+    "SINGLE_PARTNERS",
+    "DEFAULT_DOUBLE_PARTNERS",
+    "DEFAULT_QUAD_PARTNERS",
+    "SPL_FLAVORS",
+    "SPL_BACKENDS",
+    "BUILTIN_DATASETS",
+    "DatasetSpec",
+    "HelixTurn",
+    "HelixOrbitReport",
+    "ensure_helix_ring",
+    "extract_shot_angle",
+    "step_helix_one_degree",
+    "iterate_helix_angles",
+    "measure_model_shot_angle",
+    "analyze_helix_orbit",
+    "format_helix_report",
+    "build_spl_helix_spec",
+    "run_spl_gate",
+    "build_staggered_spacetime_cell",
+    "extract_tar_bytes_safely",
+    "materialize_git_snapshot",
+    "build_per_agent_spl_specs",
+    "run_per_agent_spl_pool",
+    "reconcile_helix_verdicts",
+    "ModelCandidate",
+    "MODEL_ROSTER",
+    "PROPAGATION_ACTIONS",
+    "resolve_model_candidate",
+    "parse_model_pool",
+    "sample_random_pair",
+    "sample_random_quad",
+    "analyze_branch_divergence",
+    "build_disagreement_pipe_packet",
+    "materialize_causal_cone",
+    "compute_snapshot_energy",
+    "energy_strictly_improves",
+    "propose_ac_refinement",
+    "suggest_blame_anchor",
+    "record_recursive_stats",
+    "summarize_recursive_stats",
+    "format_stats_leaderboard",
+    "format_recursive_helix_report",
+    "run_recursive_helix",
+    "SelfHealPolicy",
+    "QuadrantCorridor",
+    "build_quadrant_corridors",
+    "corridor_index_for_angle",
+    "clamp_angle_to_corridor",
+    "seek_best_corridor_angle",
+    "self_heal_helix_ring",
+    "format_self_heal_report",
+    "VirtioSecretProxyRelay",
+    "StreamProxyTransport",
+    "HTTPProxyTransport",
+    "SPLGuestToolbox",
+    "run_spl_agent_loop",
+    "parse_agent_verdict",
+    "assert_zero_real_keys_in_env",
+    "validate_proxy_frame",
+    "build_virtio_qemu_args",
+    "list_local_datasets",
+    "index_local_datasets",
+    "pull_local_datasets",
+    "verify_local_datasets",
+    "run_helix",
+    "run_double_helix",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -513,6 +581,7 @@ _LLM_ANATOMY_EXPORTS = frozenset({
 _DEFECTS_EXPORTS = frozenset({
     "DEFENSIVE_RECIPES",
     "scan_python_defects",
+    "scan_boundary_defects",
     "assess_security_posture",
 })
 _TIMELAPSE_EXPORTS = frozenset({
@@ -895,6 +964,88 @@ _PRIMES_EXPORTS = frozenset({
     "format_prime_report",
 })
 
+_HELIX_EXPORTS = frozenset({
+    "HELIX_MODES",
+    "SINGLE_PARTNERS",
+    "DEFAULT_DOUBLE_PARTNERS",
+    "DEFAULT_QUAD_PARTNERS",
+    "SPL_FLAVORS",
+    "SPL_BACKENDS",
+    "BUILTIN_DATASETS",
+    "DatasetSpec",
+    "HelixTurn",
+    "HelixOrbitReport",
+    "ensure_helix_ring",
+    "extract_shot_angle",
+    "step_helix_one_degree",
+    "iterate_helix_angles",
+    "measure_model_shot_angle",
+    "analyze_helix_orbit",
+    "format_helix_report",
+    "build_staggered_spacetime_cell",
+    "list_local_datasets",
+    "index_local_datasets",
+    "pull_local_datasets",
+    "verify_local_datasets",
+    "run_helix",
+    "run_double_helix",
+})
+
+_HELIX_SPL_EXPORTS = frozenset({
+    "build_spl_helix_spec",
+    "run_spl_gate",
+    "extract_tar_bytes_safely",
+    "materialize_git_snapshot",
+    "build_per_agent_spl_specs",
+    "run_per_agent_spl_pool",
+    "reconcile_helix_verdicts",
+})
+
+_HELIX_RECURSIVE_EXPORTS = frozenset({
+    "ModelCandidate",
+    "MODEL_ROSTER",
+    "PROPAGATION_ACTIONS",
+    "resolve_model_candidate",
+    "parse_model_pool",
+    "sample_random_pair",
+    "sample_random_quad",
+    "analyze_branch_divergence",
+    "build_disagreement_pipe_packet",
+    "materialize_causal_cone",
+    "compute_snapshot_energy",
+    "energy_strictly_improves",
+    "propose_ac_refinement",
+    "suggest_blame_anchor",
+    "record_recursive_stats",
+    "summarize_recursive_stats",
+    "format_stats_leaderboard",
+    "format_recursive_helix_report",
+    "run_recursive_helix",
+})
+
+_HELIX_SELF_HEAL_EXPORTS = frozenset({
+    "SelfHealPolicy",
+    "QuadrantCorridor",
+    "build_quadrant_corridors",
+    "corridor_index_for_angle",
+    "clamp_angle_to_corridor",
+    "seek_best_corridor_angle",
+    "self_heal_helix_ring",
+    "format_self_heal_report",
+})
+
+_SPL_AGENT_EXPORTS = frozenset({
+    "VirtioSecretProxyRelay",
+    "StreamProxyTransport",
+    "HTTPProxyTransport",
+    "SPLGuestToolbox",
+    "run_spl_agent_loop",
+    "parse_agent_verdict",
+    "assert_zero_real_keys_in_env",
+    "validate_proxy_frame",
+    "build_virtio_qemu_args",
+})
+
 
 def __getattr__(name: str):
     if name in _HUB_EXPORTS:
@@ -978,4 +1129,19 @@ def __getattr__(name: str):
     if name in _PRIMES_EXPORTS:
         from prism import primes
         return getattr(primes, name)
+    if name in _HELIX_EXPORTS:
+        from prism import helix
+        return getattr(helix, name)
+    if name in _HELIX_SPL_EXPORTS:
+        from prism import helix_spl
+        return getattr(helix_spl, name)
+    if name in _HELIX_RECURSIVE_EXPORTS:
+        from prism import helix_recursive
+        return getattr(helix_recursive, name)
+    if name in _HELIX_SELF_HEAL_EXPORTS:
+        from prism import helix_self_heal
+        return getattr(helix_self_heal, name)
+    if name in _SPL_AGENT_EXPORTS:
+        from prism import spl_agent
+        return getattr(spl_agent, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

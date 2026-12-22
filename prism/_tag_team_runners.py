@@ -32,6 +32,8 @@ __all__ = [
     "build_prism_codex_mcp_toml",
     "build_claude_argv",
     "build_codex_argv",
+    "build_gemini_argv",
+    "build_agy_argv",
     "parse_claude_json_output",
     "parse_codex_jsonl_output",
     "validate_worktree_base",
@@ -764,6 +766,35 @@ def build_gemini_argv(prompt: str | None = None) -> list[str]:
     return ["gemini", "-p", str(prompt or "Do the task provided on stdin.")]
 
 
+def build_agy_argv(
+    *,
+    prompt: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    readonly: bool = True,
+    timeout_seconds: int = 300,
+) -> list[str]:
+    """Build argv for invoking the Antigravity (`agy`) CLI runner (Neon/Carbon/Helium)."""
+    argv = [
+        "agy",
+        "-p",
+        str(prompt) if prompt is not None else "",
+        "--output-format",
+        "stream-json",
+        "--mode",
+        "plan" if readonly else "auto",
+        "--sandbox",
+        "--disable-slash-commands",
+        "--print-timeout",
+        f"{max(30, int(timeout_seconds))}s",
+    ]
+    if model:
+        argv.extend(["--model", str(model)])
+    if effort:
+        argv.extend(["--effort", str(effort)])
+    return argv
+
+
 def _resolve_runner_argv(
     runner: str,
     *,
@@ -796,6 +827,8 @@ def _resolve_runner_argv(
         )
     if runner == "gemini":
         return build_gemini_argv()
+    if runner == "agy":
+        return build_agy_argv(model=model, effort=effort, readonly=readonly)
     if runner == "codex":
         return build_codex_argv(
             allowed_roots=allowed_roots,

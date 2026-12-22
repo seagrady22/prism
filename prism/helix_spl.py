@@ -1,0 +1,740 @@
+"""Per-Agent SPL Isolation, TarSlip-Safe Snapshot Materialization & Cross-Strand Reconciler.
+
+Zero imports from `prism.helix` so the `prism/` dependency graph remains strictly acyclic
+(`prism.helix` -> `prism.helix_spl` -> `prism.spl_agent`).
+
+Provides:
+  1. **SPL Command Spec & Single-Unit Fail-Closed Gate (`build_spl_helix_spec`, `run_spl_gate`):**
+     Builds injection-safe `spl_host_v2.py` (`run-job` / `dispatch`) + `verify-ledger` invocations
+     and enforces that `--pkg-lock` lives strictly outside `--root`.
+  2. **TarSlip-Safe Snapshot Materialization (`materialize_git_snapshot`, `extract_tar_bytes_safely`):**
+     Exports exact commits (`rev_{t-stagger}`, `rev_t`) via `git archive` (or `WORKTREE`) with
+     explicit member validation (rejecting symlinks, hardlinks, devices, `..`, absolute paths,
+     denied secrets, and oversized files) so every SPL microVM receives an isolated read-only tree
+     without mutating the user's working copy.
+  3. **Per-Agent SPL Pool (`build_per_agent_spl_specs`, `run_per_agent_spl_pool`):**
+     Spawns **1 dedicated `spl_host_v2.py run-job` microVM per agent slot** in parallel
+     (`ThreadPoolExecutor(max_workers=min(cpu_slots, N))`), plus optional Option-A in-VM agent
+     invocation (`python3 -m prism.spl_agent` + `virtio-serial` secret-proxy descriptor), followed
+     by `verify-ledger` with fail-closed gating.
+  4. **Cross-Strand Mechanical Reconciler (`reconcile_helix_verdicts`):**
+     Compares slot verdicts across 2 or 4 Helix/Staggered slots, flags strand divergence,
+     temporal regressions, goalpost drift, and observed angular collapse (`±1°` differential trim),
+     and emits a `<=55`-token 3-option `signal-prompt` escalation card.
+
+Python 3.10+ stdlib only. Zero external dependencies.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import io
+import json
+import os
+from pathlib import Path
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from typing import Any, Mapping, Sequence
+
+from prism.security_gate import SecurityError, _matches_deny_list
+from prism.spl_agent import DUMMY_KEY_PREFIX, VIRTIO_PORT_NAME, build_virtio_qemu_args
+
+__all__ = [
+    "SPL_FLAVORS",
+    "SPL_BACKENDS",
+    "build_spl_helix_spec",
+    "run_spl_gate",
+    "extract_tar_bytes_safely",
+    "materialize_git_snapshot",
+    "build_per_agent_spl_specs",
+    "run_per_agent_spl_pool",
+    "reconcile_helix_verdicts",
+]
+
+SPL_FLAVORS: tuple[str, ...] = ("python-dev", "oss-untrusted", "cpp-dev", "cpp-oss")
+SPL_BACKENDS: tuple[str, ...] = ("auto", "native-hvf", "native-kvm", "native-tcg", "docker-tcg")
+
+_MAX_ARCHIVE_FILE_BYTES = 8 * 1024 * 1024  # 8 MiB per extracted file
+_MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024  # 64 MiB total snapshot cap
+_MAX_ARCHIVE_FILES = 4096
+
+
+# ---------------------------------------------------------------------------
+# SPL Conjunction Builder & Fail-Closed Single Gate
+# ---------------------------------------------------------------------------
+
+
+def _resolve_spl_host(spl_host: str | Path | None) -> Path | None:
+    raw = str(spl_host).strip() if spl_host is not None else os.environ.get("SPL_HOST", "").strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser().resolve()
+
+
+def _validate_pkg_lock_outside_root(pkg_lock: Path, repo_dir: Path) -> None:
+    real_lock = Path(os.path.realpath(str(pkg_lock)))
+    real_root = Path(os.path.realpath(str(repo_dir)))
+    try:
+        common = os.path.commonpath([str(real_lock), str(real_root)])
+    except ValueError:
+        return
+    if common == str(real_root):
+        raise SecurityError(
+            f"SPL invariant violated: --pkg-lock ({real_lock}) must live strictly outside --root ({real_root})."
+        )
+
+
+def build_spl_helix_spec(
+    root: str | Path,
+    *,
+    ac_paths: Sequence[str],
+    code_paths: Sequence[str],
+    mode: str = "helix",
+    spl_host: str | Path | None = None,
+    spl_mode: str = "run-job",
+    spl_flavor: str = "python-dev",
+    spl_backend: str = "auto",
+    pkg_lock: str | Path | None = None,
+    spl_cmd: str | None = None,
+    workers: int = 2,
+    runner: str = "claude",
+    prompt: str = "",
+    execute_tagteam: bool = False,
+    with_audit: bool = False,
+) -> dict[str, Any]:
+    """Build exact, injection-safe SPL (`spl_host_v2.py`) argv & preview for Helix / Double-Helix / Quad-Helix."""
+    repo_dir = Path(root).expanduser().resolve()
+    if spl_flavor not in SPL_FLAVORS:
+        raise ValueError(f"Unsupported --spl-flavor {spl_flavor!r}; choose from: {', '.join(SPL_FLAVORS)}")
+    if spl_backend not in SPL_BACKENDS:
+        raise ValueError(f"Unsupported --spl-backend {spl_backend!r}; choose from: {', '.join(SPL_BACKENDS)}")
+    if spl_mode not in ("run-job", "dispatch"):
+        raise ValueError(f"Unsupported --spl-mode {spl_mode!r}; choose from: run-job, dispatch")
+
+    host_path = _resolve_spl_host(spl_host)
+    host_display = str(host_path) if host_path is not None else "<path/to/spl_host_v2.py>"
+
+    lock_path: Path | None = None
+    if pkg_lock is not None:
+        lock_path = Path(pkg_lock).expanduser().resolve()
+        _validate_pkg_lock_outside_root(lock_path, repo_dir)
+
+    mount_paths: list[str] = []
+    for p in [*ac_paths, *code_paths]:
+        norm = str(p).replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if norm and norm not in mount_paths and not _matches_deny_list(norm):
+            mount_paths.append(norm)
+    mount_paths = mount_paths[:32]
+
+    if spl_cmd:
+        guest_cmd = spl_cmd
+    elif ac_paths:
+        py_prefix = "PYTHONPATH=/opt/prism-pkg " if lock_path is not None else ""
+        checks = " && ".join(
+            f"{py_prefix}python3 -m prism ac check {shlex.quote('/workspace/repo/' + p)}"
+            for p in ac_paths[:8]
+        )
+        matrices = " && ".join(
+            f"{py_prefix}python3 -m prism ac matrix {shlex.quote('/workspace/repo/' + p)}"
+            for p in ac_paths[:4]
+        )
+        guest_cmd = f"{checks} && {matrices}"
+    else:
+        py_prefix = "PYTHONPATH=/opt/prism-pkg " if lock_path is not None else ""
+        guest_cmd = f"{py_prefix}python3 -m prism xray /workspace/repo --json"
+
+    if spl_mode == "dispatch":
+        argv = [
+            sys.executable,
+            host_display,
+            "dispatch",
+            "--workers",
+            str(max(1, workers)),
+            "--backend",
+            spl_backend,
+            "--runner",
+            runner,
+            "--prompt",
+            prompt or f"Prism {mode} git-tree AC burn-down verification",
+        ]
+        if mount_paths:
+            argv.extend(["--paths", *mount_paths])
+        if execute_tagteam:
+            argv.append("--exec")
+        if with_audit:
+            argv.append("--with-audit")
+    else:
+        argv = [
+            sys.executable,
+            host_display,
+            "run-job",
+            "--flavor",
+            spl_flavor,
+            "--backend",
+            spl_backend,
+            "--root",
+            str(repo_dir),
+        ]
+        if lock_path is not None:
+            argv.extend(["--pkg-lock", str(lock_path)])
+        if mount_paths:
+            argv.extend(["--paths", *mount_paths])
+        argv.extend(["--cmd", guest_cmd])
+
+    verify_argv = [sys.executable, host_display, "verify-ledger"]
+    return {
+        "mode": spl_mode,
+        "flavor": spl_flavor,
+        "backend": spl_backend,
+        "spl_host": str(host_path) if host_path is not None else None,
+        "spl_host_exists": bool(host_path is not None and host_path.is_file()),
+        "pkg_lock": str(lock_path) if lock_path is not None else None,
+        "mount_paths": mount_paths,
+        "guest_cmd": guest_cmd,
+        "argv": argv,
+        "verify_ledger_argv": verify_argv,
+        "command_preview": " ".join(shlex.quote(a) for a in argv),
+        "verify_ledger_preview": " ".join(shlex.quote(a) for a in verify_argv),
+        "status": "PLANNED_DRY_RUN",
+    }
+
+
+def run_spl_gate(spl_spec: dict[str, Any], *, timeout: int = 180) -> dict[str, Any]:
+    """Execute the planned SPL command + `verify-ledger`, failing closed on any non-zero exit."""
+    host = spl_spec.get("spl_host")
+    if not host or not Path(host).is_file():
+        raise FileNotFoundError(
+            f"SPL host script not found ({host!r}); pass --spl-host /path/to/spl_host_v2.py or set SPL_HOST."
+        )
+    t0 = time.perf_counter()
+    proc = subprocess.run(spl_spec["argv"], capture_output=True, text=True, timeout=timeout, errors="replace")
+    wall = round(time.perf_counter() - t0, 2)
+    out = dict(spl_spec)
+    out["wall_s"] = wall
+    out["exit_code"] = proc.returncode
+    out["stdout_tail"] = "\n".join(proc.stdout.splitlines()[-25:])
+    out["stderr_tail"] = "\n".join(proc.stderr.splitlines()[-15:])
+    if proc.returncode != 0:
+        out["status"] = "SECURITY_BLOCK" if proc.returncode == 1 else "WORKLOAD_FAIL"
+        out["ok"] = False
+        return out
+
+    v_proc = subprocess.run(spl_spec["verify_ledger_argv"], capture_output=True, text=True, timeout=30, errors="replace")
+    out["ledger_exit_code"] = v_proc.returncode
+    out["ledger_stdout"] = v_proc.stdout.strip()[:1000]
+    ledger_ok = False
+    if v_proc.returncode == 0:
+        try:
+            parsed_l = json.loads(v_proc.stdout)
+            ledger_ok = isinstance(parsed_l, dict) and bool(parsed_l.get("ok") is True)
+        except Exception:
+            ledger_ok = False
+    out["ledger_ok"] = ledger_ok
+    out["ok"] = ledger_ok
+    out["status"] = "PASS" if ledger_ok else "LEDGER_VERIFY_FAIL"
+    return out
+
+
+# ---------------------------------------------------------------------------
+# TarSlip-Safe Snapshot Materialization
+# ---------------------------------------------------------------------------
+
+
+def _strip_curdir_prefix(name: str) -> str:
+    """Strip only explicit leading `./` prefixes without stripping dotfiles (`.gitignore`) or `/`."""
+    clean = name.replace("\\", "/")
+    while clean.startswith("./"):
+        clean = clean[2:]
+    return clean
+
+
+def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str, Any]:
+    """Extract raw tar bytes into `out_root` with strict TarSlip, symlink, device, deny-list, and size guards."""
+    dest = Path(os.path.realpath(str(out_root)))
+    dest.mkdir(parents=True, exist_ok=True)
+    extracted_files = 0
+    extracted_bytes = 0
+    skipped: list[str] = []
+
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
+        for member in tf.getmembers():
+            raw_name = _strip_curdir_prefix(member.name)
+            if not raw_name or raw_name.startswith("/") or ".." in Path(raw_name).parts:
+                skipped.append(member.name)
+                continue
+            if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+                skipped.append(raw_name)
+                continue
+            if _matches_deny_list(raw_name):
+                skipped.append(raw_name)
+                continue
+            target = (dest / raw_name).resolve()
+            try:
+                if os.path.commonpath([str(target), str(dest)]) != str(dest):
+                    skipped.append(raw_name)
+                    continue
+            except ValueError:
+                skipped.append(raw_name)
+                continue
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            if not member.isfile():
+                skipped.append(raw_name)
+                continue
+            if (
+                member.size > _MAX_ARCHIVE_FILE_BYTES
+                or extracted_bytes + member.size > _MAX_ARCHIVE_TOTAL_BYTES
+                or extracted_files >= _MAX_ARCHIVE_FILES
+            ):
+                skipped.append(raw_name)
+                continue
+            f_obj = tf.extractfile(member)
+            if f_obj is None:
+                continue
+            data = f_obj.read(member.size + 1)
+            if len(data) > _MAX_ARCHIVE_FILE_BYTES:
+                skipped.append(raw_name)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            extracted_files += 1
+            extracted_bytes += len(data)
+
+    return {"ok": True, "dest": str(dest), "files": extracted_files, "bytes": extracted_bytes, "skipped": skipped}
+
+
+def materialize_git_snapshot(
+    repo_dir: str | Path,
+    rev: str,
+    dest_dir: str | Path,
+    *,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Safely export a git revision (or WORKTREE) into an isolated staging directory (TarSlip-proof)."""
+    src_root = Path(os.path.realpath(str(repo_dir)))
+    out_root = Path(os.path.realpath(str(dest_dir)))
+    if out_root.exists():
+        if not overwrite:
+            raise ValueError(f"Snapshot directory already exists: {out_root}")
+        shutil.rmtree(out_root)
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    if rev == "WORKTREE":
+        extracted_files = 0
+        extracted_bytes = 0
+        skipped: list[str] = []
+        skip_dirs = {
+            ".git",
+            ".venv",
+            "venv",
+            "node_modules",
+            "__pycache__",
+            ".prism_hub",
+            ".prism_tag_team",
+            ".prism_swarm",
+        }
+        for dp, dns, fns in os.walk(src_root):
+            dns[:] = sorted(d for d in dns if d not in skip_dirs and not d.startswith("."))
+            for fn in sorted(fns):
+                fp = Path(dp) / fn
+                if fp.is_symlink():
+                    skipped.append(fn)
+                    continue
+                rel = fp.relative_to(src_root).as_posix()
+                if _matches_deny_list(rel):
+                    skipped.append(rel)
+                    continue
+                try:
+                    sz = fp.stat().st_size
+                except OSError:
+                    continue
+                if (
+                    sz > _MAX_ARCHIVE_FILE_BYTES
+                    or extracted_bytes + sz > _MAX_ARCHIVE_TOTAL_BYTES
+                    or extracted_files >= _MAX_ARCHIVE_FILES
+                ):
+                    skipped.append(rel)
+                    continue
+                target = (out_root / rel).resolve()
+                try:
+                    if os.path.commonpath([str(target), str(out_root)]) != str(out_root):
+                        skipped.append(rel)
+                        continue
+                except ValueError:
+                    skipped.append(rel)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(fp, target)
+                extracted_files += 1
+                extracted_bytes += sz
+        return {
+            "ok": True,
+            "rev": rev,
+            "dest": str(out_root),
+            "files": extracted_files,
+            "bytes": extracted_bytes,
+            "skipped": skipped,
+        }
+
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
+    proc = subprocess.run(
+        ["git", "-C", str(src_root), "archive", "--format=tar", rev],
+        capture_output=True,
+        env=env,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        raise ValueError(f"git archive failed for {rev!r}: {proc.stderr.decode('utf-8', errors='replace').strip()}")
+
+    res = extract_tar_bytes_safely(proc.stdout, out_root)
+    return {"rev": rev, **res}
+
+
+# ---------------------------------------------------------------------------
+# Per-Agent SPL Pool (1 Dedicated SPL MicroVM per Agent Slot)
+# ---------------------------------------------------------------------------
+
+
+def build_per_agent_spl_specs(
+    repo_dir: str | Path,
+    slots: Sequence[Mapping[str, Any]],
+    *,
+    spl_host: str | Path | None = None,
+    spl_flavor: str = "python-dev",
+    spl_backend: str = "auto",
+    pkg_lock: str | Path | None = None,
+    spl_cmd: str | None = None,
+    state_dir: str | Path | None = None,
+    materialize_snapshots: bool = False,
+    in_vm_agent: bool = False,
+    provider_models: Mapping[str, str] | None = None,
+    extra_copy_dirs: Mapping[str, str | Path] | None = None,
+) -> dict[str, Any]:
+    """Build **1 dedicated SPL microVM `run-job` spec per agent slot** (with optional in-VM agent + virtio-serial bridge)."""
+    root = Path(repo_dir).expanduser().resolve()
+    base_state = (
+        Path(state_dir).expanduser().resolve()
+        if state_dir is not None
+        else (root / ".prism_hub" / "helix_spl_runs" / f"run_{int(time.time())}").resolve()
+    )
+
+    partner_to_provider = {"claude": "anthropic", "codex": "openai", "gemini": "gemini", "agy": "gemini"}
+    default_models = {
+        "anthropic": os.environ.get("PRISM_ANTHROPIC_MODEL", "anthropic-default"),
+        "openai": os.environ.get("PRISM_OPENAI_MODEL", "gpt-6.3-astra"),
+        "gemini": os.environ.get("PRISM_GEMINI_MODEL", "gemini-2.5-pro"),
+    }
+    if provider_models:
+        for k, v in provider_models.items():
+            if v:
+                default_models[k] = v
+
+    materialized_revs: dict[str, str] = {}
+    per_agent_specs: list[dict[str, Any]] = []
+
+    for slot in slots:
+        sid = str(slot["slot_id"])
+        role = str(slot.get("snapshot_role") or "after")
+        rev = str(slot.get("rev") or "WORKTREE")
+        short_sha = str(slot.get("short_sha") or "WORKTREE")
+        slot_ac = list(slot.get("ac_paths") or [])
+        slot_files = list(slot.get("vbap_files") or [])
+
+        # Per-slot isolation when in_vm_agent or extra_copy_dirs is active so briefs never bleed across sibling slots
+        snap_key = f"{sid}_{role}_{short_sha}" if (in_vm_agent or extra_copy_dirs) else f"{role}_{short_sha}"
+        snap_dir = base_state / "snapshots" / snap_key
+        if materialize_snapshots:
+            if snap_key not in materialized_revs:
+                materialize_git_snapshot(root, rev, snap_dir, overwrite=True)
+                materialized_revs[snap_key] = str(snap_dir)
+            slot_root = Path(materialized_revs[snap_key])
+        elif rev == "WORKTREE" and not in_vm_agent and not extra_copy_dirs:
+            slot_root = root
+        else:
+            slot_root = snap_dir
+
+        extra_mounted: list[str] = []
+        if extra_copy_dirs and materialize_snapshots and slot_root.is_dir():
+            for dst_rel, src_dir_raw in extra_copy_dirs.items():
+                clean_dst = _strip_curdir_prefix(str(dst_rel)).strip("/")
+                if not clean_dst or ".." in Path(clean_dst).parts:
+                    continue
+                src_d = Path(src_dir_raw).expanduser().resolve()
+                if src_d.is_dir():
+                    target_d = (slot_root / clean_dst).resolve()
+                    if os.path.commonpath([str(target_d), str(slot_root)]) != str(slot_root):
+                        continue
+                    target_d.mkdir(parents=True, exist_ok=True)
+                    for fp in sorted(src_d.iterdir()):
+                        if fp.is_file() and not fp.is_symlink() and not _matches_deny_list(fp.name):
+                            shutil.copyfile(fp, target_d / fp.name)
+                            extra_mounted.append(f"{clean_dst}/{fp.name}")
+
+        provider = partner_to_provider.get(str(slot.get("partner", "claude")), "anthropic")
+        model_id = str(slot.get("model_id") or default_models.get(provider, "openai-default"))
+        dummy_token = f"{DUMMY_KEY_PREFIX}{sid}_{secrets.token_hex(12)}"
+        virtio_sock = base_state / "sockets" / f"{sid}_secret_proxy.sock"
+        brief_rel = f".helix_brief_{sid}.md"
+
+        if in_vm_agent:
+            py_pfx = "PYTHONPATH=/opt/prism-pkg " if pkg_lock is not None else ""
+            guest_cmd = (
+                f"SPL_UNIT_DUMMY_KEY={shlex.quote(dummy_token)} "
+                f"{py_pfx}python3 -m prism.spl_agent "
+                f"--provider {shlex.quote(provider)} "
+                f"--model {shlex.quote(model_id)} "
+                f"--slot-id {shlex.quote(sid)} "
+                f"--repo /workspace/repo --out /workspace/out "
+                f"--brief-file {shlex.quote('/workspace/repo/' + brief_rel)} "
+                f"--proxy-dev /dev/vport0p1 --compact-json"
+            )
+            if materialize_snapshots and slot_root.is_dir():
+                (slot_root / brief_rel).write_text(str(slot.get("brief") or ""), encoding="utf-8")
+            mount_code = [*slot_files, *extra_mounted, brief_rel]
+        else:
+            guest_cmd = spl_cmd
+            mount_code = [*slot_files, *extra_mounted]
+
+        spec = build_spl_helix_spec(
+            slot_root,
+            ac_paths=slot_ac,
+            code_paths=mount_code,
+            mode=f"spl-unit-{sid}",
+            spl_host=spl_host,
+            spl_mode="run-job",
+            spl_flavor=spl_flavor,
+            spl_backend=spl_backend,
+            pkg_lock=pkg_lock,
+            spl_cmd=guest_cmd,
+            workers=1,
+            runner=str(slot.get("partner", "claude")),
+            prompt=str(slot.get("brief") or ""),
+        )
+        per_agent_specs.append(
+            {
+                "slot": int(slot["slot"]),
+                "slot_id": sid,
+                "unit_id": int(slot["slot"]) + 1,
+                "partner": str(slot["partner"]),
+                "provider": provider,
+                "model": model_id,
+                "snapshot_role": role,
+                "rev": rev,
+                "short_sha": short_sha,
+                "azimuth_deg": slot.get("azimuth_deg"),
+                "hindsight_blind": bool(slot.get("hindsight_blind", False)),
+                "snapshot_root": str(slot_root),
+                "materialized": bool(materialize_snapshots and slot_root.is_dir()),
+                "in_vm_agent": bool(in_vm_agent),
+                "brief_staged": bool(in_vm_agent and materialize_snapshots and (slot_root / brief_rel).is_file()),
+                "virtio_proxy": {
+                    "port_name": VIRTIO_PORT_NAME,
+                    "host_socket": str(virtio_sock),
+                    "dummy_token_prefix": DUMMY_KEY_PREFIX,
+                    "qemu_args": build_virtio_qemu_args(virtio_sock),
+                },
+                "spl": spec,
+            }
+        )
+
+    return {
+        "mode": "per_agent_spl_pool",
+        "agent_spl_count": len(per_agent_specs),
+        "state_dir": str(base_state),
+        "materialized_snapshots": materialized_revs,
+        "in_vm_agent": bool(in_vm_agent),
+        "status": "PLANNED_DRY_RUN",
+        "ok": True,
+        "units": per_agent_specs,
+    }
+
+
+def run_per_agent_spl_pool(
+    pool_spec: Mapping[str, Any],
+    *,
+    cpu_slots: int = 10,
+    timeout: int = 180,
+) -> dict[str, Any]:
+    """Execute 1 isolated SPL instance per agent in parallel, then verify the host forensic ledger."""
+    units = list(pool_spec.get("units") or [])
+    if not units:
+        return {**pool_spec, "ok": True, "status": "EMPTY_POOL", "units": []}
+
+    host = units[0]["spl"].get("spl_host")
+    if not host or not Path(host).is_file():
+        raise FileNotFoundError(
+            f"SPL host script not found ({host!r}); pass --spl-host /path/to/spl_host_v2.py or set SPL_HOST."
+        )
+
+    def _run_unit(u: Mapping[str, Any]) -> dict[str, Any]:
+        spec = u["spl"]
+        t0 = time.perf_counter()
+        updated_spl = dict(spec)
+        try:
+            proc = subprocess.run(spec["argv"], capture_output=True, text=True, timeout=timeout, errors="replace")
+        except subprocess.TimeoutExpired as exc:
+            updated_spl["wall_s"] = round(time.perf_counter() - t0, 2)
+            updated_spl["exit_code"] = 124
+            updated_spl["stdout_tail"] = ""
+            updated_spl["stderr_tail"] = f"TimeoutExpired after {timeout}s: {exc}"
+            updated_spl["status"] = "TIMEOUT"
+            updated_spl["ok"] = False
+            return {**u, "ok": False, "status": "TIMEOUT", "spl": updated_spl}
+        wall = round(time.perf_counter() - t0, 2)
+        updated_spl["wall_s"] = wall
+        updated_spl["exit_code"] = proc.returncode
+        updated_spl["stdout_tail"] = "\n".join(proc.stdout.splitlines()[-20:])
+        updated_spl["stderr_tail"] = "\n".join(proc.stderr.splitlines()[-12:])
+        verdict_line = next((ln for ln in reversed(proc.stdout.splitlines()) if ln.startswith("PRISM_SPL_VERDICT_JSON:")), None)
+        if verdict_line:
+            updated_spl["verdict_marker"] = verdict_line
+        if proc.returncode == 0:
+            updated_spl["status"] = "PASS"
+            updated_spl["ok"] = True
+        else:
+            updated_spl["status"] = "SECURITY_BLOCK" if proc.returncode == 1 else "WORKLOAD_FAIL"
+            updated_spl["ok"] = False
+        return {**u, "ok": updated_spl["ok"], "status": updated_spl["status"], "spl": updated_spl}
+
+    max_par = max(1, min(int(cpu_slots), len(units)))
+    t_pool = time.perf_counter()
+    results: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=max_par) as pool:
+        futs = [pool.submit(_run_unit, u) for u in units]
+        for fut in as_completed(futs):
+            results.append(fut.result())
+    results.sort(key=lambda r: int(r["slot"]))
+    pool_wall = round(time.perf_counter() - t_pool, 2)
+
+    all_units_ok = all(r["ok"] for r in results)
+    verify_argv = units[0]["spl"]["verify_ledger_argv"]
+    v_proc = subprocess.run(verify_argv, capture_output=True, text=True, timeout=30, errors="replace")
+    ledger_ok = False
+    if v_proc.returncode == 0:
+        try:
+            parsed_l = json.loads(v_proc.stdout)
+            ledger_ok = isinstance(parsed_l, dict) and bool(parsed_l.get("ok") is True)
+        except Exception:
+            ledger_ok = False
+
+    overall_ok = all_units_ok and ledger_ok
+    failed_slots = [r["slot_id"] for r in results if not r["ok"]]
+    return {
+        **pool_spec,
+        "ok": overall_ok,
+        "status": "PASS" if overall_ok else ("LEDGER_VERIFY_FAIL" if all_units_ok else "UNIT_SPL_BLOCKED"),
+        "pool_wall_s": pool_wall,
+        "cpu_slots_used": max_par,
+        "ledger_ok": ledger_ok,
+        "failed_slots": failed_slots,
+        "units": results,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Cross-Strand Mechanical Verdict Reconciler + ±1° Collapse Trim
+# ---------------------------------------------------------------------------
+
+
+def _angular_sep_180(a_deg: float, b_deg: float) -> float:
+    diff = abs((a_deg - b_deg) % 360.0)
+    return min(diff, 360.0 - diff)
+
+
+def reconcile_helix_verdicts(
+    slot_verdicts: Sequence[Mapping[str, Any]],
+    *,
+    expected_spacing_deg: float = 90.0,
+) -> dict[str, Any]:
+    """Mechanically reconcile verdicts across 2 or 4 Helix slots and emit a <=55-token escalation card on divergence."""
+    verdicts = [str(v.get("verdict", "UNSPECIFIED")).upper() for v in slot_verdicts]
+    goalposts = [str(v.get("goalpost_integrity", "UNSPECIFIED")).upper() for v in slot_verdicts]
+    before_slots = [v for v in slot_verdicts if v.get("snapshot_role") == "before"]
+    after_slots = [v for v in slot_verdicts if v.get("snapshot_role") == "after"]
+
+    has_drift = "DRIFT" in goalposts
+    has_fault = "FAULT" in verdicts
+    has_unspecified = any(v == "UNSPECIFIED" for v in verdicts)
+    # Match before->after per partner when partner is recorded; otherwise require unanimous before HOLDS + after FAULT
+    if before_slots and after_slots and all(v.get("partner") for v in (*before_slots, *after_slots)):
+        before_by_p = {str(v["partner"]): str(v.get("verdict", "UNSPECIFIED")).upper() for v in before_slots}
+        after_by_p = {str(v["partner"]): str(v.get("verdict", "UNSPECIFIED")).upper() for v in after_slots}
+        temporal_regression = any(before_by_p.get(p) == "HOLDS" and after_by_p.get(p) == "FAULT" for p in after_by_p)
+    else:
+        before_v = [str(v.get("verdict", "UNSPECIFIED")).upper() for v in before_slots]
+        after_v = [str(v.get("verdict", "UNSPECIFIED")).upper() for v in after_slots]
+        temporal_regression = bool(before_v) and all(v == "HOLDS" for v in before_v) and ("FAULT" in after_v)
+    known_v = {v for v in verdicts if v != "UNSPECIFIED"}
+    divergent = len(known_v) > 1
+
+    # Check observed shot-angle collapse (if slots provide `observed_angle_deg`)
+    angular_trim: list[dict[str, Any]] = []
+    min_sep: float | None = None
+    angled_slots = [
+        (str(v.get("slot_id", f"S{i}")), float(v["observed_angle_deg"]))
+        for i, v in enumerate(slot_verdicts)
+        if v.get("observed_angle_deg") is not None
+    ]
+    if len(angled_slots) >= 2:
+        threshold = max(5.0, 0.6 * float(expected_spacing_deg))
+        for i in range(len(angled_slots)):
+            for j in range(i + 1, len(angled_slots)):
+                sid_i, ai = angled_slots[i]
+                sid_j, aj = angled_slots[j]
+                sep = round(_angular_sep_180(ai, aj), 2)
+                if min_sep is None or sep < min_sep:
+                    min_sep = sep
+                if sep < threshold:
+                    # Differential ±1° trim to push collapsing models apart
+                    angular_trim.append({"pair": [sid_i, sid_j], "separation_deg": sep, "trim_deg": {sid_i: -1.0, sid_j: +1.0}})
+
+    if has_drift:
+        consensus = "GOALPOST_DRIFT_DETECTED"
+    elif temporal_regression:
+        consensus = "TEMPORAL_REGRESSION"
+    elif divergent:
+        consensus = "STRAND_DIVERGENCE"
+    elif has_fault:
+        consensus = "UNANIMOUS_FAULT"
+    elif slot_verdicts and not has_unspecified and known_v == {"HOLDS"}:
+        consensus = "UNANIMOUS_HOLDS"
+    else:
+        consensus = "INCOMPLETE"
+
+    escalation_card: str | None = None
+    if consensus in ("GOALPOST_DRIFT_DETECTED", "TEMPORAL_REGRESSION", "STRAND_DIVERGENCE", "UNANIMOUS_FAULT"):
+        fault_ids = [
+            str(v.get("slot_id", "?"))
+            for v in slot_verdicts
+            if str(v.get("verdict", "")).upper() == "FAULT"
+            or str(v.get("goalpost_integrity", "")).upper() == "DRIFT"
+        ]
+        pick = "Reject" if (has_drift or temporal_regression) else "Refine"
+        slot_tag = ",".join(fault_ids[:4]) or "all"
+        escalation_card = (
+            f"Pick: {pick} — {consensus} ({slot_tag}); freeze merge until AC/code reconciled.\n"
+            "Approve: override & keep commit\n"
+            "Reject: revert/block commit\n"
+            "Refine: add distinguishing AC case"
+        )
+
+    return {
+        "consensus": consensus,
+        "ok": consensus == "UNANIMOUS_HOLDS",
+        "slot_count": len(slot_verdicts),
+        "expected_spacing_deg": expected_spacing_deg,
+        "min_observed_separation_deg": min_sep,
+        "angular_collapse": bool(angular_trim),
+        "angular_trim": angular_trim,
+        "has_drift": has_drift,
+        "temporal_regression": temporal_regression,
+        "strand_divergence": divergent,
+        "escalation_card": escalation_card,
+    }
