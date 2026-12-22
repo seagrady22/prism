@@ -91,6 +91,9 @@ Tokens are estimated as characters / 4, and prompt-cache discounts are excluded.
 | Command | What it does |
 |---|---|
 | `prism xray .` | Reports compression, dependency cycles, untested hubs, and risky code patterns. Add `--llm` for eval and dataset checks, `--json` for machines, or `--fail-on-critical` for CI. |
+| `prism ac audit <file.ac>` | Exact-rational symbolic discovery (`v0.20.0`): compiles 9 symbolic engines, proves 6 minimal-basis conservation classes, probes empty space for poles/knees/flips, and diffs releases (`prism ac diff`). |
+| `prism double-helix recurse --root .` | Self-healing & retrograde 4-agent `90°`-offset Double Helix + SPL with `.git`-free `t-1` causal cones and `.ac` conservation Lyapunov barriers. |
+| `prism snapshot . --out ../checks` | Generates [contract unit tests and metest goals](https://github.com/seagrady22/prism/blob/main/docs/release-snapshots.md) from Python source. |
 | `prism skeleton src/` | Prints a compact path-grouped code map (`## path` + `::symbol`). Add `--task "..."` to focus it, or `--blind` for address-only alpha-normalized auditing (`@F0`, `L1-L12`, `f0`, `v0`). |
 | `prism phase-delta src/` | Measures Name-vs-Prime Phase Delta (`Δφ` in `0°–90°`), comparing each symbol's name prior against its blind alpha-normalized body to flag lying or drifted names (`--fail-on-lie`, `--json`). |
 | `prism primes src/` | Density-Paged Suspect Prime Engine (`v0.17.0`, aliases: `periodic`, `atoms`, `suspect`): maps standalone concepts to 2-byte primes `P = (D << 8) \| L` and IUPAC Periodic Table elements (`D=0` = 54 primes → `H..Xe`) while compressing composites into unlabeled prime products & formulas (`9.17×` compact graph / `149.86×` source compression across `prism/`, 100% lossless round-trip). Also accepts `--equations "F=m*a; E=m*c^2"`. |

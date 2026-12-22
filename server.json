@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.seagrady22/prism",
+  "title": "Prism — Token Skeletons, Exact Hydration & Codebase X-Ray",
+  "description": "4-8x smaller code maps with 100% byte-exact hydration on demand. Zero deps, <1k-token MCP.",
+  "version": "0.20.0",
+  "websiteUrl": "https://prismhz.dev",
+  "repository": {
+    "url": "https://github.com/seagrady22/prism",
+    "source": "github",
+    "id": "1490340261"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "prism-tokens",
+      "version": "0.20.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "PRISM_ALLOWED_ROOTS",
+          "description": "Optional os.pathsep-delimited list of allowed workspace roots (defaults to current working directory).",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}
