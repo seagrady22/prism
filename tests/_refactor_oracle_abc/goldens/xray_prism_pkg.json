@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "045173c1622f7b61e32630ee7c9ecb056e278ae12f34950911fb832be4835f41",
+  "manifest_sha256": "be0f56b27e36ecf3da3d5b74e905db600892cf074d976c891be9e1b5d07dce90",
   "report": {
     "architecture": {
       "cycle_nodes": 0,
@@ -56,25 +56,25 @@
       "files_parsed": 345,
       "hydration_lossless_pct": 100.0,
       "multiband_ratio": 11.09,
-      "multiband_tokens": 188037,
-      "raw_tokens": 2085474,
+      "multiband_tokens": 188052,
+      "raw_tokens": 2085383,
       "stub_ratio": 4.97,
-      "stub_tokens": 419718,
+      "stub_tokens": 419759,
       "top_languages": [
         {
           "files": 344,
           "language": "python(.py)",
-          "raw_tokens": 2045973,
+          "raw_tokens": 2045855,
           "stub_ratio": 5.69
         },
         {
           "files": 1,
           "language": ".pyi",
-          "raw_tokens": 39501,
+          "raw_tokens": 39528,
           "stub_ratio": 0.66
         }
       ],
-      "total_events": 10939
+      "total_events": 10940
     },
     "files_left_out": {
       "over_the_limit": 0,
@@ -285,7 +285,7 @@
       "structural_integrity_grade": "F",
       "structural_integrity_score": 20,
       "tru_pct": 0.78,
-      "trust_boundary_bnd_pct": 10.08,
+      "trust_boundary_bnd_pct": 10.09,
       "trust_boundary_files": 63,
       "trust_boundary_grade": "D",
       "trust_boundary_hotspots": [
@@ -305,9 +305,9 @@
           "file": "eidophone.py",
           "is_trust_boundary": true,
           "pressure_pct": 18.7,
-          "pressure_to_bnd_r": 2.115,
+          "pressure_to_bnd_r": 2.112,
           "risk_score": 1.0,
-          "semantic_tokens": 14179
+          "semantic_tokens": 14164
         },
         {
           "band": "MODEL",
@@ -325,9 +325,9 @@
           "file": "skeleton.py",
           "is_trust_boundary": true,
           "pressure_pct": 15.3,
-          "pressure_to_bnd_r": 1.51,
-          "risk_score": 0.969,
-          "semantic_tokens": 13623
+          "pressure_to_bnd_r": 1.505,
+          "risk_score": 0.966,
+          "semantic_tokens": 13599
         },
         {
           "band": "MODEL",
@@ -340,9 +340,9 @@
           "semantic_tokens": 1698
         }
       ],
-      "trust_boundary_r": 1.16,
+      "trust_boundary_r": 1.159,
       "trust_boundary_score": 43,
-      "trust_boundary_tru_err_pct": 2.3,
+      "trust_boundary_tru_err_pct": 2.29,
       "unit_band_pct": 0.0,
       "white_light_grade": "F",
       "white_light_score": 25

@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "75e4a927f233b7f6c499c4bddcb22fc1602974d5d20ff9c86691d32a4ad15793",
+  "manifest_sha256": "3ca8aa62a9802367acbd181328fd1e6b2a8af294ead48d3b46c926f56f9e567b",
   "max_files": 1000,
   "report": {
     "architecture": {
@@ -122,22 +122,22 @@
       "boilerplate_reducible_pct": 82.2,
       "files_parsed": 782,
       "hydration_lossless_pct": 100.0,
-      "multiband_ratio": 11.25,
-      "multiband_tokens": 345355,
-      "raw_tokens": 3886910,
+      "multiband_ratio": 11.26,
+      "multiband_tokens": 345458,
+      "raw_tokens": 3889843,
       "stub_ratio": 5.63,
-      "stub_tokens": 690959,
+      "stub_tokens": 691171,
       "top_languages": [
         {
           "files": 557,
           "language": "python(.py)",
-          "raw_tokens": 2894815,
+          "raw_tokens": 2896006,
           "stub_ratio": 5.67
         },
         {
           "files": 27,
           "language": "c/c++_header(.h/.hpp)",
-          "raw_tokens": 323488,
+          "raw_tokens": 324033,
           "stub_ratio": 7.81
         },
         {
@@ -155,8 +155,8 @@
         {
           "files": 9,
           "language": "cpp(.cpp)",
-          "raw_tokens": 75483,
-          "stub_ratio": 15.02
+          "raw_tokens": 76653,
+          "stub_ratio": 15.25
         },
         {
           "files": 10,
@@ -165,7 +165,7 @@
           "stub_ratio": 20.63
         }
       ],
-      "total_events": 16986
+      "total_events": 16992
     },
     "files_left_out": {
       "over_the_limit": 0,
@@ -289,7 +289,7 @@
           "detail": "native/kernels/ast_skeleton.hpp::prism.ast_skel.walk_seam_stmts performs 8 write operations without an explicit transaction/FOR UPDATE boundary",
           "event_id": "native/kernels/ast_skeleton.hpp::prism.ast_skel.walk_seam_stmts",
           "file": "native/kernels/ast_skeleton.hpp",
-          "lines": "L1831-L1983",
+          "lines": "L1833-L1985",
           "scar_type": "non_atomic_multi_write",
           "severity": "high",
           "write_calls": 8
@@ -455,16 +455,16 @@
           "semantic_tokens": 248
         }
       ],
-      "major_band_pct": 79.5,
+      "major_band_pct": 79.4,
       "mean_risk_score": 0.734,
-      "minor_band_pct": 20.5,
+      "minor_band_pct": 20.6,
       "ord_pct": 5.34,
       "poles_12_pct": {
         "BND": 8.8,
         "END": 2.51,
         "ENT": 53.28,
         "ERR": 0.79,
-        "GEN": 1.47,
+        "GEN": 1.48,
         "LNK": 5.06,
         "MAG": 11.77,
         "ORD": 5.34,
@@ -525,10 +525,10 @@
           "bnd_pct": 3.5,
           "file": "native/kernels/scar_scanners.hpp",
           "is_trust_boundary": true,
-          "pressure_pct": 20.1,
-          "pressure_to_bnd_r": 4.462,
+          "pressure_pct": 20.0,
+          "pressure_to_bnd_r": 4.429,
           "risk_score": 1.0,
-          "semantic_tokens": 14292
+          "semantic_tokens": 14392
         },
         {
           "band": "MODEL",
