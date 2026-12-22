@@ -21,13 +21,49 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 import io
 import json
+import ntpath
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import textwrap
 from typing import Any, Mapping, Sequence
+
+
+_HAS_TARFILE_DATA_FILTER = hasattr(tarfile, "data_filter")
+
+
+def _safe_extract_tar(tf: tarfile.TarFile, dest: Path) -> None:
+    """Extract regular files/dirs safely via PEP 706 `filter='data'` or validated `extractfile` on Python <3.10.12."""
+    if _HAS_TARFILE_DATA_FILTER:
+        tf.extractall(dest, filter="data")
+        return
+    dest_real = os.path.realpath(str(dest))
+    for member in tf.getmembers():
+        raw_name = member.name
+        if not raw_name or "\x00" in raw_name:
+            raise ValueError(f"Unsafe tar member name: {raw_name!r}")
+        norm = raw_name.replace("\\", "/")
+        drive, _ = ntpath.splitdrive(norm)
+        parts = [p for p in norm.split("/") if p not in ("", ".")]
+        if norm.startswith("/") or drive or ".." in parts:
+            raise ValueError(f"Unsafe tar member path: {raw_name!r}")
+        if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+            raise ValueError(f"Refusing non-regular tar member: {raw_name!r}")
+        target = os.path.join(dest_real, *parts) if parts else dest_real
+        if os.path.commonpath([dest_real, os.path.realpath(target)]) != dest_real:
+            raise ValueError(f"Tar member escapes destination: {raw_name!r}")
+        if member.isdir():
+            os.makedirs(target, exist_ok=True)
+        elif member.isfile():
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            src_f = tf.extractfile(member)
+            if src_f is not None:
+                with src_f, open(target, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
 
 
 HAYSTACK_TASK = textwrap.dedent("""\
@@ -633,10 +669,7 @@ def build_haystack_context(
         if arch.returncode != 0:
             raise RuntimeError(arch.stderr.decode("utf-8", errors="replace"))
         with tarfile.open(fileobj=io.BytesIO(arch.stdout), mode="r:") as tf:
-            try:
-                tf.extractall(snap, filter="data")
-            except TypeError:
-                tf.extractall(snap)
+            _safe_extract_tar(tf, snap)
         sp = tdp / "sources.json"
         sp.write_text(json.dumps(target_sources), encoding="utf-8")
         proc = subprocess.run(

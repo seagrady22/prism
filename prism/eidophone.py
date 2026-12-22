@@ -38,6 +38,8 @@ from typing import Any, Mapping, Sequence
 
 from prism._plain_names import has_signed_names, name_in_code, names_in, names_with_signs
 from prism._safe_io import GIT_PLAIN_NAMES, _is_missing_path_error, _notes_folders, files_below, read_text_file
+from prism.isomers import _NON_CODE_SUFFIXES, _strip_comments_and_strings
+from prism.thermo import _lang_family
 
 __all__ = [
     "CodeGraph",
@@ -78,9 +80,31 @@ _SKIP_DIRS: frozenset[str] = frozenset(
 _JS_IMPORT_RX = re.compile(
     r"""(?:(?:import|export)\s+(?:[^'"]+\s+from\s+)?|require\s*\(\s*)['"](\.[^'"]+)['"]"""
 )
-_JS_IMPORT_STMT_RX = re.compile(
+_JS_IMPORT_STMT = (
     r"""(?:(?:^|[;\n])[ \t]*(?P<kw>import|export)\s+(?P<clause>[^\s'";=](?:[^'";=]*?[^\s'";=])?)\s+from\s+|"""
-    r"""(?:^|[;\n])[ \t]*import\s+|require\s*\(\s*)['"](?P<spec>\.[^'"]*|[@~]/[^'"]+)['"]"""
+    r"""(?:^|[;\n])[ \t]*import\s+|require\s*\(\s*)['"](?P<spec>%s)['"]"""
+)
+_JS_IMPORT_STMT_RX = re.compile(_JS_IMPORT_STMT % r"""\.[^'"]*|[@~]/[^'"]+""")
+_JS_PACKAGE_IMPORT_RX = re.compile(_JS_IMPORT_STMT % r"""(?!\.|[@~]/)[^'"]+""")  # 'react', or '@shop/rates' of the same project
+#: `import('./clock')` runs when the code gets there. After `typeof`, or before the name of a type, it is no more than a type.
+_JS_LAZY_IMPORT_RX = re.compile(
+    r"""(?P<of>\btypeof\s+)?(?<![\w$.])(?P<kw>import)\s*\(\s*['"](?P<spec>\.[^'"]*|[@~]/[^'"]+)['"]\s*\)"""
+    r"""(?P<name>\s*\.(?!\s*(?:then|catch|finally|constructor)\b))?"""
+)
+_JS_MASK_RX = re.compile(
+    r'("(?P<dq>(?:\\.|[^"\\\r\n])*)"|\'(?P<sq>(?:\\.|[^\'\\\r\n])*)\'|`(?P<tq>(?:\\.|[^`\\])*)`|'
+    r'(?P<cm>/\*[\s\S]*?\*/|//[^\r\n]*)|'
+    r'(?<=[=(,:!&|?\[])\s*(?P<rx>/(?![/*])(?:\\.|[^/\\\r\n])+/[gimsuy]*))'
+)
+_JS_MODULE_RX = re.compile(r"^[ \t]*(?:import|export)\b|\brequire\s*\(|\bexports\b", re.MULTILINE)
+_ALWAYS_MODULE_JS_SUFFIXES: frozenset[str] = frozenset({".mjs", ".cjs", ".mts", ".cts"})
+_GENERIC_PKG_STEMS: frozenset[str] = frozenset({"src", "lib", "dist", "index", "build", "pkg", "packages", "app", "apps"})
+_BARREL_NAMES: frozenset[str] = frozenset(
+    {
+        "__init__.py", "__init__.pyi",
+        "index.js", "index.jsx", "index.mjs", "index.cjs",
+        "index.ts", "index.tsx", "index.mts", "index.cts",
+    }
 )
 _JS_TYPE_PREFIX_RX = re.compile(r"^type(?:\s|\{|\*)")
 _JS_INLINE_TYPE_SPEC_RX = re.compile(r"^type\s+(?:[^\W\d]|\$)")
@@ -113,6 +137,7 @@ _TS_ENDINGS = (".ts", ".tsx", ".mts", ".cts")
 _TS_DECL_ENDINGS = (".d.ts", ".d.mts", ".d.cts")
 _JS_ENDINGS = (".js", ".jsx", ".mjs", ".cjs")
 _SCRIPT_SUFFIXES: frozenset[str] = frozenset(_TS_ENDINGS + _JS_ENDINGS)
+_COMPONENT_SUFFIXES: frozenset[str] = frozenset({".vue", ".svelte", ".astro"})  # their scripts import like any other
 #: TypeScript imports a file by the name that it has once it is compiled.
 _COMPILED_FROM = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",), ".cjs": (".cts",)}
 _DECL_FROM = {".js": (".d.ts",), ".jsx": (".d.ts",), ".mjs": (".d.mts",), ".cjs": (".d.cts",)}
@@ -131,6 +156,7 @@ class CodeGraph:
     test_to_src: Mapping[str, tuple[str, ...]]  # test_rel -> directly imported/referenced src_rels
     components: tuple[tuple[int, ...], ...]  # connected components of `nodes` sorted desc by size
     isolated_indices: tuple[int, ...]  # zero-degree source nodes
+    type_links: frozenset[tuple[int, int]] = frozenset()  # (src_idx, dep_idx) where only types are imported, so no edge
 
 
 #: Languages whose test files end in CamelCase Test/Tests (PowerShell also uses .Tests.ps1 / .tests.ps1).
@@ -192,12 +218,68 @@ def _is_type_only_js_clause(clause: str) -> bool:
     return False
 
 
-def _extract_js_imports_split(txt: str) -> tuple[list[str], list[str], set[str]]:
-    """Split JS/TS relative imports into `(runtime_specs, type_only_specs, type_only_symbols)`."""
+def _blank_preserving_newlines(segment: str) -> str:
+    return "".join(ch if ch in ("\n", "\r") else " " for ch in segment)
+
+
+def _mask_js_code(txt: str) -> tuple[str, str]:
+    """Return length-preserving `(no_comments, no_strings_or_comments)` views of JS/TS source."""
+    nc_parts: list[str] = []
+    ns_parts: list[str] = []
+    pos = 0
+    for m in _JS_MASK_RX.finditer(txt):
+        start, end = m.span()
+        if start > pos:
+            chunk = txt[pos:start]
+            nc_parts.append(chunk)
+            ns_parts.append(chunk)
+        tok = m.group(0)
+        if m.group("cm") is not None:
+            blank = _blank_preserving_newlines(tok)
+            nc_parts.append(blank)
+            ns_parts.append(blank)
+        elif m.group("rx") is not None:
+            nc_parts.append(tok)
+            ns_parts.append(_blank_preserving_newlines(tok))
+        else:
+            # String or template literal: keep intact in `no_comments`, blank interior in `no_strings_or_comments`
+            nc_parts.append(tok)
+            if len(tok) >= 2:
+                ns_parts.append(tok[0] + _blank_preserving_newlines(tok[1:-1]) + tok[-1])
+            else:
+                ns_parts.append(_blank_preserving_newlines(tok))
+        pos = end
+    if pos < len(txt):
+        tail = txt[pos:]
+        nc_parts.append(tail)
+        ns_parts.append(tail)
+    return "".join(nc_parts), "".join(ns_parts)
+
+
+def _js_match_in_code(no_comments: str, no_strings: str, m: re.Match[str]) -> bool:
+    """True when the matched keyword (`import`/`export`/`require`/`typeof`) lies outside strings."""
+    seg = m.group(0)
+    for offset, ch in enumerate(seg):
+        if ch.isalpha():
+            pos = m.start() + offset
+            return no_strings[pos] == no_comments[pos]
+    return False
+
+
+def _extract_js_imports_split(
+    txt: str,
+    rel: str,
+    *,
+    _masked: tuple[str, str] | None = None,
+) -> tuple[list[str], list[str], set[str]]:
+    """Split the relative imports of the JS/TS file ``rel`` into `(runtime_specs, type_only_specs, type_only_symbols)`."""
+    no_comments, no_strings = _masked if _masked is not None else _mask_js_code(txt)
     runtime_specs: list[str] = []
     type_only_specs: list[str] = []
     type_only_syms: set[str] = set()
-    for m in _JS_IMPORT_STMT_RX.finditer(txt):
+    for m in _JS_IMPORT_STMT_RX.finditer(no_comments):
+        if not _js_match_in_code(no_comments, no_strings, m):
+            continue
         clause = m.group("clause")
         spec = m.group("spec")
         if clause is not None and _is_type_only_js_clause(clause):
@@ -207,12 +289,17 @@ def _extract_js_imports_split(txt: str) -> tuple[list[str], list[str], set[str]]
                     type_only_syms.add(ident)
             continue
         runtime_specs.append(spec)
+    if "import" in no_comments:
+        for m in _JS_LAZY_IMPORT_RX.finditer(no_comments):
+            if not _js_match_in_code(no_comments, no_strings, m):
+                continue
+            (type_only_specs if m["of"] or m["name"] else runtime_specs).append(m["spec"])
     return runtime_specs, type_only_specs, type_only_syms
 
 
-def _extract_js_runtime_imports(txt: str) -> list[str]:
+def _extract_js_runtime_imports(txt: str, rel: str) -> list[str]:
     """Extract relative JS/TS import/export/require specifiers, skipping pure `import type` / `export type` edges."""
-    runtime_specs, _, _ = _extract_js_imports_split(txt)
+    runtime_specs, _, _ = _extract_js_imports_split(txt, rel)
     return runtime_specs
 
 
@@ -349,6 +436,52 @@ def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, 
                 base = "." + ".".join(cur_parts[: -node.level] + ([base] if base else []))
             start = base.rstrip(".")
             out.append((base, tuple(f"{start}.{alias.name}" for alias in node.names if alias.name != "*")))
+    if "import_module" in txt or "__import__" in txt:
+        # Track module-scope eager `importlib.import_module("pkg.mod")` / `__import__("pkg.mod")` calls.
+        # Deferred function-body lazy loaders (e.g. cycle-breaking callbacks) are intentionally excluded
+        # from the static import graph so lazy boot hooks do not manufacture false import cycles.
+        seen_dyn: set[str] = set()
+        walk_stack: list[ast.AST] = list(tree.body)
+        while walk_stack:
+            node = walk_stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            walk_stack.extend(ast.iter_child_nodes(node))
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            is_dyn = (
+                (isinstance(fn, ast.Name) and fn.id in ("import_module", "__import__"))
+                or (isinstance(fn, ast.Attribute) and fn.attr == "import_module")
+            )
+            if not is_dyn or not node.args:
+                continue
+            arg0 = node.args[0]
+            if not (isinstance(arg0, ast.Constant) and isinstance(arg0.value, str)):
+                continue
+            mod_s = arg0.value.strip()
+            if not mod_s:
+                continue
+            if mod_s.startswith("."):
+                pkg_expr = node.args[1] if len(node.args) >= 2 else next((kw.value for kw in node.keywords if kw.arg == "package"), None)
+                if isinstance(pkg_expr, ast.Constant) and isinstance(pkg_expr.value, str) and pkg_expr.value:
+                    pkg_parts = pkg_expr.value.split(".")
+                elif isinstance(pkg_expr, ast.Name) and pkg_expr.id == "__package__":
+                    pkg_parts = cur_parts[:-1]
+                else:
+                    continue
+                dots = len(mod_s) - len(mod_s.lstrip("."))
+                rem = mod_s[dots:]
+                up = dots - 1
+                if up > len(pkg_parts):
+                    continue
+                resolved = ".".join((pkg_parts[:-up] if up else pkg_parts) + ([rem] if rem else []))
+                if resolved and resolved not in seen_dyn:
+                    seen_dyn.add(resolved)
+                    out.append((resolved, ()))
+            elif mod_s not in seen_dyn:
+                seen_dyn.add(mod_s)
+                out.append((mod_s, ()))
     return out
 
 
@@ -613,7 +746,7 @@ def build_code_graph(
                     if j is not None and j != self_idx:
                         hits[j] += 1
         elif suf in _SCRIPT_SUFFIXES:
-            for raw_imp in _extract_js_runtime_imports(txt):
+            for raw_imp in _extract_js_runtime_imports(txt, rel):
                 j = files.script(rel, raw_imp, self_idx)
                 if j is not None:
                     hits[j] += 1
@@ -1231,14 +1364,6 @@ def analyze_modal_mismatch(
     imports (L_code) to detect invisible implicit contracts (co-edited files with 0 static edge)."""
     root_p = pathlib.Path(root).resolve()
     node_set = set(graph.nodes)
-    node_idx = {fn: i for i, fn in enumerate(graph.nodes)}
-
-    # Precompute 1-hop static neighbors
-    static_edges: set[tuple[int, int]] = set()
-    for u, nbrs in enumerate(graph.undirected_adj):
-        for v, _ in nbrs:
-            if u < v:
-                static_edges.add((u, v))
 
     try:
         proc = subprocess.run(
@@ -1279,11 +1404,37 @@ def analyze_modal_mismatch(
         elif line.strip():
             cur_files.append(line.strip())
     _flush(cur_files)
+    return {
+        "commits_scanned": commits_scanned,
+        "hidden_contracts": _hidden_contracts(graph, file_commits, pair_cochanges, eidophone_result, min_cochanges, top_n),
+    }
+
+
+def _hidden_contracts(
+    graph: CodeGraph,
+    file_commits: Mapping[str, int],
+    pair_cochanges: Mapping[tuple[str, str], int],
+    eidophone_result: Mapping[str, Any] | None,
+    min_cochanges: int = 3,
+    top_n: int = 15,
+    linked: frozenset[tuple[int, int]] = frozenset(),
+) -> list[dict[str, Any]]:
+    """The files that changed together at least ``min_cochanges`` times though neither imports the other, the closest first.
+
+    ``linked`` are the pairs that have an import and no edge in ``graph``, since it brings in types only."""
+    node_idx = {fn: i for i, fn in enumerate(graph.nodes)}
+
+    # Precompute 1-hop static neighbors
+    static_edges = {(min(link), max(link)) for link in linked}
+    for u, nbrs in enumerate(graph.undirected_adj):
+        for v, _ in nbrs:
+            if u < v:
+                static_edges.add((u, v))
 
     cells = (eidophone_result or {}).get("spectral_cells", {})
     hidden: list[dict[str, Any]] = []
     for (fa, fb), co in pair_cochanges.items():
-        if co < min_cochanges:
+        if co < min_cochanges or fa not in node_idx or fb not in node_idx:
             continue
         ia, ib = node_idx[fa], node_idx[fb]
         pair_key = (ia, ib) if ia < ib else (ib, ia)
@@ -1308,10 +1459,7 @@ def analyze_modal_mismatch(
             }
         )
     hidden.sort(key=lambda r: (-r["mismatch_score"], -r["cochanges"], r["file_a"]))
-    return {
-        "commits_scanned": commits_scanned,
-        "hidden_contracts": hidden[:top_n],
-    }
+    return hidden[:top_n]
 
 
 _SYM_WORD_RX = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{3,63}\b")
@@ -1336,6 +1484,7 @@ def _finalize_code_graph(
     test_nodes: tuple[str, ...],
     dir_weights: Mapping[tuple[int, int], float],
     test_to_src: dict[str, tuple[str, ...]],
+    type_links: frozenset[tuple[int, int]] = frozenset(),
 ) -> CodeGraph:
     n = len(nodes)
     undir_weights: dict[tuple[int, int], float] = defaultdict(float)
@@ -1383,7 +1532,14 @@ def _finalize_code_graph(
         test_to_src=test_to_src,
         components=tuple(comps),
         isolated_indices=tuple(isolated),
+        type_links=type_links,
     )
+
+
+def _is_everyday(name: str) -> bool:
+    """Whether it is a single word like `total`, `Total` or `TOTAL`. Every language has those, so across two it tells nothing."""
+    word = name.strip("_")
+    return "_" not in word and "-" not in word and (word.islower() or word.isupper() or word.istitle())
 
 
 def build_code_graph_from_sources(
@@ -1394,9 +1550,11 @@ def build_code_graph_from_sources(
 ) -> CodeGraph:
     """Build directed + undirected dependency graph strictly from in-memory sources.
 
-    Combines static import/include edges (Python, JS/TS, C/C++, Rust) with directed
-    cross-file symbol-reference edges across any skeleton-supported language (Go, C/C++,
-    Rust, Java, Python, TS, etc.) without touching the filesystem outside ``sources_by_path``.
+    Combines static import/include edges (Python, JS/TS, C/C++, Rust) with directed cross-file
+    symbol-reference edges where a file needs no import to use another one (Go, C/C++, Rust, Java,
+    Swift, etc., and native code called from Python or TS), without touching the filesystem outside
+    ``sources_by_path``. Python files and JS/TS modules are linked only by what they import: a function
+    called `only` or `when` would otherwise link its file to every comment with that word in it.
     """
     all_keys = sorted(sources_by_path.keys())
     src_keys = [k for k in all_keys if not _is_test_rel(k)]
@@ -1451,6 +1609,35 @@ def build_code_graph_from_sources(
     }
     with_signs = names_with_signs(unique_sym_owners)
 
+    def suffix_of(rel: str) -> str:
+        return pathlib.PurePosixPath(_plain_rel(rel)).suffix.lower()
+
+    def family_of(rel: str) -> str:
+        return "js_ts" if suffix_of(rel) in _COMPONENT_SUFFIXES else _lang_family(_plain_rel(rel))
+
+    # Only names in the code count: in a comment they are mostly everyday words, and so are the names of many functions
+    code = {
+        rel: _strip_comments_and_strings(text, path=_plain_rel(rel), keep_strings=True)
+        for rel, text in sources_by_path.items()
+        if unique_sym_owners and suffix_of(rel) not in _NON_CODE_SUFFIXES
+    }
+    families = [family_of(rel) for rel in nodes]
+    js_masked: dict[str, tuple[str, str]] = {
+        rel: _mask_js_code(text)
+        for rel, text in sources_by_path.items()
+        if suffix_of(rel) in _SCRIPT_SUFFIXES or suffix_of(rel) in _COMPONENT_SUFFIXES
+    }
+    # Python files, JS/TS modules and components: a file that uses one of these has to import it
+    by_import = [
+        family == "python"
+        or suffix_of(rel) in _COMPONENT_SUFFIXES
+        or suffix_of(rel) in _ALWAYS_MODULE_JS_SUFFIXES
+        or (family == "js_ts" and _JS_MODULE_RX.search(js_masked.get(rel, ("", ""))[1]) is not None)
+        for rel, family in zip(nodes, families)
+    ]
+    places = [frozenset(pathlib.PurePosixPath(_plain_rel(rel)).with_suffix("").parts) for rel in nodes]
+    type_links: set[tuple[int, int]] = set()
+
     def _find_targets_in_memory(rel: str, txt: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
         plain = _plain_rel(rel)
@@ -1458,6 +1645,9 @@ def build_code_graph_from_sources(
         type_only_js_targets: set[int] = set()
         runtime_js_targets: set[int] = set()
         type_only_js_syms: set[str] = set()
+        from_package: dict[str, str] = {}  # `rates` for a name that it imports from '@shop/rates', which may be packages/rates/index.ts
+        type_only_pkg: dict[str, str] = {}
+        is_script = suf in _SCRIPT_SUFFIXES or suf in _COMPONENT_SUFFIXES
         if suf in (".py", ".pyw"):
             tops = files.python_tops(plain)
             for base, subs in _extract_py_imports(txt, plain):
@@ -1465,8 +1655,12 @@ def build_code_graph_from_sources(
                     j = files.module(tops, base, sub)
                     if j is not None and j != self_idx:
                         hits[j] += 1
-        elif suf in _SCRIPT_SUFFIXES:
-            rt_specs, type_specs, type_only_js_syms = _extract_js_imports_split(txt)
+                    elif j is None and base[0] != "." and base.split(".", 1)[0] not in sys.stdlib_module_names:
+                        from_package[sub.rpartition(".")[2]] = base.rpartition(".")[2]
+        elif is_script:
+            masked = js_masked.get(rel) or _mask_js_code(txt)
+            no_comments, no_strings = masked
+            rt_specs, type_specs, type_only_js_syms = _extract_js_imports_split(txt, plain, _masked=masked)
             for raw_imp in rt_specs:
                 j = files.script(plain, raw_imp, self_idx)
                 if j is not None:
@@ -1476,6 +1670,27 @@ def build_code_graph_from_sources(
                 j = files.script(plain, raw_imp, self_idx)
                 if j is not None:
                     type_only_js_targets.add(j)
+            if self_idx is not None:
+                type_links.update((self_idx, j) for j in type_only_js_targets - runtime_js_targets)
+            for m in _JS_PACKAGE_IMPORT_RX.finditer(no_comments):
+                if not _js_match_in_code(no_comments, no_strings, m):
+                    continue
+                stem = posixpath.splitext(posixpath.basename(m["spec"]))[0]
+                if not stem or stem in _GENERIC_PKG_STEMS:
+                    continue
+                clause = m["clause"]
+                if clause and _is_type_only_js_clause(clause):
+                    for ident in names_in(clause, _SYM_WORD_RX):
+                        if ident not in ("type", "from"):
+                            type_only_js_syms.add(ident)
+                            type_only_pkg[ident] = stem
+                elif clause and "*" not in clause:
+                    from_package.update(dict.fromkeys(names_in(clause, _SYM_WORD_RX), stem))
+            if self_idx is not None and type_only_pkg:
+                for ident, stem in type_only_pkg.items():
+                    for j in unique_sym_owners.get(ident, ()):
+                        if j != self_idx and families[j] == "js_ts" and stem in places[j] and j not in runtime_js_targets:
+                            type_links.add((self_idx, j))
         elif suf in _C_SUFFIXES:
             norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
             for m in _CPP_INCLUDE_RX.finditer(norm_txt):
@@ -1503,8 +1718,8 @@ def build_code_graph_from_sources(
         # Directed cross-file symbol references (covers Go, C/C++, Java, Rust, Swift, TS->Rust/WASM, Py->C, etc.)
         # Strip pure TS `import type` / `export type` clauses and their type-only targets/symbols so type-only
         # barrels stay zero-weight while preserving genuine cross-language runtime symbol calls.
-        if unique_sym_owners:
-            sym_scan_txt = _strip_js_type_only_imports(txt) if suf in _SCRIPT_SUFFIXES else txt
+        if rel in code:
+            sym_scan_txt = _strip_js_type_only_imports(code[rel]) if is_script else code[rel]
             skip_targets = type_only_js_targets - runtime_js_targets
             rel_with_signs = with_signs if (with_signs and has_signed_names(rel)) else ()
             raw_words = names_in(sym_scan_txt, _SYM_WORD_RX, rel_with_signs)
@@ -1513,12 +1728,12 @@ def build_code_graph_from_sources(
                 words = {w if w.isascii() else normalize("NFKC", w) for w in raw_words} - type_only_js_syms
             else:
                 words = set(raw_words) - type_only_js_syms
+            family = family_of(rel)
             for w in words:
-                owners = unique_sym_owners.get(w)
-                if not owners:
-                    continue
-                for j in owners:
-                    if j != self_idx and j not in skip_targets:
+                owners = [j for j in unique_sym_owners.get(w, ()) if j != self_idx and j not in skip_targets]
+                near = [j for j in owners if families[j] == family]
+                for j in near or (() if _is_everyday(w) else owners):
+                    if not by_import[j] or (near and from_package.get(w) in places[j]):
                         hits[j] += 1
         return hits
 
@@ -1533,7 +1748,7 @@ def build_code_graph_from_sources(
     for trel in test_nodes:
         hits = _find_targets_in_memory(trel, sources_by_path[trel], None)
         if not hits:
-            stem = pathlib.PurePosixPath(trel).stem
+            stem = pathlib.PurePosixPath(trel.replace("\\", "/")).stem
             for pref in ("test_",):
                 if stem.startswith(pref):
                     stem = stem[len(pref):]
@@ -1547,7 +1762,33 @@ def build_code_graph_from_sources(
                     break
         test_to_src[trel] = tuple(sorted(nodes[j] for j in hits))
 
-    return _finalize_code_graph(root, nodes, test_nodes, dir_weights, test_to_src)
+    return _finalize_code_graph(root, nodes, test_nodes, dir_weights, test_to_src, frozenset(type_links))
+
+
+def _expand_barrel_links(linked: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Allow symbol call links across re-export barrels (`__init__.py`, `index.ts`/`.js`) without transitive blow-up."""
+    barrel_out: dict[str, set[str]] = defaultdict(set)
+    for src, dst in linked:
+        if pathlib.PurePosixPath(src.replace("\\", "/")).name.lower() in _BARREL_NAMES:
+            barrel_out[src].add(dst)
+    if not barrel_out:
+        return linked
+    expanded = set(linked)
+    for src, dst in linked:
+        if dst not in barrel_out:
+            continue
+        stack = [dst]
+        seen = {src, dst}
+        while stack:
+            cur = stack.pop()
+            for nxt in barrel_out.get(cur, ()):
+                if nxt in seen:
+                    continue
+                seen.add(nxt)
+                expanded.add((src, nxt))
+                if nxt in barrel_out:
+                    stack.append(nxt)
+    return expanded
 
 
 def _build_symbol_graph(
@@ -1555,8 +1796,16 @@ def _build_symbol_graph(
     events_by_path: Mapping[str, Sequence[Any]],
     *,
     max_symbols: int = 80,
+    file_graph: CodeGraph | None = None,
 ) -> CodeGraph:
-    """Directed intra-corpus symbol call graph for single-file or disconnected sparse slices."""
+    """Directed intra-corpus symbol call graph for single-file or disconnected sparse slices.
+
+    A function of another file counts only where ``file_graph`` links the two files."""
+    files = file_graph or build_code_graph_from_sources(sources_by_path, events_by_path=events_by_path)
+    linked = {(files.nodes[a], files.nodes[b]) for a, b, _weight in files.directed_edges}
+    linked.update((test, src) for test, srcs in files.test_to_src.items() for src in srcs)
+    linked = _expand_barrel_links(linked)
+    tests = frozenset(files.test_nodes)  # which of these uses which isn't in there
     code_evs: list[tuple[str, Any]] = []
     for p in sorted(events_by_path.keys()):
         for ev in events_by_path.get(p, ()):
@@ -1580,7 +1829,7 @@ def _build_symbol_graph(
     with_signs = names_with_signs(sym_to_idxs)
 
     dir_weights: dict[tuple[int, int], float] = defaultdict(float)
-    lines_cache = {p: txt.splitlines() for p, txt in sources_by_path.items()}
+    lines_cache = {p: _strip_comments_and_strings(txt, path=p, keep_strings=True).splitlines() for p, txt in sources_by_path.items()}
     for i, (p, ev) in enumerate(code_evs):
         src_lines = lines_cache.get(p, ())
         body = "\n".join(src_lines[max(0, ev.start_line - 1) : ev.end_line])
@@ -1599,7 +1848,8 @@ def _build_symbol_graph(
             if not targets or len(targets) > 3:
                 continue
             for j in targets:
-                if j != i:
+                q = code_evs[j][0]
+                if j != i and (p == q or (p, q) in linked or (p in tests and q in tests)):
                     dir_weights[(i, j)] += 1.0
 
     return _finalize_code_graph("<symbols>", nodes, (), dir_weights, {})
@@ -1610,8 +1860,12 @@ def compute_graph_spectrum(
     events_by_path: Mapping[str, Sequence[Any]] | None = None,
     *,
     max_modes: int = 6,
+    cochange: Any = None,
 ) -> dict[str, Any]:
     """Compute compact Eidophone graph spectrum (Fiedler lambda_1, eigengap K*, cycles, untested hubs).
+
+    With ``cochange``, the `lambdaphone.CochangeHistory` of these files, also the `hidden_contracts`: files that keep
+    changing together though neither imports the other, each with the newest commits that may say why.
 
     Uses file-level dependency/call graph when ``lcc_size >= 2``; automatically falls back
     to the intra-corpus symbol call graph (tagged ``graph_basis="symbols"``) for single-file
@@ -1628,7 +1882,7 @@ def compute_graph_spectrum(
     sym_graph: CodeGraph | None = None
     sym_eido: dict[str, Any] | None = None
     if events_by_path:
-        sym_graph = _build_symbol_graph(sources_by_path, events_by_path)
+        sym_graph = _build_symbol_graph(sources_by_path, events_by_path, file_graph=file_graph)
         sym_eido = sweep_eidophone(sym_graph, max_modes=max_modes)
 
     # A 2-node file LCC (K2) always has trivial normalized Laplacian eigenvalue lambda_1=2.0;
@@ -1715,6 +1969,21 @@ def compute_graph_spectrum(
     }
     if len(file_graph.test_nodes) == 0 and untested_hubs:
         out["untested_hubs_note"] = "no test files were included in paths; hubs reflect degree >= 2 with 0 test coverage in slice"
+    if cochange is not None and cochange.error:
+        out["cochange_error"] = cochange.error
+    elif cochange is not None:
+        pairs = {(a, b): n for a, near in cochange.pair_cochanges.items() for b, n in near.items() if a < b}
+        out["cochange_commits"] = cochange.commits_scanned
+        out["hidden_contracts"] = [
+            {
+                "file_a": r["file_a"],
+                "file_b": r["file_b"],
+                "cochanges": r["cochanges"],
+                "changes": [cochange.file_commits[r["file_a"]], cochange.file_commits[r["file_b"]]],
+                "commits": [sha[:10] for sha in cochange.latest.get((r["file_a"], r["file_b"]), ())],
+            }
+            for r in _hidden_contracts(file_graph, cochange.file_commits, pairs, file_eido, top_n=8, linked=file_graph.type_links)
+        ]
     return out
 
 

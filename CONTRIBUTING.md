@@ -10,6 +10,7 @@ To protect code quality, scientific rigor, and repository focus, Prism follows a
 2. **Explicit maintainer approval is required before merge.** Every Pull Request must be reviewed and approved by the repository maintainers (`@seagrady22`, enforced via [`.github/CODEOWNERS`](.github/CODEOWNERS)) and pass automated CI tests before it can be merged.
 3. **Propose before writing large changes.** Unsolicited large PRs or architectural rewrites may be closed without merge. Before investing time in a new feature, language parser, or algorithm change, please open a **[Proposal Issue](https://github.com/seagrady22/prism/issues/new?template=proposal.yml)** and wait for maintainer sign-off.
 4. **Research & OSS Collaborations:** Maintaining a complementary open-source project (e.g., Tree-sitter extractors, repo-mappers, CLI output compressors, agent orchestrators, or spectral/NLP benchmarks)? Open a **[Collaboration Issue](https://github.com/seagrady22/prism/issues/new?template=collaboration.yml)** to discuss integration or joint evaluation.
+5. **Skeptic Challenges & Refutations:** Found a hole, false positive, overclaimed metric, or hand-wavy heuristic (as a human or AI agent)? Open a **[Skeptic Challenge Issue](https://github.com/seagrady22/prism/issues/new?template=challenge.yml)** with a pinned commit SHA and reproducer command. Challenges are tracked in [`docs/CLAIMS_AND_CHALLENGES.md`](docs/CLAIMS_AND_CHALLENGES.md) and closed only with a mechanical test, doc/code fix, or reproducible refutation — never by gaming grades.
 
 ---
 

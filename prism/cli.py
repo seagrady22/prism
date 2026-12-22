@@ -119,6 +119,16 @@ def _left_out_line(left_out: Mapping[str, Any], limit: str = "--max-files") -> s
     return f"Not looked at: {' · '.join(parts)}" if parts else ""
 
 
+def _sample_evenly(items: Sequence[Path], limit: int) -> list[Path]:
+    """Select `limit` items spread evenly across sorted `items` (no alphabetical prefix truncation)."""
+    n = len(items)
+    if limit <= 0 or n == 0:
+        return []
+    if n <= limit:
+        return list(items)
+    return [items[(i * n) // limit] for i in range(limit)]
+
+
 def _collect_xray_sources(
     root: Path,
     *,
@@ -177,15 +187,13 @@ def _collect_xray_sources(
         if len(code_first) <= cap_code:
             chosen.extend(code_first)
         elif cap_code > 0:
-            step = max(1, len(code_first) // cap_code)
-            chosen.extend(code_first[::step][:cap_code])
+            chosen.extend(_sample_evenly(code_first, cap_code))
         rem = max_files - len(chosen)
         if cfg_docs and rem > 0:
             if len(cfg_docs) <= rem:
                 chosen.extend(cfg_docs)
             else:
-                step_d = max(1, len(cfg_docs) // rem)
-                chosen.extend(cfg_docs[::step_d][:rem])
+                chosen.extend(_sample_evenly(cfg_docs, rem))
         left["over_the_limit"] += len(cands) - len(chosen)
         cands = sorted(chosen, key=lambda p: p.relative_to(base).as_posix())
 
@@ -514,28 +522,56 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
 
     posture = report.get("security_posture")
     if posture is not None:
+        tb_n = posture["trust_boundary_files"]
+        left = report.get("files_left_out") or {}
+        skipped = int(left.get("over_the_limit", 0)) + len(left.get("too_large") or ()) + len(left.get("unreadable") or ())
+        total_known = int(report.get("files_scanned", 0)) + skipped
+        scope_tag = (
+            f"UNGRADED · SAMPLED {report['files_scanned']} OF {total_known} FILES"
+            if skipped > 0
+            else "UNGRADED — FACTS ONLY"
+        )
         lines.extend(
             [
                 "",
-                "4. WHITE-LIGHT SECURITY SPECTRUM POSTURE (6 MAJOR<->MINOR PAIRS + TRUST-BOUNDARY)",
-                f"   White-Light grade : {posture['white_light_grade']} ({posture['white_light_score']}/100 — weakest-link composite across all domains)",
-                f"   Trust-Boundary    : {posture['trust_boundary_grade']} ({posture['trust_boundary_score']}/100 · {posture['trust_boundary_files']} boundary files · R={posture['trust_boundary_r']} · BND={posture['trust_boundary_bnd_pct']}% · TRU+ERR={posture['trust_boundary_tru_err_pct']}%)",
-                f"   Structural/Parser : {posture['structural_integrity_grade']} ({posture['structural_integrity_score']}/100 · Major={posture['major_band_pct']}% / Minor={posture['minor_band_pct']}% · UNIT/INT={posture['unit_band_pct']}% · cycles={posture['dependency_cycles']} · R={posture['pressure_to_bnd_r']})",
+                f"4. CODEBASE SURFACE & BOUNDARY TELEMETRY ({scope_tag})",
+                f"   Trust-Boundary I/O: {tb_n} code {'file' if tb_n == 1 else 'files'} (path band or I/O keyword match on comment/string-stripped code; prose excluded)",
             ]
         )
+        surf = posture.get("surface_audit") or {}
+        if surf.get("python_files_parsed", 0) > 0:
+            b_cnt = surf["broad_except_handlers"]
+            b_files = surf["broad_except_files"]
+            s_cnt = surf["silent_broad_except_handlers"]
+            lines.append(
+                f"   Broad exceptions  : {b_cnt} broad `except` handler(s) across {b_files} sampled Python file(s) ({s_cnt} silent fallback(s))"
+            )
+            top_fns = surf.get("largest_functions") or ()
+            if top_fns:
+                fn_str = " · ".join(
+                    f"{f['file']}::{f['symbol']} ({f['lines']:,}L, {f['decisions']} decisions)"
+                    for f in top_fns[:3]
+                )
+                lines.append(f"   Largest functions : {fn_str}")
         cpairs = posture.get("chromatic_pairs") or {}
         if cpairs:
             p_str = " | ".join(
-                f"{pk} {v['major_token_pct']}/{v['minor_token_pct']}% ({v['status']}, d={v['defects']})"
+                f"{pk} {v['major_token_pct']}/{v['minor_token_pct']}% (d={v['defects']})"
                 for pk, v in cpairs.items()
                 if v["status"] != "dark"
             )
-            lines.append(f"   Chromatic Pairs   : {p_str}")
-        for hs in (posture.get("trust_boundary_hotspots") or posture.get("hotspots") or ())[:3]:
-            tag = f"TRUST-IO:{hs['band']}" if hs.get("is_trust_boundary") else hs["band"]
-            lines.append(
-                f"     - hotspot: {hs['file']} [{tag}] (risk={hs['risk_score']}, R={hs['pressure_to_bnd_r']}, BND={hs['bnd_pct']}%)"
-            )
+            lines.append(f"   Band token share  : {p_str}")
+        top_tb = posture.get("largest_trust_boundary_files") or ()
+        if top_tb:
+            lines.append("   Largest I/O files :")
+            for row in top_tb[:3]:
+                sc = row["defects"]
+                lines.append(
+                    f"     - {row['file']} [TRUST-IO:{row['band']}] ({row['lines']:,}L · {sc} {'scar' if sc == 1 else 'scars'})"
+                )
+        lines.append(
+            "   Grading status    : CLI letter grades retired (uncalibrated lexical heuristic) — inspect Section 3 scars & counters above."
+        )
 
     if sat is not None:
         lines.extend(

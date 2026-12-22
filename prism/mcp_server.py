@@ -2,7 +2,7 @@
 
 Exposes 7 ultra-lean, strictly read-only tools (< 1,000 tokens total schema):
   1. ``prism_skeleton``  — Compress files into addressed token skeletons (Python, C/C++, TS/JS, Rust, SQL, Markdown).
-  2. ``prism_hydrate``   — Lossless byte-exact hydration by event_ids, line ranges, or top-level constants.
+  2. ``prism_hydrate``   — Exact line-span hydration by event_ids, line ranges, or top-level constants.
   3. ``prism_session``   — Stateful KV-cache ``FrozenPrefixSession`` (start | delta | status | close, LRU-bounded).
   4. ``prism_spectrum``  — Measure tokens, BND%, Shannon entropy H, rework risk R, and skeleton compression ratio.
   5. ``prism_packet``    — Build a bounded multi-file context packet for a task under a token budget.
@@ -95,7 +95,7 @@ from prism.security_gate import (
 )
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.eidophone import compute_graph_spectrum
-from prism.lambdaphone import build_git_cochange, focus_lambdaphones
+from prism.lambdaphone import CochangeHistory, build_git_cochange, focus_lambdaphones
 from prism.llm_anatomy import (
     measure_compression_density,
     scan_dataset_pipeline_scars,
@@ -2761,6 +2761,23 @@ class PrismMCPServer:
     # Tool 4: prism_spectrum
     # -----------------------------------------------------------------------
 
+    @staticmethod
+    def _changes_together(event_labels: Mapping[str, str], fingerprints: Sequence[_FileFingerprint]) -> CochangeHistory | None:
+        """How often these files changed in the same commit, or None for a single file."""
+        if len(fingerprints) < 2:
+            return None
+        tops: dict[str, str] = {}  # normalized key -> original folder that the labels start from
+        for fp in fingerprints:
+            real, label = fp.real_path.replace("\\", "/"), event_labels[fp.label]
+            top = real[: -len(label)] if real.endswith(f"/{label}") else real
+            # Windows drive letters (`C:/...` vs `c:/...`) denote the same project root.
+            norm_key = (top[0].lower() + top[1:]) if (len(top) >= 2 and top[1] == ":" and top[0].isalpha()) else top
+            tops.setdefault(norm_key, top)
+        if len(tops) != 1:
+            return CochangeHistory({}, {}, 0, error="the files are of more than one project")
+        names = frozenset(event_labels.values())
+        return build_git_cochange(next(iter(tops.values())), max_commits=1_000, allowed_paths=names, touching_only=True, timeout_s=5.0)
+
     @_says_what_it_left_out
     def tool_prism_spectrum(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
         raw_paths = arguments.get("paths")
@@ -2774,7 +2791,7 @@ class PrismMCPServer:
         if audit_mode is not None:
             if not isinstance(audit_mode, str) or audit_mode not in ("xray", "llm", "phase_delta"):
                 raise ValueError("'audit' must be 'xray', 'llm', or 'phase_delta'.")
-        files, event_labels, sources_by_canonical, sources_by_ev, events_by_canonical, all_events, _ = (
+        files, event_labels, sources_by_canonical, sources_by_ev, events_by_canonical, all_events, fingerprints = (
             self._load_paths_detailed(raw_paths, left_out)
         )
 
@@ -2894,7 +2911,9 @@ class PrismMCPServer:
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
             non_atomic = scan_non_atomic_writes(sources_by_ev, ev_by_ev_lbl, max_findings=10)
             policy = scan_policy_scars(sources_by_ev, max_findings=10)
-            graph_spec = compute_graph_spectrum(sources_by_ev, events_by_path=ev_by_ev_lbl, max_modes=6)
+            graph_spec = compute_graph_spectrum(
+                sources_by_ev, events_by_path=ev_by_ev_lbl, max_modes=6, cochange=self._changes_together(event_labels, fingerprints)
+            )
             audit_block: dict[str, Any] = {
                 "mode": audit_mode,
                 "graph_spectrum": graph_spec,

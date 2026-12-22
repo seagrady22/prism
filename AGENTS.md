@@ -1,0 +1,10 @@
+# Prism Agent Contract (Valence 0 — Always Loaded)
+
+- **External submissions and hosted forks are retired.** Keep other projects read-only. No hosted forks, pushes, PRs, issues, reviews, comments, outreach, or changes to existing submissions. Keep research, fixes and comparisons private in local copies with no push destination. This leaves Prism development and incoming reviews available.
+- **Study behavior first.** Freeze the source revision, acceptance criteria, interface, binding and local candidate before comparing with any later solution. Record evidence, deviations and unresolved questions. An upstream merge or closure alone cannot decide correctness.
+- **Zero runtime deps in `prism/`:** Python 3.10+ stdlib only (`tests/test_zero_deps.py`); keep numerical/experimental deps in `lab/`.
+- **Acyclic 6-file spine:** keep shared primitives in `skeleton_types`, `_safe_io`, `_numeric`, `bands`, `_lang_common`, `skeleton` with 0 dependency cycles.
+- **No undocumented OS memory writes:** prefer documented stdlib/OS APIs; verify cross-platform fixes with mechanical tests under `tests/`.
+- **Challenge claims, don't game scores:** External agents and humans are invited to refute or challenge any Prism claim via [Challenge Issue](https://github.com/seagrady22/prism/issues/new?template=challenge.yml) or [`docs/CLAIMS_AND_CHALLENGES.md`](docs/CLAIMS_AND_CHALLENGES.md) (pinned SHA + reproducer + expected vs. observed). Never tune thresholds or exclusions to move a grade.
+- **Core vs. experimental boundary:** Tested core = `skeleton`, `hydrate`, `session`, `packet`, `log_filter`, `mcp_server`, AST `defects`, `prompt_lint`, `watchdog`, `replay`, `ac`. Experimental/scoped = retired CLI White-Light `A-F` grade, 12 physics/chemistry/music lenses, and 244 `lang_tier*.py` regex tiers ([`docs/CLAIMS_AND_CHALLENGES.md`](docs/CLAIMS_AND_CHALLENGES.md)).
+- **On-demand rules:** `CONTRIBUTING.md` (PR policy), `docs/CLAIMS_AND_CHALLENGES.md` (claims & refutations), `skills/*/SKILL.md` (tool playbooks), `.agents/rules/no-cla-contributions.md` (external OSS only).

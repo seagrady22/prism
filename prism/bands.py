@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-import importlib
 import math
 import re
 from typing import Any, Mapping, Sequence
@@ -334,26 +333,5 @@ def _stdlib_assess_spectrum(text: str, path: str) -> dict[str, Any]:
 
 
 def _compute_text_spectrum(text: str, path: str) -> dict[str, Any]:
-    """Delegate cleanly to ``lab.spectrum`` when importable; otherwise run the pure-stdlib engine."""
-    try:
-        lab_spec = importlib.import_module("lab.spectrum")
-    except Exception:
-        return _stdlib_assess_spectrum(text, path)
-
-    toks = lab_spec.tokenize(text)
-    rr = lab_spec.assess_rework_risk(text, path=path)
-    return {
-        "engine": "lab.spectrum",
-        "lex_tokens": len(toks),
-        "semantic_tokens": rr.semantic_tokens,
-        "shannon_entropy_h": _shannon_entropy(toks),
-        "bnd_pct": round(rr.bnd_share * 100.0, 1),
-        "pressure_pct": round(rr.pressure_share * 100.0, 1),
-        "tru_mag_pct": round(rr.mag_tru_share * 100.0, 1),
-        "rework_risk_r": rr.rework_ratio,
-        "risk_score": rr.risk_score,
-        "risk_tier": rr.risk_tier,
-        "est_rework_prob": rr.est_rework_prob,
-        "recommended_preset": rr.recommended_preset,
-        "pole_shares": dict(rr.pole_shares),
-    }
+    """Run the canonical single-pass pure-stdlib 12-pole spectrum engine (never imports untrusted CWD `lab.spectrum`)."""
+    return _stdlib_assess_spectrum(text, path)

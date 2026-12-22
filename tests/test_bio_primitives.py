@@ -198,6 +198,7 @@ def test_blind_laplacian_recovers_structure_in_japanese_and_latin_without_englis
 def test_3d_contacts_and_fiedler_hinge_scissors_split_two_module_bridge() -> None:
     # Two cohesive lobes (alpha_* and beta_*) joined by a single hinge pair (alpha_bridge <-> beta_bridge)
     src_a = (
+        "from mod_b import beta_bridge\n\n"
         "def alpha_a(x):\n    return alpha_b(x) + alpha_c(x)\n\n"
         "def alpha_b(x):\n    return alpha_a(x) + alpha_bridge(x)\n\n"
         "def alpha_c(x):\n    return alpha_a(x) + alpha_bridge(x)\n\n"

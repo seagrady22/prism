@@ -14,6 +14,7 @@ import re
 import tokenize
 from typing import Any, Mapping, Sequence
 
+from prism._comments import without_comments_and_strings
 from prism.bands import SE_BIN_KEYS, SE_MAJOR_MINOR_PAIRS, SE_TWELVE_BINS
 from prism.skeleton import infer_se_band
 from prism.skeleton_types import split_source_lines, strip_py_comments as _strip_py_comments
@@ -22,6 +23,7 @@ __all__ = [
     "DEFENSIVE_RECIPES",
     "SCANNED_SUFFIXES",
     "scan_python_defects",
+    "summarize_python_surface",
     "assess_security_posture",
 ]
 
@@ -149,11 +151,145 @@ _TRUST_BOUNDARY_CODE_RX = re.compile(
     r"\b(?:"
     r"tarfile|zipfile|extractall|subprocess|os\.system|os\.popen|shutil\.unpack_archive"
     r"|yaml\.load|yaml\.safe_load|pickle\.loads?|marshal\.loads|shelve|eval\(|exec\("
-    r"|requests\.|urllib\.|httpx|aiohttp|socket\.|ssl\.|tls|sqlite3|psycopg|sqlalchemy|cursor\.execute"
+    r"|requests\.|urllib\.|httpx|aiohttp|socket\.|ssl\.|tls\.|sqlite3|psycopg|sqlalchemy|cursor\.execute"
     r"|jwt|hmac\.|hashlib|secrets\.|cryptography|fernet|oauth|csrf|cors|seccomp|sandbox"
     r"|os\.open|tempfile\.mkstemp|os\.replace|os\.rename|chmod"
     r")\b",
 )
+
+_NON_CODE_POSTURE_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown", ".rst", ".txt", ".adoc"})
+_TB_PY_SUFFIXES: frozenset[str] = frozenset({".py", ".pyw", ".pyi"})
+_TB_PY_STRIP_RX = re.compile(
+    r'"""(?:\\.|[^\\])*?"""|\'\'\'(?:\\.|[^\\])*?\'\'\'|"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|#[^\r\n]*',
+    re.DOTALL,
+)
+_TB_CLIKE_STRIP_RX = re.compile(
+    r'"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|`(?:\\.|[^`\\])*`|/\*[\s\S]*?\*/|//[^\r\n]*',
+    re.DOTALL,
+)
+
+
+def _strip_comments_and_strings_for_tb(src: str, path: str) -> str:
+    """Remove comments and string literals before trust-boundary matching so docs/suffix tables never false-positive."""
+    cleaned = without_comments_and_strings(src, path, string='""')
+    if cleaned is not None:
+        return cleaned
+    suf = Path(path).suffix.lower()
+    rx = _TB_PY_STRIP_RX if suf in _TB_PY_SUFFIXES else _TB_CLIKE_STRIP_RX
+    return rx.sub(" ", src)
+
+def _is_broad_except_type(exc_type: ast.expr | None) -> bool:
+    if exc_type is None:
+        return True
+    if isinstance(exc_type, ast.Name):
+        return exc_type.id in ("Exception", "BaseException")
+    if isinstance(exc_type, ast.Attribute):
+        return exc_type.attr in ("Exception", "BaseException")
+    if isinstance(exc_type, ast.Tuple):
+        return any(_is_broad_except_type(elt) for elt in exc_type.elts)
+    return False
+
+
+def _is_simple_literal(expr: ast.expr | None) -> bool:
+    if expr is None or isinstance(expr, ast.Constant):
+        return True
+    if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+        return len(expr.elts) == 0
+    if isinstance(expr, ast.Dict):
+        return len(expr.keys) == 0
+    return False
+
+
+def _is_silent_fallback_handler(handler: ast.ExceptHandler) -> bool:
+    if len(handler.body) != 1:
+        return False
+    stmt = handler.body[0]
+    if isinstance(stmt, (ast.Pass, ast.Continue)):
+        return True
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is Ellipsis:
+        return True
+    if isinstance(stmt, ast.Return):
+        return _is_simple_literal(stmt.value)
+    if isinstance(stmt, ast.Assign):
+        return _is_simple_literal(stmt.value)
+    return False
+
+
+def _count_function_decisions(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    """Count branch decisions strictly inside `fn` (excluding nested def/class bodies, iterative/recursion-safe)."""
+    match_case_type = getattr(ast, "match_case", None)
+    decisions = 0
+    stack: list[ast.AST] = list(fn.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler)):
+            decisions += 1
+        elif match_case_type is not None and isinstance(node, match_case_type):
+            decisions += 1
+        elif isinstance(node, ast.BoolOp):
+            decisions += max(0, len(node.values) - 1)
+        elif isinstance(node, ast.comprehension):
+            decisions += 1 + len(node.ifs)
+        stack.extend(ast.iter_child_nodes(node))
+    return decisions
+
+
+def summarize_python_surface(
+    sources_by_path: Mapping[str, str],
+    *,
+    top_n: int = 5,
+) -> dict[str, Any]:
+    """Compute rename-invariant AST surface counters across non-test Python files (broad excepts & largest functions)."""
+    py_parsed = 0
+    broad_handlers = 0
+    broad_files: set[str] = set()
+    silent_broad = 0
+    largest_funcs: list[dict[str, Any]] = []
+
+    for path, src in sorted(sources_by_path.items()):
+        if not src or Path(path).suffix.lower() not in (".py", ".pyw"):
+            continue
+        if infer_se_band(path) in ("UNIT", "INTEGRATION", "TEST"):
+            continue
+        try:
+            tree = ast.parse(src, filename=path)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            continue
+        py_parsed += 1
+        # Iterative AST walk so deep expressions never hit RecursionError
+        stack: list[ast.AST] = [tree]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, ast.ExceptHandler) and _is_broad_except_type(node.type):
+                broad_handlers += 1
+                broad_files.add(path)
+                if _is_silent_fallback_handler(node):
+                    silent_broad += 1
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                end_ln = getattr(node, "end_lineno", None) or node.lineno
+                span = max(1, int(end_ln) - int(node.lineno) + 1)
+                largest_funcs.append(
+                    {
+                        "file": path,
+                        "symbol": node.name,
+                        "line": int(node.lineno),
+                        "lines": span,
+                        "decisions": _count_function_decisions(node),
+                    }
+                )
+            stack.extend(ast.iter_child_nodes(node))
+
+    largest_funcs.sort(key=lambda r: (-r["lines"], -r["decisions"], r["file"], r["line"]))
+    return {
+        "python_files_parsed": py_parsed,
+        "broad_except_handlers": broad_handlers,
+        "broad_except_files": len(broad_files),
+        "silent_broad_except_handlers": silent_broad,
+        "largest_functions": largest_funcs[: max(0, int(top_n))],
+    }
+
 
 def _score_to_grade(score: int) -> str:
     if score >= 85:
@@ -220,6 +356,7 @@ def assess_security_posture(
 
     hotspots: list[dict[str, Any]] = []
     tb_hotspots: list[dict[str, Any]] = []
+    tb_surface_files: list[dict[str, Any]] = []
 
     for path, src in sorted(sources_by_path.items()):
         if not src:
@@ -263,16 +400,31 @@ def assess_security_posture(
         elif sp["risk_tier"] == "elevated":
             elevated_risk_files += 1
 
-        is_tb = band in ("ARCH", "CONTRACT", "CONTROLLER") or bool(_TRUST_BOUNDARY_CODE_RX.search(src))
+        suf = Path(path).suffix.lower()
+        if suf in _NON_CODE_POSTURE_SUFFIXES:
+            is_tb = False
+        elif band in ("ARCH", "CONTRACT", "CONTROLLER"):
+            is_tb = True
+        else:
+            is_tb = bool(_TRUST_BOUNDARY_CODE_RX.search(_strip_comments_and_strings_for_tb(src, path)))
         if is_tb:
             tb_files += 1
             tb_sem_toks += st
             tb_bnd_toks += file_bnd_toks
             tb_press_toks += file_press_toks
             tb_tru_err_toks += file_tru_err_toks
-            tb_defects += defects_by_file.get(path, 0)
+            file_defects = defects_by_file.get(path, 0)
+            tb_defects += file_defects
             if sp["risk_tier"] == "high":
                 tb_high_risk += 1
+            tb_surface_files.append(
+                {
+                    "file": path,
+                    "band": band,
+                    "lines": len(split_source_lines(src)),
+                    "defects": file_defects,
+                }
+            )
 
         if st >= 40:
             row = {
@@ -397,7 +549,11 @@ def assess_security_posture(
 
     hotspots.sort(key=lambda h: (-h["risk_score"], -h["pressure_to_bnd_r"], h["file"]))
     tb_hotspots.sort(key=lambda h: (-h["risk_score"], -h["pressure_to_bnd_r"], h["file"]))
+    tb_surface_files.sort(key=lambda h: (-h["defects"], -h["lines"], h["file"]))
+    surface_audit = summarize_python_surface(sources_by_path, top_n=max(3, top_hotspots))
     return {
+        "calibration": "retired_uncalibrated_lexical_heuristic",
+        "grade_retired": True,
         "white_light_score": wl_score_int,
         "white_light_grade": wl_grade,
         "trust_boundary_score": tb_score_int,
@@ -430,5 +586,7 @@ def assess_security_posture(
         "se_band_pcts": se_band_pcts,
         "poles_12_pct": poles_pct,
         "trust_boundary_hotspots": tb_hotspots[:top_hotspots],
+        "largest_trust_boundary_files": tb_surface_files[:top_hotspots],
+        "surface_audit": surface_audit,
         "hotspots": hotspots[:top_hotspots],
     }

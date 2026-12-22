@@ -5,7 +5,7 @@ Applies Prism's same 12-pole signal-separation architecture outside Code ASTs:
   (`AGENTS.md`, `SKILL.md`, `CLAUDE.md`, `docs/codebase/agreement.md`, legal/vendor
   contracts) into addressable ``rule.<slug>`` invariants (`MUST`/`NEVER`/`SHALL`,
   seat/section scope, exact CLI tools/gates) while deferring narrative incident scars
-  and recitals to byte-exact ``prism_hydrate``.
+  and recitals to exact line-span ``prism_hydrate``.
 - **Ledger / Ops Key (`extract_ledger_skeleton`)**: parses structured JSONL/NDJSON,
   JSON record arrays, and plain-text double-entry ``.ledger``/``.beancount`` files
   into conservation totals + high-crest anomaly events (imbalances, duplicates,

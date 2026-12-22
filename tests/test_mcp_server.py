@@ -796,6 +796,40 @@ def test_stdlib_spectrum_matches_lab_spectrum_exactly() -> None:
         assert std["pole_shares"] == dict(rr.pole_shares)
 
 
+def test_compute_text_spectrum_never_imports_untrusted_cwd_lab_spectrum(tmp_path: Path) -> None:
+    """Launching Prism from inside an untrusted repo containing `lab/spectrum.py` must never execute it."""
+    lab_dir = tmp_path / "lab"
+    lab_dir.mkdir()
+    sentinel = tmp_path / "pwned.txt"
+    (lab_dir / "__init__.py").write_text("", encoding="utf-8")
+    (lab_dir / "spectrum.py").write_text(
+        f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('EXECUTED', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+    code = (
+        "import sys\n"
+        f"sys.path.append({str(PRISM_ROOT)!r})\n"
+        "from prism.bands import _compute_text_spectrum\n"
+        "from prism.cli import run_repo_xray\n"
+        "res = _compute_text_spectrum('def add(a, b): return a + b', 'app.py')\n"
+        "assert res['engine'] == 'prism.stdlib', res\n"
+        "rep = run_repo_xray('.', include_llm=False)\n"
+        "assert rep['files_scanned'] >= 1\n"
+        "print('NO_CWD_LAB_HIJACK_OK')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "NO_CWD_LAB_HIJACK_OK" in proc.stdout
+    assert not sentinel.exists(), "Untrusted CWD lab/spectrum.py was executed!"
+
+
 # ---------------------------------------------------------------------------
 # 5. Production Hardenings & P0 Regression Guards (Passthrough, Staleness,
 #    TSX/JSX, Large MD TOC, C++ Short Names, Container Guard, Packet Ranking,

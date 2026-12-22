@@ -42,6 +42,8 @@ def _both(top: Path, files: dict[str, str]) -> list[CodeGraph]:
         ("tools/main.ts", "import { pay } from '@/lib/rates';", "src/lib/rates.ts"),
         ("web/pages/main.ts", "import { pay } from '@/lib/rates';", "web/lib/rates.ts"),
         ("tools/main.ts", "import { pay } from '~/lib/rates';", "app/lib/rates.ts"),
+        ("src/main.ts", "const { pay } = await import('./rates');", "src/rates.ts"),
+        ("src/main.jsx", "const Pay = lazy(() => import(/* webpackChunkName: 'pay' */ '@/pay').then((m) => m.Pay));", "src/pay.jsx"),
         ("src/shop/main.py", "from shop.rates import pay", "src/shop/rates.py"),
         ("src/shop/main.py", "import shop.rates", "src/shop/rates.py"),
         ("tools/main.py", "from shop import rates", "src/shop/rates.py"),
@@ -171,8 +173,17 @@ def test_types_through_an_alias_are_no_link() -> None:
     entries = {path: extract_skeleton(text, path) for path, text in files.items()}
     assert any("nightRate" in entry.event_id for entry in entries["src/rates.ts"])
     assert _links(build_code_graph_from_sources(files, events_by_path=entries)) == set()
-    files["src/main.ts"] = "export const all = [nightRate];\n"  # without the import, the name of the function counts
+    files["src/main.ts"] = "import { nightRate } from '@/rates';\nexport const all = [nightRate];\n"  # and this one is a link
     assert _links(build_code_graph_from_sources(files, events_by_path=entries)) == {("src/main.ts", "src/rates.ts")}
+
+
+def test_an_import_in_a_type_or_in_a_comment_is_no_link(tmp_path: Path) -> None:
+    files = {
+        "main.ts": "export type Row = { pay: import('./rates').Pay; all: typeof import('./rates') };\nstart(); // then import('./rates')\n",
+        "rates.ts": "",
+    }
+    for graph in _both(tmp_path, files):
+        assert _links(graph) == set()
 
 
 def test_names_as_a_caller_may_give_them() -> None:

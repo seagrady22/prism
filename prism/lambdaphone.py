@@ -32,7 +32,7 @@ strict one-way import from `prism.eidophone` (zero package dependency cycles).
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import functools
 import math
 import pathlib
@@ -222,6 +222,9 @@ def _is_commit_header_token(tok: bytes) -> bool:
     )
 
 
+_LATEST_COMMITS = 3
+
+
 @dataclass(frozen=True)
 class CochangeHistory:
     """Validated, read-only git commit co-change statistics."""
@@ -230,6 +233,7 @@ class CochangeHistory:
     pair_cochanges: Mapping[str, Mapping[str, int]]
     commits_scanned: int
     error: str | None = None
+    latest: Mapping[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)  # the newest commits of a pair (a < b)
 
     def __post_init__(self) -> None:
         if not _is_nonneg_int(self.commits_scanned):
@@ -281,6 +285,7 @@ class CochangeHistory:
 
         object.__setattr__(self, "file_commits", MappingProxyType(clean_commits))
         object.__setattr__(self, "pair_cochanges", MappingProxyType(clean_pairs))
+        object.__setattr__(self, "latest", MappingProxyType(dict(self.latest)))
 
 
 def build_git_cochange(
@@ -290,9 +295,13 @@ def build_git_cochange(
     max_commits: int = 250,
     max_files_per_commit: int = 18,
     allowed_paths: Sequence[str] | frozenset[str] | None = None,
+    touching_only: bool = False,
     timeout_s: float = 15.0,
 ) -> CochangeHistory:
     """Extract first-parent git co-change counts up to `rev` (never leaks commits after `rev`).
+
+    With `touching_only`, `max_commits` counts only the commits that changed one of `allowed_paths`, so in a busy
+    repository a few files are followed further back than the last days. Each path goes on git's command line.
 
     Security & parsing invariants:
       - Rejects option-like (`-...`) or control-char `rev` values and passes `--` after `rev`.
@@ -335,28 +344,49 @@ def build_git_cochange(
     if len(resolved_sha) not in (40, 64) or any(b not in _HEX_BYTES for b in resolved_sha.encode("ascii")):
         return CochangeHistory({}, {}, 0, error=f"unexpected rev-parse output for {rev!r}")
 
+    # Resolve subdirectory prefix so we can omit `--relative` from `git log` and enforce
+    # `max_files_per_commit` against the commit's TRUE repo-wide file count.
+    prefix = ""
+    try:
+        pref_proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "rev-parse", "--show-prefix"],
+            cwd=str(root_p),
+            capture_output=True,
+            timeout=timeout_s,
+        )
+        if pref_proc.returncode == 0:
+            prefix = pref_proc.stdout.decode("utf-8", errors="surrogateescape").strip()
+            if prefix and not prefix.endswith("/"):
+                prefix += "/"
+    except (OSError, subprocess.SubprocessError):
+        prefix = ""
+
     try:
         proc = subprocess.run(
             [
                 "git",
+                "--literal-pathspecs",
                 "-c",
                 "core.quotepath=false",
                 "log",
+                "--full-diff",
                 "--no-show-signature",
                 "--first-parent",
                 "--diff-merges=first-parent",
-                "--relative",
                 f"-n{max_commits}",
                 "--name-only",
                 "-z",
                 "--pretty=tformat:%x1e%H%x1e",
                 resolved_sha,
                 "--",
+                *(sorted(allow_set) if touching_only and allow_set else ()),
             ],
             cwd=str(root_p),
             capture_output=True,
             timeout=timeout_s,
         )
+    except subprocess.TimeoutExpired:
+        return CochangeHistory({}, {}, 0, error=f"git log took more than {timeout_s:g} seconds")
     except (OSError, subprocess.SubprocessError) as exc:
         return CochangeHistory({}, {}, 0, error=f"git log unavailable: {exc}")
 
@@ -366,16 +396,21 @@ def build_git_cochange(
 
     file_commits: Counter[str] = Counter()
     pair_cochanges: dict[str, Counter[str]] = defaultdict(Counter)
+    latest: dict[tuple[str, str], tuple[str, ...]] = {}
     commits_scanned = 0
 
-    def _flush_commit(raw_paths: list[str]) -> None:
+    def _flush_commit(raw_paths: list[str], sha: str) -> None:
         nonlocal commits_scanned
         all_uniq = sorted(set(raw_paths))
-        # Mega-commit gate runs BEFORE allowlisting so a 500-file mass refactor touching 2
-        # allowed files never contaminates co-change coupling!
+        # Mega-commit gate runs BEFORE prefix/allowlist filtering so a 500-file mass refactor touching 2
+        # allowed files (even inside a subdirectory) never contaminates co-change coupling!
         if not all_uniq or len(all_uniq) > max_files_per_commit:
             return
-        kept = [p for p in all_uniq if allow_set is None or p in allow_set]
+        if prefix:
+            rel_paths = [p[len(prefix) :] for p in all_uniq if p.startswith(prefix)]
+        else:
+            rel_paths = all_uniq
+        kept = [p for p in rel_paths if allow_set is None or p in allow_set]
         if not kept:
             return
         commits_scanned += 1
@@ -387,9 +422,12 @@ def build_git_cochange(
                 b = kept[j]
                 pair_cochanges[a][b] += 1
                 pair_cochanges[b][a] += 1
+                if pair_cochanges[a][b] <= _LATEST_COMMITS:
+                    latest[a, b] = (*latest.get((a, b), ()), sha)
 
     # Exact NUL-framed binary parsing of `git log --name-only -z --pretty=tformat:%x1e%H%x1e`
     current_paths: list[str] = []
+    current_sha = ""
     expect_first_path = False
     in_commit = False
 
@@ -398,8 +436,9 @@ def build_git_cochange(
             continue
         if _is_commit_header_token(tok):
             if in_commit:
-                _flush_commit(current_paths)
+                _flush_commit(current_paths, current_sha)
             current_paths = []
+            current_sha = tok[1:-1].decode("ascii")
             in_commit = True
             expect_first_path = True
             continue
@@ -419,13 +458,14 @@ def build_git_cochange(
         current_paths.append(rel_path)
 
     if in_commit:
-        _flush_commit(current_paths)
+        _flush_commit(current_paths, current_sha)
 
     frozen_pairs: dict[str, dict[str, int]] = {k: dict(v) for k, v in pair_cochanges.items()}
     return CochangeHistory(
         file_commits=dict(file_commits),
         pair_cochanges=frozen_pairs,
         commits_scanned=commits_scanned,
+        latest=latest,
     )
 
 

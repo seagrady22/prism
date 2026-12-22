@@ -18,7 +18,7 @@ body:
     id: approach
     attributes:
       label: Proposed Design (High Level)
-      description: Outline the approach, affected modules, and whether any new dependencies are needed (core stays stdlib + NumPy).
+      description: Outline the approach, affected modules, and whether any new dependencies are needed (core stays Python 3.10+ stdlib only; optional deps belong in lab/).
     validations:
       required: true
   - type: textarea

@@ -218,10 +218,12 @@ def test_xray_includes_ast_defects_and_security_posture_zero_deps(tmp_path: Path
     assert any(s["scar_type"] == "in_parenthesized_str_not_tuple" for s in rep["scars"]["ast_defect_scars"])
 
     txt = format_xray_report(rep)
-    assert "WHITE-LIGHT SECURITY SPECTRUM POSTURE" in txt
-    assert "Trust-Boundary" in txt
-    assert "Structural/Parser" in txt
-    assert "Chromatic Pairs" in txt
+    assert "CODEBASE SURFACE & BOUNDARY TELEMETRY (UNGRADED — FACTS ONLY)" in txt
+    assert "Trust-Boundary I/O" in txt
+    assert "Broad exceptions" in txt
+    assert "Band token share" in txt
+    assert "CLI letter grades retired" in txt
+    assert "White-Light grade" not in txt
     assert "in_parenthesized_str_not_tuple" in txt
 
     # Verify zero external dependencies for prism.defects too
@@ -3378,6 +3380,118 @@ def test_mutate_dict_during_iteration_ignores_parameterized_keys() -> None:
     }
     hits = [f for f in scan_python_defects(buggy) if f["scar_type"] == "mutate_dict_during_iteration"]
     assert {(h["file"], h["line"]) for h in hits} == {("dict_views.py", 3), ("dict_views.py", 6)}
+
+
+def test_trust_boundary_ignores_comments_strings_and_markdown_and_marks_experimental() -> None:
+    """Suffix strings (e.g. lang_registry `'.tls'`), comments (`# tls`), and `.md` docs are not trust boundaries."""
+    sources = {
+        "prism/fake_registry.py": (
+            "SUFFIXES = (\n"
+            "    '.tls', '.seccomp', '.sandbox', '.ssl',\n"
+            ")\n"
+            "# subprocess tarfile os.replace chmod\n"
+            "def lookup(ext):\n"
+            "    return ext in SUFFIXES\n"
+        ),
+        "docs/notes.md": "# Architecture\n\nMentions tls, sandbox, and subprocess.\n",
+    }
+    posture = assess_security_posture(sources)
+    assert posture["calibration"] == "retired_uncalibrated_lexical_heuristic"
+    assert posture["grade_retired"] is True
+    assert posture["trust_boundary_files"] == 0
+    assert posture["trust_boundary_hotspots"] == []
+    assert posture["largest_trust_boundary_files"] == []
+
+
+def test_summarize_python_surface_counts_broad_excepts_silent_fallbacks_and_decisions() -> None:
+    from prism.defects import summarize_python_surface
+
+    srcs = {
+        "app/worker.py": (
+            "def big(items):\n"
+            "    out = [x for x in items if x > 0]\n"
+            "    match len(out):\n"
+            "        case 0:\n"
+            "            return []\n"
+            "        case _:\n"
+            "            pass\n"
+            "    for x in items:\n"
+            "        if x > 0 and x < 10:\n"
+            "            out.append(x)\n"
+            "    try:\n"
+            "        return out\n"
+            "    except Exception:\n"
+            "        return []\n"
+            "\n"
+            "def second():\n"
+            "    try:\n"
+            "        return 1\n"
+            "    except ValueError:\n"
+            "        return 0\n"
+            "    except BaseException:\n"
+            "        ...\n"
+        ),
+        "tests/test_worker.py": (
+            "def test_ok():\n"
+            "    try:\n"
+            "        assert True\n"
+            "    except Exception:\n"
+            "        pass\n"
+        ),
+    }
+    surf = summarize_python_surface(srcs, top_n=5)
+    assert surf["python_files_parsed"] == 1  # tests excluded
+    assert surf["broad_except_handlers"] == 2
+    assert surf["broad_except_files"] == 1
+    assert surf["silent_broad_except_handlers"] == 2  # `return []` and `...`
+    assert surf["largest_functions"][0]["symbol"] == "big"
+    # comprehension (1 loop + 1 if) + 2 match_cases + for + if + and + except = 8
+    assert surf["largest_functions"][0]["decisions"] == 8
+
+
+def test_lab_tar_extraction_helpers_fail_closed_and_pass_scanner(monkeypatch, tmp_path: Path) -> None:
+    """`lab/evolution_matrix.py` and `lab/haystack_benchmark.py` have 0 unfiltered tarfile fallbacks and reject TarSlip."""
+    import io
+    import tarfile
+    from lab import evolution_matrix, haystack_benchmark
+
+    lab_srcs = {
+        "lab/evolution_matrix.py": (PRISM_ROOT / "lab/evolution_matrix.py").read_text(encoding="utf-8"),
+        "lab/haystack_benchmark.py": (PRISM_ROOT / "lab/haystack_benchmark.py").read_text(encoding="utf-8"),
+    }
+    tar_scars = [s for s in scan_python_defects(lab_srcs) if s["scar_type"] == "tarfile_extractall_no_filter"]
+    assert tar_scars == []
+
+    # Build a malicious tar containing a path traversal member and a symlink member
+    def _make_tar(info: tarfile.TarInfo, payload: bytes = b"x") -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:") as tf:
+            if info.isfile():
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+            else:
+                tf.addfile(info)
+        return buf.getvalue()
+
+    traversal_info = tarfile.TarInfo("../escape.txt")
+    sym_info = tarfile.TarInfo("link")
+    sym_info.type = tarfile.SYMTYPE
+    sym_info.linkname = "/etc/passwd"
+    ok_info = tarfile.TarInfo("sub/ok.txt")
+
+    for mod in (evolution_matrix, haystack_benchmark):
+        monkeypatch.setattr(mod, "_HAS_TARFILE_DATA_FILTER", False)
+        out_dir = tmp_path / mod.__name__.replace(".", "_")
+        out_dir.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(_make_tar(traversal_info)), mode="r:") as tf:
+            with pytest.raises(ValueError, match="Unsafe tar member path"):
+                mod._safe_extract_tar(tf, out_dir)
+        with tarfile.open(fileobj=io.BytesIO(_make_tar(sym_info)), mode="r:") as tf:
+            with pytest.raises(ValueError, match="non-regular"):
+                mod._safe_extract_tar(tf, out_dir)
+        with tarfile.open(fileobj=io.BytesIO(_make_tar(ok_info, b"safe")), mode="r:") as tf:
+            mod._safe_extract_tar(tf, out_dir)
+        assert (out_dir / "sub/ok.txt").read_bytes() == b"safe"
 
 
 
