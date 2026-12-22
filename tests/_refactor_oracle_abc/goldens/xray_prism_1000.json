@@ -1,15 +1,16 @@
 {
-  "manifest_sha256": "5bdd40fe96bdfe025ca634349c298840faba236addb5977b59f87b81a8a03406",
+  "manifest_sha256": "116448155f4174cc90d01e665089317b64ea4a4e5c3704a26dcb113878e83768",
   "max_files": 1000,
   "report": {
     "architecture": {
-      "cycle_nodes": 0,
-      "dependency_cycles": 0,
-      "fiedler_value": 0.03238,
+      "cycle_nodes": 2,
+      "dependency_cycles": 1,
+      "fiedler_value": 0.01556,
       "languages_not_read": {
+        ".lean": 1,
         ".sh": 1
       },
-      "lcc_size": 355,
+      "lcc_size": 423,
       "load_bearing_core": [
         {
           "degree": 1304,
@@ -19,38 +20,52 @@
           "spine_score": 1304.0
         },
         {
-          "degree": 840,
+          "degree": 845,
           "file": "prism/skeleton_types.py",
           "hub_role": "core_module_hub",
           "nodal_modes": 4,
-          "spine_score": 840.0
+          "spine_score": 845.0
         },
         {
-          "degree": 342,
+          "degree": 355,
           "file": "prism/skeleton.py",
           "hub_role": "core_module_hub",
           "nodal_modes": 4,
-          "spine_score": 342.0
+          "spine_score": 355.0
         },
         {
-          "degree": 116,
-          "file": "prism/mcp_server.py",
+          "degree": 359,
+          "file": "prism/_native_loader.py",
           "hub_role": "core_module_hub",
           "nodal_modes": 3,
-          "spine_score": 87.0
+          "spine_score": 269.25
         },
         {
-          "degree": 113,
-          "file": "prism/cli.py",
+          "degree": 183,
+          "file": "prism/_ast_tape.py",
           "hub_role": "core_module_hub",
           "nodal_modes": 3,
-          "spine_score": 84.75
+          "spine_score": 137.25
         }
       ],
       "natural_subsystems_k": 4,
-      "nodes": 397,
-      "tests": 108,
-      "top_cycles": [],
+      "nodes": 482,
+      "tests": 125,
+      "top_cycles": [
+        {
+          "files": [
+            "lab/cartography/gaps/audit.py",
+            "lab/cartography/gaps/experiment.py"
+          ],
+          "internal_edges": 2,
+          "size": 2,
+          "weakest_feedback_edge": {
+            "dst": "lab/cartography/gaps/audit.py",
+            "src": "lab/cartography/gaps/experiment.py",
+            "weight": 1.0
+          }
+        }
+      ],
       "untested_hubs": [
         {
           "degree": 46,
@@ -64,6 +79,14 @@
           "degree": 32,
           "detail": "Load-bearing module (32 static couplings) has 0 direct or transitive test coverage",
           "file": "prism/lang_tier13.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 11,
+          "detail": "Load-bearing module (11 static couplings) has 0 direct or transitive test coverage",
+          "file": "site/build_site.py",
           "hub_role": "core_module_hub",
           "scar_type": "open_triad_untested_hub",
           "severity": "high"
@@ -87,15 +110,7 @@
         {
           "degree": 7,
           "detail": "Load-bearing module (7 static couplings) has 0 direct or transitive test coverage",
-          "file": "prism/lang_tier16.py",
-          "hub_role": "core_module_hub",
-          "scar_type": "open_triad_untested_hub",
-          "severity": "high"
-        },
-        {
-          "degree": 7,
-          "detail": "Load-bearing module (7 static couplings) has 0 direct or transitive test coverage",
-          "file": "prism/lang_tier17.py",
+          "file": "lab/cartography/balance/experiment.py",
           "hub_role": "core_module_hub",
           "scar_type": "open_triad_untested_hub",
           "severity": "high"
@@ -104,20 +119,20 @@
       "untested_hubs_count": 10
     },
     "compression": {
-      "boilerplate_reducible_pct": 82.1,
-      "files_parsed": 579,
+      "boilerplate_reducible_pct": 82.2,
+      "files_parsed": 782,
       "hydration_lossless_pct": 100.0,
       "multiband_ratio": 11.24,
-      "multiband_tokens": 306171,
-      "raw_tokens": 3441186,
-      "stub_ratio": 5.6,
-      "stub_tokens": 614760,
+      "multiband_tokens": 345171,
+      "raw_tokens": 3878481,
+      "stub_ratio": 5.62,
+      "stub_tokens": 690582,
       "top_languages": [
         {
-          "files": 459,
+          "files": 557,
           "language": "python(.py)",
-          "raw_tokens": 2561463,
-          "stub_ratio": 5.51
+          "raw_tokens": 2890979,
+          "stub_ratio": 5.66
         },
         {
           "files": 27,
@@ -132,10 +147,10 @@
           "stub_ratio": 32.87
         },
         {
-          "files": 47,
+          "files": 84,
           "language": "markdown(.md)",
-          "raw_tokens": 132775,
-          "stub_ratio": 4.92
+          "raw_tokens": 188068,
+          "stub_ratio": 4.68
         },
         {
           "files": 9,
@@ -144,13 +159,13 @@
           "stub_ratio": 14.16
         },
         {
-          "files": 1,
-          "language": ".pyi",
-          "raw_tokens": 39501,
-          "stub_ratio": 0.64
+          "files": 10,
+          "language": "ts/js",
+          "raw_tokens": 54822,
+          "stub_ratio": 20.63
         }
       ],
-      "total_events": 15099
+      "total_events": 16976
     },
     "files_left_out": {
       "over_the_limit": 0,
@@ -161,7 +176,7 @@
       ],
       "unreadable": []
     },
-    "files_scanned": 579,
+    "files_scanned": 782,
     "guard_ledger": {
       "active": false,
       "disqualified_rules": [],
@@ -206,7 +221,8 @@
       ],
       "critical": 0,
       "dataset_by_type": {
-        "unguarded_pii_or_secret_regex_gap": 1
+        "unguarded_pii_or_secret_regex_gap": 1,
+        "untracked_synthetic_feedback_loop": 1
       },
       "dataset_pipeline_scars": [
         {
@@ -225,16 +241,26 @@
           ],
           "scar_type": "unguarded_pii_or_secret_regex_gap",
           "severity": "high"
+        },
+        {
+          "detail": "Synthetic/distilled training data referenced without provenance, generator_model, or recursion/lineage tracking (model-collapse risk)",
+          "evidence": "synthetic data",
+          "file": "lab/continuation_paths.py",
+          "line": 4,
+          "scar_type": "untracked_synthetic_feedback_loop",
+          "severity": "high"
         }
       ],
       "eval_by_type": {},
       "eval_grader_scars": [],
-      "high": 9,
+      "high": 10,
       "languages_read_in_part": {
+        ".c": 1,
         ".cpp": 9,
         ".h": 3,
         ".hpp": 24,
-        ".js": 2,
+        ".js": 5,
+        ".lean": 1,
         ".mjs": 3,
         ".sh": 1,
         ".ts": 2
@@ -289,35 +315,35 @@
       ],
       "policy_scars": [],
       "python_files_not_read": [],
-      "total": 9
+      "total": 10
     },
     "security_posture": {
-      "bnd_pct": 8.85,
+      "bnd_pct": 8.8,
       "chromatic_pairs": {
         "CONTROLLER/CONTRACT": {
-          "bnd_pct": 9.5,
+          "bnd_pct": 8.9,
           "defects": 0,
           "major_band": "CONTROLLER",
-          "major_files": 2,
+          "major_files": 3,
           "major_token_pct": 0.7,
           "minor_band": "CONTRACT",
           "minor_files": 0,
           "minor_share_of_pair_pct": 0.0,
           "minor_token_pct": 0.0,
-          "pressure_to_bnd_r": 1.28,
+          "pressure_to_bnd_r": 1.31,
           "status": "open_major_only"
         },
         "DOMAIN/ARCH": {
-          "bnd_pct": 15.3,
+          "bnd_pct": 14.0,
           "defects": 0,
           "major_band": "DOMAIN",
           "major_files": 0,
           "major_token_pct": 0.0,
           "minor_band": "ARCH",
-          "minor_files": 45,
+          "minor_files": 62,
           "minor_share_of_pair_pct": 100.0,
-          "minor_token_pct": 3.7,
-          "pressure_to_bnd_r": 0.34,
+          "minor_token_pct": 4.2,
+          "pressure_to_bnd_r": 0.37,
           "status": "minor_only"
         },
         "INTEGRATION/UNIT": {
@@ -327,36 +353,36 @@
           "major_files": 1,
           "major_token_pct": 0.3,
           "minor_band": "UNIT",
-          "minor_files": 107,
-          "minor_share_of_pair_pct": 98.2,
-          "minor_token_pct": 15.3,
+          "minor_files": 124,
+          "minor_share_of_pair_pct": 98.4,
+          "minor_token_pct": 15.7,
           "pressure_to_bnd_r": 0.0,
           "status": "closed"
         },
         "MODEL/TYPES": {
           "bnd_pct": 8.4,
-          "defects": 9,
+          "defects": 10,
           "major_band": "MODEL",
-          "major_files": 417,
-          "major_token_pct": 79.5,
+          "major_files": 563,
+          "major_token_pct": 77.9,
           "minor_band": "TYPES",
           "minor_files": 1,
-          "minor_share_of_pair_pct": 0.2,
+          "minor_share_of_pair_pct": 0.1,
           "minor_token_pct": 0.1,
-          "pressure_to_bnd_r": 1.62,
+          "pressure_to_bnd_r": 1.57,
           "status": "closed"
         },
         "PROCESS/DEVOPS": {
-          "bnd_pct": 15.4,
+          "bnd_pct": 13.9,
           "defects": 0,
           "major_band": "PROCESS",
-          "major_files": 2,
-          "major_token_pct": 0.1,
+          "major_files": 23,
+          "major_token_pct": 0.7,
           "minor_band": "DEVOPS",
-          "minor_files": 3,
-          "minor_share_of_pair_pct": 63.4,
-          "minor_token_pct": 0.2,
-          "pressure_to_bnd_r": 0.45,
+          "minor_files": 4,
+          "minor_share_of_pair_pct": 32.3,
+          "minor_token_pct": 0.3,
+          "pressure_to_bnd_r": 0.6,
           "status": "closed"
         },
         "VIEW/INTERACTION": {
@@ -373,10 +399,10 @@
           "status": "minor_only"
         }
       },
-      "dependency_cycles": 0,
-      "elevated_risk_file_pct": 43.1,
-      "err_pct": 0.76,
-      "high_risk_file_pct": 38.9,
+      "dependency_cycles": 1,
+      "elevated_risk_file_pct": 38.2,
+      "err_pct": 0.79,
+      "high_risk_file_pct": 38.5,
       "hotspots": [
         {
           "band": "MODEL",
@@ -429,49 +455,49 @@
           "semantic_tokens": 248
         }
       ],
-      "major_band_pct": 80.6,
-      "mean_risk_score": 0.742,
-      "minor_band_pct": 19.4,
-      "ord_pct": 5.55,
+      "major_band_pct": 79.6,
+      "mean_risk_score": 0.734,
+      "minor_band_pct": 20.4,
+      "ord_pct": 5.34,
       "poles_12_pct": {
-        "BND": 8.85,
-        "END": 2.69,
-        "ENT": 52.56,
-        "ERR": 0.76,
-        "GEN": 1.49,
-        "LNK": 4.75,
-        "MAG": 12.19,
-        "ORD": 5.55,
-        "SEP": 6.39,
-        "SET": 3.44,
-        "TRN": 0.48,
-        "TRU": 0.85
+        "BND": 8.8,
+        "END": 2.51,
+        "ENT": 53.28,
+        "ERR": 0.79,
+        "GEN": 1.47,
+        "LNK": 5.06,
+        "MAG": 11.77,
+        "ORD": 5.34,
+        "SEP": 6.26,
+        "SET": 3.3,
+        "TRN": 0.52,
+        "TRU": 0.9
       },
       "posture_grade": "F",
-      "posture_score": 23,
-      "pressure_pct": 14.63,
-      "pressure_to_bnd_r": 1.485,
-      "prod_files": 471,
+      "posture_score": 18,
+      "pressure_pct": 14.11,
+      "pressure_to_bnd_r": 1.44,
+      "prod_files": 657,
       "se_band_pcts": {
-        "ARCH": 3.7,
+        "ARCH": 4.2,
         "CONTRACT": 0.0,
         "CONTROLLER": 0.7,
-        "DEVOPS": 0.2,
+        "DEVOPS": 0.3,
         "DOMAIN": 0.0,
         "INTEGRATION": 0.3,
         "INTERACTION": 0.0,
-        "MODEL": 79.5,
-        "PROCESS": 0.1,
+        "MODEL": 77.9,
+        "PROCESS": 0.7,
         "TYPES": 0.1,
-        "UNIT": 15.3,
+        "UNIT": 15.7,
         "VIEW": 0.0
       },
-      "shannon_entropy_h": 6.493,
+      "shannon_entropy_h": 6.529,
       "structural_integrity_grade": "F",
-      "structural_integrity_score": 22,
-      "tru_pct": 0.85,
-      "trust_boundary_bnd_pct": 10.35,
-      "trust_boundary_files": 121,
+      "structural_integrity_score": 16,
+      "tru_pct": 0.9,
+      "trust_boundary_bnd_pct": 10.14,
+      "trust_boundary_files": 164,
       "trust_boundary_grade": "F",
       "trust_boundary_hotspots": [
         {
@@ -509,10 +535,10 @@
           "bnd_pct": 1.6,
           "file": "prism/lang_registry.py",
           "is_trust_boundary": true,
-          "pressure_pct": 9.6,
-          "pressure_to_bnd_r": 3.743,
+          "pressure_pct": 9.7,
+          "pressure_to_bnd_r": 3.755,
           "risk_score": 1.0,
-          "semantic_tokens": 14611
+          "semantic_tokens": 14668
         },
         {
           "band": "MODEL",
@@ -525,12 +551,12 @@
           "semantic_tokens": 7558
         }
       ],
-      "trust_boundary_r": 1.112,
-      "trust_boundary_score": 28,
-      "trust_boundary_tru_err_pct": 2.65,
-      "unit_band_pct": 15.6,
+      "trust_boundary_r": 1.103,
+      "trust_boundary_score": 25,
+      "trust_boundary_tru_err_pct": 2.66,
+      "unit_band_pct": 16.0,
       "white_light_grade": "F",
-      "white_light_score": 23
+      "white_light_score": 18
     },
     "target": "prism_root_1000",
     "yaml_benchmark_saturation": null

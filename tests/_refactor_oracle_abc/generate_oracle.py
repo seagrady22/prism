@@ -1,7 +1,7 @@
 """Stage 0 frozen oracle generator for the Prism A+B+C=P native refactor.
 
 Generates immutable JSON baselines directly from the merged pure-Python baseline `P`
-(`4279d39`, merging `origin/main` `1b11e08` into `feat/native-engine-v020` + Step 1 review fixes).
+(`13e5504`, merging `origin/main` `3ed02d8` into `feat/native-engine-v020`).
 Run once at oracle refresh; do NOT mutate `tests/_refactor_oracle_abc/` during Step 2 & Step 3.
 """
 from __future__ import annotations
