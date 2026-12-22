@@ -210,3 +210,99 @@ def test_the_limit_counts_only_commits_that_touch_these_files(shop: Path) -> Non
     # a change of many files says nothing about two of them, and is still seen as one
     _commit(shop, 30, "crew.py", "[id].ts", *(f"n{n}.py" for n in range(20)))
     assert build_git_cochange(shop, allowed_paths=names, touching_only=True).pair_cochanges["crew.py"] == {"[id].ts": 4}
+
+
+def test_js_comments_strings_and_dynamic_exprs_do_not_fabricate_imports() -> None:
+    from prism.eidophone import _extract_js_imports_split
+
+    assert _extract_js_imports_split('const help = "import(\'./x\')"', "t.ts") == ([], [], set())
+    assert _extract_js_imports_split("// require('./x')", "t.ts") == ([], [], set())
+    assert _extract_js_imports_split("/*\nimport './x';\n*/", "t.ts") == ([], [], set())
+    assert _extract_js_imports_split("const m = import('./x' + env)", "t.ts") == ([], [], set())
+    assert _extract_js_imports_split("import('./x').constructor", "t.ts") == (["./x"], [], set())
+    assert _extract_js_imports_split("const a = import(/* ** */'./x')", "t.ts") == (["./x"], [], set())
+    assert _extract_js_imports_split("const a = import/*ok*/('./x')", "t.ts") == (["./x"], [], set())
+    assert _extract_js_imports_split('import(\n  /* webpackChunkName: "p" */\n  "./page"\n)', "t.ts") == (["./page"], [], set())
+    assert _extract_js_imports_split('import( /* c */ "./page")', "t.ts") == (["./page"], [], set())
+    assert _extract_js_imports_split("type Row = import('./x').Row", "t.ts") == ([], ["./x"], set())
+
+    # Block comment package import and wildcard/side-effect generic-segment imports must not fabricate links
+    pkg = {"packages/rates/src/index.ts": "export function nightRate(x: number) {\n  return x;\n}\n"}
+    commented = {**pkg, "app.ts": "/*\nimport { nightRate } from '@acme/rates';\n*/\nexport const x = 1;\n"}
+    assert _links(commented) == set()
+    generic_wild = {**pkg, "app.ts": "import * as ui from '@acme/ui/src';\nimport '@acme/polyfill/src';\nexport const x = nightRate(1);\n"}
+    assert _links(generic_wild) == set()
+
+    typed_pkg = {**pkg, "app.ts": "import type { nightRate } from '@acme/rates';\nexport type R = typeof nightRate;\n"}
+    assert _links(typed_pkg) == set()
+    from prism.lambdaphone import CochangeHistory
+
+    co = CochangeHistory(
+        {"app.ts": 4, "packages/rates/src/index.ts": 4},
+        {"app.ts": {"packages/rates/src/index.ts": 4}, "packages/rates/src/index.ts": {"app.ts": 4}},
+        4,
+    )
+    assert compute_graph_spectrum(typed_pkg, _entries(typed_pkg), cochange=co)["hidden_contracts"] == []
+
+    # Classic JS script mentioning "exports" inside a string literal stays a classic script; `.mjs` is always a module
+    classic = {
+        "rates.js": 'function nightRate(x) {\n  return "our exports are great " + x;\n}\n',
+        "pay.js": "function pay(x) {\n  return nightRate(x);\n}\n",
+    }
+    assert _links(classic) == {("pay.js", "rates.js")}
+    mjs = {
+        "a.mjs": "function nightRate() {\n  return 1;\n}\n",
+        "b.js": 'const x = "nightRate";\n',
+    }
+    assert _links(mjs) == set()
+
+
+def test_barrels_eager_import_module_and_plain_strings_in_symbol_graph() -> None:
+    # Barrel re-exports preserve symbol call edges across `__init__.py`
+    barrel = {
+        "pkg/rates.py": "def compute_night_rate(x):\n    return x * 2\n",
+        "pkg/__init__.py": "from pkg.rates import compute_night_rate\n",
+        "app.py": "from pkg import compute_night_rate\n\ndef run(x):\n    return compute_night_rate(x)\n",
+    }
+    assert _calls(barrel) == {("app.py::run", "pkg/rates.py::compute_night_rate")}
+
+    # Eager module-scope `importlib.import_module` creates a link; deferred function-body loader does not create a cycle
+    dyn = {
+        "app/boot.py": 'import importlib\nmod = importlib.import_module("app.plugin")\n',
+        "app/plugin.py": 'def lazy_back():\n    import importlib\n    return importlib.import_module("app.boot")\n',
+    }
+    assert _links(dyn) == {("app/boot.py", "app/plugin.py")}
+
+    # Plain non-interpolated string literals in Python/Go (including `if "only"` and `f("only")`) never fabricate links
+    py_str = {
+        "a.py": 'from b import rate\n\ndef mainF(x):\n    if "only":\n        return f("only")\n',
+        "b.py": "def rate():\n    return 1\n\ndef only():\n    return 2\n",
+    }
+    assert _calls(py_str) == set()
+    go_str = {
+        "a.go": "package x\nfunc NightRate() int {\n\treturn 1\n}\n",
+        "b.go": 'package x\nfunc Mail() string {\n\treturn "NightRate"\n}\n',
+    }
+    assert _links(go_str) == set()
+
+
+def test_subdir_mega_commit_gate_and_windows_drive_case(tmp_path: Path) -> None:
+    from types import SimpleNamespace as NS
+    from unittest.mock import patch
+
+    _git(tmp_path, "init", "-q")
+    sub = tmp_path / "pkg"
+    sub.mkdir()
+    # Commit touching 2 files inside pkg/ plus 20 files outside pkg/ (>18 total) must be skipped even from cwd=pkg
+    _commit(tmp_path, 1, "pkg/a.py", "pkg/b.py", *(f"outside/f{n}.py" for n in range(20)))
+    h = build_git_cochange(sub, allowed_paths=frozenset({"a.py", "b.py"}), touching_only=True)
+    assert h.commits_scanned == 0 and h.pair_cochanges == {}
+
+    # Mixed-case Windows drive letters (`C:\proj` vs `c:\proj`) belong to the same project
+    with patch("prism.mcp_server.build_git_cochange") as mock_co:
+        mock_co.return_value = build_git_cochange(sub, max_commits=0)
+        PrismMCPServer._changes_together(
+            {"f": "a.py", "g": "b.py"},
+            [NS(label="f", real_path=r"C:\proj\a.py"), NS(label="g", real_path=r"c:\proj\b.py")],
+        )
+        assert mock_co.called

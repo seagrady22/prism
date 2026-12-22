@@ -732,3 +732,36 @@ def test_public_coverage_claims_match_source() -> None:
         assert not re.search(r"\d+\+`? lang", text)
     assert "2-second" not in readme.lower()
     assert not re.search(r"context[^.\n]*losslessly", readme, re.IGNORECASE)
+    assert "byte-exact source hydration" not in readme.lower()
+
+
+def test_xray_even_sampling_keeps_tail_tests_and_labels_experimental_posture(tmp_path: Path) -> None:
+    """`_collect_xray_sources` spreads samples evenly instead of prefix-truncating `tests/` when N < 2*cap."""
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "tests").mkdir()
+    for idx in range(40):
+        (tmp_path / "pkg" / f"m{idx:03d}.py").write_text(f"def f{idx}(x):\n    return x + {idx}\n", encoding="utf-8")
+    for idx in range(10):
+        (tmp_path / "tests" / f"test_m{idx:03d}.py").write_text(f"def test_f{idx}():\n    assert True\n", encoding="utf-8")
+
+    # 50 code files with max_files=35 previously gave step = 50 // 35 == 1 and dropped all 10 tests!
+    sampled = cli._collect_xray_sources(tmp_path, max_files=35)
+    assert len(sampled) == 35
+    test_hits = [k for k in sampled if k.startswith("tests/")]
+    assert len(test_hits) >= 5
+
+    rep = run_repo_xray(tmp_path, max_files=35, include_llm=False)
+    assert rep["security_posture"]["calibration"] == "experimental_uncalibrated_lexical_heuristic"
+    txt = format_xray_report(rep)
+    assert "EXPERIMENTAL · UNCALIBRATED LEXICAL HEURISTIC" in txt
+
+
+def test_challenge_venue_and_zero_dep_issue_template_consistency() -> None:
+    """Challenge issue template, ledger, AGENTS.md, and proposal.yml agree on zero-deps and challenge rules."""
+    assert (PRISM_ROOT / "docs/CLAIMS_AND_CHALLENGES.md").is_file()
+    challenge_yml = (PRISM_ROOT / ".github/ISSUE_TEMPLATE/challenge.yml").read_text(encoding="utf-8")
+    proposal_yml = (PRISM_ROOT / ".github/ISSUE_TEMPLATE/proposal.yml").read_text(encoding="utf-8")
+    agents_md = (PRISM_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Skeptic Challenge" in challenge_yml
+    assert "stdlib + NumPy" not in proposal_yml
+    assert "CLAIMS_AND_CHALLENGES.md" in agents_md

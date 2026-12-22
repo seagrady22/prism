@@ -2766,14 +2766,17 @@ class PrismMCPServer:
         """How often these files changed in the same commit, or None for a single file."""
         if len(fingerprints) < 2:
             return None
-        tops: set[str] = set()  # the folder that the labels start from
+        tops: dict[str, str] = {}  # normalized key -> original folder that the labels start from
         for fp in fingerprints:
             real, label = fp.real_path.replace("\\", "/"), event_labels[fp.label]
-            tops.add(real[: -len(label)] if real.endswith(f"/{label}") else real)
+            top = real[: -len(label)] if real.endswith(f"/{label}") else real
+            # Windows drive letters (`C:/...` vs `c:/...`) denote the same project root.
+            norm_key = (top[0].lower() + top[1:]) if (len(top) >= 2 and top[1] == ":" and top[0].isalpha()) else top
+            tops.setdefault(norm_key, top)
         if len(tops) != 1:
             return CochangeHistory({}, {}, 0, error="the files are of more than one project")
         names = frozenset(event_labels.values())
-        return build_git_cochange(tops.pop(), max_commits=1_000, allowed_paths=names, touching_only=True, timeout_s=5.0)
+        return build_git_cochange(next(iter(tops.values())), max_commits=1_000, allowed_paths=names, touching_only=True, timeout_s=5.0)
 
     @_says_what_it_left_out
     def tool_prism_spectrum(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:

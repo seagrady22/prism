@@ -88,10 +88,24 @@ _JS_IMPORT_STMT_RX = re.compile(_JS_IMPORT_STMT % r"""\.[^'"]*|[@~]/[^'"]+""")
 _JS_PACKAGE_IMPORT_RX = re.compile(_JS_IMPORT_STMT % r"""(?!\.|[@~]/)[^'"]+""")  # 'react', or '@shop/rates' of the same project
 #: `import('./clock')` runs when the code gets there. After `typeof`, or before the name of a type, it is no more than a type.
 _JS_LAZY_IMPORT_RX = re.compile(
-    r"""(?P<of>\btypeof\s+)?(?<![\w$.])import\s*\(\s*(?:/\*[^*]*\*/\s*)?['"](?P<spec>\.[^'"]*|[@~]/[^'"]+)['"]"""
-    r"""(?P<name>\s*\)\s*\.(?!\s*(?:then|catch|finally)\b))?"""
+    r"""(?P<of>\btypeof\s+)?(?<![\w$.])(?P<kw>import)\s*\(\s*['"](?P<spec>\.[^'"]*|[@~]/[^'"]+)['"]\s*\)"""
+    r"""(?P<name>\s*\.(?!\s*(?:then|catch|finally|constructor)\b))?"""
+)
+_JS_MASK_RX = re.compile(
+    r'("(?P<dq>(?:\\.|[^"\\\r\n])*)"|\'(?P<sq>(?:\\.|[^\'\\\r\n])*)\'|`(?P<tq>(?:\\.|[^`\\])*)`|'
+    r'(?P<cm>/\*[\s\S]*?\*/|//[^\r\n]*)|'
+    r'(?<=[=(,:!&|?\[])\s*(?P<rx>/(?![/*])(?:\\.|[^/\\\r\n])+/[gimsuy]*))'
 )
 _JS_MODULE_RX = re.compile(r"^[ \t]*(?:import|export)\b|\brequire\s*\(|\bexports\b", re.MULTILINE)
+_ALWAYS_MODULE_JS_SUFFIXES: frozenset[str] = frozenset({".mjs", ".cjs", ".mts", ".cts"})
+_GENERIC_PKG_STEMS: frozenset[str] = frozenset({"src", "lib", "dist", "index", "build", "pkg", "packages", "app", "apps"})
+_BARREL_NAMES: frozenset[str] = frozenset(
+    {
+        "__init__.py", "__init__.pyi",
+        "index.js", "index.jsx", "index.mjs", "index.cjs",
+        "index.ts", "index.tsx", "index.mts", "index.cts",
+    }
+)
 _JS_TYPE_PREFIX_RX = re.compile(r"^type(?:\s|\{|\*)")
 _JS_INLINE_TYPE_SPEC_RX = re.compile(r"^type\s+(?:[^\W\d]|\$)")
 _CPP_INCLUDE_RX = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)', re.MULTILINE)
@@ -204,12 +218,68 @@ def _is_type_only_js_clause(clause: str) -> bool:
     return False
 
 
-def _extract_js_imports_split(txt: str, rel: str) -> tuple[list[str], list[str], set[str]]:
+def _blank_preserving_newlines(segment: str) -> str:
+    return "".join(ch if ch in ("\n", "\r") else " " for ch in segment)
+
+
+def _mask_js_code(txt: str) -> tuple[str, str]:
+    """Return length-preserving `(no_comments, no_strings_or_comments)` views of JS/TS source."""
+    nc_parts: list[str] = []
+    ns_parts: list[str] = []
+    pos = 0
+    for m in _JS_MASK_RX.finditer(txt):
+        start, end = m.span()
+        if start > pos:
+            chunk = txt[pos:start]
+            nc_parts.append(chunk)
+            ns_parts.append(chunk)
+        tok = m.group(0)
+        if m.group("cm") is not None:
+            blank = _blank_preserving_newlines(tok)
+            nc_parts.append(blank)
+            ns_parts.append(blank)
+        elif m.group("rx") is not None:
+            nc_parts.append(tok)
+            ns_parts.append(_blank_preserving_newlines(tok))
+        else:
+            # String or template literal: keep intact in `no_comments`, blank interior in `no_strings_or_comments`
+            nc_parts.append(tok)
+            if len(tok) >= 2:
+                ns_parts.append(tok[0] + _blank_preserving_newlines(tok[1:-1]) + tok[-1])
+            else:
+                ns_parts.append(_blank_preserving_newlines(tok))
+        pos = end
+    if pos < len(txt):
+        tail = txt[pos:]
+        nc_parts.append(tail)
+        ns_parts.append(tail)
+    return "".join(nc_parts), "".join(ns_parts)
+
+
+def _js_match_in_code(no_comments: str, no_strings: str, m: re.Match[str]) -> bool:
+    """True when the matched keyword (`import`/`export`/`require`/`typeof`) lies outside strings."""
+    seg = m.group(0)
+    for offset, ch in enumerate(seg):
+        if ch.isalpha():
+            pos = m.start() + offset
+            return no_strings[pos] == no_comments[pos]
+    return False
+
+
+def _extract_js_imports_split(
+    txt: str,
+    rel: str,
+    *,
+    _masked: tuple[str, str] | None = None,
+) -> tuple[list[str], list[str], set[str]]:
     """Split the relative imports of the JS/TS file ``rel`` into `(runtime_specs, type_only_specs, type_only_symbols)`."""
+    no_comments, no_strings = _masked if _masked is not None else _mask_js_code(txt)
     runtime_specs: list[str] = []
     type_only_specs: list[str] = []
     type_only_syms: set[str] = set()
-    for m in _JS_IMPORT_STMT_RX.finditer(txt):
+    for m in _JS_IMPORT_STMT_RX.finditer(no_comments):
+        if not _js_match_in_code(no_comments, no_strings, m):
+            continue
         clause = m.group("clause")
         spec = m.group("spec")
         if clause is not None and _is_type_only_js_clause(clause):
@@ -219,8 +289,10 @@ def _extract_js_imports_split(txt: str, rel: str) -> tuple[list[str], list[str],
                     type_only_syms.add(ident)
             continue
         runtime_specs.append(spec)
-    if _JS_LAZY_IMPORT_RX.search(txt):
-        for m in _JS_LAZY_IMPORT_RX.finditer(_strip_comments_and_strings(txt, path=rel, keep_strings=True)):
+    if "import" in no_comments:
+        for m in _JS_LAZY_IMPORT_RX.finditer(no_comments):
+            if not _js_match_in_code(no_comments, no_strings, m):
+                continue
             (type_only_specs if m["of"] or m["name"] else runtime_specs).append(m["spec"])
     return runtime_specs, type_only_specs, type_only_syms
 
@@ -364,6 +436,52 @@ def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, 
                 base = "." + ".".join(cur_parts[: -node.level] + ([base] if base else []))
             start = base.rstrip(".")
             out.append((base, tuple(f"{start}.{alias.name}" for alias in node.names if alias.name != "*")))
+    if "import_module" in txt or "__import__" in txt:
+        # Track module-scope eager `importlib.import_module("pkg.mod")` / `__import__("pkg.mod")` calls.
+        # Deferred function-body lazy loaders (e.g. cycle-breaking callbacks) are intentionally excluded
+        # from the static import graph so lazy boot hooks do not manufacture false import cycles.
+        seen_dyn: set[str] = set()
+        walk_stack: list[ast.AST] = list(tree.body)
+        while walk_stack:
+            node = walk_stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            walk_stack.extend(ast.iter_child_nodes(node))
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            is_dyn = (
+                (isinstance(fn, ast.Name) and fn.id in ("import_module", "__import__"))
+                or (isinstance(fn, ast.Attribute) and fn.attr == "import_module")
+            )
+            if not is_dyn or not node.args:
+                continue
+            arg0 = node.args[0]
+            if not (isinstance(arg0, ast.Constant) and isinstance(arg0.value, str)):
+                continue
+            mod_s = arg0.value.strip()
+            if not mod_s:
+                continue
+            if mod_s.startswith("."):
+                pkg_expr = node.args[1] if len(node.args) >= 2 else next((kw.value for kw in node.keywords if kw.arg == "package"), None)
+                if isinstance(pkg_expr, ast.Constant) and isinstance(pkg_expr.value, str) and pkg_expr.value:
+                    pkg_parts = pkg_expr.value.split(".")
+                elif isinstance(pkg_expr, ast.Name) and pkg_expr.id == "__package__":
+                    pkg_parts = cur_parts[:-1]
+                else:
+                    continue
+                dots = len(mod_s) - len(mod_s.lstrip("."))
+                rem = mod_s[dots:]
+                up = dots - 1
+                if up > len(pkg_parts):
+                    continue
+                resolved = ".".join((pkg_parts[:-up] if up else pkg_parts) + ([rem] if rem else []))
+                if resolved and resolved not in seen_dyn:
+                    seen_dyn.add(resolved)
+                    out.append((resolved, ()))
+            elif mod_s not in seen_dyn:
+                seen_dyn.add(mod_s)
+                out.append((mod_s, ()))
     return out
 
 
@@ -1504,9 +1622,17 @@ def build_code_graph_from_sources(
         if unique_sym_owners and suffix_of(rel) not in _NON_CODE_SUFFIXES
     }
     families = [family_of(rel) for rel in nodes]
+    js_masked: dict[str, tuple[str, str]] = {
+        rel: _mask_js_code(text)
+        for rel, text in sources_by_path.items()
+        if suffix_of(rel) in _SCRIPT_SUFFIXES or suffix_of(rel) in _COMPONENT_SUFFIXES
+    }
     # Python files, JS/TS modules and components: a file that uses one of these has to import it
     by_import = [
-        family == "python" or suffix_of(rel) in _COMPONENT_SUFFIXES or (family == "js_ts" and _JS_MODULE_RX.search(code.get(rel, "")) is not None)
+        family == "python"
+        or suffix_of(rel) in _COMPONENT_SUFFIXES
+        or suffix_of(rel) in _ALWAYS_MODULE_JS_SUFFIXES
+        or (family == "js_ts" and _JS_MODULE_RX.search(js_masked.get(rel, ("", ""))[1]) is not None)
         for rel, family in zip(nodes, families)
     ]
     places = [frozenset(pathlib.PurePosixPath(_plain_rel(rel)).with_suffix("").parts) for rel in nodes]
@@ -1520,6 +1646,7 @@ def build_code_graph_from_sources(
         runtime_js_targets: set[int] = set()
         type_only_js_syms: set[str] = set()
         from_package: dict[str, str] = {}  # `rates` for a name that it imports from '@shop/rates', which may be packages/rates/index.ts
+        type_only_pkg: dict[str, str] = {}
         is_script = suf in _SCRIPT_SUFFIXES or suf in _COMPONENT_SUFFIXES
         if suf in (".py", ".pyw"):
             tops = files.python_tops(plain)
@@ -1531,7 +1658,9 @@ def build_code_graph_from_sources(
                     elif j is None and base[0] != "." and base.split(".", 1)[0] not in sys.stdlib_module_names:
                         from_package[sub.rpartition(".")[2]] = base.rpartition(".")[2]
         elif is_script:
-            rt_specs, type_specs, type_only_js_syms = _extract_js_imports_split(txt, plain)
+            masked = js_masked.get(rel) or _mask_js_code(txt)
+            no_comments, no_strings = masked
+            rt_specs, type_specs, type_only_js_syms = _extract_js_imports_split(txt, plain, _masked=masked)
             for raw_imp in rt_specs:
                 j = files.script(plain, raw_imp, self_idx)
                 if j is not None:
@@ -1543,9 +1672,25 @@ def build_code_graph_from_sources(
                     type_only_js_targets.add(j)
             if self_idx is not None:
                 type_links.update((self_idx, j) for j in type_only_js_targets - runtime_js_targets)
-            for m in _JS_PACKAGE_IMPORT_RX.finditer(txt):
-                if m["clause"] and not _is_type_only_js_clause(m["clause"]):
-                    from_package.update(dict.fromkeys(names_in(m["clause"], _SYM_WORD_RX), posixpath.splitext(posixpath.basename(m["spec"]))[0]))
+            for m in _JS_PACKAGE_IMPORT_RX.finditer(no_comments):
+                if not _js_match_in_code(no_comments, no_strings, m):
+                    continue
+                stem = posixpath.splitext(posixpath.basename(m["spec"]))[0]
+                if not stem or stem in _GENERIC_PKG_STEMS:
+                    continue
+                clause = m["clause"]
+                if clause and _is_type_only_js_clause(clause):
+                    for ident in names_in(clause, _SYM_WORD_RX):
+                        if ident not in ("type", "from"):
+                            type_only_js_syms.add(ident)
+                            type_only_pkg[ident] = stem
+                elif clause and "*" not in clause:
+                    from_package.update(dict.fromkeys(names_in(clause, _SYM_WORD_RX), stem))
+            if self_idx is not None and type_only_pkg:
+                for ident, stem in type_only_pkg.items():
+                    for j in unique_sym_owners.get(ident, ()):
+                        if j != self_idx and families[j] == "js_ts" and stem in places[j] and j not in runtime_js_targets:
+                            type_links.add((self_idx, j))
         elif suf in _C_SUFFIXES:
             norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
             for m in _CPP_INCLUDE_RX.finditer(norm_txt):
@@ -1603,7 +1748,7 @@ def build_code_graph_from_sources(
     for trel in test_nodes:
         hits = _find_targets_in_memory(trel, sources_by_path[trel], None)
         if not hits:
-            stem = pathlib.PurePosixPath(trel).stem
+            stem = pathlib.PurePosixPath(trel.replace("\\", "/")).stem
             for pref in ("test_",):
                 if stem.startswith(pref):
                     stem = stem[len(pref):]
@@ -1620,6 +1765,32 @@ def build_code_graph_from_sources(
     return _finalize_code_graph(root, nodes, test_nodes, dir_weights, test_to_src, frozenset(type_links))
 
 
+def _expand_barrel_links(linked: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Allow symbol call links across re-export barrels (`__init__.py`, `index.ts`/`.js`) without transitive blow-up."""
+    barrel_out: dict[str, set[str]] = defaultdict(set)
+    for src, dst in linked:
+        if pathlib.PurePosixPath(src.replace("\\", "/")).name.lower() in _BARREL_NAMES:
+            barrel_out[src].add(dst)
+    if not barrel_out:
+        return linked
+    expanded = set(linked)
+    for src, dst in linked:
+        if dst not in barrel_out:
+            continue
+        stack = [dst]
+        seen = {src, dst}
+        while stack:
+            cur = stack.pop()
+            for nxt in barrel_out.get(cur, ()):
+                if nxt in seen:
+                    continue
+                seen.add(nxt)
+                expanded.add((src, nxt))
+                if nxt in barrel_out:
+                    stack.append(nxt)
+    return expanded
+
+
 def _build_symbol_graph(
     sources_by_path: Mapping[str, str],
     events_by_path: Mapping[str, Sequence[Any]],
@@ -1633,6 +1804,7 @@ def _build_symbol_graph(
     files = file_graph or build_code_graph_from_sources(sources_by_path, events_by_path=events_by_path)
     linked = {(files.nodes[a], files.nodes[b]) for a, b, _weight in files.directed_edges}
     linked.update((test, src) for test, srcs in files.test_to_src.items() for src in srcs)
+    linked = _expand_barrel_links(linked)
     tests = frozenset(files.test_nodes)  # which of these uses which isn't in there
     code_evs: list[tuple[str, Any]] = []
     for p in sorted(events_by_path.keys()):

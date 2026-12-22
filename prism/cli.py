@@ -119,6 +119,16 @@ def _left_out_line(left_out: Mapping[str, Any], limit: str = "--max-files") -> s
     return f"Not looked at: {' · '.join(parts)}" if parts else ""
 
 
+def _sample_evenly(items: Sequence[Path], limit: int) -> list[Path]:
+    """Select `limit` items spread evenly across sorted `items` (no alphabetical prefix truncation)."""
+    n = len(items)
+    if limit <= 0 or n == 0:
+        return []
+    if n <= limit:
+        return list(items)
+    return [items[(i * n) // limit] for i in range(limit)]
+
+
 def _collect_xray_sources(
     root: Path,
     *,
@@ -177,15 +187,13 @@ def _collect_xray_sources(
         if len(code_first) <= cap_code:
             chosen.extend(code_first)
         elif cap_code > 0:
-            step = max(1, len(code_first) // cap_code)
-            chosen.extend(code_first[::step][:cap_code])
+            chosen.extend(_sample_evenly(code_first, cap_code))
         rem = max_files - len(chosen)
         if cfg_docs and rem > 0:
             if len(cfg_docs) <= rem:
                 chosen.extend(cfg_docs)
             else:
-                step_d = max(1, len(cfg_docs) // rem)
-                chosen.extend(cfg_docs[::step_d][:rem])
+                chosen.extend(_sample_evenly(cfg_docs, rem))
         left["over_the_limit"] += len(cands) - len(chosen)
         cands = sorted(chosen, key=lambda p: p.relative_to(base).as_posix())
 
@@ -517,8 +525,8 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "4. WHITE-LIGHT SECURITY SPECTRUM POSTURE (6 MAJOR<->MINOR PAIRS + TRUST-BOUNDARY)",
-                f"   White-Light grade : {posture['white_light_grade']} ({posture['white_light_score']}/100 — weakest-link composite across all domains)",
+                "4. WHITE-LIGHT SECURITY SPECTRUM POSTURE (EXPERIMENTAL · UNCALIBRATED LEXICAL HEURISTIC)",
+                f"   White-Light grade : {posture['white_light_grade']} ({posture['white_light_score']}/100 — experimental lexical heuristic, not a security audit)",
                 f"   Trust-Boundary    : {posture['trust_boundary_grade']} ({posture['trust_boundary_score']}/100 · {posture['trust_boundary_files']} boundary files · R={posture['trust_boundary_r']} · BND={posture['trust_boundary_bnd_pct']}% · TRU+ERR={posture['trust_boundary_tru_err_pct']}%)",
                 f"   Structural/Parser : {posture['structural_integrity_grade']} ({posture['structural_integrity_score']}/100 · Major={posture['major_band_pct']}% / Minor={posture['minor_band_pct']}% · UNIT/INT={posture['unit_band_pct']}% · cycles={posture['dependency_cycles']} · R={posture['pressure_to_bnd_r']})",
             ]

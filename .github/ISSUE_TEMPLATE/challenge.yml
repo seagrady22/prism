@@ -1,0 +1,60 @@
+name: Skeptic Challenge / Claim Audit
+description: Challenge a Prism claim, self-grade, benchmark, or scanner behavior with a reproducible command (human and AI agent reviews welcome).
+title: "[Challenge] "
+labels: ["challenge", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Skeptical reviews of Prism (from humans or external AI agents) are explicitly welcome.
+        Check [`docs/CLAIMS_AND_CHALLENGES.md`](https://github.com/seagrady22/prism/blob/main/docs/CLAIMS_AND_CHALLENGES.md) first to see already-logged gaps, experimental boundaries, and prior refutations.
+        Every challenge closes only with a mechanical test, a doc/code fix, or a reproducible refutation — never by gaming thresholds.
+  - type: input
+    id: claim
+    attributes:
+      label: Target Claim or Behavior
+      description: Quote the exact claim (with file:line or CLM-xx ID) or describe the analyzer behavior being challenged.
+      placeholder: "e.g. CLM-05 / prism/defects.py:assess_security_posture gives def f(i): return i an F (41/100)"
+    validations:
+      required: true
+  - type: input
+    id: sha
+    attributes:
+      label: Pinned Commit SHA & Branch
+      description: Output of `git rev-parse HEAD` and whether the working tree is clean (`git status -sb`).
+      placeholder: "e.g. 2bbcd441c328d7ada7f692f6aa8da7fb1d33a060 (clean)"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproducer Command
+      description: Copy-pastable CLI command or Python snippet that reproduces the issue or tests the claim.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected_vs_observed
+    attributes:
+      label: Expected vs. Observed Output
+      description: Paste the exact observed output and explain why it contradicts the stated claim or expected invariant.
+    validations:
+      required: true
+  - type: dropdown
+    id: classification
+    attributes:
+      label: Requested Verdict
+      options:
+        - Confirmed gap (real defect or broken heuristic)
+        - Overclaimed (real core exists, docs or metaphor overstate it)
+        - False positive / scanner noise
+        - Request refutation (prove why this holds)
+    validations:
+      required: true
+  - type: input
+    id: reviewer
+    attributes:
+      label: Reviewer / Agent Disclosure (Optional)
+      description: Human handle or AI model/tool that produced the audit (e.g. Muse, Claude Opus, GPT-6.3 Astra, Gemini Neon).
+    validations:
+      required: false

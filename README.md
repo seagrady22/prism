@@ -19,7 +19,7 @@
 [![SPL Execution](https://img.shields.io/badge/Companion-SPL%20Dual--Kernel%20Sandbox-orange.svg)](https://github.com/seagrady22/prism/blob/main/docs/SPL_INTEGRATION.md)
 [![ORCID](https://img.shields.io/badge/ORCID-0009--0002--3117--3978-A6CE39.svg)](https://orcid.org/0009-0002-3117-3978)
 
-Prism gives your agent 4-8x smaller code maps with 100% byte-exact source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs. It runs locally on CPU, with no dependencies and no LLM calls. Every change is tested on Linux and Windows.
+Prism gives your agent 4-8x smaller code maps with 100% exact line-span source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs (LF-joined line spans; `pack="lossless"` preserves original CRLF and trailing newlines). It runs locally on CPU, with no dependencies and no LLM calls. Every change is tested on Linux and Windows.
 
 ```bash
 uvx --from git+https://github.com/seagrady22/prism prism xray .     # try it without installing
@@ -96,7 +96,7 @@ Tokens are estimated as characters / 4, and prompt-cache discounts are excluded.
 | `prism primes src/` | Density-Paged Suspect Prime Engine (`v0.17.0`, aliases: `periodic`, `atoms`, `suspect`): maps standalone concepts to 2-byte primes `P = (D << 8) \| L` and IUPAC Periodic Table elements (`D=0` = 54 primes → `H..Xe`) while compressing composites into unlabeled prime products & formulas (`9.17×` compact graph / `149.86×` source compression across `prism/`, 100% lossless round-trip). Also accepts `--equations "F=m*a; E=m*c^2"`. |
 | `prism mcp --root .` | Starts the MCP server so your agent can map and hydrate code itself. |
 
-Additional zero-dependency scientific CLI analyzers (`v0.6.0–v0.16.0`): `prism chem`, `prism topo`, `prism thermo`, `prism isomers`, `prism kinetics`, `prism stoich`, `prism psycho`, `prism field`, `prism fluor` (FRET/NNLS fluorescence cytometry), and `prism furnace` (Gor'kov acoustic focusing & contention ratchet VM). See the **[Technical Whitepaper (`docs/WHITEPAPER.md`)](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md)** for full equations and verified benchmarks.
+Additional experimental zero-dependency CLI lenses (`v0.6.0–v0.16.0`, scoped as experimental in [`docs/CLAIMS_AND_CHALLENGES.md`](https://github.com/seagrady22/prism/blob/main/docs/CLAIMS_AND_CHALLENGES.md)): `prism chem`, `prism topo`, `prism thermo`, `prism isomers`, `prism kinetics`, `prism stoich`, `prism psycho`, `prism field`, `prism fluor` (FRET/NNLS fluorescence cytometry), and `prism furnace` (Gor'kov acoustic focusing & contention ratchet VM). See the **[Technical Whitepaper (`docs/WHITEPAPER.md`)](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md)** for equations and benchmarks, and open a **[Skeptic Challenge Issue](https://github.com/seagrady22/prism/issues/new?template=challenge.yml)** to refute or audit any claim.
 
 X-Ray findings come from deterministic heuristics. Treat them as leads to review, not confirmed bugs. The dependency graph reads Python, JavaScript/TypeScript, C/C++, Rust, and Swift, and most checks read Python only. The report names the languages it did not read.
 

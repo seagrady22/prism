@@ -344,6 +344,23 @@ def build_git_cochange(
     if len(resolved_sha) not in (40, 64) or any(b not in _HEX_BYTES for b in resolved_sha.encode("ascii")):
         return CochangeHistory({}, {}, 0, error=f"unexpected rev-parse output for {rev!r}")
 
+    # Resolve subdirectory prefix so we can omit `--relative` from `git log` and enforce
+    # `max_files_per_commit` against the commit's TRUE repo-wide file count.
+    prefix = ""
+    try:
+        pref_proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "rev-parse", "--show-prefix"],
+            cwd=str(root_p),
+            capture_output=True,
+            timeout=timeout_s,
+        )
+        if pref_proc.returncode == 0:
+            prefix = pref_proc.stdout.decode("utf-8", errors="surrogateescape").strip()
+            if prefix and not prefix.endswith("/"):
+                prefix += "/"
+    except (OSError, subprocess.SubprocessError):
+        prefix = ""
+
     try:
         proc = subprocess.run(
             [
@@ -356,7 +373,6 @@ def build_git_cochange(
                 "--no-show-signature",
                 "--first-parent",
                 "--diff-merges=first-parent",
-                "--relative",
                 f"-n{max_commits}",
                 "--name-only",
                 "-z",
@@ -386,11 +402,15 @@ def build_git_cochange(
     def _flush_commit(raw_paths: list[str], sha: str) -> None:
         nonlocal commits_scanned
         all_uniq = sorted(set(raw_paths))
-        # Mega-commit gate runs BEFORE allowlisting so a 500-file mass refactor touching 2
-        # allowed files never contaminates co-change coupling!
+        # Mega-commit gate runs BEFORE prefix/allowlist filtering so a 500-file mass refactor touching 2
+        # allowed files (even inside a subdirectory) never contaminates co-change coupling!
         if not all_uniq or len(all_uniq) > max_files_per_commit:
             return
-        kept = [p for p in all_uniq if allow_set is None or p in allow_set]
+        if prefix:
+            rel_paths = [p[len(prefix) :] for p in all_uniq if p.startswith(prefix)]
+        else:
+            rel_paths = all_uniq
+        kept = [p for p in rel_paths if allow_set is None or p in allow_set]
         if not kept:
             return
         commits_scanned += 1

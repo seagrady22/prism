@@ -14,6 +14,7 @@ import re
 import tokenize
 from typing import Any, Mapping, Sequence
 
+from prism._comments import without_comments_and_strings
 from prism.bands import SE_BIN_KEYS, SE_MAJOR_MINOR_PAIRS, SE_TWELVE_BINS
 from prism.skeleton import infer_se_band
 from prism.skeleton_types import split_source_lines, strip_py_comments as _strip_py_comments
@@ -149,11 +150,32 @@ _TRUST_BOUNDARY_CODE_RX = re.compile(
     r"\b(?:"
     r"tarfile|zipfile|extractall|subprocess|os\.system|os\.popen|shutil\.unpack_archive"
     r"|yaml\.load|yaml\.safe_load|pickle\.loads?|marshal\.loads|shelve|eval\(|exec\("
-    r"|requests\.|urllib\.|httpx|aiohttp|socket\.|ssl\.|tls|sqlite3|psycopg|sqlalchemy|cursor\.execute"
+    r"|requests\.|urllib\.|httpx|aiohttp|socket\.|ssl\.|tls\.|sqlite3|psycopg|sqlalchemy|cursor\.execute"
     r"|jwt|hmac\.|hashlib|secrets\.|cryptography|fernet|oauth|csrf|cors|seccomp|sandbox"
     r"|os\.open|tempfile\.mkstemp|os\.replace|os\.rename|chmod"
     r")\b",
 )
+
+_NON_CODE_POSTURE_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown", ".rst", ".txt", ".adoc"})
+_TB_PY_SUFFIXES: frozenset[str] = frozenset({".py", ".pyw", ".pyi"})
+_TB_PY_STRIP_RX = re.compile(
+    r'"""(?:\\.|[^\\])*?"""|\'\'\'(?:\\.|[^\\])*?\'\'\'|"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|#[^\r\n]*',
+    re.DOTALL,
+)
+_TB_CLIKE_STRIP_RX = re.compile(
+    r'"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|`(?:\\.|[^`\\])*`|/\*[\s\S]*?\*/|//[^\r\n]*',
+    re.DOTALL,
+)
+
+
+def _strip_comments_and_strings_for_tb(src: str, path: str) -> str:
+    """Remove comments and string literals before trust-boundary matching so docs/suffix tables never false-positive."""
+    cleaned = without_comments_and_strings(src, path, string='""')
+    if cleaned is not None:
+        return cleaned
+    suf = Path(path).suffix.lower()
+    rx = _TB_PY_STRIP_RX if suf in _TB_PY_SUFFIXES else _TB_CLIKE_STRIP_RX
+    return rx.sub(" ", src)
 
 def _score_to_grade(score: int) -> str:
     if score >= 85:
@@ -263,7 +285,13 @@ def assess_security_posture(
         elif sp["risk_tier"] == "elevated":
             elevated_risk_files += 1
 
-        is_tb = band in ("ARCH", "CONTRACT", "CONTROLLER") or bool(_TRUST_BOUNDARY_CODE_RX.search(src))
+        suf = Path(path).suffix.lower()
+        if suf in _NON_CODE_POSTURE_SUFFIXES:
+            is_tb = False
+        elif band in ("ARCH", "CONTRACT", "CONTROLLER"):
+            is_tb = True
+        else:
+            is_tb = bool(_TRUST_BOUNDARY_CODE_RX.search(_strip_comments_and_strings_for_tb(src, path)))
         if is_tb:
             tb_files += 1
             tb_sem_toks += st
@@ -398,6 +426,7 @@ def assess_security_posture(
     hotspots.sort(key=lambda h: (-h["risk_score"], -h["pressure_to_bnd_r"], h["file"]))
     tb_hotspots.sort(key=lambda h: (-h["risk_score"], -h["pressure_to_bnd_r"], h["file"]))
     return {
+        "calibration": "experimental_uncalibrated_lexical_heuristic",
         "white_light_score": wl_score_int,
         "white_light_grade": wl_grade,
         "trust_boundary_score": tb_score_int,

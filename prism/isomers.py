@@ -138,21 +138,21 @@ _POLY_CONTROL_KW: dict[str, str] = {
 _PHYSICAL_LINE_RX = re.compile(r"\r\n|\n|\r")
 
 _PY_STRIP_RX = re.compile(
-    r'("""(?:\\.|[^\\])*?"""|\'\'\'(?:\\.|[^\\])*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|#[^\n]*)',
+    r'("""(?:\\.|[^\\])*?"""|\'\'\'(?:\\.|[^\\])*?\'\'\'|"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|#[^\r\n]*)',
     re.DOTALL,
 )
 # Rust: match lifetime tokens `'ident` BEFORE single-char literals `'x'` so lifetimes never swallow code!
 _RUST_STRIP_RX = re.compile(
-    r"(\'(?:[A-Za-z_][A-Za-z0-9_]*)(?!\')|'(?:\\.|[^'\\\n])'|\"(?:\\.|[^\"\\\n])*\"|/\*.*?\*/|//[^\n]*)",
+    r"(\'(?:[A-Za-z_][A-Za-z0-9_]*)(?!\')|'(?:\\.|[^'\\\r\n])'|\"(?:\\.|[^\"\\\r\n])*\"|/\*.*?\*/|//[^\r\n]*)",
     re.DOTALL,
 )
 _JS_STRIP_RX = re.compile(
-    r'("(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*|'
-    r'(?<=[=(,:!&|?\[])\s*/(?:\\.|[^/\\\n])+/[gimsuy]*)',
+    r'("(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\r\n]*|'
+    r'(?<=[=(,:!&|?\[])\s*/(?:\\.|[^/\\\r\n])+/[gimsuy]*)',
     re.DOTALL,
 )
 _CLIKE_STRIP_RX = re.compile(
-    r'("(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*)',
+    r'("(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\r\n]*)',
     re.DOTALL,
 )
 
@@ -167,10 +167,15 @@ def _split_physical_lines(src: str) -> list[str]:
     return lines
 
 
+_PY_FSTRING_PREFIX_RX = re.compile(r"(?<![A-Za-z0-9_])(?:[fF][rRuUbB]?|[rRuUbB][fF])$")
+
+
 def _strip_comments_and_strings(text: str, *, path: str = "snippet.py", keep_strings: bool = False) -> str:
     """Language-aware comment & literal stripping preserving physical newlines and Rust lifetimes.
 
-    With ``keep_strings`` a string stays, since `"$(get_total)"` is a call. A docstring goes all the same: it is a comment too."""
+    With ``keep_strings``, interpolated strings that can execute calls stay (shell `"$(get_total)"`,
+    Python f-strings, JS template literals with `${...}`), while plain non-interpolated strings and
+    comments/docstrings are stripped."""
     cleaned = without_comments_and_strings(text, path, string=None if keep_strings else '""')
     if cleaned is not None:
         return cleaned
@@ -193,8 +198,13 @@ def _strip_comments_and_strings(text: str, *, path: str = "snippet.py", keep_str
         stripped = s.lstrip()
         if stripped.startswith(("#", "//", "/*")):
             return "\n" * nl_cnt
-        if keep_strings and not (suffix in _PY_SUFFIXES and s.startswith(('"""', "'''")) and "f" not in text[max(0, m.start() - 2) : m.start()].lower()):
-            return s
+        if keep_strings:
+            if suffix in _PY_SUFFIXES:
+                if _PY_FSTRING_PREFIX_RX.search(text[max(0, m.start() - 3) : m.start()]):
+                    return s
+            elif suffix in _JS_SUFFIXES:
+                if s.startswith("`") and "${" in s:
+                    return s
         if suffix in _JS_SUFFIXES and stripped.startswith("/"):
             return '""' + ("\n" * nl_cnt)
         return '""' + ("\n" * nl_cnt)
