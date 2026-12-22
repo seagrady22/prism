@@ -1,4 +1,4 @@
-// Node v23.11.0 0-import standalone WASM parity & smoke test against Stage 0 oracle.
+// Node v23.11.0 0-import standalone WASM parity & smoke test against frozen kernel fixtures.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -14,7 +14,7 @@ const inst = new WebAssembly.Instance(mod, {});
 const ex = inst.exports;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const oracle = JSON.parse(fs.readFileSync("tests/_refactor_oracle_abc/goldens/kernels_p.json", "utf8"));
+const oracle = JSON.parse(fs.readFileSync("native/tests/fixtures/kernels_p.json", "utf8"));
 
 const BANDS = ["MODEL","TYPES","CONTROLLER","CONTRACT","VIEW","INTERACTION","INTEGRATION","UNIT","DOMAIN","ARCH","PROCESS","DEVOPS"];
 const POLES = ["ENT","SET","BND","GEN","TRN","END","LNK","SEP","ORD","MAG","TRU","ERR"];

@@ -37,7 +37,7 @@ def _require_stage4():
 def _load_py_sources(root: Path, limit: int | None = None) -> dict[str, str]:
     out: dict[str, str] = {}
     for p in sorted(root.rglob("*.py")):
-        if any(part in {".git", ".venv", ".claude", "__pycache__", "_refactor_oracle_abc"} for part in p.parts):
+        if any(part in {".git", ".venv", ".claude", "__pycache__"} for part in p.parts):
             continue
         try:
             out[p.relative_to(root).as_posix()] = p.read_text(encoding="utf-8", errors="replace")

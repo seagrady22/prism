@@ -35,7 +35,7 @@ def _median_ms(fn, runs: int = 3) -> float:
 def _load_py(root: Path, limit: int | None = None) -> dict[str, str]:
     out: dict[str, str] = {}
     for p in sorted(root.rglob("*.py")):
-        if any(part in {".git", ".venv", "__pycache__", "_refactor_oracle_abc"} for part in p.parts):
+        if any(part in {".git", ".venv", "__pycache__"} for part in p.parts):
             continue
         out[p.relative_to(root).as_posix()] = p.read_text(encoding="utf-8", errors="replace")
         if limit and len(out) >= limit:

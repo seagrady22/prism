@@ -1,7 +1,7 @@
 """Python ctypes differential test lobe for Stage 2 unwired native kernels.
 
 Verifies exact parity between the native shared library (`libprism_native.{dylib,so}`),
-live Python `P`, and the frozen Stage 0 oracle (`tests/_refactor_oracle_abc/goldens/kernels_p.json`),
+live Python `P`, and the frozen kernel fixture (`native/tests/fixtures/kernels_p.json`),
 plus ABI error paths, `PRISM_DISABLE_NATIVE=1` fallback, eigenvector residuals/orthonormality,
 and adversarial Unicode/UTF-8/line-break/suffix/graph fuzz checks.
 """
@@ -42,7 +42,7 @@ from prism.skeleton_types import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _LIB_EXT = "dylib" if sys.platform == "darwin" else "so"
 LIB_PATH = REPO_ROOT / "native" / "build" / "release" / f"libprism_native.{_LIB_EXT}"
-ORACLE_PATH = REPO_ROOT / "tests" / "_refactor_oracle_abc" / "goldens" / "kernels_p.json"
+ORACLE_PATH = REPO_ROOT / "native" / "tests" / "fixtures" / "kernels_p.json"
 TIER_NAMES = ("low", "elevated", "high")
 PRESET_NAMES = ("lean_pocket", "seam_shield", "decompressed_focus")
 PAIR_KEYS = (

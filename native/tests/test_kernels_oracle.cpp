@@ -890,7 +890,7 @@ void run_regression_checks() {
 } // namespace
 
 int main(int argc, char** argv) {
-    const char* path = argc > 1 ? argv[1] : "tests/_refactor_oracle_abc/goldens/kernels_p.json";
+    const char* path = argc > 1 ? argv[1] : "native/tests/fixtures/kernels_p.json";
     std::ifstream ifs(path);
     if (!ifs) {
         std::fprintf(stderr, "Cannot open oracle JSON: %s\n", path);
