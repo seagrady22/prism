@@ -3,15 +3,80 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Prism — Interactive code lab</title>
+<title>Prism — Zero-Dep Code Skeletons, &lt;1k-Token MCP Server &amp; Free Agent Skills</title>
+<meta name="description" content="Cut coding-agent token spend 4-8x with lossless code maps, 100% byte-exact source hydration, CPU-only Repo X-Ray, Prompt-Lint, and free MIT Agent Skills for Claude Code, Cursor, Codex, and Antigravity.">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://prismhz.dev/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Prism">
+<meta property="og:url" content="https://prismhz.dev/">
+<meta property="og:title" content="Prism — Give your coding agent the whole repo without paying for the whole repo">
+<meta property="og:description" content="4-8x smaller lossless code maps, 100% byte-exact hydration, &lt;1k-token MCP server, Repo X-Ray, Prompt-Lint, and free Agent Skills. Zero dependencies, local CPU.">
+<meta property="og:image" content="https://prismhz.dev/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Prism Crystal Dispersion — Zero-dependency code skeletons, &lt;1k-token MCP server, and free Agent Skills">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Prism — Zero-Dep Code Skeletons, &lt;1k-Token MCP Server &amp; Free Agent Skills">
+<meta name="twitter:description" content="Cut coding-agent token spend 4-8x with lossless code maps, byte-exact hydration, CPU-only Repo X-Ray, and free MIT Agent Skills.">
+<meta name="twitter:image" content="https://prismhz.dev/assets/og-card.png">
 <link rel="icon" href="assets/prism-logo-2d-mark.svg">
 <link rel="stylesheet" href="styles.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "name": "Prism",
+      "url": "https://prismhz.dev/",
+      "description": "Interactive browser WASM lab, documentation, and free Agent Skills suite for Prism."
+    },
+    {
+      "@type": "SoftwareApplication",
+      "name": "Prism",
+      "alternateName": "prism-tokens",
+      "url": "https://prismhz.dev/",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "macOS, Linux, Windows",
+      "softwareVersion": "0.20.0",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "description": "Zero-dependency, CPU-only pre-LLM token skeletons (4-8x smaller code maps with 100% byte-exact source hydration), <1k-token 7-tool MCP server, Repo X-Ray, Prompt-Lint, and free Agent Skills.",
+      "codeRepository": "https://github.com/seagrady22/prism",
+      "image": "https://prismhz.dev/assets/og-card.png",
+      "author": {
+        "@type": "Person",
+        "name": "Sean Grady",
+        "sameAs": [
+          "https://orcid.org/0009-0002-3117-3978",
+          "https://github.com/seagrady22"
+        ]
+      },
+      "featureList": [
+        "4-8x lossless token skeletons with 100% byte-exact source hydration",
+        "<1,000-token 7-tool stdio MCP server (prism-mcp)",
+        "8 core structural extractors + 1,246 lightweight extractors across 5,900 suffixes",
+        "Static Repo X-Ray for dependency cycles, untested hubs, and LLM eval/dataset scars",
+        "Name-vs-Prime Phase Delta and address-only blind auditing",
+        "4-Part Signal-Dense Prompt Linter and Trajectory Watchdog",
+        "Free AgentSkills.io SKILL.md suite for Claude Code, Cursor, Codex, and Antigravity"
+      ]
+    }
+  ]
+}
+</script>
 <script type="module" src="app.js"></script>
 </head>
 <body>
 <header><nav class="wrap">
-<a href="#top" class="brand"><img src="assets/prism-logo-2d-mark.svg" alt="">Prism</a>
-<a href="#labs">Labs</a><a href="#xray">Repo X-Ray</a><a href="#lint">Prompt-Lint</a>
+<a href="#top" class="brand"><img src="assets/prism-logo-2d-mark.svg" alt="Prism logo">Prism</a>
+<a href="#labs">Labs</a><a href="helix.html">Helix Lab</a><a href="ac.html">.AC Observatory</a><a href="#isomers">Isomers</a><a href="#xray">Repo X-Ray</a><a href="#lint">Prompt-Lint</a><a href="#skills">Free Skills</a>
 <a class="push" href="https://github.com/seagrady22/prism">GitHub ↗</a>
 <button id="theme" aria-label="Toggle light and dark mode">☼</button>
 </nav></header>
@@ -22,7 +87,7 @@
 <h1>Give your coding agent the <em>whole repo</em> without paying for the whole repo.</h1>
 <p>Send a low-Hz skeleton first. Pull exact high-Hz source lines on demand. Zero dependencies, zero LLM calls.</p>
 <div class="commands">
-<button class="copy"><small>UVX</small><code>uvx --from git+https://github.com/seagrady22/prism prism xray .</code></button>
+<button class="copy"><small>UVX</small><code>uvx --from prism-tokens prism xray .</code></button>
 <button class="copy"><small>MCP</small><code>claude mcp add prism -- prism-mcp --root .</code></button>
 </div>
 </div>
@@ -40,6 +105,18 @@
 </figure>
 </section>
 <p id="status" role="status"></p>
+<div class="callout-grid">
+<a class="callout-card" href="helix.html">
+<small style="color:var(--accent)">INTERACTIVE LAB · DOUBLE HELIX + SPL</small>
+<h3 style="margin:0">Self-Healing 90° Corridors &amp; 19-Repo OSS Study →</h3>
+<p style="margin:0">Watch agents glide freely inside fixed 90° intervals, inject phase collisions or timeouts, step through retrograde <code>t-1</code> cones, and copy linted Astra &amp; Claude prompts.</p>
+</a>
+<a class="callout-card" href="ac.html">
+<small style="color:var(--green)">INTERACTIVE OBSERVATORY · PRISM .AC 0.20</small>
+<h3 style="margin:0">Space Without Things: CODATA SI &amp; PubChem .AC →</h3>
+<p style="margin:0">Separate verified points from empty predicted space with exact-rational physics (NIST CODATA 2022) and chemistry (PubChem Nitrogen Rule) calculators + live <code>.ac</code> corpus.</p>
+</a>
+</div>
 <section id="labs" class="lab">
 <div class="eyebrow">LAB 01 &nbsp; / &nbsp; SPECTRAL MIXER</div>
 <h2>Live 12-Band Hz Skeleton</h2>
@@ -90,6 +167,81 @@
 </div>
 <button class="copy"><code>python3 -m prism.prompt_lint --file task.md</code></button>
 </section>
+<section class="lab" id="isomers">
+<div class="eyebrow">LAB 04 &nbsp; / &nbsp; SPACE WITHOUT THINGS &nbsp; · &nbsp; PERIODIC ISOMORPHISM MAP</div>
+<h2>Strip Names → Watch Independent Sciences Collapse onto One Manifold</h2>
+<p>Just like Lab 01's <strong>Blind (Addr-Only)</strong> mode strips function names to expose structural code isomers in Prism's Periodic Function Table, stripping input/output names across our live <code>.ac</code> scientific corpus collapses physics, robotics, game theory, finance, and distributed consensus onto identical exact-rational laws.</p>
+<div class="split panel">
+<div>
+<div class="row"><strong style="font-size:14px">Live Blind-Slot Isomorphism Web</strong><button id="idxIsoBlind" class="push" aria-pressed="false">Blind (Strip Names)</button></div>
+<div id="idxIsoPills" class="row" style="margin:10px 0"></div>
+<svg id="idxIsoSvg" viewBox="0 0 420 245" style="width:100%;max-width:480px;height:auto;border:1px solid var(--line);border-radius:10px;background:var(--bg)" role="img" aria-label="Interactive Space Without Things isomorphism web connecting scientific domains that compile to identical blind-slot equations"></svg>
+</div>
+<div>
+<div class="row"><strong style="font-size:14px">Connected Domains on This Manifold</strong><span id="idxIsoStats" class="tag ver push">LIVE .AC CORPUS</span></div>
+<div id="idxIsoDetail" style="margin-top:10px;max-height:250px;overflow:auto"></div>
+<div class="row" style="margin-top:14px">
+<a class="pill" href="ac.html#isomers">Explore All Isomer Clusters in .AC Observatory →</a>
+</div>
+</div>
+</div>
+</section>
+<section class="lab" id="skills">
+<div class="eyebrow">FREE &amp; OPEN SOURCE &nbsp; / &nbsp; AGENTSKILLS.IO + CLAUDE MARKETPLACE</div>
+<h2>Free Agent Skills Suite</h2>
+<p>Install Prism's MIT-licensed <code>SKILL.md</code> suite in Claude Code, Cursor, Codex, Antigravity, Windsurf, or OpenClaw—or download the ready-to-use ZIP bundles directly.</p>
+<div class="skills-grid">
+<article class="panel">
+<small>SKILL 01 · MCP + SKELETONS</small>
+<h3><code>prism</code></h3>
+<p>4-8x smaller code maps, 100% byte-exact source hydration, byte-frozen KV-cache sessions, and 10-40x log compression via 7 read-only MCP tools.</p>
+<div class="skill-links"><a href="skills/prism/SKILL.md">SKILL.md ↗</a><a href="skills/prism.zip" download>ZIP ↓</a></div>
+</article>
+<article class="panel">
+<small>SKILL 02 · STATIC AUDITS</small>
+<h3><code>prism-xray</code></h3>
+<p>60-second CPU-only Repo X-Ray for import cycles, weakest cut edges, untested hubs, LLM eval/dataset scars, and Name-vs-Prime Phase Delta.</p>
+<div class="skill-links"><a href="skills/prism-xray/SKILL.md">SKILL.md ↗</a><a href="skills/prism-xray.zip" download>ZIP ↓</a></div>
+</article>
+<article class="panel">
+<small>SKILL 03 · PROMPT CONTRACT</small>
+<h3><code>signal-prompt</code></h3>
+<p>4-Part Signal-Dense Prompt Contract, deterministic pre-flight linter (<code>prism.prompt_lint</code>), compact decision cards, and trajectory watchdog.</p>
+<div class="skill-links"><a href="skills/signal-prompt/SKILL.md">SKILL.md ↗</a><a href="skills/signal-prompt.zip" download>ZIP ↓</a></div>
+</article>
+<article class="panel">
+<small>SKILL 04 · HELIX + SPL</small>
+<h3><code>helix</code></h3>
+<p>Rotate around the git tree with a Tag-Team model + SPL to measure dynamic <code>.ac</code> burn-down vs. goalpost drift, shot angles, and <code>±1°</code> stepping.</p>
+<div class="skill-links"><a href="skills/helix/SKILL.md">SKILL.md ↗</a><a href="skills/helix.zip" download>ZIP ↓</a></div>
+</article>
+<article class="panel">
+<small>SKILL 05 · DUAL-STRAND AUDIT</small>
+<h3><code>double-helix</code></h3>
+<p>Self-healing 90°-corridor &amp; retrograde <code>t-1</code> audit requiring 2+ cross-family models across Code, Prompt, dynamic <code>.ac</code>, and SHA-256-pinned datasets.</p>
+<div class="skill-links"><a href="skills/double-helix/SKILL.md">SKILL.md ↗</a><a href="skills/double-helix.zip" download>ZIP ↓</a></div>
+</article>
+</div>
+<div class="skill-installs">
+<button class="copy"><small>SKILLS</small><code>npx skills add seagrady22/prism</code></button>
+<button class="copy"><small>CLAUDE</small><code>/plugin install prism --marketplace seagrady22/prism</code></button>
+<button class="copy"><small>PIP</small><code>pip install "prism-tokens @ git+https://github.com/seagrady22/prism.git"</code></button>
+</div>
+<div class="row skill-downloads">
+<a class="pill" href="skills/prism-skills-suite.zip" download>Download Full 5-Skill Suite (.zip) ↓</a>
+<a class="pill" href="helix.html#participate">Astra &amp; Claude Prompts ↗</a>
+<a class="pill" href="SKILL.md">Read /SKILL.md ↗</a>
+<a class="pill" href="llms.txt">Read /llms.txt ↗</a>
+</div>
+</section>
 </main>
-<footer class="wrap row">Prism &nbsp; / &nbsp; Crystal Dispersion <a class="push" href="assets/prism-logo-3d.mtl" download>Mesh material ↓</a><a href="#top">Back to top ↑</a></footer>
+<footer class="wrap row">Prism &nbsp; / &nbsp; Crystal Dispersion
+<a href="helix.html">Helix Lab</a>
+<a href="ac.html">.AC Observatory</a>
+<a href="SKILL.md">SKILL.md</a>
+<a href="llms.txt">llms.txt</a>
+<a href="sitemap.xml">sitemap.xml</a>
+<a class="push" href="assets/prism-logo-3d.mtl" download>Mesh material ↓</a>
+<a href="#top">Back to top ↑</a>
+</footer>
 </body></html>

@@ -1,0 +1,35 @@
+{
+  "name": "prism",
+  "version": "0.20.0",
+  "description": "Zero-dependency pre-LLM token skeletons (4-8x smaller code maps with 100% byte-exact hydration), static repo/LLM X-Ray audits, Signal-Dense Prompt Linter, and <1k-token MCP server.",
+  "author": {
+    "name": "Sean Grady",
+    "url": "https://prismhz.dev"
+  },
+  "homepage": "https://prismhz.dev",
+  "repository": "https://github.com/seagrady22/prism",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "token-compression",
+    "context-compression",
+    "code-skeleton",
+    "kv-cache",
+    "static-analysis",
+    "prompt-lint",
+    "agent-skills",
+    "zero-dependencies"
+  ],
+  "mcpServers": {
+    "prism": {
+      "command": "python3",
+      "args": [
+        "-m",
+        "prism.mcp_server"
+      ],
+      "env": {
+        "PYTHONPATH": "${CLAUDE_PLUGIN_ROOT}"
+      }
+    }
+  }
+}

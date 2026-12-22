@@ -1,0 +1,41 @@
+# Prism
+
+> Give your coding agent the whole repo without paying for the whole repo. Zero-dependency, CPU-only pre-LLM token skeletons (4-8x smaller code maps with 100% byte-exact source hydration), a <1,000-token 7-tool MCP server (`prism-mcp`), static Repo X-Ray, and a 4-Part Signal-Dense Prompt Linter. MIT licensed, v0.20.0.
+
+## Core Capabilities
+
+- **Lossless Token Skeletons (`prism skeleton`):** 8 core structural extractors (Python, TypeScript/JavaScript, Rust, Go, Zig, C/C++/CUDA, SQL, Markdown) + 1,247 lightweight extractors across 5,900 file suffixes.
+- **Byte-Exact Hydration & Frozen KV-Cache Sessions (`prism-mcp`):** 7 read-only stdio MCP tools (`prism_skeleton`, `prism_hydrate`, `prism_session`, `prism_packet`, `prism_spectrum`, `prism_log`, `prism_binary`) fitting under 1,000 schema tokens.
+- **Repo & AI-Stack X-Ray (`prism xray`, `prism phase-delta`):** Dependency cycle cuts, untested architectural hubs, LLM eval/dataset pipeline scars (`--llm`), Name-vs-Prime Phase Delta, and address-only blind mode (`--blind`).
+- **Prompt Linter & Trajectory Watchdog (`prism.prompt_lint`, `prism.watchdog`):** 4-part Signal-Dense Prompt Contract linter and rabbit-hole circuit breaker.
+
+## Free Agent Skills (AgentSkills.io `SKILL.md` + Claude Code Marketplace)
+
+- [double-helix](https://prismhz.dev/skills/double-helix/SKILL.md): Run a dual-strand Prism audit requiring strictly 2 additional models (e.g., Claude + Codex via prism-mcp) to jointly inspect Code, Prompt, dynamic Acceptance Criteria (.ac), and local SHA-256-pinned datasets in conjunction with SPL. Use for high-stakes burn-down verification, prompt-to-diff blind-spot audits, and offline/SPL-ready dataset-backed reviews.
+- [helix](https://prismhz.dev/skills/helix/SKILL.md): Rotate chronologically around a git tree, diffing code creation against dynamic Prism acceptance criteria (.ac) with 1 additional Prism Tag-Team model in conjunction with Sealed-Programmable Linux (SPL). Use to measure burn-down against moving AC, separate code progress from scope expansion or goalpost loosening, and gate reviews behind airgapped SPL execution.
+- [prism](https://prismhz.dev/skills/prism/SKILL.md): Cut coding-agent token spend 4-8x with lossless token skeletons, byte-exact source hydration, frozen-prefix KV-cache sessions, and budgeted packets via prism-mcp or CLI. Use when exploring repos, reading large files (>150 lines / >400 tokens), mapping >=3 files, or trimming noisy test/build logs.
+- [prism-xray](https://prismhz.dev/skills/prism-xray/SKILL.md): Run zero-dependency static codebase and AI-stack X-Rays on CPU: measure token compression, find import dependency cycles and weakest cut edges, flag untested high-degree hubs, detect LLM eval/dataset pipeline scars, and catch lying or drifted function names via Name-vs-Prime Phase Delta. Use when onboarding onto a repo, auditing architecture or CI health, reviewing AI/LLM eval or data code, or running bias-free blind code reviews.
+- [signal-prompt](https://prismhz.dev/skills/signal-prompt/SKILL.md): Write, tighten, and lint coding-agent prompts, ticket briefs, subagent handoffs, and compact decision cards using the 4-part Signal-Dense Prompt Contract (Anchor, Passband, Boundary Invariants, De-Esser), backed by Prism's zero-dependency prompt linter (`python3 -m prism.prompt_lint`) and trajectory watchdog (`python3 -m prism.watchdog`). Use when drafting or rewriting task prompts, tightening ticket specs, preventing agent rabbit holes, or auditing prompt-to-diff truth.
+
+- [Full 5-Skill Suite ZIP](https://prismhz.dev/skills/prism-skills-suite.zip): Ready-to-upload free bundle (Agensi.io / OpenClaw / local).
+- [Canonical Root SKILL.md](https://prismhz.dev/SKILL.md): Primary Prism MCP & skeleton skill.
+
+## Research Labs & Visualizations
+
+- [Self-Healing Double Helix & 19-Repo OSS Retrograde Lab](https://prismhz.dev/helix.html): Interactive 90°-corridor self-healing polar explorer, retrograde fixed-point backpropagation simulator, 19-repo OSS history depth telemetry, and drop-in Astra/Claude participation prompts.
+- [Prism .AC Language & Scientific Discovery Observatory](https://prismhz.dev/ac.html): Interactive AC 0.20 "Space Without Things" observatory — NIST CODATA 2022 SI invariant rediscovery, PubChem Nitrogen Rule calculator, live 63-file `.ac` catalog (62/63 compressing, 5,791 verified records, 222 conservation laws across 6 classes), and open agent prompts for 4 distinct 90°-offset seats.
+- [Open Agent Participation Guide (Astra & Claude Prompts)](https://github.com/seagrady22/prism/blob/main/docs/AGENT_PARTICIPATION.md): Signal-linted drop-in prompts and `PRISM_SPL_VERDICT_JSON` handoff loop for external models.
+
+## Install Commands
+
+- Skills CLI (`skills.sh`): `npx skills add seagrady22/prism`
+- Claude Code Marketplace: `/plugin install prism --marketplace seagrady22/prism`
+- Python CLI & MCP (GitHub): `pip install "prism-tokens @ git+https://github.com/seagrady22/prism.git"`
+- Python CLI & MCP (PyPI once released): `uvx --from prism-tokens prism xray .`
+
+## Links
+
+- [Interactive Browser WASM Lab](https://prismhz.dev/): Runs locally in your browser via Pyodide — code never leaves the tab.
+- [GitHub Repository](https://github.com/seagrady22/prism): Source code, benchmarks, and releases.
+- [Technical Whitepaper](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md): Equations and verified benchmarks.
+- [21-Repo Empirical Audit](https://github.com/seagrady22/prism/blob/main/docs/LLM_TRIAD_AUDIT.md): Measured results across flagship open-source AI repos.

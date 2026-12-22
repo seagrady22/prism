@@ -1,3 +1,4 @@
+import hashlib
 import inspect
 import json
 import re
@@ -18,9 +19,12 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT))
 
 from assets.logo.prism_logo_3d import crystal
+from prism import ac as prism_ac
 from prism import prompt_lint
 from prism.bands import SE_BIN_KEYS
 from prism.cli import run_repo_xray
+from prism.helix_recursive import MODEL_ROSTER
+from prism.helix_self_heal import SelfHealPolicy, self_heal_helix_ring
 
 SAMPLES = {
     "signal.py": """from dataclasses import dataclass
@@ -156,14 +160,16 @@ def analyze(source, path, focus="", presets=False):
 def package():
     archive = ASSETS / "prism_core.zip"
     modules = (
-        "__init__ bands skeleton skeleton_types prompt_lint log_filter watchdog "
-        "eidophone platonic_hz blind_prime recursive bio_primitives dsp_fx "
+        "__init__ _numeric _safe_io _comments _plain_names _powershell _tree_walk _native_loader _ast_tape "
+        "security_gate bands skeleton skeleton_types radiation lang_builtin lang_registry prompt_lint log_filter "
+        "watchdog eidophone platonic_hz blind_prime recursive bio_primitives dsp_fx "
         "lang_jvm_clr lang_script_sci lang_polyglot_ext lang_whitepaper"
     )
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
         for name in modules.split():
             path = f"prism/{name}.py"
-            bundle.write(ROOT / path, path)
+            if (ROOT / path).is_file():
+                bundle.write(ROOT / path, path)
         bundle.writestr("lab.py", inspect.getsource(analyze))
     # Isolate the import path so the checkout cannot mask missing dependencies.
     test = """
@@ -223,6 +229,776 @@ def emit(name, value):
         raise ValueError(name)
 
 
+def build_helix_ac_data():
+    """Generate live JSON data for /helix.html and /ac.html (strictly public repos & scientific laws, zero local paths)."""
+    # 1. Scan all Prism .ac files under lab/cartography/
+    ac_root = ROOT / "lab" / "cartography"
+    ac_catalog = []
+    total_laws = 0
+    total_records = 0
+    inv_classes = (
+        "affine_conservation",
+        "euclidean_decomposition",
+        "lattice_conservation",
+        "boolean_partition",
+        "quadratic_conservation",
+        "product_conservation",
+    )
+    taxonomy_counts = {k: 0 for k in inv_classes}
+    taxonomy_items = []
+    import copy
+    from itertools import permutations
+    from prism.ac import compiler as _ac_compiler
+
+    def _sort_terms_canon(terms):
+        out = []
+        for c, names in terms:
+            out.append([c, sorted(names)])
+        out.sort(key=lambda item: (len(item[1]), item[1], item[0]))
+        return out
+
+    def _canon_blind_rule(rule):
+        form = rule.get("form")
+        if form in ("decision", "dispatch", "select"):
+            return None
+        flds = _ac_compiler.fields(rule)
+        if not flds or len(flds) > 4:
+            return None
+        perms = list(permutations(flds)) if len(flds) <= 3 else [tuple(flds)]
+        cands = []
+        for perm in perms:
+            rc = copy.deepcopy(rule)
+            mapping = {k: f"u{i}" for i, k in enumerate(perm)}
+            _ac_compiler._bind(rc, mapping)
+            if "terms" in rc and isinstance(rc["terms"], list):
+                rc["terms"] = _sort_terms_canon(rc["terms"])
+            if "numerator" in rc:
+                rc["numerator"] = _sort_terms_canon(rc["numerator"])
+            if "denominator" in rc:
+                rc["denominator"] = _sort_terms_canon(rc["denominator"])
+            if form == "minmax":
+                lt = _sort_terms_canon(rc["left"])
+                rt = _sort_terms_canon(rc["right"])
+                lt, rt = sorted([lt, rt], key=lambda ts: (len(ts), ts))
+                rc["left"], rc["right"] = lt, rt
+            cands.append(_ac_compiler.formula(rc))
+        best = min(cands)
+        if best in ("u0", "0", "1", "-1", "u0 == 0", "u0 != 0"):
+            return None
+        return best
+
+    isomer_buckets: dict[tuple[str, str], list[dict]] = {}
+    if ac_root.is_dir():
+        for p in sorted(ac_root.rglob("*.ac")):
+            rel = p.relative_to(ROOT).as_posix()
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            try:
+                dom, laws = prism_ac.parse(txt)
+                _, combined = prism_ac.combine(laws)
+                prog = prism_ac.compile_release(laws)
+                formulas = {k: prism_ac.formula(r) for k, r in prog["outputs"].items()}
+                comp = prism_ac.rule_compression(prog, laws)
+                raw_invs = prism_ac.output_invariants(prog, laws)
+                invs = [
+                    inv["equation"] + (
+                        " [Z]" if inv.get("kind") == "lattice_conservation"
+                        else (" [bool]" if inv.get("kind") == "boolean_partition"
+                              else (" [Q^2]" if inv.get("kind") == "quadratic_conservation"
+                                    else (" [prod]" if inv.get("kind") == "product_conservation" else "")))
+                    )
+                    for inv in raw_invs
+                ]
+                for inv in raw_invs:
+                    ik = inv.get("kind") or "affine_conservation"
+                    taxonomy_counts[ik] = taxonomy_counts.get(ik, 0) + 1
+                    taxonomy_items.append(
+                        dict(
+                            file=p.name,
+                            domain=dom,
+                            equation=inv["equation"],
+                            kind=ik,
+                            verified=inv.get("verified_rows", 0),
+                            empty_checked=inv.get("empty_space_checked", 0),
+                        )
+                    )
+                for out_name, out_rule in sorted(prog["outputs"].items()):
+                    cf = _canon_blind_rule(out_rule)
+                    if cf is not None:
+                        isomer_buckets.setdefault((out_rule["form"], cf), []).append(
+                            dict(
+                                file=p.name,
+                                domain=dom,
+                                output=out_name,
+                                formula=formulas[out_name],
+                                blind_slot=f"y0 = {cf}",
+                            )
+                        )
+                postures = {k: v["posture"] for k, v in comp["outputs"].items()}
+                ratios = {k: v["compression_ratio"] for k, v in comp["outputs"].items()}
+                total_laws += len(laws)
+                total_records += len(combined)
+                group = p.relative_to(ac_root).parts[0]
+                ac_catalog.append(
+                    dict(
+                        path=rel,
+                        domain=dom,
+                        group=group,
+                        laws=len(laws),
+                        law_names=[l.name for l in laws],
+                        records=len(combined),
+                        inputs=prog["inputs"],
+                        formulas=formulas,
+                        invariants=invs,
+                        postures=postures,
+                        compression_ratios=ratios,
+                        memorizing_outputs=comp["memorizing_outputs"],
+                    )
+                )
+            except Exception:
+                continue
+
+    # 2. Live PubChem stoichiometry continuation walkthrough (exact rational scientific discovery!)
+    pubchem_walkthrough = {}
+    pubchem_ac = ROOT / "lab" / "cartography" / "laws" / "pubchem_stoich.ac"
+    if pubchem_ac.is_file():
+        ptxt = pubchem_ac.read_text(encoding="utf-8")
+        pdom, plaws = prism_ac.parse(ptxt)
+        pprog = prism_ac.compile_release(plaws)
+        cont = prism_ac.continue_from(ptxt, 1)
+        steps = []
+        for v in cont["versions"]:
+            vprog = v["program"]
+            steps.append(
+                dict(
+                    index=v["index"],
+                    law=v["law"],
+                    formulas={k: prism_ac.formula(r) for k, r in vprog["outputs"].items()},
+                    decisions=json.loads(json.dumps(v["decisions"], default=prism_ac.serial)),
+                )
+            )
+        probes = []
+        for label, formula_str, inp in (
+            ("Water", "H2O", {"c": 0, "h": 2, "n": 0, "o": 1}),
+            ("Ethanol", "C2H6O", {"c": 2, "h": 6, "n": 0, "o": 1}),
+            ("Benzene", "C6H6", {"c": 6, "h": 6, "n": 0, "o": 0}),
+            ("Aspirin", "C9H8O4", {"c": 9, "h": 8, "n": 0, "o": 4}),
+            ("Caffeine", "C8H10N4O2", {"c": 8, "h": 10, "n": 4, "o": 2}),
+            ("Glucose", "C6H12O6", {"c": 6, "h": 12, "n": 0, "o": 6}),
+            ("TNT", "C7H5N3O6", {"c": 7, "h": 5, "n": 3, "o": 6}),
+            ("Dopamine", "C8H11NO2", {"c": 8, "h": 11, "n": 1, "o": 2}),
+        ):
+            rep = prism_ac.assess(pprog, inp, plaws)
+            probes.append(
+                dict(
+                    label=label,
+                    formula=formula_str,
+                    inputs=inp,
+                    status="verified" if rep["verified"] else "predicted",
+                    verified=json.loads(json.dumps(rep["verified"], default=prism_ac.serial)),
+                    predicted=json.loads(json.dumps(rep["predicted"], default=prism_ac.serial)),
+                )
+            )
+        p_empty = json.loads(json.dumps(prism_ac.probe_empty_space(pprog, plaws, limit=4), default=prism_ac.serial))
+        p_prior = prism_ac.compile_release(plaws[:5])
+        p_diff = json.loads(json.dumps(prism_ac.probe_empty_space(pprog, plaws, prior=p_prior, limit=3), default=prism_ac.serial))
+        pubchem_walkthrough = dict(
+            domain=pdom,
+            dataset_sha256="3acc7861737a7458",
+            final_formulas={k: prism_ac.formula(r) for k, r in pprog["outputs"].items()},
+            steps=steps,
+            probes=probes,
+            empty_space_probes=p_empty,
+            distinguishing_probes=p_diff,
+        )
+
+    # 2b. Live CODATA 2022 SI 2019 "Space Without Things" empty-space dimensional walkthrough
+    codata_walkthrough = {}
+    codata_ac = ROOT / "lab" / "cartography" / "laws" / "codata_si.ac"
+    if codata_ac.is_file():
+        ctxt = codata_ac.read_text(encoding="utf-8")
+        cdom, claws = prism_ac.parse(ctxt)
+        cprog = prism_ac.compile_release(claws)
+        ccont = prism_ac.continue_from(ctxt, 1)
+        csteps = []
+        for v in ccont["versions"]:
+            vprog = v["program"]
+            csteps.append(
+                dict(
+                    index=v["index"],
+                    law=v["law"],
+                    formulas={k: prism_ac.formula(r) for k, r in vprog["outputs"].items()},
+                    decisions=json.loads(json.dumps(v["decisions"], default=prism_ac.serial)),
+                )
+            )
+        cprobes = []
+        for label, unit_sym, inp in (
+            ("Vacuum / α", "1", {"m": 0, "l": 0, "t": 0, "i": 0}),
+            ("Kilogram (no artifact)", "kg", {"m": 1, "l": 0, "t": 0, "i": 0}),
+            ("Energy (Planck E=hν)", "J", {"m": 1, "l": 2, "t": -2, "i": 0}),
+            ("von Klitzing R_K", "Ω", {"m": 1, "l": 2, "t": -3, "i": -2}),
+            ("Magnetic Flux Φ_0", "Wb", {"m": 1, "l": 2, "t": -2, "i": -1}),
+            ("Force (Newton)", "N", {"m": 1, "l": 1, "t": -2, "i": 0}),
+            ("Power (Watt)", "W", {"m": 1, "l": 2, "t": -3, "i": 0}),
+            ("Conductance G_0", "S", {"m": -1, "l": -2, "t": 3, "i": 2}),
+            ("Josephson K_J", "Hz/V", {"m": -1, "l": -2, "t": 2, "i": 1}),
+            ("Voltage", "V", {"m": 1, "l": 2, "t": -3, "i": -1}),
+        ):
+            rep = prism_ac.assess(cprog, inp, claws)
+            cprobes.append(
+                dict(
+                    label=label,
+                    unit=unit_sym,
+                    inputs=inp,
+                    status="verified" if rep["verified"] else "predicted",
+                    verified=json.loads(json.dumps(rep["verified"], default=prism_ac.serial)),
+                    predicted=json.loads(json.dumps(rep["predicted"], default=prism_ac.serial)),
+                )
+            )
+        c_empty = json.loads(json.dumps(prism_ac.probe_empty_space(cprog, claws, limit=4), default=prism_ac.serial))
+        c_prior = prism_ac.compile_release(claws[:3])
+        c_diff = json.loads(json.dumps(prism_ac.probe_empty_space(cprog, claws, prior=c_prior, limit=3), default=prism_ac.serial))
+        codata_walkthrough = dict(
+            domain=cdom,
+            dataset_sha256="77fb90e66c40db3e",
+            final_formulas={k: prism_ac.formula(r) for k, r in cprog["outputs"].items()},
+            steps=csteps,
+            probes=cprobes,
+            empty_space_probes=c_empty,
+            distinguishing_probes=c_diff,
+        )
+
+    # 2c. Live Platonic Solid Schlafli -> Euclidean Pole -> Hyperbolic Sign-Flip walkthrough
+    platonic_walkthrough = {}
+    platonic_ac = ROOT / "lab" / "cartography" / "laws" / "platonic_geometry.ac"
+    if platonic_ac.is_file():
+        pl_txt = platonic_ac.read_text(encoding="utf-8")
+        pl_dom, pl_laws = prism_ac.parse(pl_txt)
+        pl_prog = prism_ac.compile_release(pl_laws)
+        pl_probes = []
+        for label, inp in (
+            ("Tetrahedron {3,3}", {"d": 3, "s": 3}),
+            ("Cube {4,3}", {"d": 3, "s": 4}),
+            ("Octahedron {3,4}", {"d": 4, "s": 3}),
+            ("Dodecahedron {5,3}", {"d": 3, "s": 5}),
+            ("Icosahedron (Prism 12)", {"d": 5, "s": 3}),
+            ("Hex Dihedron (2,6)", {"d": 2, "s": 6}),
+            ("Square Grid (4,4) POLE", {"d": 4, "s": 4}),
+            ("Honeycomb (3,6) POLE", {"d": 3, "s": 6}),
+            ("Triangle Grid (6,3) POLE", {"d": 6, "s": 3}),
+            ("Hyperbolic (4,5) FLIP", {"d": 4, "s": 5}),
+            ("Hyperbolic (5,4) FLIP", {"d": 5, "s": 4}),
+        ):
+            rep = prism_ac.assess(pl_prog, inp, pl_laws)
+            v_val = rep["verified"].get("vertices", rep["predicted"].get("vertices"))
+            regime = (
+                "verified" if rep["verified"]
+                else ("pole" if "vertices" in rep["unknown"] else ("hyperbolic" if v_val is not None and v_val < 0 else "predicted"))
+            )
+            pl_probes.append(
+                dict(
+                    label=label,
+                    inputs=inp,
+                    status=regime,
+                    verified=json.loads(json.dumps(rep["verified"], default=prism_ac.serial)),
+                    predicted=json.loads(json.dumps(rep["predicted"], default=prism_ac.serial)),
+                    unknown=rep["unknown"],
+                )
+            )
+        pl_empty = json.loads(
+            json.dumps(
+                [p for p in prism_ac.probe_empty_space(pl_prog, pl_laws, limit=8) if "d" in p["inputs"]][:4],
+                default=prism_ac.serial,
+            )
+        )
+        platonic_walkthrough = dict(
+            domain=pl_dom,
+            final_formulas={k: prism_ac.formula(r) for k, r in pl_prog["outputs"].items()},
+            probes=pl_probes,
+            empty_space_probes=pl_empty,
+        )
+
+    # 2d. Live Planck-Thermo Hyperplanes (CODATA 2022) + Nullspace Ghost (RANK+) showcase
+    planck_walkthrough = {}
+    planck_ac = ROOT / "lab" / "cartography" / "laws" / "planck_thermo_bridge.ac"
+    if planck_ac.is_file():
+        pk_txt = planck_ac.read_text(encoding="utf-8")
+        pk_dom, pk_laws = prism_ac.parse(pk_txt)
+        pk_prog = prism_ac.compile_release(pk_laws)
+        pk_probes = []
+        for label, sym, inp in (
+            ("Planck Mass m_P", "√(ħc/G)", {"m": 1, "l": 0, "t": 0, "th": 0}),
+            ("Planck Length l_P", "√(ħG/c³)", {"m": 0, "l": 1, "t": 0, "th": 0}),
+            ("Planck Temp T_P", "√(ħc⁵/G)/k_B", {"m": 0, "l": 0, "t": 0, "th": 1}),
+            ("Planck Force F_P", "c⁴/G", {"m": 1, "l": 1, "t": -2, "th": 0}),
+            ("Stefan-Boltzmann σ", "k_B⁴/(ħ³c²)", {"m": 1, "l": 0, "t": -3, "th": -4}),
+            ("Entropy k_B", "k_B", {"m": 1, "l": 2, "t": -2, "th": -1}),
+            ("Dyson Power P_P", "c⁵/G", {"m": 1, "l": 2, "t": -3, "th": 0}),
+            ("BH Area l_P²", "ħG/c³", {"m": 0, "l": 2, "t": 0, "th": 0}),
+            ("Radiation a_rad", "k_B⁴/(ħ³c³)", {"m": 1, "l": -1, "t": -2, "th": -4}),
+        ):
+            rep = prism_ac.assess(pk_prog, inp, pk_laws)
+            pk_probes.append(
+                dict(
+                    label=label,
+                    symbol=sym,
+                    inputs=inp,
+                    status="verified" if rep["verified"] else "predicted",
+                    verified=json.loads(json.dumps(rep["verified"], default=prism_ac.serial)),
+                    predicted=json.loads(json.dumps(rep["predicted"], default=prism_ac.serial)),
+                )
+            )
+        rank_ghosts = []
+        for g_name in ("pairs.ac", "motion.ac"):
+            g_path = ROOT / "lab" / "cartography" / "laws" / g_name
+            if not g_path.is_file():
+                continue
+            g_dom, g_laws = prism_ac.parse(g_path.read_text(encoding="utf-8"))
+            g_prog = prism_ac.compile_release(g_laws)
+            g_probes = [
+                p for p in prism_ac.probe_empty_space(g_prog, g_laws, limit=6)
+                if p.get("rank_raisers")
+            ][:2]
+            rank_ghosts.append(
+                dict(
+                    file=g_name,
+                    domain=g_dom,
+                    ranks={
+                        k: f"{r.get('rank')}/{r.get('basis_size')}"
+                        for k, r in sorted(g_prog["outputs"].items())
+                        if r.get("form") == "polynomial" and r.get("rank", 0) < r.get("basis_size", 0)
+                    },
+                    probes=json.loads(json.dumps(g_probes, default=prism_ac.serial)),
+                )
+            )
+        planck_walkthrough = dict(
+            domain=pk_dom,
+            dataset_sha256="77fb90e66c40db3e",
+            final_formulas={k: prism_ac.formula(r) for k, r in sorted(pk_prog["outputs"].items())},
+            probes=pk_probes,
+            rank_ghosts=rank_ghosts,
+        )
+
+    # 2e. Live Engine #9 MinMax Oblique Hinges (PubChem stoichiometry) + Q vs Z-Lattice Circuits
+    hinges_and_lattice = {}
+    stoich_ac = ROOT / "lab" / "cartography" / "laws" / "stoichiometry_and_hinges.ac"
+    circ_ac = ROOT / "lab" / "cartography" / "laws" / "electrical_circuits.ac"
+    if stoich_ac.is_file() and circ_ac.is_file():
+        st_dom, st_laws = prism_ac.parse(stoich_ac.read_text(encoding="utf-8"))
+        st_prog = prism_ac.compile_release(st_laws)
+        st_invs = prism_ac.output_invariants(st_prog, st_laws)
+        st_probes = json.loads(json.dumps(prism_ac.probe_empty_space(st_prog, st_laws, limit=6), default=prism_ac.serial))
+
+        ec_dom, ec_laws = prism_ac.parse(circ_ac.read_text(encoding="utf-8"))
+        ec_prog = prism_ac.compile_release(ec_laws)
+        ec_invs = prism_ac.output_invariants(ec_prog, ec_laws)
+        ec_probes = json.loads(json.dumps(prism_ac.probe_empty_space(ec_prog, ec_laws, limit=6), default=prism_ac.serial))
+
+        hinges_and_lattice = dict(
+            stoichiometry=dict(
+                domain=st_dom,
+                dataset_sha256="3acc7861737a7458",
+                final_formulas={k: prism_ac.formula(r) for k, r in sorted(st_prog["outputs"].items())},
+                invariants=[
+                    dict(equation=inv["equation"], kind=inv["kind"],
+                         verified=inv["verified_rows"], empty_checked=inv["empty_space_checked"])
+                    for inv in st_invs
+                ],
+                empty_space_probes=st_probes,
+            ),
+            circuits=dict(
+                domain=ec_dom,
+                dataset_sha256="77fb90e66c40db3e",
+                final_formulas={k: prism_ac.formula(r) for k, r in sorted(ec_prog["outputs"].items())},
+                invariants=[
+                    dict(equation=inv["equation"], kind=inv["kind"],
+                         domain=inv.get("domain", "rational"),
+                         verified=inv["verified_rows"], empty_checked=inv["empty_space_checked"])
+                    for inv in ec_invs
+                ],
+                empty_space_probes=ec_probes,
+            ),
+        )
+
+    # 3. Public OSS retrograde history benchmark (sanitized: strictly public repos, zero local paths!)
+    public_oss_slugs = {
+        "prism", "alacritty", "tmux", "home-alone", "eidosort-bench", "prism-linux-test",
+        "python-sec-tools", "clock-orbit", "flask", "werkzeug", "jinja", "click",
+        "requests", "httpx", "pluggy", "ripgrep", "express", "jq", "cobra",
+    }
+    oss_repos = []
+    oss_summary_path = ROOT / ".prism_hub" / "helix_lab" / "oss_history" / "oss_history_summary.json"
+    oss_aggregate = {
+        "analyzed": 19,
+        "backtrack_depth_dist": {"1": 96, "2": 28, "3": 9, "4+": 26},
+        "blame_depth_dist": {"1": 17, "2": 5, "3": 1, "4-10": 2, "11+": 1},
+        "caught_t1_pct": 60.4,
+        "caught_le_t2_pct": 78.0,
+        "caught_le_t3_pct": 83.6,
+        "blame_t1_pct": 65.4,
+        "blame_le_t2_pct": 84.6,
+        "blame_le_t3_pct": 88.5,
+        "avg_corner_90_lift_pct": 34.5,
+        "y_flip_count": 17,
+    }
+    if oss_summary_path.is_file():
+        raw_oss = json.loads(oss_summary_path.read_text(encoding="utf-8"))
+        for r in raw_oss.get("repos") or []:
+            slug = str(r.get("slug") or "")
+            if slug not in public_oss_slugs or not r.get("ok"):
+                continue
+            st = r.get("stagger") or {}
+            oss_repos.append(
+                dict(
+                    slug=slug,
+                    lang=r.get("lang"),
+                    commits=r.get("commits_scanned", 0),
+                    fixes=r.get("fix_commits", 0),
+                    revisit_pct=r.get("revisit_rate_pct", 0.0),
+                    depth_dist=r.get("backtrack_depth_dist", {}),
+                    corner_90_lift_pct=r.get("corner_90_lift_pct", 0.0),
+                    y_flip=bool(r.get("y_flip", False)),
+                    precession_bf=round(float(st.get("precession_bf", 0.0)), 2),
+                    helical_twist=round(float(st.get("helical_twist", 0.0)), 4),
+                    cone_git_free=bool(r.get("causal_cone_git_free", True)),
+                )
+            )
+        agg = raw_oss.get("aggregate") or {}
+        if agg:
+            oss_aggregate.update(
+                analyzed=agg.get("analyzed", len(oss_repos)),
+                caught_t1_pct=agg.get("caught_t1_pct", 60.4),
+                caught_le_t2_pct=agg.get("caught_le_t2_pct", 78.0),
+                caught_le_t3_pct=agg.get("caught_le_t3_pct", 83.6),
+                avg_corner_90_lift_pct=agg.get("avg_corner_90_lift_pct", 34.5),
+                y_flip_count=agg.get("y_flip_count", 17),
+            )
+    elif (PUBLIC / "data" / "helix_ac_lab.json").is_file():
+        prev_lab = json.loads((PUBLIC / "data" / "helix_ac_lab.json").read_text(encoding="utf-8"))
+        if isinstance(prev_lab.get("oss_repos"), list):
+            oss_repos = [r for r in prev_lab["oss_repos"] if str(r.get("slug") or "") in public_oss_slugs]
+        if isinstance(prev_lab.get("oss_aggregate"), dict):
+            oss_aggregate.update(prev_lab["oss_aggregate"])
+
+    # 4. Live Self-Heal 90-deg corridor demonstration snapshot
+    def _demo_field(az_deg):
+        import math
+        az = az_deg % 360.0
+        peaks = [
+            (32.0, "prism/helix_recursive.py", "Code/AC +X"),
+            (126.0, "prism/prompt_lint.py", "Prompt/Vocoder +Y"),
+            (218.0, "prism/spl_agent.py", "SPL/Antipode -X"),
+            (312.0, "prism/ac/continuation.py", "AC 0.20 Support -Y"),
+        ]
+        scored = []
+        for paz, fname, _ in peaks:
+            d = min(abs(az - paz), 360.0 - abs(az - paz))
+            scored.append((d, fname))
+        scored.sort()
+        best_d, best_f = scored[0]
+        active = [f for d, f in scored if d <= 28.0][:2]
+        card = max(0.12, round(0.5 + 0.5 * math.cos(math.radians(best_d * 1.4)), 4))
+        return {"azimuth_deg": az, "cardioid_response": card, "active_files": active}
+
+    rigid = [{"slot_id": f"Q{i}", "azimuth_deg": float(i * 90), "ok": True} for i in range(4)]
+    healed_demo = self_heal_helix_ring(rigid, eval_fn=_demo_field, origin_deg=0.0, policy=SelfHealPolicy())
+
+    # 5. Scientific datasets pinned metadata (no absolute paths!)
+    corpus_hasher = hashlib.sha256()
+    for ac_fp in sorted((ROOT / "lab" / "cartography" / "laws").glob("*.ac")):
+        corpus_hasher.update(ac_fp.name.encode("utf-8"))
+        corpus_hasher.update(b"\x00")
+        corpus_hasher.update(ac_fp.read_bytes())
+        corpus_hasher.update(b"\x00")
+    corpus_sha16 = corpus_hasher.hexdigest()[:16]
+    datasets = [
+        dict(name="codata-2022", domain="physics", sha256="77fb90e66c40db3e", source="NIST CODATA 2022 Fundamental Physical Constants"),
+        dict(name="pubchem-famous", domain="chemistry", sha256="3acc7861737a7458", source="PubChem REST: Water, Ethanol, Benzene, Aspirin, Caffeine"),
+        dict(name="lean-prime-infinite", domain="mathematics", sha256="86fd9066aa406c83", source="Mathlib4 Nat.Prime.Infinite proof"),
+        dict(name="prism-ac-laws", domain="acceptance-criteria", sha256=corpus_sha16, source=f"{len(ac_catalog)} Prism .ac files ({total_laws} laws, {total_records} records)"),
+    ]
+
+    roster = [dict(alias=m.alias, family=m.family, runner=m.runner) for m in MODEL_ROSTER]
+
+    # 6. Drop-in 4-agent 90°-offset participation prompts (linted live with prism.prompt_lint!)
+    astra_prompt = (
+        "Anchor: Work read-only inside `/path/to/prism` at seat `0° (+X)` (start with `prism/ac/`, `prism/helix_recursive.py`, "
+        "`prism/helix_self_heal.py`, `lab/cartography/laws/codata_si.ac`, and `lab/cartography/laws/platonic_geometry.ac`). "
+        "Begin blind: run `prism skeleton --blind prism/ac` and `prism ac audit lab/cartography/laws/platonic_geometry.ac` before reading prose docs.\n"
+        "Role (0° +X — Space Without Things): Strip names and narratives first. Inspect only topology, exact rational formulas, "
+        "verified support vs. empty predicted space (`prism ac assess` / `prism ac probe`), and rule compression (`rule_compression`). "
+        "Hunt for one unseen distinguishing input in empty space where two candidate laws diverge or a hidden assumption breaks.\n"
+        "Done when: Every claim includes a pinned git SHA (`git rev-parse HEAD`), an exact runnable reproducer command "
+        "(`pytest` or `python3 -m prism.cli ...`), and expected vs. observed output with exit code 0 on verification.\n"
+        "Bounds: Never add third-party runtime dependencies inside `prism/`; never modify external repositories or push hosted forks; "
+        "never tune thresholds to game a score; fail closed if evidence is missing (`verdict(FAULT)`).\n"
+        "Output: Return <= 8 concise bullets plus a single-line JSON verdict "
+        '`PRISM_SPL_VERDICT_JSON:{"slot":"seat_0deg","model":"astra","verdict":"HOLDS|FAULT","distinguishing_case":{...},"next_90deg_question":"..."}` '
+        "ready for seat `90°` (Claude) and antipode `180°` (Neon)."
+    )
+    claude_prompt = (
+        "Anchor: Audit `/path/to/prism` at seat `90° (+Y)` orthogonal to Astra's `0°` frame: inspect `prism/ac/continuation.py`, "
+        "`prism/ac/guards.py`, `prism/helix_spl.py`, `prism/helix_self_heal.py`, `lab/cartography/laws/`, and Astra's `0°` "
+        "`PRISM_SPL_VERDICT_JSON` handoff (if supplied). Run `prism double-helix --self-heal --root .` and "
+        "`pytest -q tests/test_ac.py tests/test_helix_recursive.py tests/test_helix_self_heal.py`.\n"
+        "Role (90° +Y — Orthogonal Skeptic & Invariant Architect): Check what `0°` misses — Prompt/Spec/AC vs. Code alignment, "
+        "`prism ac extend` goalpost integrity (did a new law silently loosen prior expectations?), self-healing 90°-corridor invariants "
+        "(no wrap-around crowding, no coverage regression), and whether any law is a memorizing chain instead of a compressing invariant.\n"
+        "Done when: `pytest -q tests/test_zero_deps.py tests/test_ac.py tests/test_helix_self_heal.py` exits 0, "
+        "`prism xray prism` reports 0 dependency cycles, and every finding cites `file:line` + exact command output.\n"
+        "Bounds: Never loosen existing `.ac` expectations; preserve 0 runtime deps in `prism/` and 0 core cycles; "
+        "keep external repositories strictly read-only; never emit speculative findings without a mechanical reproducer.\n"
+        "Output: Return <= 8 concise bullets (separating `AGREED (A∩B)` vs `DISAGREED (A△B)`) plus a single-line JSON verdict "
+        '`PRISM_SPL_VERDICT_JSON:{"slot":"seat_90deg","model":"claude","verdict":"HOLDS|FAULT","goalpost_integrity":"PRESERVED|DRIFT","minimal_cut":"..."}`.'
+    )
+    neon_prompt = (
+        "Anchor: Audit `/path/to/prism` at seat `180° (-X)` directly opposite Astra's `0°` claim: inspect `prism/helix_spl.py`, "
+        "`prism/spl_agent.py`, `prism/ac/evidence.py`, `lab/cartography/laws/lean_euclid_primes.ac`, and the `0°` `PRISM_SPL_VERDICT_JSON` packet. "
+        "Run `prism ac audit lab/cartography/laws/lean_euclid_primes.ac --limit 4` and `pytest -q tests/test_spl_agent.py tests/test_ac.py`.\n"
+        "Role (180° -X — Antipodal Adversarial Challenger): Treat every `0°` claim as a falsifiable hypothesis in empty space. "
+        "Hunt for edge-case counterexamples, fail-open paths, AST defects, non-compressing memorization chains (`MEMORIZING_CHAIN`), "
+        "or hidden assumptions where `0°` overgeneralized from finite verified points.\n"
+        "Done when: Every refutation or confirmation includes an exact failing/passing reproducer command, `file:line` citation, and exit code 0 on verification tests.\n"
+        "Bounds: Never share the same vendor family as seat `0°`; never add runtime deps to `prism/`; never touch external repos; never fabricate defects without runnable proof.\n"
+        "Output: Return <= 8 concise bullets contrasting `0°` vs `180°` (`A △ B`) plus "
+        '`PRISM_SPL_VERDICT_JSON:{"slot":"seat_180deg","model":"neon","verdict":"HOLDS|FAULT","counterexample":{...}}`.'
+    )
+    wildcard_prompt = (
+        "Anchor: Audit `/path/to/prism` at seat `270° (-Y)` strictly across from Claude (`90°`) using a different vendor family (e.g. `sol` or `carbon`): "
+        "inspect `prism/helix_recursive.py`, `prism/ac/evidence.py`, and SHA-256-pinned scientific datasets (`codata_si.ac`, `pubchem_stoich.ac`, `lean_euclid_primes.ac`). "
+        "Run `pytest -q tests/test_helix_recursive.py tests/test_ac.py tests/test_zero_deps.py`.\n"
+        "Role (270° -Y — Retrograde `t-1` & Dataset Verifier): Verify the `.git`-free `t-1` causal cone (zero leakage of commits `< t-1`), "
+        "verify every scientific `.ac` law against its SHA-256-pinned dataset, and decide whether the 4-seat ring converges (`QUIESCENT`) or must `ALTER_HISTORY_PROPAGATE_UP`.\n"
+        "Done when: All pinned dataset checks and `pytest -q tests/test_helix_recursive.py tests/test_ac.py` exit 0 with 0 core cycles and 0 AST defects.\n"
+        "Bounds: Never match seat `90°`'s vendor family; never read history `< t-1` inside the causal cone; preserve 0 runtime deps in `prism/` and read-only posture on external repos.\n"
+        "Output: Return <= 8 concise bullets plus "
+        '`PRISM_SPL_VERDICT_JSON:{"slot":"seat_270deg","model":"wildcard","verdict":"HOLDS|FAULT","propagation":"QUIESCENT|LOCAL_RESOLVE|ALTER_HISTORY"}`.'
+    )
+    agent_prompts = []
+    for pid, title, angle, summary, prompt_text in (
+        ("astra", "Seat 0° (+X) · Astra (OpenAI)", "0°",
+         "Blind geometry & empty-space rediscovery (`prism skeleton --blind`, `prism ac probe`).",
+         astra_prompt),
+        ("claude", "Seat 90° (+Y) · Claude (Anthropic)", "90°",
+         "Orthogonal skeptic — checks `prism ac extend` goalpost integrity, self-healing corridors, and minimal cuts.",
+         claude_prompt),
+        ("neon", "Seat 180° (-X) · Gemini Neon (Google)", "180°",
+         "Cross-family antipode across from 0° — hunts counterexamples, AST defects, and `MEMORIZING_CHAIN` overfits.",
+         neon_prompt),
+        ("wildcard", "Seat 270° (-Y) · Wildcard (Sol / Carbon / Helium)", "270°",
+         "Cross-family antipode across from 90° — audits `.git`-free `t-1` causal cones & SHA-256-pinned scientific datasets.",
+         wildcard_prompt),
+    ):
+        rep = prompt_lint.lint_prompt(prompt_text)
+        agent_prompts.append(
+            dict(
+                id=pid,
+                title=title,
+                angle=angle,
+                summary=summary,
+                score=rep["score"],
+                grade=rep["grade"],
+                tokens=rep["tokens"],
+                prompt=prompt_text,
+            )
+        )
+
+    total_invariants = sum(len(c.get("invariants") or ()) for c in ac_catalog)
+    compressing_files = sum(
+        1 for c in ac_catalog
+        if not any(p == "MEMORIZING_CHAIN" for p in (c.get("postures") or {}).values())
+    )
+    iso_clusters = []
+    for (form, cf), members in isomer_buckets.items():
+        uniq_domains = sorted({m["domain"] for m in members})
+        if len(uniq_domains) < 2:
+            continue
+        # Deduplicate repeated outputs within the same domain cleanly (keep up to 2 per domain)
+        per_dom: dict[str, int] = {}
+        clean_members = []
+        for m in sorted(members, key=lambda x: (x["domain"], x["output"])):
+            cnt = per_dom.get(m["domain"], 0)
+            if cnt < 2:
+                clean_members.append(m)
+                per_dom[m["domain"]] = cnt + 1
+        cid = hashlib.sha256(f"{form}:{cf}".encode("utf-8")).hexdigest()[:8]
+        iso_clusters.append(
+            dict(
+                id=f"iso_{cid}",
+                form=form,
+                canonical=cf,
+                domain_count=len(uniq_domains),
+                rule_count=len(members),
+                domains=uniq_domains,
+                members=clean_members,
+            )
+        )
+    iso_clusters.sort(key=lambda c: (-c["domain_count"], -c["rule_count"], c["form"], c["canonical"]))
+    isomorphism_map = dict(
+        cluster_count=len(iso_clusters),
+        total_isomorphic_rules=sum(c["rule_count"] for c in iso_clusters),
+        domains_connected=len({d for c in iso_clusters for d in c["domains"]}),
+        clusters=iso_clusters,
+    )
+    return dict(
+        ac_summary=dict(
+            files=len(ac_catalog),
+            laws=total_laws,
+            records=total_records,
+            invariants=total_invariants,
+            compressing_files=compressing_files,
+        ),
+        ac_catalog=ac_catalog,
+        conservation_taxonomy=dict(counts=taxonomy_counts, items=taxonomy_items),
+        isomorphism_map=isomorphism_map,
+        pubchem=pubchem_walkthrough,
+        codata_si=codata_walkthrough,
+        platonic=platonic_walkthrough,
+        planck_thermo=planck_walkthrough,
+        hinges_and_lattice=hinges_and_lattice,
+        oss_aggregate=oss_aggregate,
+        oss_repos=oss_repos,
+        self_heal_demo=healed_demo,
+        roster=roster,
+        datasets=datasets,
+        agent_prompts=agent_prompts,
+    )
+
+
+def emit_seo_and_skills(helix_ac: dict | None = None):
+    """Publish robots.txt, sitemap.xml, llms.txt, /SKILL.md, and free skill ZIPs."""
+    import struct
+    from datetime import date
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import build_skill_bundles as bsb
+
+    version = bsb.read_pyproject_version(ROOT)
+    skills_src = ROOT / "skills"
+    skill_dirs = sorted(p for p in skills_src.iterdir() if p.is_dir())
+    errors = []
+    skills = [bsb.validate_skill_dir(sd, version, errors) for sd in skill_dirs]
+    if errors:
+        raise ValueError(f"Skill validation errors: {errors}")
+
+    # 1. Copy canonical root /SKILL.md and /skills/<name>/*
+    shutil.copyfile(skills_src / "prism" / "SKILL.md", PUBLIC / "SKILL.md")
+    skills_pub = PUBLIC / "skills"
+    if skills_pub.exists():
+        shutil.rmtree(skills_pub)
+    skills_pub.mkdir(parents=True, exist_ok=True)
+    for s in skills:
+        src_dir = skills_src / s["name"]
+        dst_dir = skills_pub / s["name"]
+        shutil.copytree(src_dir, dst_dir)
+
+    # 2. Build deterministic ZIP downloads at stable public URLs
+    with tempfile.TemporaryDirectory(dir=SITE) as tmp:
+        bundles = bsb.build_bundles(ROOT, Path(tmp), version, skills)
+        for b in bundles:
+            if b["kind"] == "suite":
+                shutil.copyfile(b["path"], skills_pub / "prism-skills-suite.zip")
+            else:
+                shutil.copyfile(b["path"], skills_pub / f"{b['skill']}.zip")
+
+    # 3. robots.txt (explicit Allow + Sitemap)
+    robots_txt = (
+        "User-agent: *\n"
+        "Allow: /\n\n"
+        "Sitemap: https://prismhz.dev/sitemap.xml\n"
+    )
+    (PUBLIC / "robots.txt").write_text(robots_txt, encoding="utf-8")
+
+    # 4. sitemap.xml
+    lastmod = date.today().isoformat()
+    urls = [
+        ("https://prismhz.dev/", "1.0", "weekly"),
+        ("https://prismhz.dev/helix.html", "0.9", "weekly"),
+        ("https://prismhz.dev/ac.html", "0.9", "weekly"),
+        ("https://prismhz.dev/llms.txt", "0.9", "weekly"),
+        ("https://prismhz.dev/SKILL.md", "0.9", "weekly"),
+    ] + [
+        (f"https://prismhz.dev/skills/{s['name']}/SKILL.md", "0.8", "weekly")
+        for s in skills
+    ]
+    url_xml = "\n".join(
+        f"  <url>\n"
+        f"    <loc>{loc}</loc>\n"
+        f"    <lastmod>{lastmod}</lastmod>\n"
+        f"    <changefreq>{freq}</changefreq>\n"
+        f"    <priority>{prio}</priority>\n"
+        f"  </url>"
+        for loc, prio, freq in urls
+    )
+    sitemap_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"{url_xml}\n"
+        "</urlset>\n"
+    )
+    (PUBLIC / "sitemap.xml").write_text(sitemap_xml, encoding="utf-8")
+    ElementTree.parse(PUBLIC / "sitemap.xml")
+
+    # 5. llms.txt (llmstxt.org standard)
+    skill_bullets = "\n".join(
+        f"- [{s['name']}](https://prismhz.dev/skills/{s['name']}/SKILL.md): {s['description']}"
+        for s in skills
+    )
+    ac_sum = (helix_ac or {}).get("ac_summary") or {}
+    ac_files = int(ac_sum.get("files") or 0)
+    ac_comp = int(ac_sum.get("compressing_files") or 0)
+    ac_records = int(ac_sum.get("records") or 0)
+    ac_invs = int(ac_sum.get("invariants") or 0)
+    oss_cnt = len((helix_ac or {}).get("oss_repos") or [])
+    llms_txt = f"""# Prism
+
+> Give your coding agent the whole repo without paying for the whole repo. Zero-dependency, CPU-only pre-LLM token skeletons (4-8x smaller code maps with 100% byte-exact source hydration), a <1,000-token 7-tool MCP server (`prism-mcp`), static Repo X-Ray, and a 4-Part Signal-Dense Prompt Linter. MIT licensed, v{version}.
+
+## Core Capabilities
+
+- **Lossless Token Skeletons (`prism skeleton`):** 8 core structural extractors (Python, TypeScript/JavaScript, Rust, Go, Zig, C/C++/CUDA, SQL, Markdown) + 1,247 lightweight extractors across 5,900 file suffixes.
+- **Byte-Exact Hydration & Frozen KV-Cache Sessions (`prism-mcp`):** 7 read-only stdio MCP tools (`prism_skeleton`, `prism_hydrate`, `prism_session`, `prism_packet`, `prism_spectrum`, `prism_log`, `prism_binary`) fitting under 1,000 schema tokens.
+- **Repo & AI-Stack X-Ray (`prism xray`, `prism phase-delta`):** Dependency cycle cuts, untested architectural hubs, LLM eval/dataset pipeline scars (`--llm`), Name-vs-Prime Phase Delta, and address-only blind mode (`--blind`).
+- **Prompt Linter & Trajectory Watchdog (`prism.prompt_lint`, `prism.watchdog`):** 4-part Signal-Dense Prompt Contract linter and rabbit-hole circuit breaker.
+
+## Free Agent Skills (AgentSkills.io `SKILL.md` + Claude Code Marketplace)
+
+{skill_bullets}
+
+- [Full 5-Skill Suite ZIP](https://prismhz.dev/skills/prism-skills-suite.zip): Ready-to-upload free bundle (Agensi.io / OpenClaw / local).
+- [Canonical Root SKILL.md](https://prismhz.dev/SKILL.md): Primary Prism MCP & skeleton skill.
+
+## Research Labs & Visualizations
+
+- [Self-Healing Double Helix & {oss_cnt}-Repo OSS Retrograde Lab](https://prismhz.dev/helix.html): Interactive 90°-corridor self-healing polar explorer, retrograde fixed-point backpropagation simulator, {oss_cnt}-repo OSS history depth telemetry, and drop-in Astra/Claude participation prompts.
+- [Prism .AC Language & Scientific Discovery Observatory](https://prismhz.dev/ac.html): Interactive AC 0.20 "Space Without Things" observatory — NIST CODATA 2022 SI invariant rediscovery, PubChem Nitrogen Rule calculator, live {ac_files}-file `.ac` catalog ({ac_comp}/{ac_files} compressing, {ac_records:,} verified records, {ac_invs} conservation laws across 6 classes), and open agent prompts for 4 distinct 90°-offset seats.
+- [Open Agent Participation Guide (Astra & Claude Prompts)](https://github.com/seagrady22/prism/blob/main/docs/AGENT_PARTICIPATION.md): Signal-linted drop-in prompts and `PRISM_SPL_VERDICT_JSON` handoff loop for external models.
+
+## Install Commands
+
+- Skills CLI (`skills.sh`): `npx skills add seagrady22/prism`
+- Claude Code Marketplace: `/plugin install prism --marketplace seagrady22/prism`
+- Python CLI & MCP (GitHub): `pip install "prism-tokens @ git+https://github.com/seagrady22/prism.git"`
+- Python CLI & MCP (PyPI once released): `uvx --from prism-tokens prism xray .`
+
+## Links
+
+- [Interactive Browser WASM Lab](https://prismhz.dev/): Runs locally in your browser via Pyodide — code never leaves the tab.
+- [GitHub Repository](https://github.com/seagrady22/prism): Source code, benchmarks, and releases.
+- [Technical Whitepaper](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md): Equations and verified benchmarks.
+- [21-Repo Empirical Audit](https://github.com/seagrady22/prism/blob/main/docs/LLM_TRIAD_AUDIT.md): Measured results across flagship open-source AI repos.
+"""
+    (PUBLIC / "llms.txt").write_text(llms_txt, encoding="utf-8")
+
+    # 6. Verify 1200x630 Open Graph PNG exists
+    og_png = ASSETS / "og-card.png"
+    raw = og_png.read_bytes()
+    if raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
+        raise ValueError("Invalid og-card.png")
+    w, h = struct.unpack(">II", raw[16:24])
+    if (w, h) != (1200, 630):
+        raise ValueError(f"og-card.png must be 1200x630, got {w}x{h}")
+
+
 def main():
     for folder in (ASSETS, DATA):
         folder.mkdir(exist_ok=True)
@@ -249,7 +1025,14 @@ def main():
         samples = xray(folder)
     emit("lab_presets", dict(presets=presets, bands=SE_BIN_KEYS, patterns=patterns,
                              xray=repo, samples=samples, profiles=PROFILES))
-    print(f"Verified {len(presets)} presets and {repo['files']} repository files")
+    helix_ac = build_helix_ac_data()
+    emit("helix_ac_lab", helix_ac)
+    emit_seo_and_skills(helix_ac)
+    print(
+        f"Verified {len(presets)} presets, {repo['files']} repository files, "
+        f"{helix_ac['ac_summary']['files']} .ac files, {len(helix_ac['oss_repos'])} OSS history repos, "
+        f"SEO endpoints & 5 free skills"
+    )
 
 
 if __name__ == "__main__":

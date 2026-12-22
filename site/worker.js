@@ -9,6 +9,15 @@ export default {
     }
     const asset = await env.ASSETS.fetch(request);
     const headers = new Headers(asset.headers);
+    if (asset.status === 200) {
+      if (url.pathname.endsWith(".md")) {
+        headers.set("Content-Type", "text/markdown; charset=utf-8");
+      } else if (url.pathname === "/llms.txt" || url.pathname === "/robots.txt") {
+        headers.set("Content-Type", "text/plain; charset=utf-8");
+      } else if (url.pathname === "/sitemap.xml") {
+        headers.set("Content-Type", "application/xml; charset=utf-8");
+      }
+    }
     headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
     headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
