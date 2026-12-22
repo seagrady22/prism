@@ -135,8 +135,8 @@ def render(selected):
     py += ["    raise ValueError(group)", "for line in sys.stdin:",
            "    print(*bill(*map(float, line.split())))"]
     js += ['  throw new Error("unseen group");', '}',
-           r'for (const line of require("node:fs").readFileSync(0,"utf8").trim().split("\n"))',
-           '  console.log(...bill(...line.split(" ").map(Number)));']
+           r'for (const line of require("node:fs").readFileSync(0,"utf8").trim().split(/\r?\n/))',
+           r'  console.log(...bill(...line.trim().split(/\s+/).map(Number)));']
     c += ['  return (Bill){-1, -1};', '}', 'int main(void) {',
           '  int g; double x, cap, a, m, f;',
           '  while (scanf("%d%lf%lf%lf%lf%lf", &g, &x, &cap, &a, &m, &f) == 6) {',

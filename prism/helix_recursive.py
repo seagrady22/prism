@@ -294,7 +294,8 @@ def _collect_tree_files(root: Path) -> dict[str, bytes]:
             try:
                 if fp.stat().st_size > 2_000_000:
                     continue
-                out[rel] = fp.read_bytes()
+                raw = fp.read_bytes()
+                out[rel] = raw.replace(b"\r\n", b"\n") if b"\x00" not in raw else raw
             except OSError:
                 continue
     return out

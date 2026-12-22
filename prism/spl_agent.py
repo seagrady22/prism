@@ -272,6 +272,8 @@ class VirtioSecretProxyRelay:
                 rw.write((json.dumps(resp, separators=(",", ":")) + "\n").encode("utf-8"))
 
     def start(self) -> None:
+        if not hasattr(socket, "AF_UNIX"):
+            raise RuntimeError("VirtioSecretProxyRelay requires POSIX Unix domain sockets (socket.AF_UNIX).")
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         if self.socket_path.exists():
             self.socket_path.unlink()
@@ -335,6 +337,8 @@ class StreamProxyTransport:
             raise ValueError("Outbound proxy frame exceeds 2 MiB cap.")
         # Support Unix domain socket (host tests / QEMU chardev) or character device (/dev/vport0p1)
         if self.endpoint.is_socket():
+            if not hasattr(socket, "AF_UNIX"):
+                raise RuntimeError("StreamProxyTransport Unix socket mode requires POSIX socket.AF_UNIX.")
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                 s.settimeout(self.timeout_s)
                 s.connect(str(self.endpoint))

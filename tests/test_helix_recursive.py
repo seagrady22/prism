@@ -655,6 +655,20 @@ def test_conservation_barrier_basis_rotation_q_to_z_downgrade_and_minmax_leak(tm
     assert "2 * excess_o2 + water_mol - 2 * o2_feed = 0" in ev[0]["b_gained_invariants"]
 
 
+def test_snapshot_energy_state_hash_is_crlf_lf_invariant(tmp_path: Path) -> None:
+    lf_dir = tmp_path / "lf"
+    crlf_dir = tmp_path / "crlf"
+    lf_dir.mkdir()
+    crlf_dir.mkdir()
+    src = "def calc(x: int) -> int:\n    return int(x)\n"
+    (lf_dir / "app.py").write_bytes(src.encode("utf-8"))
+    (crlf_dir / "app.py").write_bytes(src.replace("\n", "\r\n").encode("utf-8"))
+    e_lf = compute_snapshot_energy(lf_dir)
+    e_crlf = compute_snapshot_energy(crlf_dir)
+    assert e_lf["state_hash"] == e_crlf["state_hash"]
+
+
+
 
 
 

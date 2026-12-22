@@ -171,6 +171,7 @@ def test_guest_toolbox_confinement_and_prism_tools(tmp_path: Path) -> None:
     assert not (tmp_path / "escape.txt").exists()
 
 
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="virtio-serial Unix socket relay requires POSIX socket.AF_UNIX")
 def test_virtio_relay_and_in_vm_agent_loop_end_to_end(tmp_path: Path) -> None:
     repo = _make_sample_repo(tmp_path)
     out_dir = tmp_path / "out"

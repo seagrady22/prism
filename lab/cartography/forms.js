@@ -44,7 +44,7 @@ function extendPatterns(beats, allowed) {
 }
 
 const entries = {fib, carbonCount, joules, midiNumber, closestApproach, countPatterns, extendPatterns};
-for (const row of fs.readFileSync(0, "utf8").trim().split("\n")) {
-    const [name, ...args] = row.split(" ");
+for (const row of fs.readFileSync(0, "utf8").trim().split(/\r?\n/)) {
+    const [name, ...args] = row.trim().split(/\s+/);
     console.log(entries[name](...args));
 }
