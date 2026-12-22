@@ -218,10 +218,12 @@ def test_xray_includes_ast_defects_and_security_posture_zero_deps(tmp_path: Path
     assert any(s["scar_type"] == "in_parenthesized_str_not_tuple" for s in rep["scars"]["ast_defect_scars"])
 
     txt = format_xray_report(rep)
-    assert "WHITE-LIGHT SECURITY SPECTRUM POSTURE" in txt
-    assert "Trust-Boundary" in txt
-    assert "Structural/Parser" in txt
-    assert "Chromatic Pairs" in txt
+    assert "CODEBASE SURFACE & BOUNDARY TELEMETRY (UNGRADED — FACTS ONLY)" in txt
+    assert "Trust-Boundary I/O" in txt
+    assert "Broad exceptions" in txt
+    assert "Band token share" in txt
+    assert "CLI letter grades retired" in txt
+    assert "White-Light grade" not in txt
     assert "in_parenthesized_str_not_tuple" in txt
 
     # Verify zero external dependencies for prism.defects too
@@ -3394,9 +3396,57 @@ def test_trust_boundary_ignores_comments_strings_and_markdown_and_marks_experime
         "docs/notes.md": "# Architecture\n\nMentions tls, sandbox, and subprocess.\n",
     }
     posture = assess_security_posture(sources)
-    assert posture["calibration"] == "experimental_uncalibrated_lexical_heuristic"
+    assert posture["calibration"] == "retired_uncalibrated_lexical_heuristic"
+    assert posture["grade_retired"] is True
     assert posture["trust_boundary_files"] == 0
     assert posture["trust_boundary_hotspots"] == []
+    assert posture["largest_trust_boundary_files"] == []
+
+
+def test_summarize_python_surface_counts_broad_excepts_silent_fallbacks_and_decisions() -> None:
+    from prism.defects import summarize_python_surface
+
+    srcs = {
+        "app/worker.py": (
+            "def big(items):\n"
+            "    out = [x for x in items if x > 0]\n"
+            "    match len(out):\n"
+            "        case 0:\n"
+            "            return []\n"
+            "        case _:\n"
+            "            pass\n"
+            "    for x in items:\n"
+            "        if x > 0 and x < 10:\n"
+            "            out.append(x)\n"
+            "    try:\n"
+            "        return out\n"
+            "    except Exception:\n"
+            "        return []\n"
+            "\n"
+            "def second():\n"
+            "    try:\n"
+            "        return 1\n"
+            "    except ValueError:\n"
+            "        return 0\n"
+            "    except BaseException:\n"
+            "        ...\n"
+        ),
+        "tests/test_worker.py": (
+            "def test_ok():\n"
+            "    try:\n"
+            "        assert True\n"
+            "    except Exception:\n"
+            "        pass\n"
+        ),
+    }
+    surf = summarize_python_surface(srcs, top_n=5)
+    assert surf["python_files_parsed"] == 1  # tests excluded
+    assert surf["broad_except_handlers"] == 2
+    assert surf["broad_except_files"] == 1
+    assert surf["silent_broad_except_handlers"] == 2  # `return []` and `...`
+    assert surf["largest_functions"][0]["symbol"] == "big"
+    # comprehension (1 loop + 1 if) + 2 match_cases + for + if + and + except = 8
+    assert surf["largest_functions"][0]["decisions"] == 8
 
 
 def test_lab_tar_extraction_helpers_fail_closed_and_pass_scanner(monkeypatch, tmp_path: Path) -> None:

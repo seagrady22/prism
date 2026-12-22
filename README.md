@@ -237,7 +237,7 @@ flowchart LR
     B --> C["2. 12-Band Spectral Mixer<br/>Platonic 4-Shell · 1D FFT ·<br/>Eidophone Graph Laplacian"]
     C --> D["3. Append-Only Spectral Session<br/>Low-Hz Map Stable ·<br/>1-Hop Callers Protected"]
     D --> E["Coding Agent / Model"]
-    E -- "Requests exact event_ids" --> F["4. High-Hz Sparse Hydrator<br/>(100% Byte-Exact Source Lines)"]
+    E -- "Requests exact event_ids" --> F["4. High-Hz Sparse Hydrator<br/>(100% Exact Source Line Spans)"]
     F --> E
 ```
 

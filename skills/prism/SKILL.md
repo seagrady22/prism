@@ -1,6 +1,6 @@
 ---
 name: prism
-description: "Pre-LLM token compression via prism-mcp (token skeletons, byte-exact hydration, frozen-prefix sessions, budgeted packets) across Claude Code and Antigravity. Activate for /prism, large files (>150L/>400 tok), docs/codebase/*.md, or multi-file packets."
+description: "Pre-LLM token compression via prism-mcp (token skeletons, exact line-span hydration, frozen-prefix sessions, budgeted packets) across Claude Code and Antigravity. Activate for /prism, large files (>150L/>400 tok), docs/codebase/*.md, or multi-file packets."
 ---
 
 # `/prism` — Token Skeletons, Exact Hydration & Budgeted Packets

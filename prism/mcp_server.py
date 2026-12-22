@@ -2,7 +2,7 @@
 
 Exposes 7 ultra-lean, strictly read-only tools (< 1,000 tokens total schema):
   1. ``prism_skeleton``  — Compress files into addressed token skeletons (Python, C/C++, TS/JS, Rust, SQL, Markdown).
-  2. ``prism_hydrate``   — Lossless byte-exact hydration by event_ids, line ranges, or top-level constants.
+  2. ``prism_hydrate``   — Exact line-span hydration by event_ids, line ranges, or top-level constants.
   3. ``prism_session``   — Stateful KV-cache ``FrozenPrefixSession`` (start | delta | status | close, LRU-bounded).
   4. ``prism_spectrum``  — Measure tokens, BND%, Shannon entropy H, rework risk R, and skeleton compression ratio.
   5. ``prism_packet``    — Build a bounded multi-file context packet for a task under a token budget.

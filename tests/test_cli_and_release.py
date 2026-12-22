@@ -117,7 +117,8 @@ def test_xray_calls_a_project_it_did_not_read_neither_clean_nor_safe(tmp_path: P
 
     (tmp_path / "pay.py").write_text("def pay(hours):\n    return hours * 40\n", encoding="utf-8")
     text = format_xray_report(run_repo_xray(tmp_path))
-    assert "Clean —" in text and "White-Light grade : A" in text
+    assert "Clean —" in text and "CODEBASE SURFACE & BOUNDARY TELEMETRY (UNGRADED" in text
+    assert "White-Light grade" not in text and "CLI letter grades retired" in text
 
 
 COMMANDS_ON_A_PROJECT = (
@@ -751,17 +752,39 @@ def test_xray_even_sampling_keeps_tail_tests_and_labels_experimental_posture(tmp
     assert len(test_hits) >= 5
 
     rep = run_repo_xray(tmp_path, max_files=35, include_llm=False)
-    assert rep["security_posture"]["calibration"] == "experimental_uncalibrated_lexical_heuristic"
+    assert rep["security_posture"]["calibration"] == "retired_uncalibrated_lexical_heuristic"
+    assert rep["security_posture"]["grade_retired"] is True
     txt = format_xray_report(rep)
-    assert "EXPERIMENTAL · UNCALIBRATED LEXICAL HEURISTIC" in txt
+    assert "CODEBASE SURFACE & BOUNDARY TELEMETRY (UNGRADED · SAMPLED 35 OF 50 FILES)" in txt
+    assert "CLI letter grades retired" in txt
+    assert "White-Light grade" not in txt
+
+
+def test_xray_section4_ignores_retired_lexical_word_bag_renames(tmp_path: Path) -> None:
+    """Renaming `index` -> `bound` (which flipped retired `assess_security_posture` F 37 -> A 92) leaves X-Ray Section 4 identical."""
+    r1 = tmp_path / "repo_index"
+    r2 = tmp_path / "repo_bound"
+    r1.mkdir()
+    r2.mkdir()
+    (r1 / "calc.py").write_text("def f(x):\n    index = x + 1\n    return index * index\n", encoding="utf-8")
+    (r2 / "calc.py").write_text("def f(x):\n    bound = x + 1\n    return bound * bound\n", encoding="utf-8")
+    t1 = format_xray_report(run_repo_xray(r1, include_llm=False))
+    t2 = format_xray_report(run_repo_xray(r2, include_llm=False))
+    s1 = t1.split("4. CODEBASE SURFACE", 1)[1]
+    s2 = t2.split("4. CODEBASE SURFACE", 1)[1]
+    assert s1 == s2
 
 
 def test_challenge_venue_and_zero_dep_issue_template_consistency() -> None:
-    """Challenge issue template, ledger, AGENTS.md, and proposal.yml agree on zero-deps and challenge rules."""
+    """Challenge issue template, ledger, AGENTS.md, SKILL.md, and proposal.yml agree on zero-deps and claims."""
     assert (PRISM_ROOT / "docs/CLAIMS_AND_CHALLENGES.md").is_file()
     challenge_yml = (PRISM_ROOT / ".github/ISSUE_TEMPLATE/challenge.yml").read_text(encoding="utf-8")
     proposal_yml = (PRISM_ROOT / ".github/ISSUE_TEMPLATE/proposal.yml").read_text(encoding="utf-8")
     agents_md = (PRISM_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    skill_md = (PRISM_ROOT / "skills/prism/SKILL.md").read_text(encoding="utf-8")
+    mcp_head = (PRISM_ROOT / "prism/mcp_server.py").read_text(encoding="utf-8")[:500]
     assert "Skeptic Challenge" in challenge_yml
     assert "stdlib + NumPy" not in proposal_yml
     assert "CLAIMS_AND_CHALLENGES.md" in agents_md
+    assert "byte-exact" not in skill_md.lower()
+    assert "byte-exact" not in mcp_head.lower()
