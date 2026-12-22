@@ -398,8 +398,85 @@ def test_abi_contract_and_error_paths(native_lib) -> None:
     del ks
 
 
+def test_python_matches_frozen_kernel_fixtures() -> None:
+    """Replay all 12 kernel groups in `native/tests/fixtures/kernels_p.json` against Python.
+
+    Runs unconditionally (including under `PRISM_DISABLE_NATIVE=1` and pure-Python CI jobs)
+    so permanent kernel fixture regression coverage is preserved after retiring the Stage 0 harness.
+    """
+    k = json.loads(ORACLE_PATH.read_text(encoding="utf-8"))
+
+    for row in k["estimate_tokens"]:
+        assert estimate_tokens(row["text"]) == row["tokens"]
+    for row in k["split_lines_lf"]:
+        assert split_source_lines(row["text"]) == row["lines"]
+    for row in k["stem"]:
+        assert _stem(row["word"]) == row["stem"]
+    for row in k["novelty_crest"]:
+        assert _novelty_crest(row["text"]) == row["crest"]
+    for row in k["terms"]:
+        assert sorted(_terms(row["text"])) == row["terms"]
+    for row in k["infer_se_band"]:
+        assert infer_se_band(row["path"], signature=row["signature"]) == row["band"]
+    for row in k["classify_pole"]:
+        assert _stdlib_classify_pole(row["tok"]) == row["pole"]
+    for row in k["compute_text_spectrum"]:
+        assert _compute_text_spectrum(row["text"], row["path"]) == row["spectrum"]
+    for row in k["assess_security_posture"]:
+        got = assess_security_posture(
+            row["sources"], defects=row["defects"], dependency_cycles=row["cycles"]
+        )
+        assert got == row["posture"], row["name"]
+    for row in k["infer_llm_band"]:
+        assert (
+            infer_llm_band(
+                row["path"],
+                row["source"],
+                title=row["title"],
+                vertex_hint=row["vertex_hint"],
+            )
+            == row["band"]
+        )
+        assert _count_llm_content_hits(row["source"][:3500]) == row["content_hits"]
+
+    for row in k["eigh"]:
+        ev, _ = _jacobi_eigh(row["mat"])
+        assert len(ev) == len(row["evals"])
+        for a, b in zip(ev, row["evals"], strict=True):
+            assert abs(a - b) < 1e-11, row["name"]
+
+    for row in k["tridiag_ql"]:
+        kw = {"max_iter": row["max_iter"]} if "max_iter" in row else {}
+        ev, _ = _tridiag_ql_eigh(row["diag"], row["off"], **kw)
+        assert len(ev) == len(row["evals"])
+        for a, b in zip(ev, row["evals"], strict=True):
+            assert abs(a - b) < 1e-11, row["name"]
+
+    for row in k["tarjan"]:
+        n = row["n"]
+        adj: list[list[int]] = [[] for _ in range(n)]
+        edges = []
+        for u, v, w in row["edges"]:
+            adj[u].append(v)
+            edges.append((u, v, float(w)))
+        assert tarjan_sccs(n, adj) == row["sccs"], row["name"]
+        g = CodeGraph(
+            root="",
+            nodes=tuple(f"m{i}.py" for i in range(n)),
+            test_nodes=(),
+            directed_edges=tuple(edges),
+            undirected_adj=(),
+            test_to_src={},
+            components=(),
+            isolated_indices=(),
+        )
+        assert find_rootless_cycles(g) == row["rootless"], row["name"]
+
+    assert k["cli_max_files_floor"]["equal"] is True
+
+
 def test_native_matches_frozen_stage0_oracle(native_lib) -> None:
-    """Compare native C++ directly against frozen Stage 0 `kernels_p.json` (independent of live Python)."""
+    """Compare native C++ directly against frozen `native/tests/fixtures/kernels_p.json` (independent of live Python)."""
     oracle = json.loads(ORACLE_PATH.read_text(encoding="utf-8"))
 
     # 1. estimate_tokens
@@ -697,7 +774,7 @@ def test_native_adversarial_unicode_and_fuzz(native_lib) -> None:
 
 
 def test_live_oracle_gap_supplements(tmp_path: Path) -> None:
-    """Live checks supplementing gaps flagged by Triad w2 without modifying the frozen Stage 0 dir."""
+    """Live regression checks for max_files floor and Try vs TryStar asymmetry."""
     # 1. Live cli.py:278 max_files=max(max_files, 1000) floor check
     (tmp_path / "target.py").write_text("VAL = 1\n", encoding="utf-8")
     for i in range(5):
