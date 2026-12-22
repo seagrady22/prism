@@ -26,6 +26,7 @@ import argparse
 from dataclasses import asdict, dataclass
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -941,11 +942,14 @@ def evaluate_epoch(
         probe_path = tdp / "probe.py"
         probe_path.write_text(_EPOCH_PROBE_SCRIPT, encoding="utf-8")
 
+        snap_env = dict(os.environ)
+        snap_env.pop("PRISM_REQUIRE_NATIVE", None)
         proc = subprocess.run(
             [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), str(probe_path), str(snap_dir), str(corpus_path)],
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
+            env=snap_env,
         )
         if proc.returncode != 0:
             return {
@@ -1536,11 +1540,14 @@ def build_epoch_prism_context(
                 tf.extractall(snap)
         sp = tdp / "sources.json"
         sp.write_text(json.dumps(dict(target_sources)), encoding="utf-8")
+        snap_env = dict(os.environ)
+        snap_env.pop("PRISM_REQUIRE_NATIVE", None)
         proc = subprocess.run(
             [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-c", script, str(snap), str(sp), task],
             capture_output=True,
             text=True,
             timeout=20,
+            env=snap_env,
         )
         if proc.returncode != 0:
             raise RuntimeError((proc.stderr or proc.stdout).strip()[:300])

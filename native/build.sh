@@ -79,8 +79,12 @@ fi
 
 derive_c_linker() {
   if [ -n "${CC:-}" ]; then
-    printf '%s\n' "$CC"
-    return 0
+    if command -v "$CC" >/dev/null 2>&1; then
+      printf '%s\n' "$CC"
+      return 0
+    fi
+    echo "ERROR: CC ($CC) not found in PATH" >&2
+    return 1
   fi
   local dir base cbase cand
   dir="$(dirname "$CXX")"
@@ -114,19 +118,22 @@ for src in "${SRCS[@]}"; do
 done
 
 if [ "$UNAME_S" = "Darwin" ]; then
-  "$CXX" ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"} "${SHARED_FLAGS[@]}" -nostdlib++ \
-    "${REL_OBJS[@]}" -o "$BUILD/release/libprism_native.$EXT"
+  if [ "$IS_CLANG" = "1" ]; then
+    "$CXX" ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"} "${SHARED_FLAGS[@]}" -nostdlib++ \
+      "${REL_OBJS[@]}" -o "$BUILD/release/libprism_native.$EXT"
+  elif C_LINKER="$(derive_c_linker)"; then
+    "$C_LINKER" ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"} "${SHARED_FLAGS[@]}" \
+      "${REL_OBJS[@]}" -o "$BUILD/release/libprism_native.$EXT"
+  else
+    "$CXX" ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"} "${SHARED_FLAGS[@]}" -nostdlib++ \
+      "${REL_OBJS[@]}" -o "$BUILD/release/libprism_native.$EXT"
+  fi
 else
   if C_LINKER="$(derive_c_linker)"; then
-    STATIC_LIBGCC_FLAGS=()
-    if [ "$IS_CLANG" = "0" ]; then
-      STATIC_LIBGCC_FLAGS=(-static-libgcc)
-    fi
-    "$C_LINKER" "${SHARED_FLAGS[@]}" "${RELEASE_LINK_FLAGS[@]}" \
-      ${STATIC_LIBGCC_FLAGS[@]+"${STATIC_LIBGCC_FLAGS[@]}"} \
+    "$C_LINKER" "${SHARED_FLAGS[@]}" "${RELEASE_LINK_FLAGS[@]}" -static-libgcc \
       "${REL_OBJS[@]}" "${MATH_LIBS[@]}" -o "$BUILD/release/libprism_native.$EXT"
   elif [ "$IS_CLANG" = "1" ]; then
-    "$CXX" "${SHARED_FLAGS[@]}" "${RELEASE_LINK_FLAGS[@]}" -nostdlib++ \
+    "$CXX" "${SHARED_FLAGS[@]}" "${RELEASE_LINK_FLAGS[@]}" -nostdlib++ -static-libgcc \
       "${REL_OBJS[@]}" "${MATH_LIBS[@]}" -o "$BUILD/release/libprism_native.$EXT"
   else
     echo "ERROR: could not derive C linker from CXX ($CXX); set CC (e.g. CC=gcc) for libc-only linking" >&2
@@ -200,7 +207,11 @@ if [ "$STAGE3_MODE" = "1" ] || [ "$STAGE4_MODE" = "1" ]; then
       local bin="$BUILD/tests/${tname}_${cfg}"
       "$CXX" "${TEST_COMMON[@]}" "${extra[@]}" "$tsrc" \
         -L"$BUILD/$cfg" -Wl,-rpath,"$BUILD/$cfg" -lprism_native ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$bin"
-      "$bin"
+      if [ "$cfg" = "tsan" ] && [ "$UNAME_S" = "Linux" ] && command -v setarch >/dev/null 2>&1 && setarch "$(uname -m)" -R true 2>/dev/null; then
+        setarch "$(uname -m)" -R "$bin"
+      else
+        "$bin"
+      fi
     done
   }
   if [ -f "$ROOT/tests/test_ast_tape.cpp" ]; then

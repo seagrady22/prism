@@ -13,7 +13,11 @@
 #include <stdint.h>
 
 #if defined(_WIN32) || defined(__CYGWIN__)
-#  define PRISM_API __declspec(dllexport)
+#  if defined(PRISM_BUILDING_DLL) || defined(prism_native_EXPORTS)
+#    define PRISM_API __declspec(dllexport)
+#  else
+#    define PRISM_API
+#  endif
 #else
 #  define PRISM_API __attribute__((visibility("default")))
 #endif

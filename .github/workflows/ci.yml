@@ -148,6 +148,8 @@ jobs:
                   for forbidden in ("libstdc++", "libgcc_s", "libc++"):
                       assert forbidden not in ldd_out, f"Forbidden dep {forbidden} in ldd({lib})"
                   readelf_d = subprocess.check_output(["readelf", "-d", lib], text=True)
+                  soname = re.findall(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", readelf_d)
+                  assert soname == ["libprism_native.so"], f"Unexpected DT_SONAME in {lib}: {soname}"
                   needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", readelf_d)
                   print("DT_NEEDED:", needed)
                   assert needed, f"No DT_NEEDED entries found in {lib}"
@@ -155,8 +157,10 @@ jobs:
                       ok = dep in {"libc.so.6", "libm.so.6"} or re.match(r"^ld-linux-[^/]+\.so\.\d+$", dep)
                       assert ok, f"Disallowed DT_NEEDED {dep!r} in {lib}"
                   objdump_T = subprocess.check_output(["objdump", "-T", lib], text=True)
-                  for bad_ver in ("GLIBCXX_", "CXXABI_", "GCC_"):
-                      assert bad_ver not in objdump_T, f"Forbidden symbol version {bad_ver} in {lib}"
+                  readelf_V = subprocess.check_output(["readelf", "--version-info", lib], text=True)
+                  combined = objdump_T + "\n" + readelf_V
+                  for bad_ver in ("GLIBCXX_", "CXXABI_", "GCC_", "GLIBC_PRIVATE"):
+                      assert bad_ver not in combined, f"Forbidden symbol version {bad_ver} in {lib}"
           PY
 
       - name: Run full test suite (PRISM_REQUIRE_NATIVE=1)
@@ -182,54 +186,20 @@ jobs:
           }
           trap cleanup EXIT
 
-          # 1) Clean py3-none-any wheel (zero native binaries)
+          # 1) Clean py3-none-any wheel (zero native binaries, PEP 427 & RECORD verified)
           python -m build --wheel --outdir "$WORKDIR/dist_pure"
-          python - "$WORKDIR/dist_pure" <<'PY'
-          import pathlib
-          import sys
-          import zipfile
+          PURE_WHLS=("$WORKDIR/dist_pure"/*-py3-none-any.whl)
+          [ "${#PURE_WHLS[@]}" -eq 1 ]
+          python native/retag_wheel.py --verify-only --platform-tag any "${PURE_WHLS[0]}"
 
-          whls = list(pathlib.Path(sys.argv[1]).glob("*-py3-none-any.whl"))
-          assert len(whls) == 1, f"Expected 1 py3-none-any wheel, got {whls}"
-          with zipfile.ZipFile(whls[0]) as zf:
-              names = zf.namelist()
-              bad = [n for n in names if n.endswith((".so", ".dylib", ".dll", ".wasm"))]
-              assert not bad, f"Pure wheel contains native binaries: {bad}"
-              meta = [n for n in names if n.endswith(".dist-info/METADATA")][0]
-              meta_txt = zf.read(meta).decode("utf-8")
-              core_reqs = [
-                  ln for ln in meta_txt.splitlines()
-                  if ln.startswith("Requires-Dist:") and "; extra ==" not in ln
-              ]
-              assert not core_reqs, f"Unexpected core Requires-Dist in pure wheel: {core_reqs}"
-          print("Pure wheel OK:", whls[0].name)
-          PY
-
-          # 2) Platform wheel with bundled shared library
+          # 2) Platform wheel with bundled shared library (Root-Is-Purelib: false + RFC 822 + RECORD verified)
           cp "native/build/release/${LIB_NAME}" "prism/${LIB_NAME}"
           python -m build --wheel --outdir "$WORKDIR/dist_plat"
           rm -f "prism/${LIB_NAME}"
           python -m wheel tags --platform-tag="${PLAT_TAG}" --remove "$WORKDIR/dist_plat"/*.whl
-
-          python - "$WORKDIR/dist_plat" "$LIB_NAME" "$PLAT_TAG" <<'PY'
-          import pathlib
-          import sys
-          import zipfile
-
-          whls = list(pathlib.Path(sys.argv[1]).glob(f"*-py3-none-{sys.argv[3]}.whl"))
-          assert len(whls) == 1, f"Expected 1 platform wheel, got {whls}"
-          with zipfile.ZipFile(whls[0]) as zf:
-              names = zf.namelist()
-              assert f"prism/{sys.argv[2]}" in names, f"Missing prism/{sys.argv[2]} in wheel"
-              meta = [n for n in names if n.endswith(".dist-info/METADATA")][0]
-              meta_txt = zf.read(meta).decode("utf-8")
-              core_reqs = [
-                  ln for ln in meta_txt.splitlines()
-                  if ln.startswith("Requires-Dist:") and "; extra ==" not in ln
-              ]
-              assert not core_reqs, f"Unexpected core Requires-Dist in platform wheel: {core_reqs}"
-          print("Platform wheel OK:", whls[0].name)
-          PY
+          PLAT_WHLS=("$WORKDIR/dist_plat"/*-py3-none-"${PLAT_TAG}".whl)
+          [ "${#PLAT_WHLS[@]}" -eq 1 ]
+          python native/retag_wheel.py --platform-tag "${PLAT_TAG}" --expect-lib "prism/${LIB_NAME}" "${PLAT_WHLS[0]}"
 
           # 3) Install platform wheel in isolated venv outside repo and verify PRISM_REQUIRE_NATIVE=1
           python -m venv "$WORKDIR/venv"

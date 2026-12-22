@@ -764,10 +764,16 @@ def _candidate_paths() -> list[Path]:
     paths: list[Path] = []
     env_lib = os.environ.get("PRISM_NATIVE_LIB", "").strip()
     if env_lib:
-        env_path = Path(env_lib)
-        # Require an absolute path so ctypes never searches untrusted cwd / loader paths.
-        if env_path.is_absolute():
-            paths.append(env_path)
+        # Reject Windows UNC paths (\\server\share or //server/share) and any relative path
+        # so ctypes never searches untrusted cwd, loader search paths, or remote SMB shares.
+        if not (sys.platform == "win32" and env_lib.startswith(("\\\\", "//"))):
+            env_path = Path(env_lib)
+            if env_path.is_absolute():
+                try:
+                    env_path = env_path.resolve()
+                except OSError:
+                    pass
+                paths.append(env_path)
     # In a source checkout, prefer the local release build so `./native/build.sh`
     # rebuilds take immediate effect during dev. Guard on `native/CMakeLists.txt`
     # so wheel installs in `site-packages/prism/` never probe `site-packages/native/...`.

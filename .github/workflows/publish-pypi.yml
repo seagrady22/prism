@@ -26,7 +26,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-          pytest -q tests/test_zero_deps.py tests/test_cli_and_release.py tests/test_llm_anatomy.py tests/test_mcp_server.py tests/test_blind_prime.py
+          pytest -q tests/test_zero_deps.py tests/test_cli_and_release.py tests/test_llm_anatomy.py tests/test_mcp_server.py tests/test_blind_prime.py tests/test_helix.py::test_skill_bundles_include_helix_and_double_helix
 
       - name: Build sdist and py3-none-any wheel
         run: |
@@ -52,6 +52,7 @@ jobs:
           for req in (
               "native/CMakeLists.txt",
               "native/build.sh",
+              "native/retag_wheel.py",
               "native/src/prism_abi.cpp",
               "native/src/prism_kernels.cpp",
               "native/src/prism_ast.cpp",
@@ -63,22 +64,9 @@ jobs:
           ]
           assert not bad_sdist, f"sdist contains build artifacts/binaries: {bad_sdist}"
 
-          with zipfile.ZipFile(whls[0]) as zf:
-              wnames = zf.namelist()
-              bad_whl = [n for n in wnames if n.endswith((".so", ".dylib", ".dll", ".wasm", ".o", ".a"))]
-              assert not bad_whl, f"py3-none-any wheel contains binaries: {bad_whl}"
-              assert "prism/__init__.py" in wnames and "prism/skeleton.pyi" in wnames
-              meta = [n for n in wnames if n.endswith(".dist-info/METADATA")][0]
-              meta_txt = zf.read(meta).decode("utf-8")
-              core_reqs = [
-                  ln for ln in meta_txt.splitlines()
-                  if ln.startswith("Requires-Dist:") and "; extra ==" not in ln
-              ]
-              assert not core_reqs, f"Unexpected core Requires-Dist: {core_reqs}"
-
           print("Verified sdist:", sdists[0].name, f"({len(members)} entries)")
-          print("Verified pure wheel:", whls[0].name, f"({len(wnames)} entries)")
           PY
+          python native/retag_wheel.py --verify-only --platform-tag any dist_pure/prism_tokens-*-py3-none-any.whl
 
       - name: Smoke-test py3-none-any wheel in isolated venv
         run: |
@@ -199,26 +187,9 @@ jobs:
           python -m build --wheel --outdir dist_native
           rm -f prism/libprism_native.dylib
           python -m wheel tags --platform-tag="${{ matrix.platform_tag }}" --remove dist_native/*.whl
-
-          python - dist_native "${{ matrix.platform_tag }}" <<'PY'
-          import pathlib
-          import sys
-          import zipfile
-
-          whls = list(pathlib.Path(sys.argv[1]).glob(f"prism_tokens-*-py3-none-{sys.argv[2]}.whl"))
-          assert len(whls) == 1, f"Expected 1 wheel, got {whls}"
-          with zipfile.ZipFile(whls[0]) as zf:
-              names = zf.namelist()
-              assert "prism/libprism_native.dylib" in names
-              meta = [n for n in names if n.endswith(".dist-info/METADATA")][0]
-              meta_txt = zf.read(meta).decode("utf-8")
-              core_reqs = [
-                  ln for ln in meta_txt.splitlines()
-                  if ln.startswith("Requires-Dist:") and "; extra ==" not in ln
-              ]
-              assert not core_reqs, f"Unexpected core Requires-Dist: {core_reqs}"
-          print("Verified macOS wheel:", whls[0].name)
-          PY
+          MAC_WHLS=(dist_native/prism_tokens-*-py3-none-"${{ matrix.platform_tag }}".whl)
+          [ "${#MAC_WHLS[@]}" -eq 1 ]
+          python native/retag_wheel.py --platform-tag "${{ matrix.platform_tag }}" --expect-lib prism/libprism_native.dylib "${MAC_WHLS[0]}"
 
           python -m venv "$WORKDIR/venv_mac"
           "$WORKDIR/venv_mac/bin/pip" install --no-deps --no-index dist_native/*.whl
@@ -286,6 +257,8 @@ jobs:
               assert forbidden not in ldd_out, f"Forbidden dep {forbidden} in ldd"
 
           readelf_d = subprocess.check_output(["readelf", "-d", lib], text=True)
+          soname = re.findall(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", readelf_d)
+          assert soname == ["libprism_native.so"], f"Unexpected DT_SONAME: {soname}"
           needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", readelf_d)
           print("DT_NEEDED:", needed)
           assert needed, "No DT_NEEDED entries found"
@@ -296,7 +269,7 @@ jobs:
           objdump_T = subprocess.check_output(["objdump", "-T", lib], text=True)
           readelf_V = subprocess.check_output(["readelf", "--version-info", lib], text=True)
           combined = objdump_T + "\n" + readelf_V
-          for bad in ("GLIBCXX_", "CXXABI_", "GCC_"):
+          for bad in ("GLIBCXX_", "CXXABI_", "GCC_", "GLIBC_PRIVATE"):
               assert bad not in combined, f"Forbidden symbol version tag {bad}"
 
           glibc_vers = []
@@ -316,26 +289,9 @@ jobs:
           /tmp/build_venv/bin/python -m build --wheel --outdir /tmp/dist
           rm -f prism/libprism_native.so
           /tmp/build_venv/bin/python -m wheel tags --platform-tag="$PLAT_TAG" --remove /tmp/dist/*.whl
-
-          /tmp/build_venv/bin/python - /tmp/dist "$PLAT_TAG" <<'PYEOF'
-          import pathlib
-          import sys
-          import zipfile
-
-          whls = list(pathlib.Path(sys.argv[1]).glob(f"prism_tokens-*-py3-none-{sys.argv[2]}.whl"))
-          assert len(whls) == 1, f"Expected 1 wheel, got {whls}"
-          with zipfile.ZipFile(whls[0]) as zf:
-              names = zf.namelist()
-              assert "prism/libprism_native.so" in names
-              meta = [n for n in names if n.endswith(".dist-info/METADATA")][0]
-              meta_txt = zf.read(meta).decode("utf-8")
-              core_reqs = [
-                  ln for ln in meta_txt.splitlines()
-                  if ln.startswith("Requires-Dist:") and "; extra ==" not in ln
-              ]
-              assert not core_reqs, f"Unexpected core Requires-Dist: {core_reqs}"
-          print("Verified manylinux wheel:", whls[0].name)
-          PYEOF
+          LIN_WHLS=(/tmp/dist/prism_tokens-*-py3-none-"$PLAT_TAG".whl)
+          [ "${#LIN_WHLS[@]}" -eq 1 ]
+          /tmp/build_venv/bin/python native/retag_wheel.py --platform-tag "$PLAT_TAG" --expect-lib prism/libprism_native.so "${LIN_WHLS[0]}"
 
           "$PY" -m venv /tmp/venv_test
           /tmp/venv_test/bin/pip install --no-deps --no-index /tmp/dist/*.whl
@@ -431,6 +387,11 @@ jobs:
           assert actual_whls == expected_whls, f"Wheel set mismatch!\nExpected: {sorted(expected_whls)}\nActual:   {sorted(actual_whls)}"
           print("Exact Tier B release set verified:", sorted(actual))
           PY
+          VER="$(python -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')"
+          python native/retag_wheel.py --verify-only --platform-tag any "dist/prism_tokens-${VER}-py3-none-any.whl"
+          python native/retag_wheel.py --verify-only --platform-tag macosx_11_0_arm64 --expect-lib prism/libprism_native.dylib "dist/prism_tokens-${VER}-py3-none-macosx_11_0_arm64.whl"
+          python native/retag_wheel.py --verify-only --platform-tag manylinux_2_28_x86_64 --expect-lib prism/libprism_native.so "dist/prism_tokens-${VER}-py3-none-manylinux_2_28_x86_64.whl"
+          python native/retag_wheel.py --verify-only --platform-tag manylinux_2_28_aarch64 --expect-lib prism/libprism_native.so "dist/prism_tokens-${VER}-py3-none-manylinux_2_28_aarch64.whl"
 
       - name: Publish to PyPI via Trusted Publishing (OIDC)
         uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "e393f350d33503d1312732bb7480c97124eb096c286e5805b98872952ffae1c5",
+  "manifest_sha256": "0bf3ab477ed36165061785e824c801d89150c98723f0994d6f7b75d812024b69",
   "max_files": 1000,
   "report": {
     "architecture": {
@@ -49,7 +49,7 @@
         }
       ],
       "natural_subsystems_k": 4,
-      "nodes": 482,
+      "nodes": 483,
       "tests": 125,
       "top_cycles": [
         {
@@ -119,25 +119,25 @@
       "untested_hubs_count": 10
     },
     "compression": {
-      "boilerplate_reducible_pct": 82.2,
-      "files_parsed": 782,
+      "boilerplate_reducible_pct": 82.3,
+      "files_parsed": 783,
       "hydration_lossless_pct": 100.0,
       "multiband_ratio": 11.27,
-      "multiband_tokens": 345561,
-      "raw_tokens": 3894132,
+      "multiband_tokens": 345770,
+      "raw_tokens": 3898302,
       "stub_ratio": 5.63,
-      "stub_tokens": 691387,
+      "stub_tokens": 691912,
       "top_languages": [
         {
-          "files": 557,
+          "files": 558,
           "language": "python(.py)",
-          "raw_tokens": 2897682,
+          "raw_tokens": 2901681,
           "stub_ratio": 5.67
         },
         {
           "files": 27,
           "language": "c/c++_header(.h/.hpp)",
-          "raw_tokens": 324684,
+          "raw_tokens": 324711,
           "stub_ratio": 7.81
         },
         {
@@ -165,7 +165,7 @@
           "stub_ratio": 20.63
         }
       ],
-      "total_events": 16997
+      "total_events": 17010
     },
     "files_left_out": {
       "over_the_limit": 0,
@@ -176,7 +176,7 @@
       ],
       "unreadable": []
     },
-    "files_scanned": 782,
+    "files_scanned": 783,
     "guard_ledger": {
       "active": false,
       "disqualified_rules": [],
@@ -194,7 +194,7 @@
         {
           "detail": "Unfiltered `tarfile.extractall()` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)",
           "file": "lab/evolution_matrix.py",
-          "line": 937,
+          "line": 938,
           "recipe_id": "safe_archive_and_paths",
           "scar_type": "tarfile_extractall_no_filter",
           "severity": "high",
@@ -203,7 +203,7 @@
         {
           "detail": "Unfiltered `tarfile.extractall()` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)",
           "file": "lab/evolution_matrix.py",
-          "line": 1536,
+          "line": 1540,
           "recipe_id": "safe_archive_and_paths",
           "scar_type": "tarfile_extractall_no_filter",
           "severity": "high",
@@ -212,7 +212,7 @@
         {
           "detail": "Unfiltered `tarfile.extractall()` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)",
           "file": "lab/haystack_benchmark.py",
-          "line": 639,
+          "line": 640,
           "recipe_id": "safe_archive_and_paths",
           "scar_type": "tarfile_extractall_no_filter",
           "severity": "high",
@@ -363,7 +363,7 @@
           "bnd_pct": 8.4,
           "defects": 10,
           "major_band": "MODEL",
-          "major_files": 563,
+          "major_files": 564,
           "major_token_pct": 77.7,
           "minor_band": "TYPES",
           "minor_files": 1,
@@ -400,9 +400,9 @@
         }
       },
       "dependency_cycles": 1,
-      "elevated_risk_file_pct": 38.2,
+      "elevated_risk_file_pct": 38.0,
       "err_pct": 0.79,
-      "high_risk_file_pct": 38.5,
+      "high_risk_file_pct": 38.6,
       "hotspots": [
         {
           "band": "MODEL",
@@ -462,7 +462,7 @@
       "poles_12_pct": {
         "BND": 8.8,
         "END": 2.51,
-        "ENT": 53.28,
+        "ENT": 53.29,
         "ERR": 0.79,
         "GEN": 1.48,
         "LNK": 5.06,
@@ -477,7 +477,7 @@
       "posture_score": 19,
       "pressure_pct": 14.11,
       "pressure_to_bnd_r": 1.44,
-      "prod_files": 657,
+      "prod_files": 658,
       "se_band_pcts": {
         "ARCH": 4.2,
         "CONTRACT": 0.0,
@@ -497,7 +497,7 @@
       "structural_integrity_score": 17,
       "tru_pct": 0.9,
       "trust_boundary_bnd_pct": 10.14,
-      "trust_boundary_files": 164,
+      "trust_boundary_files": 165,
       "trust_boundary_grade": "F",
       "trust_boundary_hotspots": [
         {
@@ -551,9 +551,9 @@
           "semantic_tokens": 7558
         }
       ],
-      "trust_boundary_r": 1.104,
+      "trust_boundary_r": 1.103,
       "trust_boundary_score": 25,
-      "trust_boundary_tru_err_pct": 2.66,
+      "trust_boundary_tru_err_pct": 2.67,
       "unit_band_pct": 16.3,
       "white_light_grade": "F",
       "white_light_score": 19

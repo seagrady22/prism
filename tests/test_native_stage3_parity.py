@@ -643,6 +643,21 @@ def test_loader_candidate_precedence_and_require_native(monkeypatch, tmp_path):
     ]
     monkeypatch.setenv("PRISM_NATIVE_LIB", libname)
     assert _native_loader._candidate_paths() == cands_rel
+
+    # 2b) Unnormalized override resolves and deduplicates against dev_cand
+    unnorm = str(REPO_ROOT / "prism" / ".." / "native" / "build" / "release" / libname)
+    monkeypatch.setenv("PRISM_NATIVE_LIB", unnorm)
+    assert _native_loader._candidate_paths() == cands_rel
+
+    # 2c) Windows UNC paths are rejected so PRISM_NATIVE_LIB cannot load remote SMB DLLs
+    monkeypatch.setattr(_native_loader.sys, "platform", "win32")
+    monkeypatch.setenv("PRISM_NATIVE_LIB", r"\\evil-host\share\prism_native.dll")
+    cands_unc = _native_loader._candidate_paths()
+    assert all("evil-host" not in str(p) for p in cands_unc)
+    monkeypatch.setenv("PRISM_NATIVE_LIB", "//evil-host/share/prism_native.dll")
+    cands_unc2 = _native_loader._candidate_paths()
+    assert all("evil-host" not in str(p) for p in cands_unc2)
+    monkeypatch.undo()
     monkeypatch.delenv("PRISM_NATIVE_LIB", raising=False)
 
     # 3) Wheel install (no native/CMakeLists.txt): only probes site-packages/prism/<libname>
@@ -691,6 +706,72 @@ def test_loader_candidate_precedence_and_require_native(monkeypatch, tmp_path):
             _native_loader._cached_stage3_lib,
             _native_loader._cached_stage4_lib,
         ) = saved
+
+
+def test_retag_wheel_repairs_blank_line_and_sets_platlib(tmp_path):
+    """Verify native/retag_wheel.py repairs wheel 0.41.3 CRLF blank-line WHEEL corruption and sets Root-Is-Purelib: false."""
+    import email.parser
+    import importlib.util
+    import zipfile
+
+    spec = importlib.util.spec_from_file_location("retag_wheel", REPO_ROOT / "native" / "retag_wheel.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Build a synthetic wheel reproducing wheel 0.41.3's exact broken \r\n\r\nTag: + Root-Is-Purelib: true
+    broken_wheel_bytes = (
+        b"Wheel-Version: 1.0\r\n"
+        b"Generator: bdist_wheel (0.41.3)\r\n"
+        b"Root-Is-Purelib: true\r\n"
+        b"\r\n"
+        b"Tag: py3-none-macosx_11_0_arm64\r\n"
+    )
+    meta_bytes = b"Metadata-Version: 2.1\nName: prism-tokens\nVersion: 0.21.0\nRequires-Dist: pytest>=8.0 ; extra == 'dev'\n"
+    files = {
+        "prism/__init__.py": b"__version__ = '0.21.0'\n",
+        "prism/skeleton.pyi": b"# stub\n",
+        "prism/libprism_native.dylib": b"\xcf\xfa\xed\xfeFAKE",
+        "prism_tokens-0.21.0.dist-info/METADATA": meta_bytes,
+        "prism_tokens-0.21.0.dist-info/WHEEL": broken_wheel_bytes,
+    }
+    rec_lines = []
+    for k, v in files.items():
+        h, sz = mod._record_hash(v)
+        rec_lines.append(f"{k},{h},{sz}")
+    rec_name = "prism_tokens-0.21.0.dist-info/RECORD"
+    rec_lines.append(f"{rec_name},,")
+    files[rec_name] = ("\n".join(rec_lines) + "\n").encode("utf-8")
+
+    whl = tmp_path / "prism_tokens-0.21.0-py3-none-macosx_11_0_arm64.whl"
+    with zipfile.ZipFile(whl, "w") as zf:
+        for k, v in files.items():
+            zf.writestr(k, v)
+
+    # Verify the broken wheel is strictly rejected before repair
+    with pytest.raises(ValueError, match="unexpected RFC 822 body"):
+        mod.verify_wheel(whl, platform_tag="macosx_11_0_arm64", expect_lib="prism/libprism_native.dylib")
+
+    # Repair & verify
+    mod.finalize_platform_wheel(whl, platform_tag="macosx_11_0_arm64")
+    info = mod.verify_wheel(whl, platform_tag="macosx_11_0_arm64", expect_lib="prism/libprism_native.dylib")
+    assert info["root_is_purelib"] is False
+    assert info["tag"] == "py3-none-macosx_11_0_arm64"
+    assert info["binaries"] == ["prism/libprism_native.dylib"]
+
+    with zipfile.ZipFile(whl, "r") as zf:
+        msg = email.parser.BytesParser().parsebytes(zf.read("prism_tokens-0.21.0.dist-info/WHEEL"))
+        assert msg.get_all("Root-Is-Purelib") == ["false"]
+        assert msg.get_all("Tag") == ["py3-none-macosx_11_0_arm64"]
+        assert msg.get_payload() == ""
+
+    # Pure-wheel check must reject any native binary
+    pure_bad = tmp_path / "prism_tokens-0.21.0-py3-none-any.whl"
+    with zipfile.ZipFile(pure_bad, "w") as zf:
+        for k, v in files.items():
+            zf.writestr(k, v)
+    with pytest.raises(ValueError, match="contains native binaries"):
+        mod.verify_wheel(pure_bad, platform_tag="any")
 
 
 def test_review_regressions(monkeypatch):
