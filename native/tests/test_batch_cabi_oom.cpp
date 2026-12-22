@@ -14,6 +14,7 @@
 #include "llm_band.hpp"
 #include "poly_skeleton.hpp"
 #include "py_emit_tape.hpp"
+#include "scar_scanners.hpp"
 #include "wasm_rt.hpp"
 
 namespace {
@@ -459,7 +460,13 @@ int main() {
             st = {true, i, 0};
             PrismStatus s = prism_scan_dataset_scars_fused(files, 7, batch, idx_map, &dbo, sfst);
             st.active = false;
-            if (s != PRISM_ERR_NOMEM || dbo.items || dbo.str_buf || dbo.count) rc = 1;
+            if (s != PRISM_ERR_NOMEM || dbo.items || dbo.str_buf || dbo.count || dbo.str_len ||
+                dbo.has_pipeline_file || dbo.first_pipeline_file_idx != PRISM_NONE_U32 ||
+                dbo.has_any_dedup || dbo.has_any_decontam || dbo.decontam_bench_mask || dbo.has_any_pii) {
+                std::fprintf(stderr, "[cabi_ds_fused] OOM/dirty fail #%zu/%zu st=%d pipe=%u pii=%u\n",
+                             i, da, static_cast<int>(s), dbo.has_pipeline_file, dbo.has_any_pii);
+                rc = 1;
+            }
             prism_free_dataset_batch(&dbo);
         }
         std::printf("[cabi_ds_fused] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", da, da);
@@ -1184,6 +1191,41 @@ int main() {
                 }
                 if (rc == 0) std::printf("[step2_py_imp_bfs_oom] ALL %zu/%zu injected OOMs returned PRISM_ERR_NOMEM cleanly\n", nalloc, nalloc);
             }
+        }
+
+        // 5) Windows PureWindowsPath parity check for scar_scanners::path_suffix_lower_impl
+        if (rc == 0) {
+            struct WinSufCase { const char* path; const char* exp_suf; bool exp_ambig; };
+            static constexpr WinSufCase kWinCases[] = {
+                {"C:/repo/eval.pyw", ".pyw", false},
+                {"C:\\repo\\eval.PYW", ".pyw", false},
+                {"C:a.pyw", ".pyw", false},
+                {"C:.pyw", "", false},
+                {"C:..pyw", "", true},
+                {"dir\\.pyw", "", false},
+                {"dir\\eval.pyw\\.", ".pyw", false},
+                {"dir\\eval.pyw\\", ".pyw", false},
+                {"dir\\..pyw", "", true},
+                {"\\\\srv\\share.py", "", true},
+                {"//srv/share.py", "", true},
+                {"a:b.py", ".py", false},
+                {"foo:bar.py", "", true},
+                {"eval.pyw/.", ".pyw", false},
+            };
+            prism::ds::Buf<uint8_t> sbuf;
+            for (const auto& tc : kWinCases) {
+                bool ok = false, amb = false;
+                prism::ds::ByteSpan got = prism::scar::path_suffix_lower_impl(
+                    prism::ds::cspan(tc.path), sbuf, true, &ok, &amb);
+                bool eq_suf = prism::scar::span_eq_cstr(got, tc.exp_suf);
+                if (!ok || amb != tc.exp_ambig || (!tc.exp_ambig && !eq_suf)) {
+                    std::fprintf(stderr, "[win_path_suffix] FAIL path=%s ok=%d amb=%d(exp=%d) got_len=%zu exp=%s\n",
+                                 tc.path, ok ? 1 : 0, amb ? 1 : 0, tc.exp_ambig ? 1 : 0, got.len, tc.exp_suf);
+                    rc = 1;
+                    break;
+                }
+            }
+            if (rc == 0) std::printf("[win_path_suffix] ALL PASSED (14 Windows PureWindowsPath cases)\n");
         }
     }
 

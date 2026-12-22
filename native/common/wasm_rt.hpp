@@ -8,9 +8,9 @@
 #if defined(__wasm__)
 #  include <stddef.h>
 #else
-#  include <cmath>
-#  include <cstdlib>
-#  include <cstring>
+#  include <math.h>
+#  include <stdlib.h>
+#  include <string.h>
 #endif
 
 namespace prism::rt {
@@ -19,7 +19,7 @@ inline double fabs_d(double x) noexcept {
 #if defined(__wasm__)
     return __builtin_fabs(x);
 #else
-    return std::fabs(x);
+    return ::fabs(x);
 #endif
 }
 
@@ -27,7 +27,7 @@ inline double sqrt_d(double x) noexcept {
 #if defined(__wasm__)
     return __builtin_sqrt(x);
 #else
-    return std::sqrt(x);
+    return ::sqrt(x);
 #endif
 }
 
@@ -35,7 +35,7 @@ inline double copysign_d(double x, double y) noexcept {
 #if defined(__wasm__)
     return __builtin_copysign(x, y);
 #else
-    return std::copysign(x, y);
+    return ::copysign(x, y);
 #endif
 }
 
@@ -43,7 +43,7 @@ inline double floor_d(double x) noexcept {
 #if defined(__wasm__)
     return __builtin_floor(x);
 #else
-    return std::floor(x);
+    return ::floor(x);
 #endif
 }
 
@@ -51,7 +51,7 @@ inline double ceil_d(double x) noexcept {
 #if defined(__wasm__)
     return __builtin_ceil(x);
 #else
-    return std::ceil(x);
+    return ::ceil(x);
 #endif
 }
 
@@ -150,7 +150,7 @@ inline double hypot_d(double x, double y) noexcept {
     const double r = lo / hi;
     return hi * sqrt_d(1.0 + r * r);
 #else
-    return std::hypot(x, y);
+    return ::hypot(x, y);
 #endif
 }
 
@@ -160,7 +160,7 @@ inline uint64_t double_to_bits(double x) noexcept {
 #if defined(__wasm__)
     __builtin_memcpy(&u, &x, sizeof(u));
 #else
-    std::memcpy(&u, &x, sizeof(u));
+    ::memcpy(&u, &x, sizeof(u));
 #endif
     return u;
 }
@@ -170,7 +170,7 @@ inline double bits_to_double(uint64_t u) noexcept {
 #if defined(__wasm__)
     __builtin_memcpy(&x, &u, sizeof(x));
 #else
-    std::memcpy(&x, &u, sizeof(x));
+    ::memcpy(&x, &u, sizeof(x));
 #endif
     return x;
 }
@@ -220,7 +220,7 @@ inline double log2_d(double x) noexcept {
     static constexpr double kInvLn2 = 1.442695040888963407359924681001892137;
     return static_cast<double>(exp) + ln_m * kInvLn2;
 #else
-    return std::log2(x);
+    return ::log2(x);
 #endif
 }
 
@@ -231,7 +231,7 @@ inline void* mem_copy(void* dst, const void* src, size_t n) noexcept {
     for (size_t i = 0; i < n; ++i) d[i] = s[i];
     return dst;
 #else
-    return std::memcpy(dst, src, n);
+    return ::memcpy(dst, src, n);
 #endif
 }
 
@@ -242,7 +242,7 @@ inline void* mem_set(void* dst, int v, size_t n) noexcept {
     for (size_t i = 0; i < n; ++i) d[i] = bv;
     return dst;
 #else
-    return std::memset(dst, v, n);
+    return ::memset(dst, v, n);
 #endif
 }
 
@@ -255,7 +255,7 @@ inline int mem_cmp(const void* a, const void* b, size_t n) noexcept {
     }
     return 0;
 #else
-    return std::memcmp(a, b, n);
+    return ::memcmp(a, b, n);
 #endif
 }
 
@@ -387,7 +387,7 @@ inline void* alloc_bytes(size_t size) noexcept {
 #if defined(__wasm__)
     return wasm_alloc(size);
 #else
-    return std::malloc(size == 0 ? 1 : size);
+    return ::malloc(size == 0 ? 1 : size);
 #endif
 }
 
@@ -395,7 +395,7 @@ inline void free_bytes(void* ptr) noexcept {
 #if defined(__wasm__)
     wasm_free(ptr);
 #else
-    std::free(ptr);
+    ::free(ptr);
 #endif
 }
 

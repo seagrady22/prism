@@ -1311,36 +1311,44 @@ int main() {
             PrismSkelBatchOut skel_out{}; skel_out.struct_size = sizeof(skel_out);
             assert(prism_extract_python_skeleton_tape(&bad_t, 0u, &skel_out) == PRISM_ERR_ABI_MISMATCH);
         }
-        // 2) py_imports fails closed on '\n' in rel_path or leading '/' anchor (raw + fused, incl. empty src)
+        // 2) py_imports fails closed on '\n' in rel_path, leading '/' anchor, or empty-name paths ("", ".", "./.")
         {
             const std::string p_nl = "pkg\nname/a.pyw";
             const std::string p_abs = "/a/q.pyw";
             const std::string p_ok = "pkg/a.pyw";
+            const std::string p_empty = "";
+            const std::string p_dot = ".";
+            const std::string p_dotdot = "./.";
             const std::string src_rel = "from . import rates\n";
             const std::string src_empty = "";
-            PrismRawPyFileIn pf[4] = {
+            PrismRawPyFileIn pf[7] = {
                 {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_nl), bs(src_rel)},
                 {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_abs), bs(src_rel)},
                 {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_ok), bs(src_rel)},
                 {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_abs), bs(src_empty)},
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_empty), bs(src_rel)},
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_dot), bs(src_rel)},
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_dotdot), bs(src_rel)},
             };
-            uint8_t pst[4]{9, 9, 9, 9};
+            uint8_t pst[7]{9, 9, 9, 9, 9, 9, 9};
             PrismPyImportBatchOut pout{}; pout.struct_size = sizeof(pout);
-            assert(prism_extract_py_imports_raw_batch(pf, 4u, &pout, pst) == PRISM_OK);
-            assert(pst[0] == 1u && pst[1] == 1u && pst[2] == 0u && pst[3] == 1u && pout.count == 1u);
+            assert(prism_extract_py_imports_raw_batch(pf, 7u, &pout, pst) == PRISM_OK);
+            assert(pst[0] == 1u && pst[1] == 1u && pst[2] == 0u && pst[3] == 1u &&
+                   pst[4] == 1u && pst[5] == 1u && pst[6] == 1u && pout.count == 1u);
             prism_free_py_import_batch(&pout);
 
             PrismParsedBatch* pb = nullptr;
-            uint8_t parse_st[4]{9, 9, 9, 9};
-            assert(prism_parse_py_batch_fused(pf, 4u, &pb, parse_st) == PRISM_OK && pb != nullptr);
-            uint8_t fst[4]{9, 9, 9, 9};
+            uint8_t parse_st[7]{9, 9, 9, 9, 9, 9, 9};
+            assert(prism_parse_py_batch_fused(pf, 7u, &pb, parse_st) == PRISM_OK && pb != nullptr);
+            uint8_t fst[7]{9, 9, 9, 9, 9, 9, 9};
             PrismPyImportBatchOut fout{}; fout.struct_size = sizeof(fout);
             assert(prism_batch_extract_imports(pb, &fout, fst) == PRISM_OK);
-            assert(fst[0] == 1u && fst[1] == 1u && fst[2] == 0u && fst[3] == 1u && fout.count == 1u);
+            assert(fst[0] == 1u && fst[1] == 1u && fst[2] == 0u && fst[3] == 1u &&
+                   fst[4] == 1u && fst[5] == 1u && fst[6] == 1u && fout.count == 1u);
             prism_free_py_import_batch(&fout);
             prism_free_parsed_batch(pb);
         }
-        // 3) scar_scanners: trailing '/.' handled natively; '..PYW' fails closed for Py<3.14 vs Py>=3.14 parity
+        // 3) scar_scanners: trailing '/.' handled natively; '..PYW' fails closed; dataset rollback leaves clean out
         {
             const std::string p_dot = "eval.pyw/.";
             const std::string p_ddot = "..PYW";
@@ -1376,6 +1384,42 @@ int main() {
             assert(prism_scan_dataset_scars_fused(df, 2u, nullptr, nullptr, &dbo, dst) == PRISM_OK);
             assert(dst[0] == 0u && dst[1] == 1u && dbo.count == 1u);
             prism_free_dataset_batch(&dbo);
+
+            // Dataset rollback on per-file parse failure MUST roll back PII items, pool bytes, and aggregate flags.
+            const std::string p_rb = "data_pipeline/pii_pipe.py";
+            const std::string s_rb =
+                "import re\nRX = re.compile(\"email\\b\")\n"
+                "deduplicate(x)\ndecontam_humaneval()\ngenerate_synthetic_data()\ndef (:\n";
+            PrismRawPyFileIn rbf[1] = {
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_rb), bs(s_rb)},
+            };
+            uint8_t rbst[1]{9};
+            PrismDatasetBatchOut rb_out{}; rb_out.struct_size = sizeof(rb_out);
+            assert(prism_scan_dataset_scars_fused(rbf, 1u, nullptr, nullptr, &rb_out, rbst) == PRISM_OK);
+            assert(rbst[0] == 1u && rb_out.count == 0u && rb_out.str_len == 0u &&
+                   rb_out.items == nullptr && rb_out.str_buf == nullptr &&
+                   rb_out.has_pipeline_file == 0u && rb_out.first_pipeline_file_idx == PRISM_NONE_U32 &&
+                   rb_out.has_any_dedup == 0u && rb_out.has_any_decontam == 0u &&
+                   rb_out.decontam_bench_mask == 0u && rb_out.has_any_pii == 0u);
+            prism_free_dataset_batch(&rb_out);
+
+            // Dataset batch error on file 1 MUST NOT leave partial aggregate state from file 0.
+            const std::string s_good_rb =
+                "import re\nRX = re.compile(\"email\\b\")\n"
+                "deduplicate(x)\ndecontam_humaneval()\n";
+            PrismRawPyFileIn errf[2] = {
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_rb), bs(s_good_rb)},
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, PrismBytes{nullptr, 1u}, bs(src_ds)},
+            };
+            uint8_t errst[2]{9, 9};
+            PrismDatasetBatchOut err_out{}; err_out.struct_size = sizeof(err_out);
+            assert(prism_scan_dataset_scars_fused(errf, 2u, nullptr, nullptr, &err_out, errst) == PRISM_ERR_INVALID_ARG);
+            assert(err_out.count == 0u && err_out.str_len == 0u &&
+                   err_out.items == nullptr && err_out.str_buf == nullptr &&
+                   err_out.has_pipeline_file == 0u && err_out.first_pipeline_file_idx == PRISM_NONE_U32 &&
+                   err_out.has_any_dedup == 0u && err_out.has_any_decontam == 0u &&
+                   err_out.decontam_bench_mask == 0u && err_out.has_any_pii == 0u);
+            prism_free_dataset_batch(&err_out);
         }
 
         // 8-thread concurrent graph import extraction (TSan clean)

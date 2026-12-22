@@ -1294,11 +1294,14 @@ def test_triad_audit_regression_fixes(monkeypatch):
     raw_imp = eid_mod._extract_py_imports_batch_stage4_native([
         ("/a/q.pyw", "from . import rates\n"),
         ("pkg\nname/a.pyw", "from . import rates\n"),
+        ("", "import os\n"),
+        (".", "import os\n"),
+        ("./.", "import os\n"),
         ("pkg/a.pyw", "from . import rates\n"),
     ])
     assert raw_imp is not None
-    assert "/a/q.pyw" not in raw_imp
-    assert "pkg\nname/a.pyw" not in raw_imp
+    for bad_p in ("/a/q.pyw", "pkg\nname/a.pyw", "", ".", "./."):
+        assert bad_p not in raw_imp
     assert raw_imp["pkg/a.pyw"] == [(".pkg", (".pkg.rates",))]
 
     # 2) Scar scanners: trailing '/.' and leading '..PYW' parity on Py3.10..Py3.15+
@@ -1315,6 +1318,21 @@ def test_triad_audit_regression_fixes(monkeypatch):
             py_r = fn({p: src})
             assert nat_r == py_r, f"{fn.__name__}({p!r}): nat={nat_r} != py={py_r}"
     monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+
+    # 2b) Dataset scar scanner rollback MUST clear PII items, pool bytes, and aggregate flags on status=1 or error
+    rb_src = 'import re\nRX = re.compile("email\\b")\ndeduplicate(x)\ndecontam_humaneval()\ngenerate_synthetic_data()\ndef (:\n'
+    files_arr, keep, _, _ = nl.pack_raw_py_files([("data_pipeline/pii_pipe.py", rb_src)], nl.host_py_parse_flags())
+    st_arr = (ctypes.c_uint8 * 1)()
+    ds_out = nl.PrismDatasetBatchOut(struct_size=ctypes.sizeof(nl.PrismDatasetBatchOut))
+    try:
+        assert lib.prism_scan_dataset_scars_fused(files_arr, 1, None, None, ctypes.byref(ds_out), st_arr) == nl.PRISM_OK
+        assert st_arr[0] == 1
+        assert ds_out.count == 0 and ds_out.str_len == 0
+        assert ds_out.has_pipeline_file == 0 and ds_out.first_pipeline_file_idx == nl.PRISM_NONE_U32
+        assert ds_out.has_any_dedup == 0 and ds_out.has_any_decontam == 0 and ds_out.decontam_bench_mask == 0 and ds_out.has_any_pii == 0
+    finally:
+        lib.prism_free_dataset_batch(ctypes.byref(ds_out))
+    _ = keep
 
     # 3) C ABI struct_size validated BEFORE reading path.ptr/path.len
     PRISM_ERR_ABI_MISMATCH = 2

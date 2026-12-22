@@ -27,13 +27,23 @@ inline bool append_import_pool_bytes(
 }
 
 inline bool py_import_rel_path_supported(prism::ds::ByteSpan rel_path) noexcept {
-    // Reject absolute POSIX anchors ('/...') and embedded '\n' (which collides with
-    // the '\n'-delimited subs_buf ABI wire format) so Python's PurePosixPath handles them identically.
-    if (rel_path.len > 0u && rel_path.ptr[0] == '/') return false;
-    for (size_t i = 0u; i < rel_path.len; ++i) {
-        if (rel_path.ptr[i] == '\n') return false;
+    // Reject absolute POSIX anchors ('/...'), embedded '\n' (which collides with
+    // the '\n'-delimited subs_buf ABI wire format), and empty-name paths ("", ".", "./.")
+    // where PurePosixPath(rel_path).with_suffix("") raises ValueError.
+    if (rel_path.len == 0u || !rel_path.ptr || rel_path.ptr[0] == '/') return false;
+    bool has_named_seg = false;
+    size_t seg_start = 0u;
+    for (size_t i = 0u; i <= rel_path.len; ++i) {
+        if (i < rel_path.len && rel_path.ptr[i] == '\n') return false;
+        if (i == rel_path.len || rel_path.ptr[i] == '/') {
+            const size_t slen = i - seg_start;
+            if (slen > 0u && !(slen == 1u && rel_path.ptr[seg_start] == '.')) {
+                has_named_seg = true;
+            }
+            seg_start = i + 1u;
+        }
     }
-    return true;
+    return has_named_seg;
 }
 
 inline bool extract_py_imports_from_arena(

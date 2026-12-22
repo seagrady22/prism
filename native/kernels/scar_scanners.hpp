@@ -307,26 +307,55 @@ inline bool snip_utf8(ByteSpan in, size_t limit, Buf<uint8_t>& out) noexcept {
     return str_append_bytes(out, reinterpret_cast<const uint8_t*>("..."), 3u);
 }
 
-inline ByteSpan path_suffix_lower(ByteSpan p, Buf<uint8_t>& buf, bool* out_ok, bool* out_ambiguous = nullptr) noexcept {
+inline ByteSpan path_suffix_lower_impl(
+    ByteSpan p,
+    Buf<uint8_t>& buf,
+    bool win_semantics,
+    bool* out_ok,
+    bool* out_ambiguous = nullptr
+) noexcept {
     *out_ok = true;
     if (out_ambiguous) *out_ambiguous = false;
-    // Match POSIX pathlib.Path(p).suffix.lower(): strip trailing '/' and '/.' segments.
+    // Match host pathlib.Path(p).suffix.lower(): strip trailing separators and '/.' (or '\.' on Windows).
     // Callers that normalize '\\' -> '/' first (ds, eval) pass pnorm directly.
+    size_t start = 0u;
+    if (win_semantics) {
+        // UNC / device paths (\\srv\share, //srv/share, \\?\...) and non-drive ':' (NTFS ADS)
+        // delegate cleanly to host WindowsPath.
+        if (p.len >= 2u &&
+            (p.ptr[0] == '/' || p.ptr[0] == '\\') &&
+            (p.ptr[1] == '/' || p.ptr[1] == '\\')) {
+            if (out_ambiguous) *out_ambiguous = true;
+            return ByteSpan{nullptr, 0};
+        }
+        if (p.len >= 2u && prism::ds::is_ascii_alpha(p.ptr[0]) && p.ptr[1] == ':') {
+            start = 2u;
+        }
+        for (size_t i = start; i < p.len; ++i) {
+            if (p.ptr[i] == ':') {
+                if (out_ambiguous) *out_ambiguous = true;
+                return ByteSpan{nullptr, 0};
+            }
+        }
+    }
+    auto is_sep = [&](uint8_t c) noexcept -> bool {
+        return c == '/' || (win_semantics && c == '\\');
+    };
     size_t end = p.len;
     for (;;) {
-        while (end > 0u && p.ptr[end - 1u] == '/') --end;
-        if (end >= 2u && p.ptr[end - 1u] == '.' && p.ptr[end - 2u] == '/') {
+        while (end > start && is_sep(p.ptr[end - 1u])) --end;
+        if (end - start >= 2u && p.ptr[end - 1u] == '.' && is_sep(p.ptr[end - 2u])) {
             end -= 2u;
             continue;
         }
         break;
     }
-    if (end == 0u) return ByteSpan{nullptr, 0};
+    if (end == start) return ByteSpan{nullptr, 0};
     size_t slash = end;
-    for (size_t i = end; i > 0u; --i) {
-        if (p.ptr[i - 1u] == '/') { slash = i - 1u; break; }
+    for (size_t i = end; i > start; --i) {
+        if (is_sep(p.ptr[i - 1u])) { slash = i - 1u; break; }
     }
-    size_t name_start = (slash == end) ? 0u : slash + 1u;
+    size_t name_start = (slash == end) ? start : slash + 1u;
     ByteSpan name{p.ptr + name_start, end - name_start};
     if (name.len <= 1u || name.ptr[name.len - 1u] == '.') return ByteSpan{nullptr, 0};
     // Python < 3.14 treats leading-double-dot names like "..pyw" as having suffix ".pyw",
@@ -347,6 +376,15 @@ inline ByteSpan path_suffix_lower(ByteSpan p, Buf<uint8_t>& buf, bool* out_ok, b
     if (!buf.reserve(name.len - dot)) { *out_ok = false; return ByteSpan{nullptr, 0}; }
     for (size_t i = dot; i < name.len; ++i) buf.push(prism::ds::ascii_lower(name.ptr[i]));
     return ByteSpan{buf.data, buf.len};
+}
+
+inline ByteSpan path_suffix_lower(ByteSpan p, Buf<uint8_t>& buf, bool* out_ok, bool* out_ambiguous = nullptr) noexcept {
+#if defined(_WIN32)
+    constexpr bool kWin = true;
+#else
+    constexpr bool kWin = false;
+#endif
+    return path_suffix_lower_impl(p, buf, kWin, out_ok, out_ambiguous);
 }
 
 inline bool is_test_or_int_band(ByteSpan path, bool* ok) noexcept {
@@ -1835,7 +1873,6 @@ inline PrismStatus scan_dataset_scars_impl(
     if (file_count == 0) return PRISM_OK;
     if (!files || !out_file_status) return PRISM_ERR_INVALID_ARG;
     if (file_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
-    if (file_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
     for (size_t i = 0; i < file_count; ++i) {
         if (files[i].struct_size < sizeof(PrismRawPyFileIn)) return PRISM_ERR_ABI_MISMATCH;
     }
@@ -1859,6 +1896,9 @@ inline PrismStatus scan_dataset_scars_impl(
 
     Buf<PrismDatasetItem> items;
     Buf<uint8_t> pool, pnorm_buf, suf_buf, low_buf, ev_buf;
+    uint8_t has_dedup = 0u, has_decontam = 0u, has_pii = 0u, has_pipe = 0u;
+    uint16_t decontam_mask = 0u;
+    uint32_t first_pipe = PRISM_NONE_U32;
 
     for (size_t fi = 0; fi < file_count; ++fi) {
         const PrismRawPyFileIn& f = files[fi];
@@ -1881,6 +1921,15 @@ inline PrismStatus scan_dataset_scars_impl(
             span_eq_cstr(suf, ".rst") || span_eq_cstr(suf, ".txt")) {
             continue;
         }
+        const size_t saved_items = items.len;
+        const size_t saved_pool = pool.len;
+        const uint8_t saved_dedup = has_dedup;
+        const uint8_t saved_decontam = has_decontam;
+        const uint8_t saved_pii = has_pii;
+        const uint8_t saved_pipe = has_pipe;
+        const uint16_t saved_mask = decontam_mask;
+        const uint32_t saved_first_pipe = first_pipe;
+
         ByteSpan src{f.src.ptr, f.src.len};
         if (!fold_needles_utf8(src, low_buf)) return PRISM_ERR_NOMEM;
         ByteSpan low{low_buf.data, low_buf.len};
@@ -1890,13 +1939,13 @@ inline PrismStatus scan_dataset_scars_impl(
         bool is_pipe = match_data_pipeline_path(pnorm) ||
                        match_data_pipeline_hint(s1500) ||
                        (match_generic_pipeline_path(pnorm) && match_wb_list_ci(s2500, kCtxWords, 16u));
-        if (is_pipe && !out->has_pipeline_file) {
-            out->first_pipeline_file_idx = static_cast<uint32_t>(fi);
-            out->has_pipeline_file = 1u;
+        if (is_pipe && !has_pipe) {
+            first_pipe = static_cast<uint32_t>(fi);
+            has_pipe = 1u;
         }
 
-        if (!out->has_any_dedup && match_dedup_signal(src)) {
-            out->has_any_dedup = 1u;
+        if (!has_dedup && match_dedup_signal(src)) {
+            has_dedup = 1u;
         }
 
         bool decontam_hit = contains_ci_ascii(pnorm, "decontam");
@@ -1907,17 +1956,17 @@ inline PrismStatus scan_dataset_scars_impl(
             }
         }
         if (decontam_hit) {
-            out->has_any_decontam = 1u;
+            has_decontam = 1u;
             for (uint32_t b = 0; b < 12u; ++b) {
-                if ((out->decontam_bench_mask & (1u << b)) == 0u && match_bench_bit(src, b)) {
-                    out->decontam_bench_mask = static_cast<uint16_t>(out->decontam_bench_mask | (1u << b));
+                if ((decontam_mask & (1u << b)) == 0u && match_bench_bit(src, b)) {
+                    decontam_mask = static_cast<uint16_t>(decontam_mask | (1u << b));
                 }
             }
         }
 
         ByteSpan low1500 = prefix_codepoints(low, 1500u);
         if (find_pii_file_rx(pnorm, nullptr) || (low1500.contains("pii", 3u) && src.contains("re.compile", 10u))) {
-            out->has_any_pii = 1u;
+            has_pii = 1u;
             uint8_t pmask = 0u;
             uint32_t missing_cnt = 0u;
             for (uint32_t c = 0; c < 6u; ++c) {
@@ -1949,8 +1998,6 @@ inline PrismStatus scan_dataset_scars_impl(
                            span_eq_cstr(suf, ".json") || span_eq_cstr(suf, ".sh") ||
                            span_eq_cstr(suf, ".ts") || span_eq_cstr(suf, ".js");
         if (!is_code_cfg) continue;
-        size_t saved_items = items.len;
-        size_t saved_pool = pool.len;
         if (any_needle(low, kSynthNeedles, 8u)) {
             size_t sy_s = 0, sy_e = 0;
             if (find_synthetic_signal(src, &sy_s, &sy_e) && !match_provenance_signal(src)) {
@@ -1970,9 +2017,15 @@ inline PrismStatus scan_dataset_scars_impl(
                         PrismStatus pst = prism::py::parse_py_source(src, false, false, false, lr, local_a, &rt, max_minor);
                         if (pst == PRISM_ERR_NOMEM || pst == PRISM_ERR_OVERFLOW) return pst;
                         if (pst != PRISM_OK) {
-                            // Fail closed to Python (handles valid rare Python syntax & SyntaxError identically)
+                            // Fail closed to Python: roll back ALL items, pool bytes, and aggregate state for fi.
                             items.len = saved_items;
                             pool.len = saved_pool;
+                            has_dedup = saved_dedup;
+                            has_decontam = saved_decontam;
+                            has_pii = saved_pii;
+                            has_pipe = saved_pipe;
+                            decontam_mask = saved_mask;
+                            first_pipe = saved_first_pipe;
                             out_file_status[fi] = 1u;
                             continue;
                         }
@@ -1994,6 +2047,12 @@ inline PrismStatus scan_dataset_scars_impl(
         }
     }
 
+    out->has_any_dedup = has_dedup;
+    out->has_any_decontam = has_decontam;
+    out->has_any_pii = has_pii;
+    out->decontam_bench_mask = decontam_mask;
+    out->first_pipeline_file_idx = first_pipe;
+    out->has_pipeline_file = has_pipe;
     if (items.len > 0) {
         out->items = items.data; out->count = items.len;
         items.data = nullptr; items.len = 0; items.cap = 0;
