@@ -56,13 +56,17 @@ jobs:
               "native/src/prism_abi.cpp",
               "native/src/prism_kernels.cpp",
               "native/src/prism_ast.cpp",
+              "native/tests/fixtures/kernels_p.json",
           ):
               assert any(m.endswith("/" + req) for m in members), f"sdist missing {req}"
           bad_sdist = [
               m for m in members
-              if "/native/build/" in m or m.endswith(("/native/build", ".so", ".dylib", ".dll", ".wasm", ".o", ".a"))
+              if "/native/build/" in m
+              or "/__pycache__/" in m
+              or "_refactor_oracle_abc" in m
+              or m.endswith(("/native/build", "/__pycache__", ".pyc", ".pyo", ".DS_Store", ".so", ".dylib", ".dll", ".wasm", ".o", ".a"))
           ]
-          assert not bad_sdist, f"sdist contains build artifacts/binaries: {bad_sdist}"
+          assert not bad_sdist, f"sdist contains build artifacts/caches/binaries: {bad_sdist}"
 
           print("Verified sdist:", sdists[0].name, f"({len(members)} entries)")
           PY

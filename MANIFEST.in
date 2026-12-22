@@ -4,4 +4,5 @@ include scripts/check_lossless.py
 include docs/release-0.20.0.md
 graft native
 prune native/build
+global-exclude *.py[cod] .DS_Store
 global-exclude *.dylib *.so *.dll *.wasm *.o *.a
