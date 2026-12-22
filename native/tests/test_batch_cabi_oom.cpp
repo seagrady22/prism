@@ -997,6 +997,196 @@ int main() {
         std::printf("[stage8d_graph_guards] ALL PASSED (2MB invalid-UTF8 + 2MB comment + 2MB adversarial JS/Swift zero-alloc O(N))\n");
     }
 
+    // --- Step 2 delta OOM sweeps: ClassDef bases + nested ExceptHandler rebound, non-ASCII deferred terms,
+    //     graph_imports angle/LEGACY_UNICODE rollback, and py_imports BFS / over-deep / leading '.' / .pyw ---
+    if (rc == 0) {
+        auto& st = prism::rt::test_oom_state();
+        const uint32_t RFSZ = sizeof(PrismRawPyFileIn);
+        const uint32_t PFSZ = sizeof(PrismPolyFileIn);
+        const uint32_t GFSZ = sizeof(PrismGraphFileIn);
+
+        // 1) ast_defects ClassDef bases (Name + Attribute) + nested ExceptHandler rebound
+        {
+            std::string dp = "pkg/step2_defects.pyw";
+            std::string ds =
+                "import os, yaml\n"
+                "class Base(yaml.SafeLoader):\n    pass\n"
+                "class Child(Base):\n    pass\n"
+                "def f(s):\n"
+                "    yaml.load(s, Loader=Child)\n"
+                "    fd = os.open('a', os.O_RDONLY)\n"
+                "    try:\n"
+                "        os.close(fd)\n"
+                "        fd = None\n"
+                "        boom()\n"
+                "    except Exception:\n"
+                "        try:\n"
+                "            risky()\n"
+                "        except OSError as fd:\n"
+                "            pass\n"
+                "        if fd is not None:\n"
+                "            os.close(fd)\n";
+            PrismRawPyFileIn df{RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, pb(dp), pb(ds)};
+            uint8_t fst[1]{9};
+            PrismDefectBatchOut base{}; base.struct_size = sizeof(base);
+            st = {false, 0, 0};
+            PrismStatus bst = prism_scan_python_defects_raw_batch(&df, 1u, 10u, &base, fst);
+            size_t nalloc = st.count;
+            size_t bcnt = base.count;
+            prism_free_defect_batch(&base);
+            if (bst != PRISM_OK || fst[0] != 0u || bcnt != 1u || nalloc == 0u) {
+                std::fprintf(stderr, "[step2_defects_oom] bad baseline st=%d fst=%u cnt=%zu allocs=%zu\n",
+                             static_cast<int>(bst), fst[0], bcnt, nalloc);
+                rc = 1;
+            } else {
+                for (size_t a = 0; a < nalloc; ++a) {
+                    PrismDefectBatchOut ob{}; ob.struct_size = sizeof(ob);
+                    uint8_t sf[1]{9};
+                    st = {true, a, 0};
+                    PrismStatus s = prism_scan_python_defects_raw_batch(&df, 1u, 10u, &ob, sf);
+                    st.active = false;
+                    if (s != PRISM_ERR_NOMEM || ob.items != nullptr || ob.str_buf != nullptr || ob.count != 0u) {
+                        std::fprintf(stderr, "[step2_defects_oom] OOM fail #%zu/%zu st=%d\n", a, nalloc, static_cast<int>(s));
+                        prism_free_defect_batch(&ob);
+                        rc = 1;
+                        break;
+                    }
+                }
+                if (rc == 0) std::printf("[step2_defects_oom] ALL %zu/%zu injected OOMs returned PRISM_ERR_NOMEM cleanly\n", nalloc, nalloc);
+            }
+        }
+
+        // 2) Non-ASCII body deferred terms (`reserved[1] == 1`) with pure-ASCII str_buf on Python + Polyglot
+        if (rc == 0) {
+            std::string yp = "uni_terms.py", ys = "def fn(x):\n    # caf\xC3\xA9 \xE5\x90\x88\xE8\xA8\x88\n    return x + 1\n";
+            PrismRawPyFileIn yf{RFSZ, 0u, 0u, 0u, pb(yp), pb(ys)};
+            PrismSkelBatchOut base{}; base.struct_size = sizeof(base);
+            st = {false, 0, 0};
+            PrismStatus bst = prism_extract_python_skeleton_raw(&yf, PRISM_SKEL_OPT_COMPUTE_TERMS, &base);
+            size_t nalloc = st.count;
+            bool ok = (bst == PRISM_OK && base.count == 1u && base.items[0].reserved[1] == 1u && base.items[0].terms_len == 0u && nalloc > 0u);
+            prism_free_skel_batch(&base);
+            if (!ok) {
+                std::fprintf(stderr, "[step2_py_uni_terms_oom] bad baseline st=%d allocs=%zu\n", static_cast<int>(bst), nalloc);
+                rc = 1;
+            } else {
+                for (size_t a = 0; a < nalloc; ++a) {
+                    PrismSkelBatchOut ob{}; ob.struct_size = sizeof(ob);
+                    st = {true, a, 0};
+                    PrismStatus s = prism_extract_python_skeleton_raw(&yf, PRISM_SKEL_OPT_COMPUTE_TERMS, &ob);
+                    st.active = false;
+                    if (s != PRISM_ERR_NOMEM || ob.items != nullptr || ob.str_buf != nullptr || ob.count != 0u) {
+                        std::fprintf(stderr, "[step2_py_uni_terms_oom] OOM fail #%zu/%zu st=%d\n", a, nalloc, static_cast<int>(s));
+                        prism_free_skel_batch(&ob);
+                        rc = 1;
+                        break;
+                    }
+                }
+                if (rc == 0) std::printf("[step2_py_uni_terms_oom] ALL %zu/%zu injected OOMs returned PRISM_ERR_NOMEM cleanly\n", nalloc, nalloc);
+            }
+
+            std::string tp = "uni_terms.ts", ts = "export function calc(x: number) {\n  // caf\xC3\xA9 \xE5\x90\x88\xE8\xA8\x88\n  return x + 1;\n}\n";
+            PrismPolyFileIn pf{PFSZ, 0u, 0u, PRISM_POLY_LANG_TS, pb(tp), pb(ts)};
+            PrismSkelBatchOut pbase{}; pbase.struct_size = sizeof(pbase);
+            st = {false, 0, 0};
+            PrismStatus pbst = prism_extract_poly_skeleton_raw(&pf, PRISM_SKEL_OPT_COMPUTE_TERMS, &pbase);
+            size_t pnalloc = st.count;
+            bool pok = (pbst == PRISM_OK && pbase.count == 1u && pbase.items[0].reserved[1] == 1u && pbase.items[0].terms_len == 0u && pnalloc > 0u);
+            prism_free_skel_batch(&pbase);
+            if (!pok) {
+                std::fprintf(stderr, "[step2_poly_uni_terms_oom] bad baseline st=%d allocs=%zu\n", static_cast<int>(pbst), pnalloc);
+                rc = 1;
+            } else {
+                for (size_t a = 0; a < pnalloc; ++a) {
+                    PrismSkelBatchOut ob{}; ob.struct_size = sizeof(ob);
+                    st = {true, a, 0};
+                    PrismStatus s = prism_extract_poly_skeleton_raw(&pf, PRISM_SKEL_OPT_COMPUTE_TERMS, &ob);
+                    st.active = false;
+                    if (s != PRISM_ERR_NOMEM || ob.items != nullptr || ob.str_buf != nullptr || ob.count != 0u) {
+                        std::fprintf(stderr, "[step2_poly_uni_terms_oom] OOM fail #%zu/%zu st=%d\n", a, pnalloc, static_cast<int>(s));
+                        prism_free_skel_batch(&ob);
+                        rc = 1;
+                        break;
+                    }
+                }
+                if (rc == 0) std::printf("[step2_poly_uni_terms_oom] ALL %zu/%zu injected OOMs returned PRISM_ERR_NOMEM cleanly\n", pnalloc, pnalloc);
+            }
+        }
+
+        // 3) graph_imports angle includes + .mts/.inl + LEGACY_UNICODE fallback rollback OOM sweep
+        if (rc == 0) {
+            std::string gp0 = "a.inl", gs0 = "#include <sys/types.hh>\r#include \"core.hxx\"\r\n";
+            std::string gp1 = "b.mts", gs1 = "import { a } from '.';\nimport { type \xE0\xA1\xB0" "x } from './u14';\n";
+            PrismGraphFileIn g2[2] = {
+                {GFSZ, PRISM_GRAPH_LANG_AUTO, 0u, 0u, pb(gp0), pb(gs0)},
+                {GFSZ, PRISM_GRAPH_LANG_AUTO, PRISM_GRAPH_F_LEGACY_UNICODE, 0u, pb(gp1), pb(gs1)},
+            };
+            uint8_t fst[2]{9, 9};
+            PrismGraphImportBatchOut base{}; base.struct_size = sizeof(base);
+            st = {false, 0, 0};
+            PrismStatus bst = prism_extract_graph_imports_batch(g2, 2u, &base, fst);
+            size_t nalloc = st.count;
+            bool ok = (bst == PRISM_OK && fst[0] == 0u && fst[1] == 1u && base.count == 2u && nalloc > 0u);
+            prism_free_graph_import_batch(&base);
+            if (!ok) {
+                std::fprintf(stderr, "[step2_graph_oom] bad baseline st=%d fst=%u,%u cnt=%zu allocs=%zu\n",
+                             static_cast<int>(bst), fst[0], fst[1], base.count, nalloc);
+                rc = 1;
+            } else {
+                for (size_t a = 0; a < nalloc; ++a) {
+                    PrismGraphImportBatchOut ob{}; ob.struct_size = sizeof(ob);
+                    uint8_t sf[2]{9, 9};
+                    st = {true, a, 0};
+                    PrismStatus s = prism_extract_graph_imports_batch(g2, 2u, &ob, sf);
+                    st.active = false;
+                    if (s != PRISM_ERR_NOMEM || ob.items != nullptr || ob.str_buf != nullptr || ob.count != 0u) {
+                        std::fprintf(stderr, "[step2_graph_oom] OOM fail #%zu/%zu st=%d\n", a, nalloc, static_cast<int>(s));
+                        prism_free_graph_import_batch(&ob);
+                        rc = 1;
+                        break;
+                    }
+                }
+                if (rc == 0) std::printf("[step2_graph_oom] ALL %zu/%zu injected OOMs returned PRISM_ERR_NOMEM cleanly\n", nalloc, nalloc);
+            }
+        }
+
+        // 4) py_imports BFS + over-deep level + leading '.' + .pyw OOM sweep
+        if (rc == 0) {
+            std::string ip0 = "pkg/mod.pyw", is0 =
+                "from . import sib\nfrom ...too_deep import x\n"
+                "try:\n    import t_body\nexcept ValueError:\n    import t_exc\nelse:\n    import t_else\nfinally:\n    import t_fin\n"
+                "match z:\n    case 1:\n        import m_case\n";
+            PrismRawPyFileIn pf{RFSZ, 0u, 0u, 0u, pb(ip0), pb(is0)};
+            uint8_t fst[1]{9};
+            PrismPyImportBatchOut base{}; base.struct_size = sizeof(base);
+            st = {false, 0, 0};
+            PrismStatus bst = prism_extract_py_imports_raw_batch(&pf, 1u, &base, fst);
+            size_t nalloc = st.count;
+            bool ok = (bst == PRISM_OK && fst[0] == 0u && base.count == 6u && nalloc > 0u);
+            prism_free_py_import_batch(&base);
+            if (!ok) {
+                std::fprintf(stderr, "[step2_py_imp_bfs_oom] bad baseline st=%d fst=%u cnt=%zu allocs=%zu\n",
+                             static_cast<int>(bst), fst[0], base.count, nalloc);
+                rc = 1;
+            } else {
+                for (size_t a = 0; a < nalloc; ++a) {
+                    PrismPyImportBatchOut ob{}; ob.struct_size = sizeof(ob);
+                    uint8_t sf[1]{9};
+                    st = {true, a, 0};
+                    PrismStatus s = prism_extract_py_imports_raw_batch(&pf, 1u, &ob, sf);
+                    st.active = false;
+                    if (s != PRISM_ERR_NOMEM || ob.items != nullptr || ob.str_buf != nullptr || ob.count != 0u) {
+                        std::fprintf(stderr, "[step2_py_imp_bfs_oom] OOM fail #%zu/%zu st=%d\n", a, nalloc, static_cast<int>(s));
+                        prism_free_py_import_batch(&ob);
+                        rc = 1;
+                        break;
+                    }
+                }
+                if (rc == 0) std::printf("[step2_py_imp_bfs_oom] ALL %zu/%zu injected OOMs returned PRISM_ERR_NOMEM cleanly\n", nalloc, nalloc);
+            }
+        }
+    }
+
     if (rc == 0) std::printf("test_batch_cabi_oom: ALL PASSED\n");
     return rc;
 }

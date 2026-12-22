@@ -114,6 +114,8 @@ def _fuzz_random_extractors() -> None:
         "import bad1 from '@/'",
         "import bad2 from '~/'",
         "import { type 合計 } from '.'",
+        "import { type \u0870x } from './u14'",
+        "import { type étude } from './latin'",
         "import a\nimport b from './multi'",
         "import type\u00a0NbspType from './nbsp'",
         "const KeepSym = FooBar + BetaSym + RuntimeCall;",
@@ -151,13 +153,24 @@ def _fuzz_random_extractors() -> None:
         _check(tsym_nat == tsym_py, f"JS tsym diff on {txt!r}: {tsym_nat} vs {tsym_py}")
         _check(sym_nat == sym_py, f"JS sym diff on {txt!r}: {sym_nat} vs {sym_py}")
 
-    # 1b. JS/TS runtime-only (no SYM_WORDS) across all 600 cases including Unicode inline `type 合計`
+    # 1b. JS/TS runtime-only (no SYM_WORDS) across all 600 cases including Unicode inline `type 合計`/`\u0870`/`café`
+    uni_flags = _native_loader.host_poly_unicode_flags()
     js_rt_in = [(f"r{i}.mts", txt, _native_loader.GRAPH_LANG_AUTO, 0) for i, txt in enumerate(js_cases)]
     got_js_rt = _extract_graph_imports_batch_stage8d(js_rt_in)
-    _check(got_js_rt is not None and len(got_js_rt) == len(js_cases), f"JS runtime-only coverage mismatch")
+    _check(got_js_rt is not None, "got_js_rt is None")
+    if uni_flags == 0:
+        _check(len(got_js_rt) == len(js_cases), f"JS runtime-only coverage mismatch: {len(got_js_rt)} vs {len(js_cases)}")
+    else:
+        # On Python < 3.15 (LEGACY_UNICODE), files without inline >=U+0870 `type` specs must still stay native.
+        safe_cnt = sum(1 for t in js_cases if "合計" not in t and "\u0870" not in t)
+        _check(len(got_js_rt) >= safe_cnt, f"JS runtime-only legacy coverage too low: {len(got_js_rt)} < {safe_cnt}")
     for i, txt in enumerate(js_cases):
+        key = f"r{i}.mts"
+        if key not in got_js_rt:
+            _check(uni_flags != 0, f"Unexpected JS runtime-only fallback on Unicode 17.0 host: {txt!r}")
+            continue
         rt_py, _, _ = _extract_js_imports_split(txt)
-        rt_nat = got_js_rt[f"r{i}.mts"].get(_native_loader.GRAPH_TOK_JS_RUNTIME_SPEC, [])
+        rt_nat = got_js_rt[key].get(_native_loader.GRAPH_TOK_JS_RUNTIME_SPEC, [])
         _check(rt_nat == rt_py, f"JS runtime-only diff on {txt!r}: {rt_nat} vs {rt_py}")
 
     # 2. C/C++ randomized differential fuzz (400 cases, quoted + angle + \r/\r\n + [ \t]* only)

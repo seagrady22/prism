@@ -1233,6 +1233,68 @@ int main() {
         assert(adv_go == (std::vector<std::string>{"after_esc_nl", "after_bad_specs"}));
         prism_free_graph_import_batch(&hout);
 
+        // JS inline `type <non-ASCII>` Unicode-version boundary (LEGACY_UNICODE / FUTURE_UNICODE)
+        {
+            const std::string up = "u.ts";
+            const std::string us_u870 = "import { type \xE0\xA1\xB0" "x } from './u14';\n";
+            const std::string us_cjk  = "import { type \xE5\x90\x88\xE8\xA8\x88 } from './cjk';\n";
+            const std::string us_lat  = "import { type \xC3\xA9tude } from './lat';\n";
+            const std::string us_cmt  = "// \xE0\xA1\xB0 comment\nimport { a } from './ok';\n";
+            PrismGraphFileIn ufiles[7] = {
+                {GFSZ, PRISM_GRAPH_LANG_JS, 0u, 0u, bs(up), bs(us_u870)},
+                {GFSZ, PRISM_GRAPH_LANG_JS, PRISM_GRAPH_F_LEGACY_UNICODE, 0u, bs(up), bs(us_u870)},
+                {GFSZ, PRISM_GRAPH_LANG_JS, PRISM_GRAPH_F_LEGACY_UNICODE, 0u, bs(up), bs(us_cjk)},
+                {GFSZ, PRISM_GRAPH_LANG_JS, PRISM_GRAPH_F_LEGACY_UNICODE, 0u, bs(up), bs(us_lat)},
+                {GFSZ, PRISM_GRAPH_LANG_JS, PRISM_GRAPH_F_LEGACY_UNICODE, 0u, bs(up), bs(us_cmt)},
+                {GFSZ, PRISM_GRAPH_LANG_JS, PRISM_GRAPH_F_FUTURE_UNICODE, 0u, bs(up), bs(us_lat)},
+                {GFSZ, PRISM_GRAPH_LANG_JS, PRISM_GRAPH_F_FUTURE_UNICODE, 0u, bs(up), bs(us_cmt)},
+            };
+            uint8_t ust[7]{9, 9, 9, 9, 9, 9, 9};
+            PrismGraphImportBatchOut uout{}; uout.struct_size = sizeof(uout);
+            PrismStatus u_rc = prism_extract_graph_imports_batch(ufiles, 7u, &uout, ust);
+            assert(u_rc == PRISM_OK);
+            (void)u_rc;
+            // 0: Unicode 17.0 native -> type-only (0 runtime specs); 1,2: LEGACY >=0x0870 -> fallback;
+            // 3: LEGACY Latin (<0x0870) -> native type-only; 4: LEGACY comment only -> native './ok';
+            // 5: FUTURE non-ASCII -> fallback; 6: FUTURE comment only -> native './ok'.
+            assert(ust[0] == 0u && ust[1] == 1u && ust[2] == 1u && ust[3] == 0u && ust[4] == 0u && ust[5] == 1u && ust[6] == 0u);
+            assert(uout.count == 2u);
+            for (size_t k = 0; k < uout.count; ++k) {
+                assert(uout.items[k].file_index == 4u || uout.items[k].file_index == 6u);
+                assert(uout.items[k].kind == PRISM_GRAPH_TOK_JS_RUNTIME_SPEC);
+            }
+            prism_free_graph_import_batch(&uout);
+        }
+
+        // Nested ExceptHandler.name rebinding in double_os_close_in_except (parity with prism/_defects_calls.py:231-232)
+        {
+            const std::string ep = "nested_exc_close.py";
+            const std::string es =
+                "import os\n"
+                "def f():\n"
+                "    fd = os.open('a', os.O_RDONLY)\n"
+                "    try:\n"
+                "        os.close(fd)\n"
+                "        fd = None\n"
+                "        boom()\n"
+                "    except Exception:\n"
+                "        try:\n"
+                "            risky()\n"
+                "        except OSError as fd:\n"
+                "            pass\n"
+                "        if fd is not None:\n"
+                "            os.close(fd)\n";
+            PrismRawPyFileIn ef{sizeof(PrismRawPyFileIn), PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(ep), bs(es)};
+            uint8_t efst[1]{9};
+            PrismDefectBatchOut eout{}; eout.struct_size = sizeof(eout);
+            PrismStatus e_rc = prism_scan_python_defects_raw_batch(&ef, 1u, 10u, &eout, efst);
+            assert(e_rc == PRISM_OK && efst[0] == 0u && eout.count == 1u);
+            (void)e_rc;
+            std::string sc(reinterpret_cast<const char*>(eout.str_buf + eout.items[0].scar_type_off), eout.items[0].scar_type_len);
+            assert(sc == "double_os_close_in_except" && eout.items[0].line == 14u);
+            prism_free_defect_batch(&eout);
+        }
+
         // 8-thread concurrent graph import extraction (TSan clean)
         std::vector<std::thread> gthreads;
         for (int tid = 0; tid < 8; ++tid) {

@@ -704,10 +704,12 @@ enum PrismGraphLang {
     PRISM_GRAPH_LANG_COUNT   = 7
 };
 
-#define PRISM_GRAPH_F_SWIFT_DECLS  (1u << 0) /* emit SWIFT_DECL items (for source files) */
-#define PRISM_GRAPH_F_SWIFT_REFS   (1u << 1) /* emit unique SWIFT_REF items */
-#define PRISM_GRAPH_F_JS_SPLIT     (1u << 2) /* also emit JS_TYPE_SPEC, JS_TYPE_SYM, JS_TYPE_SPAN */
-#define PRISM_GRAPH_F_SYM_WORDS    (1u << 3) /* also emit unique _SYM_WORD_RX words (post-TS-strip) */
+#define PRISM_GRAPH_F_SWIFT_DECLS     (1u << 0) /* emit SWIFT_DECL items (for source files) */
+#define PRISM_GRAPH_F_SWIFT_REFS      (1u << 1) /* emit unique SWIFT_REF items */
+#define PRISM_GRAPH_F_JS_SPLIT        (1u << 2) /* also emit JS_TYPE_SPEC, JS_TYPE_SYM, JS_TYPE_SPAN */
+#define PRISM_GRAPH_F_SYM_WORDS       (1u << 3) /* also emit unique _SYM_WORD_RX words (post-TS-strip) */
+#define PRISM_GRAPH_F_LEGACY_UNICODE  PRISM_PARSE_FLAG_LEGACY_UNICODE /* Host Python Unicode < 17.0 (Py3.10..Py3.14) */
+#define PRISM_GRAPH_F_FUTURE_UNICODE  PRISM_PARSE_FLAG_FUTURE_UNICODE /* Host Python Unicode > 17.0 (Py3.16+) */
 
 enum PrismGraphItemKind {
     PRISM_GRAPH_TOK_JS_RUNTIME_SPEC = 1,

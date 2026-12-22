@@ -3022,8 +3022,12 @@ struct DefectFlow {
             SpanMap<uint32_t> cc_in_h;
             Buf<uint32_t> hns; Buf<uint8_t> vis; oom_ok(tv.walk_bfs_safe(h, hns, vis));
             for (size_t j = 0; j < hns.len; ++j) {
+                uint32_t hn = hns.data[j];
+                if (tv.kind(hn) == PRISM_AST_EXCEPT_HANDLER && tv.name(hn).len > 0) {
+                    oom_ok(rebound.insert(tv.name(hn)));
+                }
                 ByteSpan cfd{};
-                if (is_os_close_call(hns.data[j], &cfd)) {
+                if (is_os_close_call(hn, &cfd)) {
                     uint32_t* cnt = oom_ptr(cc_in_h.upsert(cfd.ptr, cfd.len)); if (cnt) ++(*cnt);
                 }
             }

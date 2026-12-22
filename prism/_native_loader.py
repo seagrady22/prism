@@ -258,6 +258,8 @@ GRAPH_F_SWIFT_DECLS = 1 << 0
 GRAPH_F_SWIFT_REFS = 1 << 1
 GRAPH_F_JS_SPLIT = 1 << 2
 GRAPH_F_SYM_WORDS = 1 << 3
+GRAPH_F_LEGACY_UNICODE = 1 << 13
+GRAPH_F_FUTURE_UNICODE = 1 << 14
 
 GRAPH_TOK_JS_RUNTIME_SPEC = 1
 GRAPH_TOK_JS_TYPE_SPEC = 2
@@ -1202,6 +1204,7 @@ def pack_graph_files(
 ) -> tuple[ctypes.Array, Optional[ctypes.Array], list[int], list[int]]:
     """Encode `(path, src, lang_id, flags)` tuples into a single-buffer `PrismGraphFileIn[]` array."""
     arena = PackedBytesArena()
+    uni_fl = host_poly_unicode_flags()
     ok_idx: list[int] = []
     fail_idx: list[int] = []
     entries: list[tuple[int, int, int, int]] = []
@@ -1218,7 +1221,7 @@ def pack_graph_files(
         except UnicodeEncodeError:
             fail_idx.append(i)
             continue
-        entries.append((arena.add(pb), arena.add(sb), lid, fl))
+        entries.append((arena.add(pb), arena.add(sb), lid, fl | uni_fl))
         ok_idx.append(i)
     m = len(ok_idx)
     if m == 0:

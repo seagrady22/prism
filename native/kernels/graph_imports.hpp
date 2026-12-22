@@ -243,24 +243,14 @@ inline ScanRc scan_sym_words(
     while (i < n) {
         uint8_t c = src[i];
         if (prism::ds::is_ascii_alpha(c) || c == '_') {
-            bool prev_non_ascii = false;
-            if (i > 0u) {
-                uint8_t prev = src[i - 1u];
-                if (prev >= 0x80u) {
-                    prev_non_ascii = (py_space_len_before(src, 0u, i) == 0u);
-                } else if (prism::ds::is_ascii_word(prev)) {
-                    while (i < n && prism::ds::is_ascii_word(src[i])) ++i;
-                    continue;
-                }
+            if (i > 0u && prism::ds::is_ascii_word(src[i - 1u])) {
+                while (i < n && prism::ds::is_ascii_word(src[i])) ++i;
+                continue;
             }
             size_t j = i + 1u;
             while (j < n && prism::ds::is_ascii_word(src[j])) ++j;
             size_t wlen = j - i;
             if (wlen >= 4u && wlen <= 64u) {
-                if (prev_non_ascii) return ScanRc::kFallback;
-                if (j < n && src[j] >= 0x80u && py_space_len_at(src, n, j) == 0u) {
-                    return ScanRc::kFallback;
-                }
                 bool skip = false;
                 if (exclude_type_from && wlen == 4u &&
                     (prism::rt::mem_cmp(src + i, "type", 4u) == 0 ||
@@ -615,7 +605,13 @@ inline ScanRc scan_swift_refs(
 
 // ---------------- JS / TS (`_JS_IMPORT_STMT_RX`, `_is_type_only_js_clause`, `_strip_js_type_only_imports`) ----------------
 
-inline bool is_type_only_js_clause(const uint8_t* p, size_t len) noexcept {
+enum class JsClauseKind : uint8_t {
+    kRuntime  = 0,
+    kTypeOnly = 1,
+    kFallback = 2
+};
+
+inline JsClauseKind is_type_only_js_clause(const uint8_t* p, size_t len, uint8_t uni_mode) noexcept {
     // Trim leading & trailing Python whitespace (matching `c = clause.strip()`)
     size_t s = 0u, e = len;
     while (s < e) {
@@ -629,16 +625,16 @@ inline bool is_type_only_js_clause(const uint8_t* p, size_t len) noexcept {
         e -= wl;
     }
     size_t clen = e - s;
-    if (clen == 0u) return false;
+    if (clen == 0u) return JsClauseKind::kRuntime;
     const uint8_t* c = p + s;
 
     // _JS_TYPE_PREFIX_RX: r"^type(?:\s|\{|\*)"
     if (clen >= 5u && prism::rt::mem_cmp(c, "type", 4u) == 0) {
         if (c[4u] == '{' || c[4u] == '*' || py_space_len_at(c, clen, 4u) > 0u) {
-            return true;
+            return JsClauseKind::kTypeOnly;
         }
     }
-    // { ... } with all non-empty comma specs matching r"^type\s+[A-Za-z_$]"
+    // { ... } with all non-empty comma specs matching r"^type\s+(?:[^\W\d]|\$)"
     if (clen >= 2u && c[0] == '{' && c[clen - 1u] == '}') {
         size_t is = 1u, ie = clen - 1u;
         while (is < ie) {
@@ -651,7 +647,7 @@ inline bool is_type_only_js_clause(const uint8_t* p, size_t len) noexcept {
             if (wl == 0u) break;
             ie -= wl;
         }
-        if (is == ie) return true; // empty `{}` -> type-only
+        if (is == ie) return JsClauseKind::kTypeOnly; // empty `{}` -> type-only
         size_t spec_cnt = 0u;
         size_t cur = is;
         while (cur <= ie) {
@@ -671,26 +667,32 @@ inline bool is_type_only_js_clause(const uint8_t* p, size_t len) noexcept {
             if (a < b) {
                 ++spec_cnt;
                 size_t slen = b - a;
-                if (slen < 6u || prism::rt::mem_cmp(c + a, "type", 4u) != 0) return false;
+                if (slen < 6u || prism::rt::mem_cmp(c + a, "type", 4u) != 0) return JsClauseKind::kRuntime;
                 size_t q = a + 4u;
                 size_t ws0 = q;
                 skip_py_ws(c, b, q);
-                if (q == ws0 || q >= b) return false;
+                if (q == ws0 || q >= b) return JsClauseKind::kRuntime;
                 uint8_t ch = c[q];
                 if (ch < 0x80u) {
-                    if (!(prism::ds::is_ascii_alpha(ch) || ch == '_' || ch == '$')) return false;
+                    if (!(prism::ds::is_ascii_alpha(ch) || ch == '_' || ch == '$')) return JsClauseKind::kRuntime;
                 } else {
                     size_t probe = q;
                     uint32_t cp = prism::ds::utf8_next(c, b, probe);
-                    if (!(prism::ds::is_py_word_cp(cp) && !prism::ds::is_py_decimal_cp(cp))) return false;
+                    bool is_non_digit_word = prism::ds::is_py_word_cp(cp) && !prism::ds::is_py_decimal_cp(cp);
+                    // Matches poly_skeleton.hpp UniCheck: Py3.10..Py3.14 (< Unicode 17.0) may lack
+                    // codepoints >= U+0870; Py3.16+ (> Unicode 17.0) may add any non-ASCII codepoint.
+                    if (uni_mode == 2u || (uni_mode == 1u && cp >= 0x0870u && is_non_digit_word)) {
+                        return JsClauseKind::kFallback;
+                    }
+                    if (!is_non_digit_word) return JsClauseKind::kRuntime;
                 }
             }
             if (seg_end >= ie) break;
             cur = seg_end + 1u;
         }
-        return spec_cnt > 0u;
+        return spec_cnt > 0u ? JsClauseKind::kTypeOnly : JsClauseKind::kRuntime;
     }
-    return false;
+    return JsClauseKind::kRuntime;
 }
 
 struct ByteRange {
@@ -737,6 +739,12 @@ inline ScanRc scan_js_imports(
 ) noexcept {
     const bool want_split = (flags & PRISM_GRAPH_F_JS_SPLIT) != 0u;
     const bool want_syms = (flags & PRISM_GRAPH_F_SYM_WORDS) != 0u;
+    uint8_t uni_mode = 0u;
+    if (flags & PRISM_GRAPH_F_FUTURE_UNICODE) {
+        uni_mode = 2u;
+    } else if (flags & PRISM_GRAPH_F_LEGACY_UNICODE) {
+        uni_mode = 1u;
+    }
     if (want_split && n > 0xFFFFFFFFu) return ScanRc::kFallback;
 
     SpanMap<uint8_t> type_syms;
@@ -812,8 +820,9 @@ inline ScanRc scan_js_imports(
                     if (cached_lim_valid && ws1_end < cached_trim_clause_end) {
                         const uint8_t* cl_ptr = src + ws1_end;
                         size_t cl_len = cached_trim_clause_end - ws1_end;
-                        bool is_type = is_type_only_js_clause(cl_ptr, cl_len);
-                        if (is_type) {
+                        JsClauseKind ck = is_type_only_js_clause(cl_ptr, cl_len, uni_mode);
+                        if (ck == JsClauseKind::kFallback) return ScanRc::kFallback;
+                        if (ck == JsClauseKind::kTypeOnly) {
                             if (want_split) {
                                 ScanRc arc = append_pool_item(items, pool, file_index, PRISM_GRAPH_TOK_JS_TYPE_SPEC,
                                                               src + cached_spec_start, cached_spec_end - cached_spec_start);

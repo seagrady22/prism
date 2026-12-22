@@ -1186,5 +1186,82 @@ def test_step2_p1_to_p5_parity_regressions(monkeypatch, tmp_path: Path):
     assert g_mem_nat == g_mem_py
     assert len(g_disk_nat.directed_edges) >= 5
 
+    # --- Bug #1 regression: Unicode 14+ inline JS `type \u0870x` on Py3.10..Py3.15 (disk graph flags=0 + run_repo_xray) ---
+    from prism.cli import run_repo_xray
+
+    repo_u14 = tmp_path / "u14_js"
+    u14_files = {
+        "src/ascii.ts": "export const val = 1;\n",
+        "src/latin.ts": "export type étude = number;\n",
+        "src/u14.ts": (
+            "import { type \u0870x } from './ascii';\n"
+            "import { type étude } from './latin';\n"
+            "export const out = 1;\n"
+        ),
+    }
+    for rel, content in u14_files.items():
+        fp = repo_u14 / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(content.encode("utf-8"))
+
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    g_u14_nat = build_code_graph(repo_u14)
+    xr_u14_nat = run_repo_xray(repo_u14)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    g_u14_py = build_code_graph(repo_u14)
+    xr_u14_py = run_repo_xray(repo_u14)
+    assert g_u14_nat == g_u14_py
+    xr_u14_nat.pop("elapsed_ms", None)
+    xr_u14_py.pop("elapsed_ms", None)
+    assert xr_u14_nat == xr_u14_py
+
+    # --- Bug #2 regression: nested ExceptHandler.name rebinding in double_os_close_in_except (Stage 4 + Stage 3) ---
+    nested_exc_src = (
+        "import os\n"
+        "def f():\n"
+        "    fd = os.open('a', os.O_RDONLY)\n"
+        "    try:\n"
+        "        os.close(fd)\n"
+        "        fd = None\n"
+        "        boom()\n"
+        "    except Exception:\n"
+        "        try:\n"
+        "            risky()\n"
+        "        except OSError as fd:\n"
+        "            pass\n"
+        "        if fd is not None:\n"
+        "            os.close(fd)\n"
+    )
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
+    def_s4 = scan_python_defects({"nested_exc.py": nested_exc_src})
+    orig_s4_fn = _native_loader.get_stage4_lib
+    monkeypatch.setattr(_native_loader, "get_stage4_lib", lambda: None)
+    def_s3 = scan_python_defects({"nested_exc.py": nested_exc_src})
+    monkeypatch.setattr(_native_loader, "get_stage4_lib", orig_s4_fn)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    def_py = scan_python_defects({"nested_exc.py": nested_exc_src})
+    assert len(def_py) == 1 and def_py[0]["scar_type"] == "double_os_close_in_except"
+    assert def_s4 == def_py
+    assert def_s3 == def_py
+
+    # --- Duplicate normalized seam corpus keys (`./a.py` + `a.py`, `C:\a.py` + `c:/a.py`) ---
+    dup_seam_srcs = {
+        "./pkg/a.py": "def helper():\n    return 1\n",
+        "pkg/a.py": "def helper():\n    return 2\n",
+        r"C:\win\b.py": "def win_fn():\n    return 3\n",
+        "c:/win/b.py": "def win_fn():\n    return 4\n",
+        "pkg/main.py": "from .a import helper\ndef run():\n    return helper()\n",
+    }
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    dup_evs_nat = [e for p, s in dup_seam_srcs.items() for e in extract_python_skeleton(s, p)]
+    dup_out_nat, dup_in_nat = extract_ast_seam_edges(dup_evs_nat, dup_seam_srcs)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    dup_evs_py = [e for p, s in dup_seam_srcs.items() for e in extract_python_skeleton(s, p)]
+    dup_out_py, dup_in_py = extract_ast_seam_edges(dup_evs_py, dup_seam_srcs)
+    assert dup_evs_nat == dup_evs_py
+    assert dict(dup_out_nat) == dict(dup_out_py)
+    assert dict(dup_in_nat) == dict(dup_in_py)
+
 
 
