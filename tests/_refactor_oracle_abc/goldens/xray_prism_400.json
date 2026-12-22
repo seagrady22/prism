@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "3d970b0f3d04e27d4f61e90365e835eeed347dc1ca8f1e3280f0c015bcf41639",
+  "manifest_sha256": "75e4a927f233b7f6c499c4bddcb22fc1602974d5d20ff9c86691d32a4ad15793",
   "max_files": 400,
   "report": {
     "architecture": {
@@ -122,17 +122,17 @@
       "boilerplate_reducible_pct": 83.3,
       "files_parsed": 400,
       "hydration_lossless_pct": 100.0,
-      "multiband_ratio": 10.56,
-      "multiband_tokens": 176581,
-      "raw_tokens": 1865463,
-      "stub_ratio": 5.97,
-      "stub_tokens": 312244,
+      "multiband_ratio": 10.58,
+      "multiband_tokens": 176660,
+      "raw_tokens": 1868420,
+      "stub_ratio": 5.98,
+      "stub_tokens": 312422,
       "top_languages": [
         {
           "files": 246,
           "language": "python(.py)",
-          "raw_tokens": 1306947,
-          "stub_ratio": 5.65
+          "raw_tokens": 1306976,
+          "stub_ratio": 5.64
         },
         {
           "files": 84,
@@ -143,8 +143,8 @@
         {
           "files": 14,
           "language": "c/c++_header(.h/.hpp)",
-          "raw_tokens": 156371,
-          "stub_ratio": 8.0
+          "raw_tokens": 156584,
+          "stub_ratio": 7.96
         },
         {
           "files": 10,
@@ -155,8 +155,8 @@
         {
           "files": 4,
           "language": "cpp(.cpp)",
-          "raw_tokens": 35474,
-          "stub_ratio": 12.36
+          "raw_tokens": 38189,
+          "stub_ratio": 13.31
         },
         {
           "files": 5,
@@ -165,7 +165,7 @@
           "stub_ratio": 18.94
         }
       ],
-      "total_events": 7814
+      "total_events": 7819
     },
     "files_left_out": {
       "over_the_limit": 382,
@@ -318,7 +318,7 @@
           "minor_band": "UNIT",
           "minor_files": 30,
           "minor_share_of_pair_pct": 100.0,
-          "minor_token_pct": 8.6,
+          "minor_token_pct": 8.7,
           "pressure_to_bnd_r": 0.0,
           "status": "minor_only"
         },
@@ -327,7 +327,7 @@
           "defects": 6,
           "major_band": "MODEL",
           "major_files": 282,
-          "major_token_pct": 80.7,
+          "major_token_pct": 80.5,
           "minor_band": "TYPES",
           "minor_files": 1,
           "minor_share_of_pair_pct": 0.3,
@@ -418,10 +418,10 @@
           "semantic_tokens": 151
         }
       ],
-      "major_band_pct": 82.4,
+      "major_band_pct": 82.2,
       "mean_risk_score": 0.708,
-      "minor_band_pct": 17.6,
-      "ord_pct": 5.11,
+      "minor_band_pct": 17.8,
+      "ord_pct": 5.1,
       "poles_12_pct": {
         "BND": 8.68,
         "END": 2.21,
@@ -430,7 +430,7 @@
         "GEN": 1.39,
         "LNK": 5.11,
         "MAG": 11.93,
-        "ORD": 5.11,
+        "ORD": 5.1,
         "SEP": 6.08,
         "SET": 3.33,
         "TRN": 0.53,
@@ -438,8 +438,8 @@
       },
       "posture_grade": "F",
       "posture_score": 14,
-      "pressure_pct": 13.4,
-      "pressure_to_bnd_r": 1.384,
+      "pressure_pct": 13.39,
+      "pressure_to_bnd_r": 1.383,
       "prod_files": 370,
       "se_band_pcts": {
         "ARCH": 8.5,
@@ -449,10 +449,10 @@
         "DOMAIN": 0.0,
         "INTEGRATION": 0.0,
         "INTERACTION": 0.1,
-        "MODEL": 80.7,
+        "MODEL": 80.5,
         "PROCESS": 1.5,
         "TYPES": 0.2,
-        "UNIT": 8.6,
+        "UNIT": 8.7,
         "VIEW": 0.0
       },
       "shannon_entropy_h": 6.59,
@@ -517,7 +517,7 @@
       "trust_boundary_r": 1.056,
       "trust_boundary_score": 29,
       "trust_boundary_tru_err_pct": 2.54,
-      "unit_band_pct": 8.6,
+      "unit_band_pct": 8.7,
       "white_light_grade": "F",
       "white_light_score": 14
     },

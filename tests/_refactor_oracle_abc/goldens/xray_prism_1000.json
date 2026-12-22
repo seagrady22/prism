@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "3d970b0f3d04e27d4f61e90365e835eeed347dc1ca8f1e3280f0c015bcf41639",
+  "manifest_sha256": "75e4a927f233b7f6c499c4bddcb22fc1602974d5d20ff9c86691d32a4ad15793",
   "max_files": 1000,
   "report": {
     "architecture": {
@@ -122,23 +122,23 @@
       "boilerplate_reducible_pct": 82.2,
       "files_parsed": 782,
       "hydration_lossless_pct": 100.0,
-      "multiband_ratio": 11.24,
-      "multiband_tokens": 345264,
-      "raw_tokens": 3881916,
-      "stub_ratio": 5.62,
-      "stub_tokens": 690781,
+      "multiband_ratio": 11.25,
+      "multiband_tokens": 345355,
+      "raw_tokens": 3886910,
+      "stub_ratio": 5.63,
+      "stub_tokens": 690959,
       "top_languages": [
         {
           "files": 557,
           "language": "python(.py)",
-          "raw_tokens": 2893736,
+          "raw_tokens": 2894815,
           "stub_ratio": 5.67
         },
         {
           "files": 27,
           "language": "c/c++_header(.h/.hpp)",
-          "raw_tokens": 323226,
-          "stub_ratio": 7.83
+          "raw_tokens": 323488,
+          "stub_ratio": 7.81
         },
         {
           "files": 20,
@@ -155,8 +155,8 @@
         {
           "files": 9,
           "language": "cpp(.cpp)",
-          "raw_tokens": 71830,
-          "stub_ratio": 14.29
+          "raw_tokens": 75483,
+          "stub_ratio": 15.02
         },
         {
           "files": 10,
@@ -165,7 +165,7 @@
           "stub_ratio": 20.63
         }
       ],
-      "total_events": 16981
+      "total_events": 16986
     },
     "files_left_out": {
       "over_the_limit": 0,
@@ -355,7 +355,7 @@
           "minor_band": "UNIT",
           "minor_files": 124,
           "minor_share_of_pair_pct": 98.4,
-          "minor_token_pct": 15.8,
+          "minor_token_pct": 15.9,
           "pressure_to_bnd_r": 0.0,
           "status": "closed"
         },
@@ -364,7 +364,7 @@
           "defects": 10,
           "major_band": "MODEL",
           "major_files": 563,
-          "major_token_pct": 77.9,
+          "major_token_pct": 77.8,
           "minor_band": "TYPES",
           "minor_files": 1,
           "minor_share_of_pair_pct": 0.1,
@@ -455,16 +455,16 @@
           "semantic_tokens": 248
         }
       ],
-      "major_band_pct": 79.6,
+      "major_band_pct": 79.5,
       "mean_risk_score": 0.734,
-      "minor_band_pct": 20.4,
+      "minor_band_pct": 20.5,
       "ord_pct": 5.34,
       "poles_12_pct": {
         "BND": 8.8,
         "END": 2.51,
         "ENT": 53.28,
         "ERR": 0.79,
-        "GEN": 1.48,
+        "GEN": 1.47,
         "LNK": 5.06,
         "MAG": 11.77,
         "ORD": 5.34,
@@ -474,7 +474,7 @@
         "TRU": 0.9
       },
       "posture_grade": "F",
-      "posture_score": 18,
+      "posture_score": 19,
       "pressure_pct": 14.11,
       "pressure_to_bnd_r": 1.44,
       "prod_files": 657,
@@ -486,15 +486,15 @@
         "DOMAIN": 0.0,
         "INTEGRATION": 0.3,
         "INTERACTION": 0.0,
-        "MODEL": 77.9,
+        "MODEL": 77.8,
         "PROCESS": 0.7,
         "TYPES": 0.1,
-        "UNIT": 15.8,
+        "UNIT": 15.9,
         "VIEW": 0.0
       },
-      "shannon_entropy_h": 6.529,
+      "shannon_entropy_h": 6.53,
       "structural_integrity_grade": "F",
-      "structural_integrity_score": 16,
+      "structural_integrity_score": 17,
       "tru_pct": 0.9,
       "trust_boundary_bnd_pct": 10.14,
       "trust_boundary_files": 164,
@@ -554,9 +554,9 @@
       "trust_boundary_r": 1.103,
       "trust_boundary_score": 25,
       "trust_boundary_tru_err_pct": 2.66,
-      "unit_band_pct": 16.1,
+      "unit_band_pct": 16.2,
       "white_light_grade": "F",
-      "white_light_score": 18
+      "white_light_score": 19
     },
     "target": "prism_root_1000",
     "yaml_benchmark_saturation": null
