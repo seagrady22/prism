@@ -1670,9 +1670,12 @@ struct Parser {
         if (k == TokKind::STRING || k == TokKind::BYTES) {
             if (!imports_only && !A.set_s1(c, tok_val(t))) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
             bool first_is_u = (k == TokKind::STRING && (t.flags & 8u) != 0u);
-            A.nodes.data[c].flags |= (k == TokKind::BYTES)
-                ? PYF_CONST_BYTES
-                : static_cast<uint16_t>(PYF_CONST_STR | (first_is_u ? PYF_CONST_U_PREFIX : 0u));
+            if (k == TokKind::BYTES) {
+                A.nodes.data[c].flags |= static_cast<uint16_t>(PYF_CONST_BYTES);
+            } else {
+                A.nodes.data[c].flags |= static_cast<uint16_t>(PYF_CONST_STR);
+                if (first_is_u) A.nodes.data[c].flags |= static_cast<uint16_t>(PYF_CONST_U_PREFIX);
+            }
         } else if (k == TokKind::KW_NONE) {
             A.nodes.data[c].flags |= PYF_CONST_NONE;
         } else if (k == TokKind::KW_TRUE) {
@@ -2306,7 +2309,12 @@ struct Parser {
                 uint32_t c = new_node(PRISM_AST_CONSTANT, ln, t.end_line);
                 if (!ok()) return PRISM_NONE_U32;
                 if (!imports_only && !A.set_s1(c, tok_val(t))) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
-                A.nodes.data[c].flags |= is_bytes ? PYF_CONST_BYTES : static_cast<uint16_t>(PYF_CONST_STR | (first_is_u ? PYF_CONST_U_PREFIX : 0u));
+                if (is_bytes) {
+                    A.nodes.data[c].flags |= static_cast<uint16_t>(PYF_CONST_BYTES);
+                } else {
+                    A.nodes.data[c].flags |= static_cast<uint16_t>(PYF_CONST_STR);
+                    if (first_is_u) A.nodes.data[c].flags |= static_cast<uint16_t>(PYF_CONST_U_PREFIX);
+                }
                 return c;
             }
         }
@@ -2362,7 +2370,12 @@ struct Parser {
         }
         uint32_t c = new_node(PRISM_AST_CONSTANT, ln, eln);
         if (!ok() || !A.set_s1(c, ByteSpan{flat.data, flat.len})) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
-        A.nodes.data[c].flags |= is_bytes ? PYF_CONST_BYTES : static_cast<uint16_t>(PYF_CONST_STR | (first_is_u ? PYF_CONST_U_PREFIX : 0u));
+        if (is_bytes) {
+            A.nodes.data[c].flags |= static_cast<uint16_t>(PYF_CONST_BYTES);
+        } else {
+            A.nodes.data[c].flags |= static_cast<uint16_t>(PYF_CONST_STR);
+            if (first_is_u) A.nodes.data[c].flags |= static_cast<uint16_t>(PYF_CONST_U_PREFIX);
+        }
         return c;
     }
 
