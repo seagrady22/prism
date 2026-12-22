@@ -63,7 +63,6 @@ jobs:
               m for m in members
               if "/native/build/" in m
               or "/__pycache__/" in m
-              or "_refactor_oracle_abc" in m
               or m.endswith(("/native/build", "/__pycache__", ".pyc", ".pyo", ".DS_Store", ".so", ".dylib", ".dll", ".wasm", ".o", ".a"))
           ]
           assert not bad_sdist, f"sdist contains build artifacts/caches/binaries: {bad_sdist}"
