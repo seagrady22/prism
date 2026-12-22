@@ -655,6 +655,7 @@ def _extract_python_skeletons_from_fused(
 
 
 _ORIG_AST_PARSE = ast.parse
+_ORIG_AST_ITER_CHILD_NODES = ast.iter_child_nodes
 
 
 def extract_python_skeleton(
@@ -1816,7 +1817,7 @@ def extract_ast_seam_edges(
     native_done = False
 
     raw_known_paths = sorted(sources_by_path.keys())
-    if ast.parse is _ORIG_AST_PARSE:
+    if ast.parse is _ORIG_AST_PARSE and ast.iter_child_nodes is _ORIG_AST_ITER_CHILD_NODES:
         s4_seam = _extract_ast_seam_edges_stage4_native(
             events, sources_by_path, raw_known_paths, py_events_by_path, callable_kinds
         )

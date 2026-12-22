@@ -28,7 +28,6 @@ import ast
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import math
-import os
 import pathlib
 import posixpath
 import re
@@ -465,18 +464,6 @@ _GRAPH_NONPY_EXT_TO_LANG: dict[str, int] = {
     ".swift": 4,
     ".go": 5,
 }
-
-
-def _read_norm_utf8_bytes(fp: pathlib.Path) -> bytes | None:
-    """Read raw file bytes with universal newline normalization matching `Path.read_text`."""
-    try:
-        with open(fp, "rb") as fh:
-            raw = fh.read()
-    except OSError:
-        return None
-    if b"\r" in raw:
-        raw = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    return raw
 
 
 def _extract_graph_imports_batch_stage8d(
@@ -1233,6 +1220,7 @@ def build_code_graph(
     from prism._native_loader import (
         GRAPH_F_SWIFT_DECLS,
         GRAPH_F_SWIFT_REFS,
+        GRAPH_TOK_CPP_ANGLE_INCLUDE,
         GRAPH_TOK_CPP_INCLUDE,
         GRAPH_TOK_JS_RUNTIME_SPEC,
         GRAPH_TOK_RUST_MOD,
@@ -1402,7 +1390,7 @@ def build_code_graph(
                     j = files.header(rel, '"', inc, self_idx)
                     if j is not None:
                         hits[j] += 1
-                for inc in g_entry.get(12, ()):
+                for inc in g_entry.get(GRAPH_TOK_CPP_ANGLE_INCLUDE, ()):
                     j = files.header(rel, "<", inc, self_idx)
                     if j is not None:
                         hits[j] += 1
@@ -2540,6 +2528,7 @@ def build_code_graph_from_sources(
         GRAPH_F_SWIFT_REFS,
         GRAPH_F_SYM_WORDS,
         GRAPH_LANG_GENERIC,
+        GRAPH_TOK_CPP_ANGLE_INCLUDE,
         GRAPH_TOK_CPP_INCLUDE,
         GRAPH_TOK_JS_RUNTIME_SPEC,
         GRAPH_TOK_JS_TYPE_SPEC,
@@ -2658,7 +2647,7 @@ def build_code_graph_from_sources(
                     j = files.header(plain, '"', inc, self_idx)
                     if j is not None:
                         hits[j] += 1
-                for inc in g_entry.get(12, ()):
+                for inc in g_entry.get(GRAPH_TOK_CPP_ANGLE_INCLUDE, ()):
                     j = files.header(plain, "<", inc, self_idx)
                     if j is not None:
                         hits[j] += 1

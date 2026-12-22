@@ -195,7 +195,6 @@ def _scan_defects_stage4_native(
             status_arr = (ctypes.c_uint8 * m)()
             out = PrismDefectBatchOut(struct_size=ctypes.sizeof(PrismDefectBatchOut))
             elig_set = {p for p, _ in eligible}
-            elig_src = {p: s for p, s in eligible}
             st = lib.prism_batch_scan_defects(py_batch, disq_flags, 0, ctypes.byref(out), status_arr)
             if st == PRISM_OK:
                 findings: list[dict[str, Any]] = []

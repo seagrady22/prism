@@ -324,11 +324,11 @@ def test_skeleton_and_seams_torture_edge_cases(monkeypatch):
     }
 
     monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
-    with pytest.raises(UnicodeEncodeError):
-        extract_python_skeleton(srcs["pkg/surrogate.py"], "pkg/surrogate.py")
+    nat_surr = extract_python_skeleton(srcs["pkg/surrogate.py"], "pkg/surrogate.py")
     monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
-    with pytest.raises(UnicodeEncodeError):
-        extract_python_skeleton(srcs["pkg/surrogate.py"], "pkg/surrogate.py")
+    py_surr = extract_python_skeleton(srcs["pkg/surrogate.py"], "pkg/surrogate.py")
+    _assert_events_exact(nat_surr, py_surr, "surrogate")
+    assert [e.event_id for e in nat_surr] == ["pkg/surrogate.py::__file__"]
 
     py_only_ok = {p: s for p, s in srcs.items() if p.endswith(".py") and p != "pkg/surrogate.py"}
     monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)

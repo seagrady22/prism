@@ -270,6 +270,7 @@ GRAPH_TOK_SWIFT_DECL = 8
 GRAPH_TOK_SWIFT_REF = 9
 GRAPH_TOK_GO_IMPORT = 10
 GRAPH_TOK_SYM_WORD = 11
+GRAPH_TOK_CPP_ANGLE_INCLUDE = 12
 
 # Stage 4 raw-UTF-8 parse flags (must match native/common/ast_tape.h)
 PARSE_FLAG_DEFECTS = 1 << 0

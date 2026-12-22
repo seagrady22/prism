@@ -1082,7 +1082,7 @@ def _scan_eval_native(
                     ),
                 })
             else:
-                if Path(p_norm).suffix.lower() == ".py":
+                if Path(p_norm).suffix.lower() in (".py", ".pyw"):
                     det = (
                         "Grader checks rigid prompt-wrapper formatting (e.g., 'Final Answer:', "
                         "'####', markdown fences, or XML tags) without semantic fallback" + rnote
