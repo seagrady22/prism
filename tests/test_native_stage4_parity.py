@@ -1373,7 +1373,3 @@ def test_triad_audit_regression_fixes(monkeypatch):
             pyi_names.add(node.target.id)
     missing = set(sk_mod.__all__) - pyi_names
     assert not missing, f"prism/skeleton.pyi missing exports: {sorted(missing)}"
-
-
-
-

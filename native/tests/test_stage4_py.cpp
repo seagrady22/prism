@@ -1311,30 +1311,32 @@ int main() {
             PrismSkelBatchOut skel_out{}; skel_out.struct_size = sizeof(skel_out);
             assert(prism_extract_python_skeleton_tape(&bad_t, 0u, &skel_out) == PRISM_ERR_ABI_MISMATCH);
         }
-        // 2) py_imports fails closed on '\n' in rel_path or leading '/' anchor (raw + fused)
+        // 2) py_imports fails closed on '\n' in rel_path or leading '/' anchor (raw + fused, incl. empty src)
         {
             const std::string p_nl = "pkg\nname/a.pyw";
             const std::string p_abs = "/a/q.pyw";
             const std::string p_ok = "pkg/a.pyw";
             const std::string src_rel = "from . import rates\n";
-            PrismRawPyFileIn pf[3] = {
+            const std::string src_empty = "";
+            PrismRawPyFileIn pf[4] = {
                 {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_nl), bs(src_rel)},
                 {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_abs), bs(src_rel)},
                 {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_ok), bs(src_rel)},
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, bs(p_abs), bs(src_empty)},
             };
-            uint8_t pst[3]{9, 9, 9};
+            uint8_t pst[4]{9, 9, 9, 9};
             PrismPyImportBatchOut pout{}; pout.struct_size = sizeof(pout);
-            assert(prism_extract_py_imports_raw_batch(pf, 3u, &pout, pst) == PRISM_OK);
-            assert(pst[0] == 1u && pst[1] == 1u && pst[2] == 0u && pout.count == 1u);
+            assert(prism_extract_py_imports_raw_batch(pf, 4u, &pout, pst) == PRISM_OK);
+            assert(pst[0] == 1u && pst[1] == 1u && pst[2] == 0u && pst[3] == 1u && pout.count == 1u);
             prism_free_py_import_batch(&pout);
 
             PrismParsedBatch* pb = nullptr;
-            uint8_t parse_st[3]{9, 9, 9};
-            assert(prism_parse_py_batch_fused(pf, 3u, &pb, parse_st) == PRISM_OK && pb != nullptr);
-            uint8_t fst[3]{9, 9, 9};
+            uint8_t parse_st[4]{9, 9, 9, 9};
+            assert(prism_parse_py_batch_fused(pf, 4u, &pb, parse_st) == PRISM_OK && pb != nullptr);
+            uint8_t fst[4]{9, 9, 9, 9};
             PrismPyImportBatchOut fout{}; fout.struct_size = sizeof(fout);
             assert(prism_batch_extract_imports(pb, &fout, fst) == PRISM_OK);
-            assert(fst[0] == 1u && fst[1] == 1u && fst[2] == 0u && fout.count == 1u);
+            assert(fst[0] == 1u && fst[1] == 1u && fst[2] == 0u && fst[3] == 1u && fout.count == 1u);
             prism_free_py_import_batch(&fout);
             prism_free_parsed_batch(pb);
         }

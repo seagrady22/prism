@@ -196,13 +196,13 @@ inline PrismStatus extract_py_imports_raw_batch(
     PyAstArena arena;
     for (size_t i = 0; i < file_count; ++i) {
         const PrismRawPyFileIn& f = files[i];
-        if (f.src.len == 0) continue;
         if (f.path.len > 0 && !f.path.ptr) return PRISM_ERR_INVALID_ARG;
-        if (!f.src.ptr) return PRISM_ERR_INVALID_ARG;
+        if (f.src.len > 0 && !f.src.ptr) return PRISM_ERR_INVALID_ARG;
         if (!py_import_rel_path_supported(prism::ds::ByteSpan{f.path.ptr, f.path.len})) {
             out_file_status[i] = 1u;
             continue;
         }
+        if (f.src.len == 0) continue;
         int max_py_minor = 15;
         if (f.flags & PRISM_PARSE_FLAG_MAX_PY310) max_py_minor = 10;
         else if (f.flags & PRISM_PARSE_FLAG_MAX_PY311) max_py_minor = 11;

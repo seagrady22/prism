@@ -7,7 +7,9 @@
 #if !defined(__wasm__) && defined(__has_include)
 #  if __has_include(<span>)
 #    include <span>
-#    define PRISM_HAS_STD_SPAN 1
+#    if defined(__cpp_lib_span) && __cpp_lib_span >= 202002L
+#      define PRISM_HAS_STD_SPAN 1
+#    endif
 #  endif
 #endif
 
