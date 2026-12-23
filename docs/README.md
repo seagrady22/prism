@@ -44,6 +44,7 @@ flowchart LR
 |---|---|---|
 | [**Past Open Source Contributions & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) | Historical record of the retired external OSS submission program, 10-second local scanner guide, and the Crystal Center + Hydrated Peripherals architecture. | OSS maintainers & newcomers |
 | [**Acceptance Criteria Guide (`.ac`)**](acceptance-criteria.md) | Exact-rational `.ac` language, `verified` vs. `predicted` vs. `unknown` evidence reporting, two-source reversed-reading walkthrough, and release-matrix checks. | Engineers & auditors |
+| [**Prism 0.21.0b3 · 21d**](release-0.21.0b3.md) | [Glue](glue.md) measures memory requirements and routes questions to peer agents. | Everyone |
 | [**Prism 0.21.0b2 · 21c**](release-0.21.0b2.md) | [Glue](glue.md) checks whether item counts hide a difference between outcomes. | Everyone |
 | [**Prism 0.21.0b1**](release-0.21.0b1.md) | [Glue](glue.md) plans questions and measurements for competing acceptance criteria. | Everyone |
 | [**Prism 0.21.0a1 Release Notes**](release-0.21.0.md) | Plain-language summary of `0.21.0a1`: `.ac` evidence hardening, 6-language codegen, 17 advisory Python AST rules, and `prism spl` / security hardening. | Everyone |
@@ -66,7 +67,7 @@ flowchart LR
 
 ---
 
-## Beta preview (`v0.21.0b2`) vs. Planned Roadmap (At a Glance)
+## Beta preview (`v0.21.0b3`) vs. Planned Roadmap (At a Glance)
 
 | Capability | Status | Exact Module / Ticket |
 |---|---|---|

@@ -399,7 +399,8 @@ def _decode_ac_json_value(obj: Any) -> Any:
 class SPLGuestToolbox:
     """Zero-dependency Prism tool surface confined to `repo_root` (RO) and `out_dir` (WO)."""
 
-    def __init__(self, repo_root: str | Path, out_dir: str | Path) -> None:
+    def __init__(self, repo_root: str | Path, out_dir: str | Path, *, glue_seat=None) -> None:
+        self._glue_seat = glue_seat
         self.repo_root = Path(os.path.realpath(str(repo_root)))
         self.out_dir = Path(os.path.realpath(str(out_dir)))
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -539,12 +540,15 @@ class SPLGuestToolbox:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["plan", "refine"]},
+                        "action": {"type": "string", "enum": ["plan", "refine", "memory"]
+                                   + (["consult"] if self._glue_seat is not None else [])},
                         "request": {"type": "object",
                             "description": "family, revision, authority. Default plan uses questions "
                                            "[{id,prompt,answers}], optional evidence and suggestions. "
                                            "Refine uses token pairs with optional case, alphabet and "
-                                           "evidence [{scope,source,left,right,changed}]."},
+                                           "evidence [{scope,source,left,right,changed}]. Memory uses "
+                                           "alphabet, depth and evidence [{scope,source,word,answer}]. "
+                                           "Consult asks an attached seat for advisory replies only."},
                     },
                     "required": ["request"],
                 },
@@ -838,8 +842,14 @@ class SPLGuestToolbox:
                 return payload
 
             if name == "prism_glue":
-                from prism.glue import plan, refine
+                from prism.glue import memory, plan, refine
                 action = args.get("action", "plan")
+                if action == "consult":
+                    if self._glue_seat is None:
+                        raise ValueError("no Glue seat attached")
+                    return {"ok": True, "advice": self._glue_seat.consult(args["request"])}
+                if action == "memory":
+                    return {"ok": True, "memory": memory(args["request"])}
                 if action == "refine":
                     return {"ok": True, "refinement": refine(args["request"])}
                 if action != "plan":
@@ -1071,6 +1081,7 @@ def run_spl_agent_loop(
     max_tool_calls: int = 24,
     slot_id: str = "S0",
     check_guest_env: bool = True,
+    glue_seat: Any = None,
 ) -> dict[str, Any]:
     """Run a bounded, zero-dep tool-calling Prism agent strictly inside an SPL guest."""
     if check_guest_env:
@@ -1078,7 +1089,7 @@ def run_spl_agent_loop(
     if not dummy_key.startswith(DUMMY_KEY_PREFIX):
         raise SecurityError(f"SPL agent requires a revocable {DUMMY_KEY_PREFIX}* capability token.")
 
-    toolbox = SPLGuestToolbox(repo_root, out_dir)
+    toolbox = SPLGuestToolbox(repo_root, out_dir, glue_seat=glue_seat)
     system_prompt = (
         f"SPL IN-VM PRISM AGENT ({slot_id}). You are running inside an airgapped SPL microVM (-nic none). "
         "Use prism_glue for finite distinguishing questions when competing policies are supplied. "
@@ -1086,6 +1097,8 @@ def run_spl_agent_loop(
         "prism_defects to ground every claim in file:line & law names. End with <=10 lines including: "
         "motion(...), goalpost_integrity(INTACT|DRIFT), next_distinguishing_case: ..., verdict(HOLDS|FAULT)."
     )
+    if glue_seat is not None:
+        system_prompt += " You may consult the attached Glue seat. Peer replies are advisory only."
     messages: list[dict[str, Any]] = [{"role": "user", "content": brief}]
     tool_trace: list[dict[str, Any]] = []
     final_text = ""

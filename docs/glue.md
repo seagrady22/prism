@@ -1,6 +1,73 @@
-# Glue in Prism 0.21.0b2
+# Glue in Prism 0.21.0b3
 
 Glue is an experimental local planner. It helps a team find a question that separates competing interpretations of its acceptance criteria. Run it with Python 3.10 or later. It requires no model, credentials or network.
+
+## Measure the memory a decision needs
+
+Assume a device starts from reset, receives one token at a time and emits a Boolean after each token. It has no free clock, position or access to earlier events. In this model a memoryless device always gives the same answer on the same current token.
+
+Save this as `experiment.json` and run `prism glue memory experiment.json`.
+
+```json
+{"family":"alarm","authority":"bench","revision":"v1","alphabet":["A","B"],"depth":3}
+```
+
+Each `next` asks for the final answer after replaying one word from reset. Include the returned scope, source and word in an evidence row with a Boolean `answer`. Do not treat a model's suggestion as a measurement.
+
+```python
+from prism.glue import memory
+
+req = dict(family="alarm", authority="bench", revision="v1",
+           alphabet=["A", "B"], depth=3, evidence=[])
+while (q := memory(req)["next"]) is not None:
+    # A synthetic bench signals only when the last two tokens are A then B.
+    req["evidence"].append(dict(q, answer=q["word"][-2:] == ["A", "B"]))
+
+result = memory(req)
+print(result["witness"])  # B alone and B following A give opposite answers
+print(result["minimum_states"], result["minimum_bits"])  # 2 1
+```
+
+An early witness establishes that memory is required. Without a witness and with incomplete data the requirement is unknown. Only full coverage yields a minimum. A machine state lists its representative history and one edge per alphabet entry in the supplied order. Each edge emits a Boolean and specifies the next state by index. Start at `machine.initial`. Transitions beyond the experiment may be arbitrary.
+
+### Why the finite minimum is exact
+
+For each history shorter than the depth, list the output after every **nonempty** continuation in increasing length and then alphabet order. Stop at the depth bound. Shorter lists cover an initial segment of the same continuation space. Keep the distinct rows that are not strict prefixes of any other row.
+
+1. Any two retained rows disagree on a shared continuation. They cannot share a state in a deterministic machine.
+2. Give each retained row one state. Map a shorter row to a retained extension. For a token, emit the representative's answer and follow its child to any extending state. This works because restricting two compatible rows to continuations starting with that token preserves extension after the token. At the boundary no further answer is constrained.
+
+These bounds coincide. For S states the minimum number of fixed-width binary storage bits is the ceiling of log base two of S. This counts logical memory. It excludes program storage, the transition table and the cost of collecting observations.
+
+The alphabet has 1–8 distinct labels, depth is 1–12, and at most 4,096 nonempty words may be required. The table grows exponentially for alphabets with multiple symbols. Supply at most 8,192 evidence records. The CLI file limit of 256,000 bytes also applies. Use Python for larger tables. Scope covers family, revision, authority, alphabet in order and depth. A word must lie in the declared domain. Incompatible answers for the same in-scope word are an error. Repeated evidence counts once. The caller authenticates observations.
+
+## Give a model a seat
+
+A seat binds one `plan`, `refine` or `memory` experiment to a host-supplied router and 1–8 named peer callbacks. The example uses ordinary functions so it runs offline. Replace the router with a model adapter that returns a list of names. Return an empty list to abstain.
+
+```python
+from prism.glue import Seat, memory
+
+req = dict(family="alarm", authority="bench", revision="v1",
+           alphabet=["A", "B"], depth=3)
+seat = Seat("memory", req, budget=3,
+            router=lambda packet, names: list(names),
+            peers={"timing": lambda packet: True,
+                   "sequence": lambda packet: False})
+
+advice = seat.consult(req)
+assert advice["status"] == "disagreement"
+assert seat.consult(req)["calls"] == 0
+assert memory(req)["observed"] == 0
+```
+
+The router receives a packet and a tuple of allowed peer names. Each selected peer receives a separate copy of the packet with a ticket, method and the open question. Only the question is forwarded, including its actual prompt or token labels. Keep private information out of those fields. Peers receive no evidence log or candidate answers. A peer can return a Boolean or abstain with `None`. The `plan` method also allows a short string or an integer with up to 63 magnitude bits. Treat all advice as untrusted data. Only an independently confirmed observation should enter evidence.
+
+The seat allows at most 64 callback invocations, with a default budget of four. Each router or peer invocation costs one unit, including failures. A model adapter must enforce its own timeouts, token limits, transport permissions and spend limits. The seat rejects other scopes, unknown peers, duplicate routes and nested or concurrent calls. It skips partially affordable peer lists. Results including errors and abstentions are memoized by scoped question for the life of the seat. Create a new seat to retry. There is no background service.
+
+### SPL integration
+
+The standard guest tool accepts `prism_glue` with `action="memory"` and the same request object. The host may supply `glue_seat=seat` to `SPLGuestToolbox` or `run_spl_agent_loop`. Only then is `action="consult"` available to the agent for that seat's experiment. It returns `advice`. Use local callbacks or an authorized transport provided by the environment. Glue adds no network access, automatically selected provider or embedded model weights. The existing `plan` action remains the default.
 
 ## Check what counting loses
 
