@@ -1,6 +1,44 @@
-# Glue in Prism 0.21.0b6
+# Glue in Prism 0.21.0b7
 
 Glue is an experimental local planner. It helps a team find a question that separates competing interpretations of its acceptance criteria. Run it with Python 3.10 or later. It requires no model, credentials or network.
+
+## Discover missing combinations recursively
+
+A gate follows a switch during routine work. A second crew works in an alternate mode where the gate does the opposite. Each instrument predicts its own reading correctly. The first crew never sees evidence that the mode matters. The following example gives Glue the first crew's records and then the combined records.
+
+```python
+from prism import glue
+
+def panel(switch, gate, mode):
+    leaves = [dict(name=name, observed=bits, predicted=bits)
+              for name, bits in [("switch", switch), ("gate", gate), ("mode", mode)]]
+    return dict(family="controller", revision="policy1",
+                events=[str(i) for i in range(len(mode))], leaves=leaves)
+
+session = glue.RecursiveGlue()
+home = session.observe(panel("01", "01", "00"))
+combined = session.observe(panel("0101", "0110", "0011"))
+assert not any(combined["errors"].values())
+assert len(combined["candidates"]) == 4
+assert any(item["values"] == {"switch": 0, "gate": 1} and item["event"] == "2"
+           for item in combined["refuted"])
+```
+
+The original study and the new records use the same policy revision. The new observations refute two apparent constraints on the switch and gate, and the assumption that mode stays at zero. All four remaining gaps involve the mode. They suggest asking whether the gate should follow the switch in one mode and invert it in the other. Sampling alone can produce the same gaps. Confirm the proposed condition with the responsible authority.
+
+### Inputs and interpretation
+
+The example copies already checked readings into both strings for brevity. In a real test supply independent predictions. The discovery engine uses observations only. Each leaf's `errors` counts disagreements between its predicted and observed strings. High local accuracy cannot establish that two streams are correctly aligned.
+
+* Supply a family, revision, one ordered list of 1 to 4,096 distinct event IDs and 2 to 12 uniquely named leaves. Each leaf has a name and two binary strings of exactly that length. Position i in every string must refer to event i. Join the sources before calling Glue. A missing observation is not a zero.
+* Each `candidate` describes one combination of literal values that never occurred, although every version with any single literal removed occurred. The level is zero for a single leaf. Higher numbers give the height of the smallest subtree containing the combination. The implementation halves the input list recursively. Reordering the leaves can change the meeting level.
+* `refuted` lists earlier candidates contradicted by the current records, with the first matching event ID. It compares only the immediately preceding observation in this session with the same family, revision and ordered leaf names. Losing minimality alone does not count as a refutation.
+* `RecursiveGlue(rotate=True, memoize=True)` indexes the opposite side of each join and reuses unchanged subtrees. Set either flag to false to disable it. The cache uses exact observation masks and requires an unchanged ordered event list. New events trigger a rebuild. Predictions are scored afresh even when observations match. The index can cost more than a scan on small, dense inputs. Use a separate session per concurrent stream. Call `clear()` to forget both the cached masks and previous claims. Treat the masks as sensitive observations.
+* `work` counts constructed and reused nodes, joins with an index, direction swaps and pairs passed to explicit comparison. The last count has different costs across strategies. It excludes index construction, summary formation and result assembly. Use timed comparisons for compute savings.
+
+For a single snapshot use `glue.recursive(request)`, `prism glue recursive request.json` or the `recursive` action of the SPL guest tool `prism_glue`. These calls keep no history. A Python session is required for reuse and refutations.
+
+See [21h methods, controls and timing](release-0.21.0b7.md) for the synthetic depth tests and what becomes invisible under lossy summaries.
 
 ## Delegate a measurement
 

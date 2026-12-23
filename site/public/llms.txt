@@ -1,6 +1,6 @@
 # Prism
 
-> Give your coding agent the whole repo without paying for the whole repo. Zero-dependency, CPU-only pre-LLM token skeletons (4-8x smaller code maps with 100% byte-exact source hydration), a <1,000-token 7-tool MCP server (`prism-mcp`), static Repo X-Ray, and a 4-Part Signal-Dense Prompt Linter. MIT licensed, v0.21.0b6.
+> Give your coding agent the whole repo without paying for the whole repo. Zero-dependency, CPU-only pre-LLM token skeletons (4-8x smaller code maps with 100% byte-exact source hydration), a <1,000-token 7-tool MCP server (`prism-mcp`), static Repo X-Ray, and a 4-Part Signal-Dense Prompt Linter. MIT licensed, v0.21.0b7.
 
 ## Core Capabilities
 

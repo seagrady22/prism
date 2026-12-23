@@ -2118,7 +2118,7 @@ def _download_https_capped(url: str, *, max_bytes: int = 5_000_000, timeout: int
         from importlib.metadata import version as _pkg_version
         _prism_ver = _pkg_version("prism-tokens")
     except Exception:
-        _prism_ver = "0.21.0b6"
+        _prism_ver = "0.21.0b7"
 
     _validate_public_https_url(url)
     opener = urllib.request.build_opener(_SafeHTTPSRedirectHandler())

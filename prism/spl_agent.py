@@ -540,7 +540,7 @@ class SPLGuestToolbox:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["plan", "refine", "memory", "experience", "adapt", "bridge"]
+                        "action": {"type": "string", "enum": ["plan", "refine", "memory", "experience", "adapt", "bridge", "recursive"]
                                    + (["consult"] if self._glue_seat is not None else [])},
                         "request": {"type": "object",
                             "description": "family, revision, authority. Default plan uses questions "
@@ -550,6 +550,7 @@ class SPLGuestToolbox:
                                            "alphabet, depth and evidence [{scope,source,word,answer}]. "
                                            "Experience profiles a complete memory request. Adapt accepts "
                                            "target and optional families, cases and budget. "
+                                           "Recursive takes family, revision, events and Boolean leaves. "
                                            "Bridge takes goals by candidate, source-specific questions and evidence. "
                                            "Consult asks an attached seat for advisory replies only. "
                                            "An open ask seat takes family, revision, authority, id and prompt."},
@@ -846,12 +847,14 @@ class SPLGuestToolbox:
                 return payload
 
             if name == "prism_glue":
-                from prism.glue import adapt, bridge, experience, memory, plan, refine
+                from prism.glue import adapt, bridge, experience, memory, plan, recursive, refine
                 action = args.get("action", "plan")
                 if action == "consult":
                     if self._glue_seat is None:
                         raise ValueError("no Glue seat attached")
                     return {"ok": True, "advice": self._glue_seat.consult(args["request"])}
+                if action == "recursive":
+                    return {"ok": True, "recursive": recursive(args["request"])}
                 if action == "bridge":
                     return {"ok": True, "bridge": bridge(args["request"])}
                 if action == "adapt":

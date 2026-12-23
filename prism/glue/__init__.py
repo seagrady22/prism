@@ -1,4 +1,5 @@
 """Experimental, local evidence planning for finite acceptance criteria."""
+from .recursive import RecursiveGlue, recursive
 from .delegation import delegate
 from .bridge import bridge
 from .horizon import horizon
@@ -9,4 +10,4 @@ from .planner import discover, from_ac, plan
 from .refinement import refine
 from .window import window, witness
 
-__all__ = ["delegate", "bridge", "horizon", "adapt", "experience", "forecast", "memory", "Seat", "discover", "plan", "refine", "from_ac", "window", "witness"]
+__all__ = ["RecursiveGlue", "recursive", "delegate", "bridge", "horizon", "adapt", "experience", "forecast", "memory", "Seat", "discover", "plan", "refine", "from_ac", "window", "witness"]

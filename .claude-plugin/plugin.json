@@ -1,6 +1,6 @@
 {
   "name": "prism",
-  "version": "0.21.0b6",
+  "version": "0.21.0b7",
   "description": "Zero-dependency pre-LLM token skeletons (4-8x smaller code maps with 100% byte-exact hydration), static repo/LLM X-Ray audits, Signal-Dense Prompt Linter, and <1k-token MCP server.",
   "author": {
     "name": "Sean Grady",
