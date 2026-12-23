@@ -692,7 +692,7 @@ def test_release_metadata_and_scripts() -> None:
     tomllib = pytest.importorskip("tomllib")  # stdlib from Python 3.11
     project = tomllib.loads((PRISM_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert project["name"] == "prism-tokens"
-    assert project["version"] == "0.21.0b4"
+    assert project["version"] == "0.21.0b5"
     assert project["urls"]["Homepage"] == "https://prismhz.dev"
     assert project["dependencies"] == []
     assert set(project["scripts"]) == {

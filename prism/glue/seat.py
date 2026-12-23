@@ -6,20 +6,23 @@ from hashlib import sha256
 import json
 from threading import Lock
 
+from .bridge import bridge
 from .memory import memory
 from .planner import _label, _value, plan
 from .refinement import refine
 
 
 def _open(method, request):
-    if method == "plan":
+    if method == "bridge":
+        report, fields = bridge(request), ("id", "prompt", "source")
+    elif method == "plan":
         report, fields = plan(request), ("id", "prompt")
     elif method == "refine":
         report, fields = refine(request), ("left", "right")
     elif method == "memory":
         report, fields = memory(request), ("word",)
     else:
-        raise ValueError("expected plan, refine or memory")
+        raise ValueError("expected bridge, plan, refine or memory")
     q = report["next"]
     if q is None:
         return report["scope"], None
@@ -52,6 +55,14 @@ class Seat:
         self._remaining = budget
         self._lock = Lock()
         self._cache = {}
+
+    @classmethod
+    def for_bridge(cls, request, *, peers, budget=4):
+        """Dispatch to the source named by the current question, if attached."""
+        def route(packet, names):
+            source = packet["question"]["source"]
+            return [source] if source in names else []
+        return cls("bridge", request, router=route, peers=peers, budget=budget)
 
     def consult(self, request: dict) -> dict:
         """Route at most once per open question for the lifetime of this seat."""
@@ -90,6 +101,8 @@ class Seat:
             return dict(status="invalid_route")
         if not names:
             return dict(status="silent")
+        if self._method == "bridge" and names != [packet["question"]["source"]]:
+            return dict(status="invalid_route")
         if len(names) > self._remaining:
             return dict(status="budget")
         suggestions = {}
@@ -100,7 +113,7 @@ class Seat:
                 value = self._peers[name](deepcopy(packet))
                 if value is None:
                     continue
-                if self._method != "plan" and type(value) is not bool:
+                if self._method not in ("plan", "bridge") and type(value) is not bool:
                     raise ValueError("expected boolean")
                 if type(value) is int and value.bit_length() > 63:
                     raise ValueError("integer reply is too large")

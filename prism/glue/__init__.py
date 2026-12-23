@@ -1,4 +1,6 @@
 """Experimental, local evidence planning for finite acceptance criteria."""
+from .bridge import bridge
+from .horizon import horizon
 from .adaptive import adapt, experience, forecast
 from .memory import memory
 from .seat import Seat
@@ -6,4 +8,4 @@ from .planner import discover, from_ac, plan
 from .refinement import refine
 from .window import window, witness
 
-__all__ = ["adapt", "experience", "forecast", "memory", "Seat", "discover", "plan", "refine", "from_ac", "window", "witness"]
+__all__ = ["bridge", "horizon", "adapt", "experience", "forecast", "memory", "Seat", "discover", "plan", "refine", "from_ac", "window", "witness"]

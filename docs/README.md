@@ -44,6 +44,7 @@ flowchart LR
 |---|---|---|
 | [**Past Open Source Contributions & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) | Historical record of the retired external OSS submission program, 10-second local scanner guide, and the Crystal Center + Hydrated Peripherals architecture. | OSS maintainers & newcomers |
 | [**Acceptance Criteria Guide (`.ac`)**](acceptance-criteria.md) | Exact-rational `.ac` language, `verified` vs. `predicted` vs. `unknown` evidence reporting, two-source reversed-reading walkthrough, and release-matrix checks. | Engineers & auditors |
+| [**Prism 0.21.0b5 · 21f**](release-0.21.0b5.md) | [Glue](glue.md) finds the fewest family observations needed to settle a decision. | Everyone |
 | [**Prism 0.21.0b4 · 21e**](release-0.21.0b4.md) | [Glue](glue.md) checks whether a memory strategy still works and tests alternatives. | Everyone |
 | [**Prism 0.21.0b3 · 21d**](release-0.21.0b3.md) | [Glue](glue.md) measures memory requirements and routes questions to peer agents. | Everyone |
 | [**Prism 0.21.0b2 · 21c**](release-0.21.0b2.md) | [Glue](glue.md) checks whether item counts hide a difference between outcomes. | Everyone |
@@ -68,7 +69,7 @@ flowchart LR
 
 ---
 
-## Beta preview (`v0.21.0b4`) vs. Planned Roadmap (At a Glance)
+## Beta preview (`v0.21.0b5`) vs. Planned Roadmap (At a Glance)
 
 | Capability | Status | Exact Module / Ticket |
 |---|---|---|

@@ -1,6 +1,54 @@
-# Glue in Prism 0.21.0b4
+# Glue in Prism 0.21.0b5
 
 Glue is an experimental local planner. It helps a team find a question that separates competing interpretations of its acceptance criteria. Run it with Python 3.10 or later. It requires no model, credentials or network.
+
+## Ask another family for one observation
+
+A controller needs to know whether to continue. Two explanations say yes and disagree about a diagnostic detail. The third says no. Asking about the detail can waste a call. In this example one instrument can answer the useful question.
+
+```python
+from prism import glue
+
+request = dict(
+    family="controller", revision="v1", authority="host",
+    goals={"stop": False, "run1": True, "run2": True},
+    questions=[
+        dict(id="mode", source="console", prompt="Is mode 2 selected?",
+             answers={"stop": False, "run1": False, "run2": True}),
+        dict(id="ready", source="meter", prompt="Is the ready signal on?",
+             answers={"stop": False, "run1": True, "run2": True}),
+    ])
+plan = glue.bridge(request)
+q = plan["next"]
+assert q["source"] == "meter" and plan["worst_case"] == 1
+
+seat = glue.Seat.for_bridge(request, peers={"meter": lambda packet: True})
+advice = seat.consult(request)
+assert advice["suggestions"] == {"meter": True}
+assert glue.bridge(request)["status"] == "ask"
+
+# Here the host supplies an independently checked meter observation.
+row = dict(id=q["id"], source=q["source"], scope=q["scope"], answer=True)
+done = glue.bridge(dict(request, evidence=[row]))
+assert done["outcome"] is True and done["survivors"] == ["run1", "run2"]
+```
+
+Save the request dictionary as JSON for `prism glue bridge request.json`. The SPL guest action `bridge` on `prism_glue` returns the same report. An attached bridge seat can use the existing `consult` action for advice. The host owns any transport, timeouts, cost limits and source verification. No provider is contacted by default.
+
+### How to read a bridge
+
+* Supply 1 to 16 explanations that fit local evidence. Give each a scalar goal and its predicted answer for each of up to 16 observations. Use a Boolean, integer or short string. Each observation has a distinct ID, a prompt and a designated source separate from the local family and verifying authority.
+* `fixed` lists a smallest batch. `worst_case` is the minimum worst-case number of remaining observations in an adaptive tree. Each question costs one. Ties prefer shorter prompts then ID. Submit verified observations in `evidence` and run again. The scoped input binds the goal, candidate predictions, sources and revision. Changing the order of questions has no effect. Keep the same request and seat within a run.
+* `ask` includes a single `next` question. `resolved` means the surviving explanations agree on the requested goal. `unknown` means every reachable remaining answer pattern leaves the outcome ambiguous. Each entry of `conflicts` names a pair that no listed question separates despite different goals. Some branches may be undecidable even when others can resolve.
+* An advisory seat spends one callback on routing and one on the named peer. A missing adapter yields silence. Repeated tickets on the same seat are cached. Only the ID, source, prompt, method and ticket reach the selected peer. The question itself can contain sensitive material. Approve its contents before dispatch. The caller must authenticate and check observations separately. A scope digest cannot establish their truth. Wrong-source or stale evidence is ignored and contradictory current evidence raises an error.
+
+### Generate the question from a forecast
+
+Given a trusted local [adaptive report](#challenge-a-memory-strategy) at depth seven, use `request = glue.horizon(report, through=9, sources={"early": [8], "late": [9]})` and then `glue.bridge(request)`. This supplies a particular rule family. Assume a positive forecast can expire permanently after any length from the observed depth to the requested horizon. Negative forecasts stay negative. The generator exhaustively checks the finite future words for an agreed local forecast. It chooses the first positive in alphabet order per length, with a JSON token array as the prompt. If several families cover that length, the first source by name wins.
+
+The goal is the last enabled future length containing a positive, or the original depth if none is enabled. For a future word within this horizon, take the local forecast and require that the length is at most the resolved goal. Preserve observed words. If the goal is unresolved, only project a word when all surviving cutoffs give the same result. The generator accepts at most eight sources, 15 extra lengths, 100,000 possible future words and a 256-character prompt per question. It requires defined forecasts throughout. It cannot infer a different kind of exception from this assumption.
+
+See [21f methods and counterexamples](release-0.21.0b5.md) for the exact scope of the minimum and the cost of discovery.
 
 ## Challenge a memory strategy
 

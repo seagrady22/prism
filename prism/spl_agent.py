@@ -540,7 +540,7 @@ class SPLGuestToolbox:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["plan", "refine", "memory", "experience", "adapt"]
+                        "action": {"type": "string", "enum": ["plan", "refine", "memory", "experience", "adapt", "bridge"]
                                    + (["consult"] if self._glue_seat is not None else [])},
                         "request": {"type": "object",
                             "description": "family, revision, authority. Default plan uses questions "
@@ -550,6 +550,7 @@ class SPLGuestToolbox:
                                            "alphabet, depth and evidence [{scope,source,word,answer}]. "
                                            "Experience profiles a complete memory request. Adapt accepts "
                                            "target and optional families, cases and budget. "
+                                           "Bridge takes goals by candidate, source-specific questions and evidence. "
                                            "Consult asks an attached seat for advisory replies only."},
                     },
                     "required": ["request"],
@@ -844,12 +845,14 @@ class SPLGuestToolbox:
                 return payload
 
             if name == "prism_glue":
-                from prism.glue import adapt, experience, memory, plan, refine
+                from prism.glue import adapt, bridge, experience, memory, plan, refine
                 action = args.get("action", "plan")
                 if action == "consult":
                     if self._glue_seat is None:
                         raise ValueError("no Glue seat attached")
                     return {"ok": True, "advice": self._glue_seat.consult(args["request"])}
+                if action == "bridge":
+                    return {"ok": True, "bridge": bridge(args["request"])}
                 if action == "adapt":
                     return {"ok": True, "adaptation": adapt(args["request"])}
                 if action == "experience":
