@@ -8,12 +8,20 @@ from threading import Lock
 
 from .bridge import bridge
 from .memory import memory
-from .planner import _label, _value, plan
+from .planner import _fields, _label, _value, plan
 from .refinement import refine
 
 
 def _open(method, request):
-    if method == "bridge":
+    if method == "ask":
+        _fields(request, ("family", "revision", "authority", "id", "prompt"))
+        for value in request.values():
+            _label(value)
+        content = json.dumps(request, sort_keys=True, separators=(",", ":"))
+        scope = sha256(content.encode()).hexdigest()
+        report = dict(scope=scope, next=request)
+        fields = ("id", "prompt")
+    elif method == "bridge":
         report, fields = bridge(request), ("id", "prompt", "source")
     elif method == "plan":
         report, fields = plan(request), ("id", "prompt")
@@ -22,7 +30,7 @@ def _open(method, request):
     elif method == "memory":
         report, fields = memory(request), ("word",)
     else:
-        raise ValueError("expected bridge, plan, refine or memory")
+        raise ValueError("expected ask, bridge, plan, refine or memory")
     q = report["next"]
     if q is None:
         return report["scope"], None
@@ -34,7 +42,8 @@ def _open(method, request):
 class Seat:
     """Bind an experiment to an advisory router and up to eight local adapters.
 
-    The router takes a packet and a tuple of names, returning a list of names
+    The ask method takes a family, revision, authority, ID and prompt without
+    an answer table. A router gets a packet and a tuple of names. It returns names
     (empty for silence). Each peer gets only its own copy of the packet. Replies
     are scalar suggestions, never observations. The host owns all transports,
     timeouts, permissions and model costs. One budget unit per callback.
@@ -113,7 +122,7 @@ class Seat:
                 value = self._peers[name](deepcopy(packet))
                 if value is None:
                     continue
-                if self._method not in ("plan", "bridge") and type(value) is not bool:
+                if self._method not in ("ask", "plan", "bridge") and type(value) is not bool:
                     raise ValueError("expected boolean")
                 if type(value) is int and value.bit_length() > 63:
                     raise ValueError("integer reply is too large")

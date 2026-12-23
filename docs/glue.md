@@ -1,6 +1,63 @@
-# Glue in Prism 0.21.0b5
+# Glue in Prism 0.21.0b6
 
 Glue is an experimental local planner. It helps a team find a question that separates competing interpretations of its acceptance criteria. Run it with Python 3.10 or later. It requires no model, credentials or network.
+
+## Delegate a measurement
+
+An agent can receive an open question through `Seat("ask", ...)`. It needs an identifier and prompt, plus the usual family, authority and revision. The receiving application chooses its own tools. The optional Python function `glue.delegate` handles one concrete problem. It looks for a measurement whose threshold separates accepted from rejected events. This example keeps every callback in process.
+
+```python
+from itertools import product
+import json
+from prism import glue
+
+fields = ["left", "right", "extra"]
+rows = [list(r) for r in product(range(4), repeat=3)]
+batch = dict(family="events", revision="batch1", authority="review",
+             fields=fields, rows=rows, labels=[a+b >= 4 for a,b,_ in rows])
+
+def instrument(fn):
+    def answer(packet):
+        if packet["kind"] == "profile":
+            pairs = product(packet["axis"], repeat=2)
+        else:
+            if packet["revision"] != "batch1" or packet["count"] != len(rows):
+                raise ValueError("unavailable batch")
+            i,j = map(fields.index, packet["fields"])
+            pairs = ((r[i],r[j]) for r in rows)
+        return dict(ticket=packet["ticket"], values=[fn(a,b) for a,b in pairs])
+    return answer
+
+peers = {"lab1": instrument(max), "lab2": instrument(lambda a,b: a+b)}
+
+def receive(packet):
+    if packet["question"]["id"] != "explain":
+        return "unknown"
+    result = glue.delegate(batch, peers=peers)
+    return json.dumps(result["rule"]) if result["rule"] else "unknown"
+
+question = dict(family="client", authority="review", revision="batch1", id="explain",
+                prompt="What distinguishes accepted events from rejected ones?")
+seat = glue.Seat("ask", question, router=lambda p,n: ["events"],
+                 peers={"events": receive}, budget=2)
+advice = seat.consult(question)
+rule = json.loads(advice["suggestions"]["events"])
+assert rule == dict(source="lab2", fields=["left", "right"], operator=">=", threshold=4)
+assert seat.consult(question)["calls"] == 0
+```
+
+The first hop goes to the host-selected receiver. Its handler maps the question to a task. Glue discovers the next hop using the observations and the registered instruments. No natural-language interpretation, model download, storage or network transport is built in. The existing SPL guest action `consult` can use an attached open seat. Its host decides whether to run a measurement search. Ask replies are short scalar suggestions. A repeated ticket is cached on the same seat. Use a new revision when the underlying information changes.
+
+### Measurement contract
+
+Supply one immutable ordered batch with 1 to 6 distinct field names, 1 to 8,192 rows of signed 64-bit integers and one Boolean label per row. Set `family`, `authority` and `revision`. Register up to eight distinct peer callbacks. Each represents a deterministic function of two integers and must have authorized access to the same revision in the same row order. A real host must enforce access, verify provenance, set timeouts and protect sensitive values.
+
+1. If a single field separates both classes, return a local hypothesis without consulting peers. A single observed class yields `insufficient`.
+2. Otherwise the default `probe` strategy visits peers by name. A `profile` request contains a ticket and the axis 0 through 7. Return the ticket and 64 integer values in row-major order, with the first input varying slowest. Glue tests ordered pairs of distinct fields against the overlapping part of the data. An absent or invalid profile rules out nothing.
+3. A `measure` request contains a ticket, revision, count and two field names. Return the ticket and one integer per row in the original order. The outgoing packets contain no labels or raw event rows. Measurement replies can reveal data. Ticket matching detects stale replies and provides no authentication.
+4. Return the first fully separating rule or abstain. `serial` skips profiling. `all` skips profiling and continues through the whole directory after a match, retaining the first fit. A budget from 0 to 248 limits instrument calls separately from the seat budget. With one remaining call Glue reserves it for a measurement. The report counts profiles, full measurements, failed replies and eliminated pairs. `budget` means the search ended early without a rule. `unknown` also covers unavailable tools. Inspect `failed` before interpreting the result.
+
+The returned threshold is provisional. A proxy field can fit all past data and fail later. The family directory, input representation, threshold search and grid are supplied. See [21g experiments and limitations](release-0.21.0b6.md) for the proof of the filtering rule, timing comparisons and failed controls.
 
 ## Ask another family for one observation
 

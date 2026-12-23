@@ -536,7 +536,7 @@ class SPLGuestToolbox:
                 "name": "prism_glue",
                 "description": "Plan local distinguishing questions from a finite Glue request. "
                                "Returns a minimal batch, an adaptive next question and scope. "
-                               "No messages are sent. Evidence must come from the named authority.",
+                               "Consult can dispatch to host-provided callbacks. Verify evidence separately.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -551,7 +551,8 @@ class SPLGuestToolbox:
                                            "Experience profiles a complete memory request. Adapt accepts "
                                            "target and optional families, cases and budget. "
                                            "Bridge takes goals by candidate, source-specific questions and evidence. "
-                                           "Consult asks an attached seat for advisory replies only."},
+                                           "Consult asks an attached seat for advisory replies only. "
+                                           "An open ask seat takes family, revision, authority, id and prompt."},
                     },
                     "required": ["request"],
                 },
