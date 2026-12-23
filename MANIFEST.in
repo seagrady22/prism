@@ -3,6 +3,7 @@ include docs/release-0.19.0.md
 include docs/release-0.20.0.md
 include docs/release-0.21.0.md
 include docs/release-0.21.0b1.md
+include docs/release-0.21.0b2.md
 include docs/glue.md
 include scripts/check_lossless.py
 include .github/workflows/ci.yml
@@ -45,6 +46,7 @@ include tests/test_cli_and_release.py
 include tests/test_v5_polyglot.py
 include tests/test_defects_and_posture.py
 include tests/test_glue.py
+include tests/test_glue_refine.py
 prune lab/glue
 prune lab/cartography
 prune site

@@ -1,6 +1,47 @@
-# Glue in Prism 0.21.0b1
+# Glue in Prism 0.21.0b2
 
 Glue is an experimental local planner. It helps a team find a question that separates competing interpretations of its acceptance criteria. Run it with Python 3.10 or later. It requires no model, credentials or network.
+
+## Check what counting loses
+
+Suppose a receiver changes one record and accepts another, although the item counts agree. Glue can use this contradiction to search for a better measurement.
+
+Save the following as `experiment.json`.
+
+```json
+{"family":"sorter","revision":"r1","authority":"station"}
+```
+
+Run `prism glue refine experiment.json`. The first `next` asks about two copies of the same record. Obtain an independent response and append the question object to an `evidence` list with the Boolean field `changed`. Repeat with the updated request. Here is a runnable example with a simulated receiver that enforces order.
+
+```python
+from prism.glue import refine
+
+request = dict(family="sorter", revision="r1", authority="station", evidence=[])
+while True:
+    report = refine(request)
+    question = report["next"]
+    if question is None:
+        break
+    # Only the simulator knows its own policy.
+    corrected = question["left"] != question["right"]
+    request["evidence"].append(dict(question, changed=corrected))
+
+print(report["status"], len(report["classes"][0]))
+case = dict(left=["red", "blue", "red"], right=["red", "red", "blue"])
+print(refine(dict(request, case=case))["prediction"])
+```
+
+The two initial questions expose a difference between `AB → AB` and `AB → BA`. Four more questions leave six programs that agree on the probe domain. The example prints `agree_on_probes 6` and a provisional prediction of a change. One program counts pairs of token and running state, starting at zero and incrementing by one after each token. The pairs distinguish the records even though their item counts coincide.
+
+### Interpretation
+
+* `challenge` asks for one of two count-equivalent examples. `no_witness` means no count contradiction has been observed. Additional raw pairs can still be supplied. Two different observations for the identical raw pair are an error. Split the revision or investigate noise before proceeding.
+* A witness consists of two input pairs with identical multiplicities on each side and opposite correction flags. The search models a correction as inequality of the two measured histograms. Each program counts either the current state alone or the token paired with it. State starts at zero per stream. After each token, the program sets state to a single value or a sum, difference or product of two values. Available values are the prior state, one, previous visits to that token, its multiplicity in the whole stream and the number of distinct tokens. These whole-stream quantities require a completed record.
+* `classes` groups all fitting programs by their decisions on all 900 ordered pairs of binary streams of lengths 1–4. Glue keeps a separating subset of questions and calls the finite planner on that subset. `ask` returns the next test. Its optimality is limited to that subset. `agree_on_probes` is agreement on this finite domain. `unsupported` means no program fits. `planner_limit` means more than 16 classes remain. `evidence_limit` means another requested observation would exceed the budget.
+* An optional `case` contains `left` and `right`. The prediction basis is `observed` for a recorded pair, `hypothesis` when all surviving programs agree on this case, or `unknown` with a null change flag. A system that requires order only on short inputs might give the same probe answers. Verify important decisions on representative inputs.
+* Each stream contains 1–32 nonempty string labels of at most 256 characters. The optional `alphabet` sets the two distinct labels used in probes, defaulting to `["A","B"]`. Real records may contain other labels. Supply at most 128 evidence rows with exactly `scope`, `source`, `left`, `right` and `changed`. Exact duplicates count once. The scope covers the family, revision, authority, alphabet and measurement grammar version. Out-of-scope rows and other sources are counted and ignored. The caller must authenticate the source.
+* In SPL, call `prism_glue` with `{"action":"refine","request":{"family":"sorter","revision":"r1","authority":"station"}}`. The report is returned under `refinement`. No measurement is taken automatically.
 
 ## Let Glue propose a question from a partial history
 

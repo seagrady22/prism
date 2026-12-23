@@ -538,9 +538,14 @@ class SPLGuestToolbox:
                                "No messages are sent. Evidence must come from the named authority.",
                 "parameters": {
                     "type": "object",
-                    "properties": {"request": {"type": "object",
-                        "description": "family, revision, authority, questions [{id,prompt,answers}], "
-                                       "optional evidence [{scope,source,id,answer}] and suggestions [id]"}},
+                    "properties": {
+                        "action": {"type": "string", "enum": ["plan", "refine"]},
+                        "request": {"type": "object",
+                            "description": "family, revision, authority. Default plan uses questions "
+                                           "[{id,prompt,answers}], optional evidence and suggestions. "
+                                           "Refine uses token pairs with optional case, alphabet and "
+                                           "evidence [{scope,source,left,right,changed}]."},
+                    },
                     "required": ["request"],
                 },
             },
@@ -833,7 +838,12 @@ class SPLGuestToolbox:
                 return payload
 
             if name == "prism_glue":
-                from prism.glue import plan
+                from prism.glue import plan, refine
+                action = args.get("action", "plan")
+                if action == "refine":
+                    return {"ok": True, "refinement": refine(args["request"])}
+                if action != "plan":
+                    raise ValueError("unknown Glue action")
                 return {"ok": True, "plan": plan(args["request"])}
 
             if name == "prism_ac_codegen":
