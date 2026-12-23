@@ -13,7 +13,7 @@ while keeping ALL real LLM API keys strictly on the host inside `spl_secret_prox
   2. **Confined In-VM Prism Toolbox (`SPLGuestToolbox`):**
      Exposes `prism_skeleton`, `prism_hydrate`, `prism_ac_check`, `prism_ac_assess`,
      `prism_ac_probe`, `prism_ac_audit`, `prism_ac_continue`, `prism_ac_learn`, `prism_ac_diff`,
-     `prism_defects`, `list_files`, and atomic `/workspace/out` artifact writes strictly inside
+     `prism_glue`, `prism_defects`, `list_files`, and atomic `/workspace/out` artifact writes strictly inside
      confined roots honoring `prism/security_gate.py`.
   3. **Zero-Key Fail-Closed Guard (`assert_zero_real_keys_in_env`):**
      Refuses to start inside a guest if any real API key pattern appears in guest environment vars.
@@ -532,6 +532,19 @@ class SPLGuestToolbox:
                 },
             },
             {
+                "name": "prism_glue",
+                "description": "Plan local distinguishing questions from a finite Glue request. "
+                               "Returns a minimal batch, an adaptive next question and scope. "
+                               "No messages are sent. Evidence must come from the named authority.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"request": {"type": "object",
+                        "description": "family, revision, authority, questions [{id,prompt,answers}], "
+                                       "optional evidence [{scope,source,id,answer}] and suggestions [id]"}},
+                    "required": ["request"],
+                },
+            },
+            {
                 "name": "prism_ac_codegen",
                 "description": "Synthesize standalone exact-rational code (python, julia, javascript, c, fortran, or rust) plus runtime conservation invariant checks from a compiled .ac file inside the confined workspace.",
                 "parameters": {
@@ -819,6 +832,10 @@ class SPLGuestToolbox:
                     payload["new_path"] = new_rel
                 return payload
 
+            if name == "prism_glue":
+                from prism.glue import plan
+                return {"ok": True, "plan": plan(args["request"])}
+
             if name == "prism_ac_codegen":
                 fp = self._confine_repo(str(args.get("path") or ""))
                 txt, _, err = safe_read_regular_file(fp, strict_utf8=True, follow_symlink=False)
@@ -1054,6 +1071,7 @@ def run_spl_agent_loop(
     toolbox = SPLGuestToolbox(repo_root, out_dir)
     system_prompt = (
         f"SPL IN-VM PRISM AGENT ({slot_id}). You are running inside an airgapped SPL microVM (-nic none). "
+        "Use prism_glue for finite distinguishing questions when competing policies are supplied. "
         "Use prism_skeleton, prism_hydrate, prism_ac_check, prism_ac_assess, prism_ac_audit, prism_ac_diff, and "
         "prism_defects to ground every claim in file:line & law names. End with <=10 lines including: "
         "motion(...), goalpost_integrity(INTACT|DRIFT), next_distinguishing_case: ..., verdict(HOLDS|FAULT)."

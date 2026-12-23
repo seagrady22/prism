@@ -1704,6 +1704,7 @@ def _print_help() -> None:
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
         "Commands:\n"
         "  prism xray [path]        Run 60-second compression, cycle, hub, and scar X-Ray (alias: audit)\n"
+        "  prism glue <command>     Plan distinguishing questions and temporal measurements (beta)\n"
         "  prism ac <command>       Check, compile, run and refine acceptance criteria (.ac)\n"
         "  prism helix [repo]       Rotate git branch vs dynamic AC 0.20 support with SPL + 1 Tag-Team partner\n"
         "  prism double-helix [dir] 180° 2-model (or --models 4 90° quad) Prism audit of Code, Prompt, AC & Datasets\n"
@@ -1754,6 +1755,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd, rest = raw[0], raw[1:]
     if cmd in ("xray", "audit"):
         return xray_main(rest)
+    if cmd == "glue":
+        from prism.glue.cli import main as glue_main
+        return glue_main(rest)
     if cmd == "ac":
         from prism.ac.cli import main as ac_main
         return ac_main(rest)
