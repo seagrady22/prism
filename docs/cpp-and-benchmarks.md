@@ -63,7 +63,7 @@ Every figure below comes directly from reproducible local runs in Prism and GEX.
 
 ### 1. Prism Core on Its Own Unified Repository
 
-**Scope:** All **44 tracked `.py` + `.md` files** in `/Users/seangrady/prism` (`143,281` estimated raw tokens, `676` extracted events). CPU time: **`228 ms`** extraction + **`4.7 ms`** compression, **0 LLM calls**, **0 external deps**.
+**Scope:** All **44 tracked `.py` + `.md` files** in `/path/to/prism` (`143,281` estimated raw tokens, `676` extracted events). CPU time: **`228 ms`** extraction + **`4.7 ms`** compression, **0 LLM calls**, **0 external deps**.
 
 | Workflow Mode | Prompt Tokens | Ratio vs. Raw | Reduction | Detail |
 |---|---:|---:|---:|---|

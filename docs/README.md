@@ -12,7 +12,7 @@ Every guide below follows two strict engineering rules:
 
 ```mermaid
 flowchart LR
-    START["New to Prism?"] --> OSS["Coming from an OSS PR?<br/>OSS_CONTRIBUTION_WORKFLOW.md"]
+    START["New to Prism?"] --> OSS["Past OSS PR archive<br/>OSS_CONTRIBUTION_WORKFLOW.md"]
     START --> A["Plain-English Overview<br/>how-prism-works.md"]
     START --> B["Run It Today<br/>running-and-working-with-prism.md"]
     B --> C["Agent & MCP Integration<br/>agents-and-mcp-architecture.md"]
@@ -24,7 +24,8 @@ flowchart LR
     F --> G
 ```
 
-- **Coming from an open-source PR or advisory we filed on your repo?** Start with [**OSS Contribution Workflow & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) — explains our 5-gate verification bar, 10-second local scanner reproduction, and Crystal Center + Hydrated Peripherals design.
+- **Received an earlier open-source PR from our retired program?** Start with [**Past Open Source Contributions & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) — records the retired external-submission program, 10-second local scanner reproduction, and Crystal Center + Hydrated Peripherals design.
+- **Want to verify behavior with exact-rational acceptance criteria (`.ac`)?** Read the [**Acceptance Criteria Guide**](acceptance-criteria.md) and [**Prism 0.21.0a1 Release Notes**](release-0.21.0.md).
 - **Want the unified `v0.17.0` architecture, math & empirical paper?** Read the [**Prism Technical Whitepaper**](WHITEPAPER.md).
 - **Want the 5-minute intuition first?** Start with [**How Prism Works**](how-prism-works.md), then scan the [**Glossary**](glossary.md).
 - **Want to run Prism on your repo right now?** Go straight to [**Running & Working With Prism**](running-and-working-with-prism.md).
@@ -41,7 +42,9 @@ flowchart LR
 
 | Guide | What It Covers | Audience |
 |---|---|---|
-| [**OSS Contribution Workflow & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) | 5-gate OSS PR verification bar (AST scan → airgapped SPL microVM → mutation test → Skeptics Triad → Santa Gate), 10-second local scanner guide, and the Crystal Center + Hydrated Peripherals architecture. | OSS maintainers & newcomers |
+| [**Past Open Source Contributions & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) | Historical record of the retired external OSS submission program, 10-second local scanner guide, and the Crystal Center + Hydrated Peripherals architecture. | OSS maintainers & newcomers |
+| [**Acceptance Criteria Guide (`.ac`)**](acceptance-criteria.md) | Exact-rational `.ac` language, `verified` vs. `predicted` vs. `unknown` evidence reporting, two-source reversed-reading walkthrough, and release-matrix checks. | Engineers & auditors |
+| [**Prism 0.21.0a1 Release Notes**](release-0.21.0.md) | Plain-language summary of `0.21.0a1`: `.ac` evidence hardening, 6-language codegen, 17 advisory Python AST rules, and `prism spl` / security hardening. | Everyone |
 | [**Technical Whitepaper (`v0.17.0`)**](WHITEPAPER.md) | Unified architecture, exact mathematical foundations (`v0.1.0`–`v0.17.0`), Density-Paged Suspect Primes & IUPAC Periodic Atomic Table compression (`prism/primes.py`), Crystal Core refactor, cross-family skeptic verification, and reproducible benchmarks. | Everyone / Researchers |
 | [**How Prism Works**](how-prism-works.md) | Visual, plain-English walkthrough of Token Skeletons, 12-Band Multiband Compression, Sidechain Ducking, Frozen KV Prefixes, and signal-processing intuition. | Everyone |
 | [**Running & Working With Prism**](running-and-working-with-prism.md) | Complete operator runbook: install, `python3 -m prism` CLI, `FrozenPrefixSession` Python API, `prism.hub` Control Deck, `lab.knobs` leaderboards, `lab.fluid`, `lab.cpp_study`, and troubleshooting. | Operators & developers |
@@ -61,7 +64,7 @@ flowchart LR
 
 ---
 
-## Shipped Today (`v0.17.0`) vs. Planned Roadmap (At a Glance)
+## Alpha preview (`v0.21.0a1`) vs. Planned Roadmap (At a Glance)
 
 | Capability | Status | Exact Module / Ticket |
 |---|---|---|

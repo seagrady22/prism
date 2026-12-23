@@ -41,7 +41,7 @@ import urllib.request
 
 from prism import ac as prism_ac
 from prism._safe_io import safe_read_regular_file
-from prism.defects import scan_python_defects
+from prism.defects import scan_boundary_defects, scan_python_defects
 from prism.security_gate import SecurityError, _matches_deny_list
 from prism.skeleton import compress_skeleton, extract_skeleton, hydrate_spans, render_skeleton
 
@@ -532,8 +532,21 @@ class SPLGuestToolbox:
                 },
             },
             {
+                "name": "prism_ac_codegen",
+                "description": "Synthesize standalone exact-rational code (python, julia, javascript, c, fortran, or rust) plus runtime conservation invariant checks from a compiled .ac file inside the confined workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "language": {"type": "string", "enum": ["python", "julia", "javascript", "c", "fortran", "rust"]},
+                        "with_tests": {"type": "boolean"},
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
                 "name": "prism_defects",
-                "description": "Run zero-dependency Python AST defect scan on specified repo paths.",
+                "description": "Run zero-dependency Python AST security & boundary defect scans on specified repo paths.",
                 "parameters": {
                     "type": "object",
                     "properties": {"paths": {"type": "array", "items": {"type": "string"}}},
@@ -553,6 +566,8 @@ class SPLGuestToolbox:
 
     def execute(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
         try:
+            if not isinstance(args, Mapping):
+                raise TypeError(f"Tool arguments must be a JSON object, got {type(args).__name__}")
             if name == "list_files":
                 sub = str(args.get("subdir") or ".").strip() or "."
                 base = self._confine_repo(sub)
@@ -804,6 +819,47 @@ class SPLGuestToolbox:
                     payload["new_path"] = new_rel
                 return payload
 
+            if name == "prism_ac_codegen":
+                fp = self._confine_repo(str(args.get("path") or ""))
+                txt, _, err = safe_read_regular_file(fp, strict_utf8=True, follow_symlink=False)
+                if txt is None or err:
+                    raise ValueError(err or "Cannot read AC file")
+                rel = fp.relative_to(self.repo_root).as_posix()
+                self._record_path(rel)
+                lang = str(args.get("language") or "python").strip().lower()
+                raw_wt = args.get("with_tests", False)
+                if isinstance(raw_wt, bool):
+                    with_tests = raw_wt
+                elif isinstance(raw_wt, str) and raw_wt.strip().lower() in ("true", "false"):
+                    with_tests = raw_wt.strip().lower() == "true"
+                else:
+                    raise ValueError(f"with_tests must be a boolean, got {raw_wt!r}")
+                dom, laws = prism_ac.parse(txt)
+                prog = prism_ac.compile_release(laws)
+                invs = prism_ac.output_invariants(prog, laws)
+                probes = prism_ac.probe_empty_space(prog, laws, limit=12) if with_tests else None
+                code = prism_ac.emit_code(
+                    prog,
+                    dom,
+                    language=lang,
+                    invariants=invs,
+                    with_tests=with_tests,
+                    laws=laws if with_tests else None,
+                    probes=probes,
+                )
+                if len(code.encode("utf-8")) > 256_000:
+                    cmt = "//" if lang in ("c", "javascript", "rust") else ("!" if lang == "fortran" else "#")
+                    code = code[:250_000] + f"\n{cmt} [truncated at 256 KB cap]\n"
+                return {
+                    "ok": True,
+                    "path": rel,
+                    "domain": dom,
+                    "language": lang,
+                    "outputs": len(prog.get("outputs") or {}),
+                    "invariants": len(invs),
+                    "code": code,
+                }
+
             if name == "prism_defects":
                 srcs: dict[str, str] = {}
                 for rp in (args.get("paths") or [])[:16]:
@@ -814,11 +870,20 @@ class SPLGuestToolbox:
                         self._record_path(rel)
                         srcs[rel] = txt
                 hits = scan_python_defects(srcs, max_findings=20)
-                return {"ok": True, "findings": hits}
+                bhits = scan_boundary_defects(srcs, max_findings=20)
+                return {"ok": True, "findings": hits, "boundary_findings": bhits}
 
             if name == "write_artifact":
                 raw_name = str(args.get("name") or "").strip()
-                if not raw_name or "/" in raw_name or "\\" in raw_name or ".." in raw_name or raw_name.startswith("."):
+                if (
+                    not raw_name
+                    or "/" in raw_name
+                    or "\\" in raw_name
+                    or ":" in raw_name
+                    or "\x00" in raw_name
+                    or ".." in raw_name
+                    or raw_name.startswith(".")
+                ):
                     raise SecurityError(f"Unsafe output artifact name: {raw_name!r}")
                 content = str(args.get("content") or "")
                 if len(content.encode("utf-8")) > 256_000:
@@ -838,7 +903,7 @@ class SPLGuestToolbox:
                 return {"ok": True, "written": raw_name, "bytes": dest.stat().st_size}
 
             return {"ok": False, "error": f"Unknown tool: {name!r}"}
-        except (SecurityError, ValueError, TypeError, KeyError, OSError, ArithmeticError) as exc:
+        except (SecurityError, ValueError, TypeError, KeyError, OSError, ArithmeticError, RecursionError) as exc:
             return {"ok": False, "error": str(exc)}
 
 

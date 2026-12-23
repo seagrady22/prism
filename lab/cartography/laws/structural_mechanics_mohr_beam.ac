@@ -1,0 +1,79 @@
+# Structural Mechanics, Euler-Bernoulli Beam Statics, Cauchy Stress / Mohr's Circle,
+# ASTM A36 Steel Elastic-Plastic Yield (250 MPa), 12-ft Truss Bay Framing & Euler Buckling.
+# Grounded in Classical Solid Mechanics & ASTM A36 Structural Steel (sigma_y = 250 MPa) —
+# pure exact-rational Q exercising ALL SIX conservation classes simultaneously (8th full-6-class domain):
+#   1. Product (Q×)     : r_left * span_l = dist_b, r_right * span_l = dist_a,
+#                         lever_ratio * inv_lever = 1, r_right * lever_ratio = r_left,
+#                         triaxiality * inv_triax = 1, triaxiality * max_shear = mean_stress,
+#                         one_plus_mcos * t_rot = mohr_sin2
+#   2. Affine (Q)       : r_left + r_right = 1 (force equilibrium!), dist_a + dist_b = span_l,
+#                         sigma_el + sigma_plastic = sigma_in (A36 yield decomposition!),
+#                         one_plus_mcos - mohr_cos2 = 1
+#   3. Quadratic (Q²)   : mohr_cos2^2 + mohr_sin2^2 = 1 (Cauchy tensor rotational invariance!)
+#   4. Euclidean (mq+r) : 12 * bay_idx + bay_offset = dist_out
+#   5. Lattice (Z)      : dist_out - half_ft - prev_half_ft = 1
+#   6. Partition (B)    : is_safe_load + is_buckled = 1
+domain structural_mechanics_mohr_beam
+
+law euler_bernoulli_beam_reactions
+    # Simply-supported beam of span L = a + b with unit load at (a, b):
+    # Static force balance r_left + r_right = 1 & moment balance r_left * L = b, r_right * L = a!
+    for a in [1, 2, 3, 4, 5]
+    for b in [1, 2, 3, 4]
+    expect dist_a = a
+    expect dist_b = b
+    expect span_l = a + b
+    expect r_left = b / (a + b)
+    expect r_right = a / (a + b)
+    expect lever_ratio = b / a
+    expect inv_lever = a / b
+
+law mohr_principal_stress_invariants
+    # 2D Cauchy principal stresses (s1 > s2 > 0): mean stress, max shear & triaxiality ratio
+    # Pure hydrostatic singularity pole s1 == s2 sits in empty space!
+    for s1 in [5, 6, 7, 8, 9]
+    for s2 in [1, 2, 3, 4]
+    expect stress_trace = s1 + s2
+    expect stress_diff = s1 - s2
+    expect mean_stress = (s1 + s2) / 2
+    expect max_shear = (s1 - s2) / 2
+    expect triaxiality = (s1 + s2) / (s1 - s2)
+    expect inv_triax = (s1 - s2) / (s1 + s2)
+
+law mohr_circle_rotation_s1
+    # Rational Mohr's circle rotation angle t = tan(theta) preserving cos(2*theta)^2 + sin(2*theta)^2 = 1
+    for t in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect t_rot = t
+    expect mohr_cos2 = (1 - t * t) / (1 + t * t)
+    expect mohr_sin2 = (2 * t) / (1 + t * t)
+    expect one_plus_mcos = 2 / (1 + t * t)
+
+law a36_steel_elastic_plastic_yield
+    # ASTM A36 structural steel yield stress sigma_y = 250 MPa (both -250 and +250 knees lie in empty space!)
+    # Conserves elastic stress + plastic overstress = applied stress across tension, elastic & compression regimes.
+    for sigma_app in [-400, -350, -300, -180, -80, 0, 80, 180, 300, 350, 400]
+    expect sigma_in = sigma_app
+    expect sigma_el = -250 if sigma_app <= -250 else (250 if sigma_app >= 250 else sigma_app)
+    expect sigma_plastic = sigma_app + 250 if sigma_app <= -250 else (sigma_app - 250 if sigma_app >= 250 else 0)
+
+law truss_bay_framing_lattice
+    # 12-ft structural truss bay modular grid (Euclidean 12*q + r = dist) + integer half-foot lattice (Z)
+    for dist_ft in [0, 3, 6, 11, 12, 13, 18, 23, 24, 25, 30, 35, 36, 37, 42, 47]
+    expect dist_out = dist_ft
+    expect bay_idx = dist_ft // 12
+    expect bay_offset = dist_ft % 12
+    expect half_ft = dist_ft // 2
+    expect prev_half_ft = (dist_ft - 1) // 2
+
+law euler_column_buckling_partition
+    # Binary structural stability partition against Euler critical buckling load P_crit
+    for p_crit in [1, 2, 3, 4, 5]
+    for load_p in [1, 2, 3, 4, 5]
+    expect is_safe_load = load_p <= p_crit
+    expect is_buckled = load_p > p_crit
+
+law beam_deflection_envelope
+    # Symmetric serviceability deflection envelope |defl| <= limit_d
+    for limit_d in [1, 2, 3, 4]
+    for defl in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect within_deflection = defl <= limit_d and -defl <= limit_d

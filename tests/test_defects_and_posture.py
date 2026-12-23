@@ -3395,11 +3395,73 @@ def test_scan_boundary_defects_catches_nan_bool_and_inverted_clamps_with_zero_pr
         "inv_chain.py": "def bad_range(x):\n    return 10 <= x <= 5\n",
         "inv_and.py": "def bad_and(x):\n    return x > 10 and x < 5\n",
         "dead_or.py": "def dead_or(x):\n    return x < 10 or x > 5\n",
+        "shadow_bool.py": "def classify(x):\n    if isinstance(x, int):\n        return 'int'\n    elif isinstance(x, bool):\n        return 'bool'\n",
+        "shadow_exc.py": "def load(p):\n    try:\n        return open(p)\n    except OSError:\n        return None\n    except FileNotFoundError:\n        return None\n",
+        "tuple_assert.py": "def check(x):\n    assert (x > 0, 'x must be positive')\n",
+        "dup_dict.py": "CFG = {'a': 1, 'b': 2, 'a': 3}\nBOOL_COLLIDE = {1: 'one', True: 'clobbered'}\n",
+        "is_lit.py": "def bad_id(x, s):\n    return (x is 257) or (s is not 'ok')\n",
+        "fin_ret.py": "def swallow(xs):\n    for x in xs:\n        try:\n            1 / x\n        finally:\n            return 0\n",
+        "fin_brk.py": "def swallow_brk(xs):\n    for x in xs:\n        try:\n            1 / x\n        finally:\n            break\n",
+        "unraised.py": "def guard(x):\n    if x < 0:\n        ValueError('negative')\n    return x\n",
+        "dup_elif.py": "def branch(x):\n    if x == 1:\n        return 'a'\n    elif x == 1:\n        return 'dead'\n    return 'b'\n",
+        "same_tern.py": "def pick(c, a):\n    return a if c else a\n",
+        "div_zero.py": "def pole(x):\n    return (x / 0) + (x // 0.0)\n",
+        "dup_bool.py": "def guard2(a):\n    return a.w > 0 and a.w > 0\n",
+        "swallow_sub.py": "class SecErr(ValueError):\n    pass\ndef check_path(x):\n    try:\n        y = x\n        if y:\n            raise SecErr('escape')\n    except ValueError:\n        pass\n",
+        "init_ret.py": "class Box:\n    def __init__(self, v):\n        self.v = v\n        return self\n",
+        "self_ord.py": "def bad_ord(a):\n    return a.end < a.end\n",
+        "dup_exc_tuple.py": "class CustomErr(Exception):\n    pass\ndef run():\n    try:\n        return 1\n    except (CustomErr, CustomErr):\n        return 0\n",
         "safe_code.py": (
             "import math\n"
-            "def ok(x, flag):\n"
+            "SAFE_MAP = {1: 'int', '1': 'str', None: 'none'}\n"
+            "class GoodInit:\n"
+            "    def __init__(self, x):\n"
+            "        def _helper():\n"
+            "            return 1\n"
+            "        self.x = _helper() + x\n"
+            "        if x < 0:\n"
+            "            return None\n"
+            "def ok(x, flag, fn, fmt):\n"
+            "    _nan_chk = (x != x) or (x == x)\n"
+            "    _fmt = fmt % 0\n"
+            "    _two_calls = fn() and fn()\n"
+            "    _pick = 1 if flag else 2\n"
+            "    _ = (_nan_chk, _fmt, _two_calls, _pick)\n"
+            "    try:\n"
+            "        if x < 0:\n"
+            "            raise ValueError('goto_fallback')\n"
+            "    except ValueError:\n"
+            "        return -99\n"
+            "    try:\n"
+            "        raise TypeError('clear_exc_info')\n"
+            "    except Exception:\n"
+            "        pass\n"
+            "    if x is None or flag is True or flag is False:\n"
+            "        return 0\n"
             "    if math.isnan(x) or flag is True:\n"
             "        return 0\n"
+            "    if isinstance(x, bool):\n"
+            "        return 1\n"
+            "    elif isinstance(x, int):\n"
+            "        return 2\n"
+            "    if isinstance(flag, int) and not isinstance(flag, bool):\n"
+            "        return 3\n"
+            "    elif isinstance(flag, bool):\n"
+            "        return 4\n"
+            "    try:\n"
+            "        assert x >= 0, 'non-negative'\n"
+            "    except FileNotFoundError:\n"
+            "        return -1\n"
+            "    except OSError:\n"
+            "        return -2\n"
+            "    finally:\n"
+            "        def _nested_cleanup():\n"
+            "            return None\n"
+            "        for i in range(2):\n"
+            "            if i == 1:\n"
+            "                break\n"
+            "    err = ValueError('stored_not_dropped')\n"
+            "    _ = err\n"
             "    if 0 <= x <= 10 and (x < 0 or x > 10):\n"
             "        return min(10, max(0, x))\n"
             "    return max(0, min(10, x))\n"
@@ -3413,19 +3475,26 @@ def test_scan_boundary_defects_catches_nan_bool_and_inverted_clamps_with_zero_pr
     assert ("inv_chain.py", "inverted_numeric_clamp_or_range") in by_file
     assert ("inv_and.py", "inverted_numeric_clamp_or_range") in by_file
     assert ("dead_or.py", "inverted_numeric_clamp_or_range") in by_file
+    assert ("shadow_bool.py", "shadowed_bool_after_int") in by_file
+    assert ("shadow_exc.py", "shadowed_except_handler") in by_file
+    assert ("tuple_assert.py", "assert_always_true_tuple") in by_file
+    assert sum(1 for h in hits if h["file"] == "dup_dict.py" and h["scar_type"] == "duplicate_dict_literal_key") == 2
+    assert ("is_lit.py", "is_literal_comparison") in by_file
+    assert ("fin_ret.py", "return_or_break_in_finally") in by_file
+    assert ("fin_brk.py", "return_or_break_in_finally") in by_file
+    assert ("unraised.py", "unraised_exception_instantiation") in by_file
+    assert ("dup_elif.py", "unreachable_duplicate_if_branch") in by_file
+    assert ("same_tern.py", "identical_ternary_branches") in by_file
+    assert ("div_zero.py", "literal_division_by_zero") in by_file
+    assert ("dup_bool.py", "duplicate_boolop_operand") in by_file
+    assert ("swallow_sub.py", "self_swallowed_raise_in_try") in by_file
+    assert ("init_ret.py", "non_none_return_in_init") in by_file
+    assert ("self_ord.py", "irreflexive_self_comparison") in by_file
+    assert ("dup_exc_tuple.py", "shadowed_except_handler") in by_file
     assert not any(h["file"] == "safe_code.py" for h in hits)
 
+    # Zero false positives across the entire prism/ stdlib package
     prism_root = Path(__file__).resolve().parents[1] / "prism"
     prism_srcs = {str(p.relative_to(prism_root.parent)): p.read_text(encoding="utf-8") for p in sorted(prism_root.rglob("*.py"))}
     assert scan_boundary_defects(prism_srcs, max_findings=50) == []
-
-
-
-
-
-
-
-
-
-
 

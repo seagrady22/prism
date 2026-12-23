@@ -1,0 +1,83 @@
+# Quantum Spin, SU(2) Bloch Sphere, Born Rule, Gell-Mann-Nishijima Quark Charge,
+# IAEA Beta-Decay Nucleon Conservation & Spin-Statistics Parity.
+# Grounded in PDG 2024 exact Standard Model quantum numbers & IAEA AME2020 nucleon conservation —
+# pure exact-rational Q exercising ALL SIX conservation classes simultaneously:
+#   1. Product (Q×)     : chiral_asym * inv_asym = 1, p_up * t_sq = p_down,
+#                         chiral_asym * spin_sum = spin_diff, (2*p_up) * t_spin = s_x
+#   2. Affine (Q)       : 2 * charge_q - 2 * isospin_i3 - baryon_num = 0 (Gell-Mann-Nishijima!),
+#                         p_up + p_down = 1 (Born rule!), p_up - p_down = s_z,
+#                         z_beta + n_beta - mass_a = 0 (beta-decay baryon conservation!),
+#                         zeeman_out + zeeman_excess = zeeman_in
+#   3. Quadratic (Q²)   : s_z^2 + s_x^2 = 1 (pure-state Bloch sphere unitarity!)
+#   4. Euclidean (mq+r) : 2 * spin_floor + is_fermion_mod = two_s_out (spin-statistics!)
+#   5. Lattice (Z)      : two_s_out - spin_floor - prev_spin = 1
+#   6. Partition (B)    : is_bound + is_ionized = 1
+domain quantum_spin_nuclear_conservation
+
+law gell_mann_nishijima_quarks
+    # PDG 2024 u/d quark composition (Q_u = +2/3, Q_d = -1/3, B = 1/3 each, I3_u = +1/2, I3_d = -1/2):
+    # Prism .AC automatically rediscovers Gell-Mann-Nishijima: 2 * charge_q - 2 * isospin_i3 - baryon_num = 0!
+    for n_u in [0, 1, 2, 3]
+    for n_d in [0, 1, 2, 3]
+    expect baryon_num = (n_u + n_d) / 3
+    expect charge_q = (2 * n_u - n_d) / 3
+    expect isospin_i3 = (n_u - n_d) / 2
+    expect quark_count = n_u + n_d
+
+law nuclear_beta_decay_conservation
+    # IAEA AME2020 beta-minus decay (Z, N) -> (Z + 1, N - 1) preserves total nucleon number A = Z + N
+    for z_p in [1, 2, 6, 7, 8, 26]
+    for n_n in [2, 6, 8, 10, 30]
+    expect mass_a = z_p + n_n
+    expect z_beta = z_p + 1
+    expect n_beta = n_n - 1
+    expect neutron_excess = n_n - z_p
+
+law bloch_sphere_born_rule
+    # SU(2) spin-1/2 rational Bloch vector (s_z, s_x) & Stern-Gerlach Born probabilities (p_up, p_down):
+    # Rediscovers Born rule (p_up + p_down = 1), Bloch unitarity (s_z^2 + s_x^2 = 1), and <sigma_z> = p_up - p_down!
+    for t in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect t_spin = t
+    expect t_sq = t * t
+    expect p_up = 1 / (1 + t * t)
+    expect p_down = (t * t) / (1 + t * t)
+    expect s_z = (1 - t * t) / (1 + t * t)
+    expect s_x = (2 * t) / (1 + t * t)
+
+law chiral_spin_asymmetry
+    # Polarized beam asymmetry A = (n_up - n_dn) / (n_up + n_dn) and inverse (n_up + n_dn) / (n_up - n_dn):
+    # Unpolarized pole n_up == n_dn sits in empty space!
+    for n_up in [5, 6, 7, 8, 9]
+    for n_dn in [1, 2, 3, 4]
+    expect spin_sum = n_up + n_dn
+    expect spin_diff = n_up - n_dn
+    expect chiral_asym = (n_up - n_dn) / (n_up + n_dn)
+    expect inv_asym = (n_up + n_dn) / (n_up - n_dn)
+
+law spin_statistics_parity_lattice
+    # Twice-spin k = 2s: even k -> Boson (is_fermion_mod = 0), odd k -> Fermion (is_fermion_mod = 1)
+    for two_s in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect two_s_out = two_s
+    expect spin_floor = two_s // 2
+    expect is_fermion_mod = two_s % 2
+    expect prev_spin = (two_s - 1) // 2
+
+law zeeman_magnetic_saturation
+    # Symmetric magnetic Zeeman splitting saturation on [-6, +6] (knees -6 and +6 sit in empty space!)
+    for b_field in [-12, -10, -8, -4, -2, 0, 2, 4, 8, 10, 12]
+    expect zeeman_in = b_field
+    expect zeeman_out = -6 if b_field <= -6 else (6 if b_field >= 6 else b_field)
+    expect zeeman_excess = b_field + 6 if b_field <= -6 else (b_field - 6 if b_field >= 6 else 0)
+
+law ionization_threshold_partition
+    # Atomic ionization threshold E_photon vs work function / binding energy E_bind
+    for e_bind in [1, 2, 3, 4, 5]
+    for e_phot in [1, 2, 3, 4, 5]
+    expect is_bound = e_phot <= e_bind
+    expect is_ionized = e_phot > e_bind
+
+law selection_rule_band
+    # Electric dipole angular momentum selection cone |delta_m| <= max_step
+    for max_step in [1, 2, 3, 4]
+    for delta_m in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect allowed_transition = delta_m <= max_step and -delta_m <= max_step

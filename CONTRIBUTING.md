@@ -32,7 +32,7 @@ To protect code quality, scientific rigor, and repository focus, Prism follows a
    On Windows, the first line is `py -m venv .venv` and then `.venv\Scripts\activate`.
 7. **Open a Pull Request:** Fill out the PR template completely, link the approved issue, and wait for `@seagrady22` review and CI checks to pass.
 
-> **Coming from an upstream OSS PR we opened on your project?** See [`docs/OSS_CONTRIBUTION_WORKFLOW.md`](docs/OSS_CONTRIBUTION_WORKFLOW.md) for our 5-gate verification workflow (AST scan → airgapped SPL microVM repro → mutation test → cross-family Triad review → Santa Gate) and how to report false positives.
+The [record of past external contributions](docs/OSS_CONTRIBUTION_WORKFLOW.md) explains the retired external-submission program. Contributions to Prism itself remain open.
 
 ---
 

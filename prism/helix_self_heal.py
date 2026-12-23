@@ -83,11 +83,17 @@ class QuadrantCorridor:
 
 
 def _wrap_360(deg: float) -> float:
-    return round(float(deg) % 360.0, 4)
+    val = float(deg)
+    if not math.isfinite(val):
+        raise ValueError(f"Angle must be finite, got {deg!r}")
+    w = round(val % 360.0, 4)
+    return 0.0 if w >= 360.0 else w
 
 
 def _angular_sep(a_deg: float, b_deg: float) -> float:
-    diff = abs((float(a_deg) - float(b_deg)) % 360.0)
+    a = _wrap_360(a_deg)
+    b = _wrap_360(b_deg)
+    diff = abs((a - b) % 360.0)
     return min(diff, 360.0 - diff)
 
 
@@ -146,17 +152,19 @@ def clamp_angle_to_corridor(
     wall_margin_deg: float = 5.0,
 ) -> float:
     """Project any angle smoothly into `[corridor_start + margin, corridor_end - margin]`."""
+    safe_angle = _wrap_360(angle_deg)
+    safe_origin = _wrap_360(origin_deg)
     margin = max(0.0, min(float(wall_margin_deg), corridor.width_deg * 0.25))
     lo = corridor.index * corridor.width_deg + margin
     hi = (corridor.index + 1) * corridor.width_deg - margin
-    rel = (float(angle_deg) - float(origin_deg)) % 360.0
+    rel = (safe_angle - safe_origin) % 360.0
     # Compute shortest signed offset into [lo, hi]
     if lo <= rel <= hi:
-        return _wrap_360(origin_deg + rel)
-    d_lo = _angular_sep(origin_deg + rel, origin_deg + lo)
-    d_hi = _angular_sep(origin_deg + rel, origin_deg + hi)
+        return _wrap_360(safe_origin + rel)
+    d_lo = _angular_sep(safe_origin + rel, safe_origin + lo)
+    d_hi = _angular_sep(safe_origin + rel, safe_origin + hi)
     chosen = lo if d_lo <= d_hi else hi
-    return _wrap_360(origin_deg + chosen)
+    return _wrap_360(safe_origin + chosen)
 
 
 def seek_best_corridor_angle(
@@ -170,6 +178,8 @@ def seek_best_corridor_angle(
     current_angle_deg: float | None = None,
 ) -> dict[str, Any]:
     """Allow an agent to move freely inside its fixed `90°` interval to lock onto peak non-overlapping signal."""
+    safe_origin = _wrap_360(origin_deg)
+    safe_cur = _wrap_360(current_angle_deg) if current_angle_deg is not None else None
     margin = max(0.0, min(float(policy.wall_margin_deg), corridor.width_deg * 0.25))
     lo = corridor.index * corridor.width_deg + margin
     hi = (corridor.index + 1) * corridor.width_deg - margin
@@ -177,10 +187,11 @@ def seek_best_corridor_angle(
     claimed = claimed_files or set()
 
     def _score(rel_offset: float) -> tuple[float, float, dict[str, Any]]:
-        az = _wrap_360(origin_deg + rel_offset)
+        az = _wrap_360(safe_origin + rel_offset)
         ev = dict(eval_fn(az))
         files = list(ev.get("active_files") or [])
-        card = float(ev.get("cardioid_response", 0.0))
+        raw_card = ev.get("cardioid_response", 0.0)
+        card = float(raw_card) if raw_card is not None else 0.0
         new_files = [f for f in files if f not in claimed]
         overlap_files = [f for f in files if f in claimed]
         crowd_pen = 0.0
@@ -190,7 +201,7 @@ def seek_best_corridor_angle(
                 crowd_pen += 0.5 * (policy.min_separation_deg - sep) / max(1.0, policy.min_separation_deg)
         score = card + policy.unique_file_bonus * len(new_files) - policy.overlap_penalty * len(overlap_files) - crowd_pen
         # Tiny tie-breaker preferring smaller displacement from current angle or corridor center
-        anchor = corridor.center_deg if current_angle_deg is None else current_angle_deg
+        anchor = corridor.center_deg if safe_cur is None else safe_cur
         score -= 1e-4 * _angular_sep(az, anchor)
         return round(score, 6), az, ev
 
@@ -200,8 +211,8 @@ def seek_best_corridor_angle(
     while cur <= hi + 1e-9:
         candidates.append(min(hi, cur))
         cur += step
-    if current_angle_deg is not None:
-        rel_cur = (float(current_angle_deg) - float(origin_deg)) % 360.0
+    if safe_cur is not None:
+        rel_cur = (safe_cur - safe_origin) % 360.0
         if lo <= rel_cur <= hi:
             candidates.append(rel_cur)
 
@@ -221,13 +232,14 @@ def seek_best_corridor_angle(
                 if sc > best_score:
                     best_rel, best_score, best_az, best_ev = cand, sc, az, ev
 
+    raw_best_card = best_ev.get("cardioid_response", 0.0)
     return {
         "corridor_index": corridor.index,
         "corridor_label": corridor.label,
         "azimuth_deg": best_az,
         "score": best_score,
         "active_files": list(best_ev.get("active_files") or []),
-        "cardioid_response": float(best_ev.get("cardioid_response", 0.0)),
+        "cardioid_response": float(raw_best_card) if raw_best_card is not None else 0.0,
     }
 
 
@@ -250,15 +262,19 @@ def _pick_cross_family_replacement(
     active_aliases: set[str],
     model_pool: Sequence[Mapping[str, Any]],
     rng: random.Random,
+    failed_aliases: set[str] | frozenset[str] = frozenset(),
 ) -> Mapping[str, Any] | None:
     failed_alias = str(failed_slot.get("model_alias") or failed_slot.get("partner") or "").lower()
     failed_fam = str(failed_slot.get("family") or "").lower()
+    blocked_aliases = set(failed_aliases)
+    if failed_alias:
+        blocked_aliases.add(failed_alias)
     # Prefer unused model from a vendor family distinct from BOTH the failed model and its 180° antipode
     tiers: list[list[Mapping[str, Any]]] = [[], [], []]
     for m in model_pool:
         alias = str(m.get("alias") or "").lower()
         fam = str(m.get("family") or "").lower()
-        if not alias or alias == failed_alias:
+        if not alias or alias in blocked_aliases:
             continue
         if alias not in active_aliases and fam != failed_fam and (not antipode_family or fam != antipode_family):
             tiers[0].append(m)
@@ -300,13 +316,19 @@ def self_heal_helix_ring(
 
     # Stage 1: Health Triage -> Cross-Family Respawn OR Dynamic Aperture Rebalance
     surviving: list[dict[str, Any]] = []
+    effective_slots = list(working)
     active_aliases = {str(s.get("model_alias") or s.get("partner") or "").lower() for s in working}
+    failed_aliases = {
+        str(s.get("model_alias") or s.get("partner") or "").lower()
+        for s in working
+        if _is_slot_unhealthy(s)[0]
+    }
     for idx, sl in enumerate(working):
         unhealthy, reason = _is_slot_unhealthy(sl)
         if not unhealthy:
             surviving.append(sl)
             continue
-        antipode = working[(idx + n_init // 2) % n_init] if n_init >= 2 else None
+        antipode = effective_slots[(idx + n_init // 2) % n_init] if n_init >= 2 else None
         anti_fam = str(antipode.get("family") or "").lower() if antipode else None
         repl = (
             _pick_cross_family_replacement(
@@ -315,6 +337,7 @@ def self_heal_helix_ring(
                 active_aliases=active_aliases,
                 model_pool=model_pool,
                 rng=prng,
+                failed_aliases=failed_aliases,
             )
             if (policy.enable_respawn and model_pool)
             else None
@@ -328,8 +351,11 @@ def self_heal_helix_ring(
             new_sl["model_id"] = str(repl.get("model_id") or "")
             new_sl["status"] = "RESPAWNED"
             new_sl["ok"] = True
+            new_sl.pop("verdict", None)
+            new_sl.pop("executed", None)
             new_sl["respawned_from"] = old_m
             active_aliases.add(str(repl.get("alias")).lower())
+            effective_slots[idx] = new_sl
             surviving.append(new_sl)
             heal_actions.append(
                 {
@@ -374,7 +400,9 @@ def self_heal_helix_ring(
     # Stage 2: Detect Quadrant Collisions / Vacant Corridors & Migrate Colliding Peers
     occupied: dict[int, list[int]] = {c.index: [] for c in corridors}
     for i, sl in enumerate(surviving):
-        raw_az = float(sl.get("observed_angle_deg") if sl.get("observed_angle_deg") is not None else sl.get("azimuth_deg", corridors[i].center_deg))
+        obs_v = sl.get("observed_angle_deg")
+        az_v = sl.get("azimuth_deg")
+        raw_az = float(obs_v if obs_v is not None else (az_v if az_v is not None else corridors[i].center_deg))
         c_idx = corridor_index_for_angle(raw_az, origin_deg=origin_deg, num_corridors=num_corridors)
         occupied[c_idx].append(i)
 
@@ -386,13 +414,15 @@ def self_heal_helix_ring(
         # Keep the strongest/first agent in this corridor; migrate duplicates into vacant corridors
         members_sorted = sorted(
             members,
-            key=lambda m_i: (-float(surviving[m_i].get("cardioid_response", 0.0)), m_i),
+            key=lambda m_i: (-(float(surviving[m_i].get("cardioid_response")) if surviving[m_i].get("cardioid_response") is not None else 0.0), m_i),
         )
         assigned_corridor[members_sorted[0]] = c_idx
         for extra_i in members_sorted[1:]:
             if vacant:
                 dest_c = vacant.pop(0)
-                old_az = float(surviving[extra_i].get("observed_angle_deg") or surviving[extra_i].get("azimuth_deg", 0.0))
+                obs_az = surviving[extra_i].get("observed_angle_deg")
+                az_fallback = surviving[extra_i].get("azimuth_deg")
+                old_az = float(obs_az if obs_az is not None else (az_fallback if az_fallback is not None else 0.0))
                 assigned_corridor[extra_i] = dest_c
                 new_az = corridors[dest_c].center_deg
                 surviving[extra_i]["azimuth_deg"] = new_az

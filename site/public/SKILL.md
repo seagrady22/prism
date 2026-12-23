@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Python 3.10+ (zero core dependencies). Works with Claude Code, Cursor, Codex, Antigravity, Windsurf, and any MCP or SKILL.md agent."
 metadata:
   author: "Sean Grady"
-  version: "0.20.0"
+  version: "0.21.0a1"
   homepage: "https://prismhz.dev"
   repository: "https://github.com/seagrady22/prism"
 ---
@@ -19,7 +19,7 @@ Give your coding agent 4-8x smaller code maps on CPU (zero dependencies, zero LL
 - **Prism vs. raw `Read`:**
   - **`> 150` lines (`> 400` tok) or `>= 3` files:** call `prism_skeleton` (`4,000`-tok cap; `> 10k`-tok `.md` -> headings TOC) or `prism_packet` first.
   - **`<= 400` tokens or pre-edit lines:** raw `Read` (auto-passthrough `<= 400` tok). Read `AGENTS.md` raw; always `prism_hydrate` or raw `Read` before editing `.tsx`/`.jsx`.
-  - **Coverage:** 8 core extractors (Python, C/C++/CUDA, TS/JS/TSX, Rust, Go, Zig, SQL, Markdown) + 1,247 lightweight extractors across 5,900 file suffixes.
+  - **Coverage:** 8 core extractors (Python, C/C++/CUDA, TS/JS/TSX, Rust, Go, Zig, SQL, Markdown) + 1,246 lightweight extractors across 5,901 file suffixes.
 - **7 Read-Only MCP Tools (`< 1,000` tok schema):**
   - `prism_skeleton(paths, task?, sidechain_key_ids?, band_gains?, max_tokens=4000, passthrough_below_tokens=400)` — addressed map; supports `blind=True` and `pack="lossless"|"dense"|"fast"`.
   - `prism_hydrate(path, event_ids?, lines?, include_constants=false, allow_large=false)` — **mandatory before any edit**; verbatim spans, line ranges (`["10-45"]`), or constants.

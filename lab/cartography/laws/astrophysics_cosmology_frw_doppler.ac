@@ -1,0 +1,81 @@
+# Astrophysics, Flat-Universe FRW Cosmology (Planck 2018), Cosmological Redshift &
+# Inverse-Square Flux Dimming, Bondi Relativistic Doppler k-Calculus,
+# 16-Bit Signed CCD Charge-Blooming Clamp & 24-Hour Sidereal Right Ascension Lattice.
+# Pure exact-rational Q exercising ALL SIX conservation classes simultaneously (15th full-6-class domain):
+#   1. Product (Q×)     : one_plus_z * scale_a = 1, one_plus_z * z_frac = z_out,
+#                         scale_a^2 = scale_a_sq (inverse-square dimming!),
+#                         inv_gamma * lorentz_gamma = 1, doppler_beta * lorentz_gamma = proper_u,
+#                         rho_crit * omega_m = rho_m_out, rho_crit * omega_l = rho_l_out,
+#                         rho_crit * omega_r = rho_r_out
+#   2. Affine (Q)       : omega_m + omega_l + omega_r = 1 (Flat Friedmann k=0 closure!),
+#                         scale_a + z_frac = 1, one_plus_z - z_out = 1,
+#                         adu_readout + adu_bloom_overflow - adu_photons = 0
+#   3. Quadratic (Q²)   : lorentz_gamma^2 - proper_u^2 = 1 (Minkowski hyperbola) AND
+#                         doppler_beta^2 + inv_gamma^2 = 1 (velocity-dilation circle!)
+#   4. Euclidean (mq+r) : 24 * sidereal_day + ra_hour = hr_out (24h IAU Right Ascension clock!)
+#   5. Lattice (Z)      : hr_out - north_half - south_half = 1
+#   6. Partition (B)    : is_white_dwarf + is_core_collapse = 1
+domain astrophysics_cosmology_frw_doppler
+
+law flat_frw_density_simplex
+    # Flat-universe Friedmann closure (Omega_m + Omega_Lambda + Omega_r = 1) over (rho_m, rho_l, rho_r) > 0
+    for rho_m in [1, 2, 3]
+    for rho_l in [1, 2, 3]
+    for rho_r in [1, 2, 3]
+    expect rho_m_out = rho_m
+    expect rho_l_out = rho_l
+    expect rho_r_out = rho_r
+    expect rho_crit = rho_m + rho_l + rho_r
+    expect omega_m = rho_m / (rho_m + rho_l + rho_r)
+    expect omega_l = rho_l / (rho_m + rho_l + rho_r)
+    expect omega_r = rho_r / (rho_m + rho_l + rho_r)
+
+law cosmological_redshift_scale_factor
+    # Cosmic scale factor a = 1 / (1 + z), lookback fraction z/(1+z) = 1 - a,
+    # and square-law flux dimming a^2 = 1/(1+z)^2 (empty-space Big-Bang pole at z = -1!)
+    for z in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    expect z_out = z
+    expect one_plus_z = 1 + z
+    expect scale_a = 1 / (1 + z)
+    expect z_frac = z / (1 + z)
+    expect scale_a_sq = 1 / ((1 + z) * (1 + z))
+
+law bondi_relativistic_doppler_k_calculus
+    # Bondi k-factor relativistic Doppler spectroscopy (k = sqrt((1+beta)/(1-beta)) > 1):
+    # Simultaneous Minkowski hyperbola (gamma^2 - u^2 = 1) & velocity-dilation circle (beta^2 + 1/gamma^2 = 1)!
+    # Empty-space light-cone pole at k = 0!
+    for k in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect lorentz_gamma = (k * k + 1) / (2 * k)
+    expect proper_u = (k * k - 1) / (2 * k)
+    expect doppler_beta = (k * k - 1) / (k * k + 1)
+    expect inv_gamma = (2 * k) / (k * k + 1)
+
+law ccd_16bit_charge_bloom_clamp
+    # Symmetric +/-32767 ADU signed 16-bit astronomical CCD clamp (knees -32767, +32767 in empty space!)
+    # Conserves readout ADU + blooming overflow = raw incident charge.
+    for adu in [-60000, -45000, -36000, -20000, -8000, 0, 8000, 20000, 36000, 45000, 60000]
+    expect adu_photons = adu
+    expect adu_readout = -32767 if adu <= -32767 else (32767 if adu >= 32767 else adu)
+    expect adu_bloom_overflow = adu + 32767 if adu <= -32767 else (adu - 32767 if adu >= 32767 else 0)
+
+law sidereal_24h_right_ascension_lattice
+    # IAU 24-hour sidereal Right Ascension decomposition (24 * day + ra_hour = hr) + hemisphere parity lattice (Z)
+    for hr in [0, 1, 11, 23, 24, 25, 35, 47, 48, 49, 59, 71, 72, 73, 83, 95]
+    expect hr_out = hr
+    expect sidereal_day = hr // 24
+    expect ra_hour = hr % 24
+    expect north_half = hr // 2
+    expect south_half = (hr - 1) // 2
+
+law chandrasekhar_mass_stability_partition
+    # Binary stellar remnant stability partition relative to Chandrasekhar limit m_ch
+    for m_ch in [1, 2, 3, 4, 5]
+    for m_core in [1, 2, 3, 4, 5]
+    expect is_white_dwarf = m_core <= m_ch
+    expect is_core_collapse = m_core > m_ch
+
+law astrometric_guiding_tolerance_band
+    # Symmetric telescope autoguider tracking band |guide_err| <= guide_tol
+    for guide_tol in [1, 2, 3, 4]
+    for guide_err in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect on_guide_star = guide_err <= guide_tol and -guide_err <= guide_tol

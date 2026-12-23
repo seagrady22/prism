@@ -1005,6 +1005,8 @@ def _resolve_base_branch_and_merge_base(
 ) -> tuple[str | None, str | None]:
     if not _is_git_repo(repo_dir):
         return None, None
+    if explicit_base is not None:
+        explicit_base = _validate_git_ref(explicit_base)
     candidates = [explicit_base] if explicit_base else ["main", "master", "codex/clock-boundary"]
     for cand in candidates:
         if not cand or cand == current_branch:
@@ -1075,6 +1077,20 @@ def _discover_ac_files_at_rev(repo_dir: Path, rev: str, explicit_ac: Sequence[st
     return valid
 
 
+def _validate_git_ref(ref: str, *, allow_range: bool = False) -> str:
+    """Reject leading-dash, range-smuggled, or control-character git revision specs to block option injection."""
+    raw = str(ref or "").strip()
+    if not raw or raw.startswith("-") or any(c.isspace() or ord(c) < 32 for c in raw):
+        raise SecurityError(f"Unsafe git revision rejected (possible option injection): {ref!r}")
+    if ".." in raw:
+        if not allow_range:
+            raise SecurityError(f"Range syntax not permitted in single git revision: {ref!r}")
+        for part in re.split(r"\.{2,3}", raw):
+            if part and part.startswith("-"):
+                raise SecurityError(f"Unsafe git revision range rejected (possible option injection): {ref!r}")
+    return raw
+
+
 def _resolve_revisions(
     repo_dir: Path,
     *,
@@ -1101,31 +1117,37 @@ def _resolve_revisions(
         else:
             raw_revs = [str(r).strip() for r in revs if str(r).strip()]
             spec_label = ",".join(raw_revs)
-    if not raw_revs and use_tags:
-        rc, out, _ = _git_run(repo_dir, ["tag", "--sort=creatordate"])
-        if rc == 0:
-            tags = [t.strip() for t in out.splitlines() if t.strip()]
-            raw_revs = tags[-max(1, max_commits) :]
-        spec_label = f"tags(last {len(raw_revs)})"
-    elif rev_range:
-        rc, out, _ = _git_run(repo_dir, ["rev-list", "--reverse", f"-n{max(1, max_commits)}", rev_range])
-        if rc == 0:
+    if not raw_revs:
+        if use_tags:
+            rc, out, _ = _git_run(repo_dir, ["tag", "--sort=creatordate"])
+            if rc == 0:
+                tags = [t.strip() for t in out.splitlines() if t.strip()]
+                raw_revs = tags[-max(1, max_commits) :]
+            spec_label = f"tags(last {len(raw_revs)})"
+        elif rev_range:
+            safe_range = _validate_git_ref(rev_range, allow_range=True)
+            rc, out, _ = _git_run(repo_dir, ["rev-list", "--reverse", f"-n{max(1, max_commits)}", safe_range])
+            if rc != 0:
+                raise ValueError(f"Invalid git revision range: {rev_range!r}")
             raw_revs = [h.strip() for h in out.splitlines() if h.strip()]
-        if ".." in rev_range:
-            base_ref = rev_range.split("..", 1)[0].strip()
-            if base_ref:
-                rc_b, base_sha, _ = _git_run(repo_dir, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
-                if rc_b == 0 and base_sha.strip() and base_sha.strip() not in raw_revs:
-                    raw_revs.insert(0, base_sha.strip())
-        spec_label = rev_range
-    else:
-        rc, out, _ = _git_run(repo_dir, ["rev-list", "--reverse", f"-n{max(1, max_commits)}", "HEAD"])
-        if rc == 0:
-            raw_revs = [h.strip() for h in out.splitlines() if h.strip()]
-        if merge_base_sha and merge_base_sha not in raw_revs:
-            # Ensure fork point is anchored at the start of the orbit when on a feature branch
-            raw_revs.insert(0, merge_base_sha)
-        spec_label = f"HEAD~{max(0, len(raw_revs) - 1)}..HEAD" if raw_revs else "HEAD"
+            if ".." in safe_range:
+                base_ref = safe_range.split("..", 1)[0].strip()
+                if base_ref:
+                    safe_base = _validate_git_ref(base_ref)
+                    rc_b, base_sha, _ = _git_run(repo_dir, ["rev-parse", "--verify", f"{safe_base}^{{commit}}"])
+                    if rc_b == 0 and base_sha.strip() and base_sha.strip() not in raw_revs:
+                        raw_revs.insert(0, base_sha.strip())
+            if not raw_revs:
+                raise ValueError(f"Git revision range resolved to zero commits: {rev_range!r}")
+            spec_label = safe_range
+        else:
+            rc, out, _ = _git_run(repo_dir, ["rev-list", "--reverse", f"-n{max(1, max_commits)}", "HEAD"])
+            if rc == 0:
+                raw_revs = [h.strip() for h in out.splitlines() if h.strip()]
+            if merge_base_sha and merge_base_sha not in raw_revs:
+                # Ensure fork point is anchored at the start of the orbit when on a feature branch
+                raw_revs.insert(0, merge_base_sha)
+            spec_label = f"HEAD~{max(0, len(raw_revs) - 1)}..HEAD" if raw_revs else "HEAD"
 
     resolved: list[tuple[str, str, str, str]] = []
     seen: set[str] = set()
@@ -1133,7 +1155,11 @@ def _resolve_revisions(
         if ref == "WORKTREE":
             resolved.append(("WORKTREE", "WORKTREE", datetime.date.today().isoformat(), "working tree"))
             continue
-        rc, out, _ = _git_run(repo_dir, ["show", "-s", "--format=%H|%h|%ad|%s", "--date=short", ref])
+        safe_ref = _validate_git_ref(ref)
+        rc_c, commit_sha, _ = _git_run(repo_dir, ["rev-parse", "--verify", f"{safe_ref}^{{commit}}"])
+        if rc_c != 0 or not commit_sha.strip():
+            raise ValueError(f"Unknown or non-commit git revision: {ref!r}")
+        rc, out, _ = _git_run(repo_dir, ["show", "-s", "--format=%H|%h|%ad|%s", "--date=short", commit_sha.strip()])
         if rc != 0 or not out.strip():
             raise ValueError(f"Unknown git revision: {ref!r}")
         line = out.splitlines()[0]
@@ -2088,9 +2114,15 @@ class _SafeHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _download_https_capped(url: str, *, max_bytes: int = 5_000_000, timeout: int = 20) -> bytes:
+    try:
+        from importlib.metadata import version as _pkg_version
+        _prism_ver = _pkg_version("prism-tokens")
+    except Exception:
+        _prism_ver = "0.21.0a1"
+
     _validate_public_https_url(url)
     opener = urllib.request.build_opener(_SafeHTTPSRedirectHandler())
-    req = urllib.request.Request(url, headers={"User-Agent": "prism-helix/0.20.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": f"prism-helix/{_prism_ver}"})
     chunks: list[bytes] = []
     total = 0
     with opener.open(req, timeout=timeout) as resp:

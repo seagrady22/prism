@@ -3,7 +3,7 @@
   "name": "io.github.seagrady22/prism",
   "title": "Prism — Token Skeletons, Exact Hydration & Codebase X-Ray",
   "description": "4-8x smaller code maps with 100% byte-exact hydration on demand. Zero deps, <1k-token MCP.",
-  "version": "0.20.0",
+  "version": "0.21.0a1",
   "websiteUrl": "https://prismhz.dev",
   "repository": {
     "url": "https://github.com/seagrady22/prism",
@@ -14,7 +14,7 @@
     {
       "registryType": "pypi",
       "identifier": "prism-tokens",
-      "version": "0.20.0",
+      "version": "0.21.0a1",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

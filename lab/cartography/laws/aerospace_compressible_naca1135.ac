@@ -1,0 +1,78 @@
+# Aerospace & Compressible Gas Dynamics (NACA Report 1135, Diatomic Air gamma = 7/5):
+# Isentropic Stagnation Enthalpy Balance, Rankine-Hugoniot Normal Shock Relations,
+# Airfoil Lift-Drag Glide Polar (S^1), Control-Surface Flap Deflection Clamp,
+# 16-Point Compass Rose Heading Lattice, and Supersonic/ILS Flight Envelope.
+# Grounded in NACA Report 1135 (gamma = 7/5 => (gamma-1)/2 = 1/5, (gamma+1)/(gamma-1) = 6) —
+# pure exact-rational Q exercising ALL SIX conservation classes simultaneously (13th full-6-class domain):
+#   1. Product (Q×)     : m1_sq * vel_ratio = m2_sq * p_ratio (Rankine-Hugoniot mass flux!),
+#                         rho_ratio * vel_ratio = 1, t0_over_t * t_over_t0 = 1,
+#                         ke_ratio * t_over_t0 = ke_frac, mach_out^2 = mach_sq,
+#                         glideslope_ld * drag_lift = 1, drag_lift * lift_cos = drag_sin
+#   2. Affine (Q)       : t_over_t0 + ke_frac = 1 (First-Law stagnation enthalpy!),
+#                         t0_over_t - ke_ratio = 1, 5 * ke_ratio - mach_sq = 0,
+#                         flap_actual + flap_trim_sat - flap_cmd_in = 0
+#   3. Quadratic (Q²)   : lift_cos^2 + drag_sin^2 = 1 (glideslope force circle!)
+#   4. Euclidean (mq+r) : 16 * rev_turn + heading_sector = step_out (16-point compass rose!)
+#   5. Lattice (Z)      : step_out - port_half - stbd_half = 1
+#   6. Partition (B)    : is_supersonic + is_subsonic = 1
+domain aerospace_compressible_naca1135
+
+law isentropic_stagnation_enthalpy_air
+    # NACA 1135 Eq. 43 for diatomic air (gamma = 7/5): T0/T = 1 + M^2/5.
+    # Exact First-Law enthalpy partition: T/T0 + (M^2/5)/(1 + M^2/5) = 1.
+    for m in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    expect mach_out = m
+    expect mach_sq = m * m
+    expect ke_ratio = (m * m) / 5
+    expect t0_over_t = (5 + m * m) / 5
+    expect t_over_t0 = 5 / (5 + m * m)
+    expect ke_frac = (m * m) / (5 + m * m)
+
+law rankine_hugoniot_normal_shock_air
+    # NACA 1135 Eqs. 93-96 normal shock across upstream Mach squared q = M1^2 > 1 (gamma = 7/5):
+    # Discovers mass-flux conservation p_ratio * m2_sq = vel_ratio * m1_sq and poles q = 1/7, q = -5!
+    for q in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect m1_sq = q
+    expect m2_sq = (q + 5) / (7 * q - 1)
+    expect rho_ratio = (6 * q) / (q + 5)
+    expect vel_ratio = (q + 5) / (6 * q)
+    expect p_ratio = (7 * q - 1) / 6
+
+law airfoil_glide_polar_circle
+    # Exact rational glide-angle parameterization a = tan(theta/2):
+    # lift_cos^2 + drag_sin^2 = 1, glideslope_ld * drag_lift = 1; poles at a = +/-1, a = 0!
+    for a in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect lift_cos = (1 - a * a) / (1 + a * a)
+    expect drag_sin = (2 * a) / (1 + a * a)
+    expect glideslope_ld = (1 - a * a) / (2 * a)
+    expect drag_lift = (2 * a) / (1 - a * a)
+
+law control_surface_flap_clamp
+    # Symmetric +/-30 deg aileron/flap travel clamp (knees -30 and +30 sit in empty space!)
+    # Conserves actual deflection + authority trim saturation = commanded deflection.
+    for flap_cmd in [-60, -45, -35, -20, -10, 0, 10, 20, 35, 45, 60]
+    expect flap_cmd_in = flap_cmd
+    expect flap_actual = -30 if flap_cmd <= -30 else (30 if flap_cmd >= 30 else flap_cmd)
+    expect flap_trim_sat = flap_cmd + 30 if flap_cmd <= -30 else (flap_cmd - 30 if flap_cmd >= 30 else 0)
+
+law compass_16_sector_avionics_lattice
+    # 16-point compass rose heading decomposition (16 * q + r = step) + port/starboard parity lattice (Z)
+    for step in [0, 1, 7, 15, 16, 17, 23, 31, 32, 33, 39, 47, 48, 49, 55, 63]
+    expect step_out = step
+    expect rev_turn = step // 16
+    expect heading_sector = step % 16
+    expect port_half = step // 2
+    expect stbd_half = (step - 1) // 2
+
+law supersonic_mach_regime_partition
+    # Binary flight regime partition v_air vs a_sound (Mach >= 1 supersonic vs Mach < 1 subsonic)
+    for a_sound in [1, 2, 3, 4, 5]
+    for v_air in [1, 2, 3, 4, 5]
+    expect is_supersonic = v_air >= a_sound
+    expect is_subsonic = v_air < a_sound
+
+law ils_localizer_glideslope_band
+    # Symmetric Instrument Landing System (ILS) localizer corridor |loc_err| <= loc_tol
+    for loc_tol in [1, 2, 3, 4]
+    for loc_err in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect on_localizer = loc_err <= loc_tol and -loc_err <= loc_tol

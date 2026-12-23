@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Python 3.10+ (zero core dependencies). Works with Claude Code, Cursor, Codex, Antigravity, Windsurf, and any MCP or SKILL.md agent."
 metadata:
   author: "Sean Grady"
-  version: "0.20.0"
+  version: "0.21.0a1"
   homepage: "https://prismhz.dev"
   repository: "https://github.com/seagrady22/prism"
 ---

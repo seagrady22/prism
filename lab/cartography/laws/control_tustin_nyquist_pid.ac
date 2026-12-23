@@ -1,0 +1,80 @@
+# Digital Control Theory, Bode Sensitivity (S + T = 1), Bilinear Tustin Z-Transform,
+# All-Pass Nyquist Circle, 3-Term PID Gain Simplex, Anti-Windup Saturation & 10ms RTOS Frame Lattice.
+# Grounded in Classical & Digital Feedback Control Theory (Bode, Nyquist, Tustin, PID Anti-Windup) —
+# pure exact-rational Q exercising ALL SIX conservation classes simultaneously (10th full-6-class domain):
+#   1. Product (Q×)     : loop_gain * inv_gain = 1, sens_s * loop_gain = comp_t,
+#                         tustin_z * tustin_inv = 1, one_plus_nyq * w_freq = nyq_im,
+#                         w_p * k_sum = kp_out, w_i * k_sum = ki_out, w_d * k_sum = kd_out
+#   2. Affine (Q)       : sens_s + comp_t = 1 (Bode sensitivity conservation!),
+#                         w_p + w_i + w_d = 1 (3-term PID gain simplex!),
+#                         u_actuated + u_windup = u_in (PID anti-windup conservation!),
+#                         one_plus_nyq - nyq_re = 1
+#   3. Quadratic (Q²)   : nyq_re^2 + nyq_im^2 = 1 (all-pass unit-gain Nyquist circle!)
+#   4. Euclidean (mq+r) : 10 * ctrl_frame + frame_phase = tick_out
+#   5. Lattice (Z)      : tick_out - half_tick - prev_half_tick = 1
+#   6. Partition (B)    : is_stable + is_unstable = 1
+domain control_tustin_nyquist_pid
+
+law bode_sensitivity_conservation
+    # Closed-loop feedback identity S + T = 1 for open-loop loop gain L = g_num / g_den:
+    # S = g_den / (g_num + g_den), T = g_num / (g_num + g_den), S * L = T!
+    for g_num in [1, 2, 3, 4, 5]
+    for g_den in [1, 2, 3, 4]
+    expect comp_t = g_num / (g_num + g_den)
+    expect sens_s = g_den / (g_num + g_den)
+    expect loop_gain = g_num / g_den
+    expect inv_gain = g_den / g_num
+
+law tustin_bilinear_nyquist_circle
+    # Bilinear Tustin s <-> z conformal transform + unit-gain all-pass Nyquist locus on S^1:
+    # Unobserved Nyquist foldover poles w = +1 and w = -1 lie in empty space!
+    for w in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect w_freq = w
+    expect tustin_z = (1 + w) / (1 - w)
+    expect tustin_inv = (1 - w) / (1 + w)
+    expect nyq_re = (1 - w * w) / (1 + w * w)
+    expect nyq_im = (2 * w) / (1 + w * w)
+    expect one_plus_nyq = 2 / (1 + w * w)
+
+law pid_three_term_gain_simplex
+    # Normalized 3-term PID authority weights (w_p + w_i + w_d = 1) over (kp, ki, kd) > 0
+    for kp in [1, 2, 3]
+    for ki in [1, 2, 3]
+    for kd in [1, 2, 3]
+    expect kp_out = kp
+    expect ki_out = ki
+    expect kd_out = kd
+    expect k_sum = kp + ki + kd
+    expect w_p = kp / (kp + ki + kd)
+    expect w_i = ki / (kp + ki + kd)
+    expect w_d = kd / (kp + ki + kd)
+
+law pid_anti_windup_saturation
+    # Symmetric PWM actuator clamp on [-100, +100]% (knees -100 and +100 sit in empty space!)
+    # Conserves actuated command + back-calculation anti-windup residual = raw controller command.
+    for u_cmd in [-180, -150, -120, -60, -20, 0, 20, 60, 120, 150, 180]
+    expect u_in = u_cmd
+    expect u_actuated = -100 if u_cmd <= -100 else (100 if u_cmd >= 100 else u_cmd)
+    expect u_windup = u_cmd + 100 if u_cmd <= -100 else (u_cmd - 100 if u_cmd >= 100 else 0)
+
+law rtos_10ms_control_frame_lattice
+    # 100 Hz (10 ms) real-time control tick decomposition (Euclidean 10*q + r = tick) + half-tick lattice (Z)
+    for tick in [0, 2, 5, 9, 10, 11, 15, 19, 20, 21, 25, 29, 30, 31, 35, 39]
+    expect tick_out = tick
+    expect ctrl_frame = tick // 10
+    expect frame_phase = tick % 10
+    expect half_tick = tick // 2
+    expect prev_half_tick = (tick - 1) // 2
+
+law gain_margin_stability_partition
+    # Binary closed-loop stability margin partition loop_mag vs margin_lim
+    for margin_lim in [1, 2, 3, 4, 5]
+    for loop_mag in [1, 2, 3, 4, 5]
+    expect is_stable = loop_mag <= margin_lim
+    expect is_unstable = loop_mag > margin_lim
+
+law tracking_deadband_envelope
+    # Symmetric setpoint tracking deadband |track_err| <= deadband
+    for deadband in [1, 2, 3, 4]
+    for track_err in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect in_deadband = track_err <= deadband and -track_err <= deadband

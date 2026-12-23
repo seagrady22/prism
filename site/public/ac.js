@@ -809,6 +809,7 @@ async function main() {
   const tabHinges = $("tabHinges");
   const tabManifolds = $("tabManifolds");
   const tabIsomers = $("tabIsomers");
+  const tabCodegen = $("tabCodegen");
   const paneCodata = $("paneCodata");
   const panePubchem = $("panePubchem");
   const panePlatonic = $("panePlatonic");
@@ -816,7 +817,9 @@ async function main() {
   const paneHinges = $("paneHinges");
   const paneManifolds = $("paneManifolds");
   const paneIsomers = $("paneIsomers");
+  const paneCodegen = $("paneCodegen");
 
+  let onCodegenShow = null;
   function switchTab(which) {
     if (paneCodata) paneCodata.hidden = which !== "codata";
     if (panePubchem) panePubchem.hidden = which !== "pubchem";
@@ -825,6 +828,7 @@ async function main() {
     if (paneHinges) paneHinges.hidden = which !== "hinges";
     if (paneManifolds) paneManifolds.hidden = which !== "manifolds";
     if (paneIsomers) paneIsomers.hidden = which !== "isomers";
+    if (paneCodegen) paneCodegen.hidden = which !== "codegen";
     tabCodata?.setAttribute("aria-pressed", String(which === "codata"));
     tabPubchem?.setAttribute("aria-pressed", String(which === "pubchem"));
     tabPlatonic?.setAttribute("aria-pressed", String(which === "platonic"));
@@ -832,6 +836,8 @@ async function main() {
     tabHinges?.setAttribute("aria-pressed", String(which === "hinges"));
     tabManifolds?.setAttribute("aria-pressed", String(which === "manifolds"));
     tabIsomers?.setAttribute("aria-pressed", String(which === "isomers"));
+    tabCodegen?.setAttribute("aria-pressed", String(which === "codegen"));
+    if (which === "codegen" && onCodegenShow) onCodegenShow();
   }
   tabCodata?.addEventListener("click", () => switchTab("codata"));
   tabPubchem?.addEventListener("click", () => switchTab("pubchem"));
@@ -840,6 +846,7 @@ async function main() {
   tabHinges?.addEventListener("click", () => switchTab("hinges"));
   tabManifolds?.addEventListener("click", () => switchTab("manifolds"));
   tabIsomers?.addEventListener("click", () => switchTab("isomers"));
+  tabCodegen?.addEventListener("click", () => switchTab("codegen"));
 
   const data = await fetch("data/helix_ac_lab.json").then((r) => {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -853,9 +860,11 @@ async function main() {
   initHinges(data.hinges_and_lattice);
   initManifolds(data.conservation_taxonomy);
   initIsomers(data.isomorphism_map);
+  onCodegenShow = initCodegen(data.codegen_showcase || [], data.codegen_coverage || null);
   initCorpus(data.ac_catalog || []);
   renderDatasetsAndPrompts(data);
   if (location.hash === "#isomers") switchTab("isomers");
+  if (location.hash === "#codegen") switchTab("codegen");
 }
 
 // -------------------------------------------- Domain E: Engine #9 MinMax Hinges + Q vs Z-Lattice
@@ -1490,6 +1499,200 @@ function initIsomers(isoMap) {
 
   renderGraph();
   renderList();
+}
+
+// -------------------------------------------- Domain H: .AC -> Python / Julia / JS Code Synthesis
+function initCodegen(items, cov) {
+  const parityTag = $("codegenParityTag");
+  if (parityTag && cov && cov.total_rules) {
+    parityTag.textContent = `${cov.supported_rules}/${cov.total_rules} RULES (${cov.coverage_pct}%) · ${cov.languages}/6 LANGS · 0-ULP`;
+  }
+  const domEl = $("codegenDomains");
+  const invEl = $("codegenInvariants");
+  const titleEl = $("codegenTitle");
+  const statsEl = $("codegenStats");
+  const outEl = $("codegenOut");
+  const copyBtn = $("codegenCopyBtn");
+  const withTestsBtn = $("cgWithTestsBtn");
+  const langBtns = {
+    python: $("cgLangPython"),
+    julia: $("cgLangJulia"),
+    javascript: $("cgLangJs"),
+    c: $("cgLangC"),
+    fortran: $("cgLangFortran"),
+    rust: $("cgLangRust"),
+  };
+  const langNotes = {
+    python: "Python stdlib Fraction: arbitrary precision, native floor // and %, explicit non-bool coercion prevents bool <: int traps.",
+    julia: "Julia Rational{BigInt}: native // rationals with Euclidean fld/mod (never truncating div/rem) and zero external packages.",
+    javascript: "JavaScript BigInt Q: avoids IEEE-754 53-bit float drift; explicit qFloorDiv/qMod fixes truncating BigInt division on negatives.",
+    c: "ISO C11 (-std=c11 -Wall -Wextra -Werror): PrismQ int64_t header, q_floor_div matches Python/Julia floor semantics, has_* presence flags.",
+    fortran: "ISO Fortran 2008 (gfortran -std=f2008 -Wall -Werror): compiler-enforced pure functions, iso_fortran_env::int64, 132-col wrapped free form.",
+    rust: "Safe Rust 2021 (#![forbid(unsafe_code)], -D warnings): 128-bit exact Q rationals, Option<Q> maps empty-space poles cleanly to None.",
+  };
+  const cliEl = $("codegenCliCmd");
+  const noteEl = $("codegenLangNote");
+  if (!items || !items.length) return;
+
+  let activeItem = items[0];
+  let activeLang = "python";
+  let includeTests = false;
+  const bundleCache = new Map();
+  let codegenLoaded = false;
+
+  function activeBundle() {
+    if (!activeItem) return null;
+    if (activeItem.code) return activeItem;
+    return bundleCache.get(activeItem.domain) || null;
+  }
+
+  function currentSource() {
+    const b = activeBundle();
+    if (!b) return "";
+    if (includeTests && b.code_with_tests && b.code_with_tests[activeLang]) {
+      return b.code_with_tests[activeLang];
+    }
+    return (b.code && b.code[activeLang]) || "";
+  }
+
+  async function ensureBundleLoaded(item) {
+    if (!item || item.code || bundleCache.has(item.domain) || !item.bundle) {
+      renderCode();
+      return;
+    }
+    if (outEl && activeItem && activeItem.domain === item.domain) {
+      outEl.textContent = `Loading ${item.file} (6 exact-rational languages + self-test harnesses)…`;
+    }
+    try {
+      const payload = await fetch(item.bundle).then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      });
+      bundleCache.set(item.domain, payload);
+    } catch (err) {
+      if (outEl && activeItem && activeItem.domain === item.domain) {
+        outEl.textContent = `Failed to load ${item.bundle}: ${err.message}`;
+      }
+      return;
+    }
+    renderCode();
+  }
+
+  function renderCode() {
+    if (!activeItem) return;
+    const b = activeBundle();
+    const testLangs = activeItem.test_languages || Object.keys((b && b.code_with_tests) || {});
+    const hasTests = testLangs.includes(activeLang);
+    const useTests = includeTests && hasTests;
+    const src = currentSource();
+    const testRunHints = {
+      python: " | python3",
+      julia: " > out.jl && julia out.jl",
+      javascript: " > out.js && node out.js",
+      c: " > out.c && cc -std=c11 -Wall -Wextra -Werror -DPRISM_AC_SELF_TEST out.c -o out && ./out",
+      fortran: " > out.f90 && gfortran -std=f2008 -Wall -Werror out.f90 -o out && ./out",
+      rust: " > out.rs && rustc --test --edition=2021 -D warnings out.rs -o out && ./out",
+    };
+    if (titleEl) titleEl.textContent = `${activeItem.file} → ${activeLang}${useTests ? " (+self-tests)" : ""}`;
+    if (cliEl) cliEl.textContent = `prism ac codegen lab/cartography/laws/${activeItem.file} --lang ${activeLang}${useTests ? ` --with-tests${testRunHints[activeLang] || ""}` : ""}`;
+    if (noteEl) noteEl.textContent = langNotes[activeLang] || "";
+    if (withTestsBtn) {
+      withTestsBtn.disabled = !hasTests;
+      withTestsBtn.setAttribute("aria-pressed", String(useTests));
+    }
+    if (outEl) {
+      outEl.textContent = b ? src : `Select ${activeItem.file} to load 6-language synthesized source…`;
+    }
+    for (const [k, btn] of Object.entries(langBtns)) {
+      btn?.setAttribute("aria-pressed", String(k === activeLang));
+    }
+    if (statsEl) {
+      statsEl.textContent = "";
+      for (const [k, v] of [
+        ["Compiled Rules", String(activeItem.output_count)],
+        ["Conservation Contracts", String(activeItem.invariant_count)],
+        ["Classes", `${(activeItem.conservation_classes || []).length}/6`],
+        ["Pole Guards", String(activeItem.pole_guard_count || 0)],
+        ["Self-Tests", `${testLangs.length}/6 langs`],
+      ]) {
+        const s = document.createElement("span");
+        s.textContent = `${k}: `;
+        const bEl = document.createElement("b");
+        bEl.textContent = v;
+        s.appendChild(bEl);
+        statsEl.appendChild(s);
+      }
+    }
+    if (invEl) {
+      invEl.textContent = "";
+      for (const eq of activeItem.invariants || []) {
+        const row = document.createElement("div");
+        row.className = "row";
+        row.style.padding = "4px 6px";
+        row.style.borderBottom = "1px solid var(--line)";
+        const c = document.createElement("code");
+        c.textContent = eq;
+        row.appendChild(c);
+        invEl.appendChild(row);
+      }
+    }
+  }
+
+  function renderDomains() {
+    if (!domEl) return;
+    domEl.textContent = "";
+    for (const it of items) {
+      const btn = document.createElement("button");
+      btn.style.display = "flex";
+      btn.style.width = "100%";
+      btn.style.justifyContent = "space-between";
+      btn.style.alignItems = "center";
+      btn.style.margin = "4px 0";
+      btn.style.textAlign = "left";
+      btn.setAttribute("aria-pressed", String(activeItem.domain === it.domain));
+      const left = document.createElement("span");
+      left.textContent = it.title;
+      const right = document.createElement("span");
+      right.className = "tag ver";
+      right.textContent = `${it.invariant_count} inv · ${it.output_count} rules`;
+      btn.append(left, right);
+      btn.addEventListener("click", () => {
+        activeItem = it;
+        renderDomains();
+        ensureBundleLoaded(it);
+      });
+      domEl.appendChild(btn);
+    }
+  }
+
+  for (const [lang, btn] of Object.entries(langBtns)) {
+    btn?.addEventListener("click", () => {
+      activeLang = lang;
+      ensureBundleLoaded(activeItem);
+    });
+  }
+  withTestsBtn?.addEventListener("click", () => {
+    includeTests = !includeTests;
+    ensureBundleLoaded(activeItem);
+  });
+  copyBtn?.addEventListener("click", () => {
+    const src = currentSource();
+    if (navigator.clipboard && src) {
+      navigator.clipboard.writeText(src).then(() => {
+        copyBtn.textContent = "Copied ✓";
+        setTimeout(() => { copyBtn.textContent = "Copy Code"; }, 1400);
+      });
+    }
+  });
+
+  renderDomains();
+  renderCode();
+  return () => {
+    if (!codegenLoaded) {
+      codegenLoaded = true;
+      ensureBundleLoaded(activeItem);
+    }
+  };
 }
 
 main().catch((err) => announce(`Failed to load .AC Observatory data: ${err.message}`));
