@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Python 3.10+ (zero core dependencies) for optional CLI linting/watchdog; the 4-part contract works in any LLM or coding agent with zero tooling."
 metadata:
   author: "Sean Grady"
-  version: "0.21.0b3"
+  version: "0.21.0b4"
   homepage: "https://prismhz.dev"
   repository: "https://github.com/seagrady22/prism"
 ---

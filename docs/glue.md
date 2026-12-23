@@ -1,6 +1,49 @@
-# Glue in Prism 0.21.0b3
+# Glue in Prism 0.21.0b4
 
 Glue is an experimental local planner. It helps a team find a question that separates competing interpretations of its acceptance criteria. Run it with Python 3.10 or later. It requires no model, credentials or network.
+
+## Challenge a memory strategy
+
+Suppose the question is whether two segments match. A machine can remember all the short matches it has seen and still reject the first long one. The following example trains on complete records through length five and asks about length seven.
+
+```python
+from itertools import product
+from prism import glue
+
+def observe(name, symbols, separator, invert):
+    req = dict(family=name, revision="v1", authority="bench",
+               alphabet=list(symbols), depth=5, evidence=[])
+    scope = glue.memory(req)["scope"]
+    for n in range(1, 6):
+        for word in product(symbols, repeat=n):
+            pair = "".join(word).split(separator)
+            match = len(pair) == 2 and bool(pair[0]) and pair[0] == pair[1]
+            req["evidence"].append(dict(scope=scope, source="bench",
+                                        word=list(word), answer=match != invert))
+    return req
+
+profile = glue.experience(observe("remote", "rxy", "r", True))
+target = observe("local", "AB|", "|", False)
+request = dict(target=target, families=[profile], cases=[list("ABB|ABB")])
+report = glue.adapt(request)
+assert report["status"] == "replaced"
+assert report["predictions"] == [{"basis": "hypothesis", "answer": True}]
+assert glue.forecast(report, list("ABB|BBA"))["answer"] is False
+```
+
+Run the same objects through `prism glue experience donor.json` and `prism glue adapt request.json` or the `experience` and `adapt` actions of the SPL guest tool `prism_glue`. The files contain the input dictionaries as JSON. Use Python for inputs larger than the CLI limit of 256,000 bytes. The guest actions work locally with the supplied profiles. They do not automatically invoke an attached model.
+
+### How a decision changes
+
+1. Supply a complete scoped [memory experiment](#measure-the-memory-a-decision-needs) through depth D of at least three. Glue fits a second machine through D − 2. If it predicts the final two lengths perfectly, Glue keeps the full machine (`retained`) and asks nobody. A miss is a reason to search. It does not prove that a larger finite machine would fail.
+2. If there is a miss, compare the short history with up to eight family profiles. At each length count the less common result and how many such words read the same backwards. Break frequency ties by the lower palindrome count. Use the sum of absolute differences over common training lengths. Only peers with the same alphabet size and enough history qualify. Ask the nearest tied peers in name order within budget.
+3. A profile contains the family name, alphabet size, aggregate counts and compatible methods. Aggregates can reveal properties of the data. Share only approved profiles. The default seat reads their method names locally. Python hosts can pass `advisers={"remote": callback}` to `adapt`. The callback receives a ticket and an abstract strategy question and returns comma-separated method names. The host controls transport, timeouts and costs. The seat budget ranges from 0 to 9, defaults to 4 and charges one call for routing plus one per peer. Below 2, search stays local. Each adaptation starts a fresh seat.
+4. Each token is a possible delimiter. Candidate measurements compare length, distinct tokens, token frequencies, original order, reversed order, first token or last token. Each measurement maps the input to one of five outcomes (absent delimiter, repeated delimiter, empty side, same or different). Glue learns the Boolean meaning of each observed outcome locally. It tries the recommended methods first. If none fits the short history and predicts every later observation, it tries all remaining methods.
+5. The first successful group supplies the surviving rules (`replaced`). Untried alternatives might disagree on longer words. With no fit, the result is `unresolved`. The finite machine remains available in all three cases.
+
+Use `forecast` only on a trusted local report. Inputs are lists of 1 to 256 known tokens. An adaptation accepts up to 256 optional cases. An observed answer always comes from the complete table. Longer inputs receive a hypothesis from the retained machine or from unanimous surviving rules. A missing decision, disagreement or unresolved search gives `unknown`. The memory minimum and witness describe only the finite experiment. These batch comparisons can read the entire word.
+
+See the [21e experiment](release-0.21.0b4.md) for the test population, cost and a pair of policies that no amount of replay through length seven can distinguish.
 
 ## Measure the memory a decision needs
 

@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from prism._safe_io import safe_read_regular_file
-from . import discover, from_ac, memory, plan, refine, window, witness
+from . import adapt, discover, experience, from_ac, memory, plan, refine, window, witness
 
 
 def _read(path):
@@ -34,6 +34,10 @@ def main(argv=None):
     p = sub.add_parser("plan", help="compare a finite policy table and scoped evidence")
     p.add_argument("file", type=Path)
     p = sub.add_parser("memory", help="measure minimum state for a bounded stream experiment")
+    p.add_argument("file", type=Path)
+    p = sub.add_parser("experience", help="extract a transferable strategy profile")
+    p.add_argument("file", type=Path)
+    p = sub.add_parser("adapt", help="test and select a memory strategy")
     p.add_argument("file", type=Path)
     p = sub.add_parser("refine", help="challenge a count measurement with paired streams")
     p.add_argument("file", type=Path)
@@ -62,7 +66,7 @@ def main(argv=None):
         else:
             request = json.loads(_read(args.file), object_pairs_hook=_unique,
                                  parse_float=_reject, parse_constant=_reject)
-            result = {"memory": memory, "refine": refine, "plan": plan}[args.action](request)
+            result = {"adapt": adapt, "experience": experience, "memory": memory, "refine": refine, "plan": plan}[args.action](request)
         print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
     except (ValueError, ArithmeticError, RecursionError) as exc:
         print(f"prism glue: {exc}", file=sys.stderr)

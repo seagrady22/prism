@@ -23,6 +23,6 @@ body:
     attributes:
       label: Environment
       description: If you installed Prism from GitHub with pip, `pip freeze` names the exact commit.
-      placeholder: "Prism 0.21.0b3, Python 3.14, Windows 11 / macOS / Linux"
+      placeholder: "Prism 0.21.0b4, Python 3.14, Windows 11 / macOS / Linux"
     validations:
       required: true
