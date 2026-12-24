@@ -76,14 +76,17 @@ def memory(request: dict) -> dict:
     ignored = 0
     observed = {}
     for row in evidence:
-        _fields(row, ("scope", "source", "word", "answer"))
-        tokens, answer = row["word"], row["answer"]
+        if not isinstance(row, dict):
+            raise ValueError("expected observation object with word, answer (optional scope, source)")
+        norm = {"scope": scope, "source": meta["authority"], **row}
+        _fields(norm, ("scope", "source", "word", "answer"))
+        tokens, answer = norm["word"], norm["answer"]
         if (not isinstance(tokens, list) or not 1 <= len(tokens) <= depth
                 or any(_label(t) not in alphabet for t in tokens)):
             raise ValueError("expected a nonempty word within this experiment")
         if type(answer) is not bool:
             raise ValueError("expected a boolean answer")
-        if (_label(row["scope"]), _label(row["source"])) != (scope, meta["authority"]):
+        if (_label(norm["scope"]), _label(norm["source"])) != (scope, meta["authority"]):
             ignored += 1
             continue
         if observed.setdefault(tuple(tokens), answer) != answer:

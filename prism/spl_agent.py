@@ -540,7 +540,7 @@ class SPLGuestToolbox:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["plan", "refine", "memory", "experience", "adapt", "bridge", "recursive", "align", "corroborate", "step", "traps"]
+                        "action": {"type": "string", "enum": ["plan", "refine", "memory", "experience", "adapt", "bridge", "recursive", "align", "corroborate", "step", "traps", "scaffold"]
                                    + (["consult"] if self._glue_seat is not None else [])},
                         "request": {"type": "object",
                             "description": "family, revision, authority. Default plan uses questions "
@@ -851,7 +851,7 @@ class SPLGuestToolbox:
                 return payload
 
             if name == "prism_glue":
-                from prism.glue import adapt, align, bridge, corroborate, experience, memory, plan, recursive, refine, step, traps
+                from prism.glue import adapt, align, bridge, corroborate, experience, memory, plan, recursive, refine, scaffold, step, traps
                 action = args.get("action", "plan")
                 if action == "consult":
                     if self._glue_seat is None:
@@ -861,6 +861,8 @@ class SPLGuestToolbox:
                     return {"ok": True, "step": step(args["request"])}
                 if action == "traps":
                     return {"ok": True, "traps": traps(args["request"])}
+                if action == "scaffold":
+                    return {"ok": True, "scaffold": scaffold(args["request"])}
                 if action == "corroborate":
                     return {"ok": True, "corroboration": corroborate(args["request"])}
                 if action == "align":

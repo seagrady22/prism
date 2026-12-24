@@ -1,7 +1,13 @@
-# Glue in Prism 0.21.0b10
+# Glue in Prism 0.21.0b11
 
 Glue is an experimental local planner. It helps a team find a question that separates competing interpretations of its acceptance criteria. Run it with Python 3.10 or later. It requires no model, credentials or network.
 
+
+## Probe boundaries & scaffold AC guards (`21z2` / `0.21.0b11`)
+
+Use `prism.glue.probe_boundaries(predicates, ac_source=..., domain_cases=...)` to stress Python predicate adapters against adversarial `NaN`, `±Inf`, `bool`-as-`int`, CRLF/NUL/Unicode, and negative-`Decimal` vectors before trusting boolean `.ac` proofs.
+
+Use `prism.glue.scaffold(traps_request, admin_name=..., admin_phone=..., module_name=...)` (or `prism glue scaffold request.json --out-dir DIR`) to emit a zero-dependency runtime guard module (`evaluate_or_halt`, `CallAdminHalt`, Mermaid call-stack graph, `render_red_banner_html`), an executable `pytest` suite (`xfail(strict=True)` on unsettled stubs), and an AC → Requirements Jump-Branch Map. See [21z2 release notes](release-0.21.0b11.md).
 
 ## Cap recursion with Height-2 `step` and `traps` (`21z`)
 

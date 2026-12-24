@@ -176,6 +176,44 @@ def parse(text):
     return domain, laws
 
 
+def parse_domains(text):
+    """Split a single- or multi-domain `.ac` text into `{domain_name: domain_source}`.
+
+    Preserves exact single-domain `.ac` compatibility while removing manual string-splitting
+    ceremony when a file declares multiple `domain <name>` blocks.
+    """
+    if not isinstance(text, str):
+        raise ValueError("expected .ac source text")
+    raw_lines = split_source_lines(text.removeprefix("\ufeff"))
+    domains = {}
+    cur_name = None
+    cur_lines = []
+    for lineno, line in enumerate(raw_lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            if cur_name is not None:
+                cur_lines.append(line)
+            continue
+        if stripped.startswith("domain "):
+            if not re.fullmatch(rf"domain +{_NAME}", stripped):
+                raise ValueError(f"invalid domain header on line {lineno}: {stripped!r} (expected 'domain <lowercase_name>')")
+            if cur_name is not None:
+                domains[cur_name] = "\n".join(cur_lines).strip() + "\n"
+            cur_name = stripped.split()[1]
+            if cur_name in domains:
+                raise ValueError(f"duplicate domain {cur_name!r} on line {lineno}")
+            cur_lines = [line]
+        else:
+            if cur_name is None:
+                raise ValueError(f"expected 'domain <name>' before statement on line {lineno}")
+            cur_lines.append(line)
+    if cur_name is not None:
+        domains[cur_name] = "\n".join(cur_lines).strip() + "\n"
+    if not domains:
+        raise ValueError("expected at least one domain block")
+    return domains
+
+
 def _identity(x):
     return tuple((name, type(v).__name__, v) for name, v in sorted(x.items()))
 

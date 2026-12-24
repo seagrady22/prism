@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from prism._safe_io import safe_read_regular_file
-from . import adapt, align, bridge, corroborate, discover, experience, from_ac, memory, plan, recursive, refine, step, traps, window, witness
+from . import adapt, align, bridge, corroborate, discover, experience, from_ac, memory, plan, recursive, refine, scaffold, step, traps, window, witness
 
 
 def _read(path):
@@ -35,6 +35,12 @@ def main(argv=None):
     p.add_argument("file", type=Path)
     p = sub.add_parser("traps", help="compile an AC -> Requirements Trap Registry lighting up every jump branch")
     p.add_argument("file", type=Path)
+    p = sub.add_parser("scaffold", help="generate standalone RED_CALL_ADMIN guard, pytest suite, and requirements map from AC")
+    p.add_argument("file", type=Path)
+    p.add_argument("--out-dir", type=Path, default=None, help="optional directory to write generated files")
+    p.add_argument("--admin-name", default="Admin", help="admin name shown on RED_CALL_ADMIN banner")
+    p.add_argument("--admin-phone", default="CALL-ADMIN", help="admin phone shown on RED_CALL_ADMIN banner")
+    p.add_argument("--module-name", default="ac_guard", help="generated Python module stem")
     p = sub.add_parser("corroborate", help="plan questions across witnesses with shared origins")
     p.add_argument("file", type=Path)
     p = sub.add_parser("align", help="align Boolean observations or ask for a separating reading")
@@ -78,9 +84,26 @@ def main(argv=None):
         else:
             request = json.loads(_read(args.file), object_pairs_hook=_unique,
                                  parse_float=_reject, parse_constant=_reject)
-            actions = {"step": step, "traps": traps, "corroborate": corroborate, "align": align, "adapt": adapt, "bridge": bridge, "experience": experience,
-                       "memory": memory, "recursive": recursive, "refine": refine, "plan": plan}
-            result = actions[args.action](request)
+            if args.action == "scaffold":
+                result = scaffold(
+                    request,
+                    admin_name=args.admin_name,
+                    admin_phone=args.admin_phone,
+                    module_name=args.module_name,
+                )
+                if args.out_dir is not None:
+                    args.out_dir.mkdir(parents=True, exist_ok=True)
+                    written = []
+                    for fname, content in sorted(result["files"].items()):
+                        dst = args.out_dir / fname
+                        dst.write_text(content, encoding="utf-8")
+                        written.append(str(dst))
+                    result = {k: v for k, v in result.items() if k != "files"}
+                    result["written_files"] = written
+            else:
+                actions = {"step": step, "traps": traps, "corroborate": corroborate, "align": align, "adapt": adapt, "bridge": bridge, "experience": experience,
+                           "memory": memory, "recursive": recursive, "refine": refine, "plan": plan}
+                result = actions[args.action](request)
         print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
     except (ValueError, ArithmeticError, RecursionError) as exc:
         print(f"prism glue: {exc}", file=sys.stderr)

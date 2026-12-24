@@ -20,8 +20,19 @@ def _value(v):
 
 
 def _fields(row, keys):
-    if not isinstance(row, dict) or set(row) != set(keys):
-        raise ValueError("expected exactly " + ", ".join(keys))
+    if not isinstance(row, dict):
+        raise ValueError("expected exactly " + ", ".join(keys) + " (got non-object)")
+    got = set(row)
+    want = set(keys)
+    if got != want:
+        parts = []
+        missing = sorted(want - got)
+        extra = sorted(got - want)
+        if missing:
+            parts.append("missing: " + ", ".join(missing))
+        if extra:
+            parts.append("unexpected: " + ", ".join(extra))
+        raise ValueError("expected exactly " + ", ".join(keys) + " (" + "; ".join(parts) + ")")
 
 
 def from_ac(text: str, *, family: str, revision: str, authority: str) -> dict:

@@ -378,16 +378,25 @@ def traps(request: dict) -> dict:
         raise ValueError("probe_limit must be an integer from 1 to 32")
 
     contracts = req["contracts"]
+    if isinstance(contracts, str):
+        if not contracts.strip() or len(contracts) > 256_000:
+            raise ValueError("expected non-empty .ac source text (<= 256,000 chars)")
+        contracts = ac.parse_domains(contracts)
     if not isinstance(contracts, dict) or not 1 <= len(contracts) <= 32:
-        raise ValueError("expected 1 to 32 named .ac contracts")
+        raise ValueError("expected 1 to 32 named .ac contracts (dict or multi-domain .ac string)")
     esc_outputs = req["escalation_outputs"]
     if not isinstance(esc_outputs, dict) or len(esc_outputs) > 64:
         raise ValueError("expected at most 64 escalation_outputs definitions")
     esc_spec = {}
     for field_name, meta in esc_outputs.items():
         fname = _label(field_name)
-        _fields(meta, ("owner", "why"))
-        esc_spec[fname] = {"owner": _label(meta["owner"]), "why": _label(meta["why"])}
+        if not isinstance(meta, dict):
+            raise ValueError(f"escalation_outputs[{fname!r}] must be an object with owner and why")
+        if "reason" in meta and "why" in meta:
+            raise ValueError(f"escalation_outputs[{fname!r}] specifies both 'why' and 'reason'; pass 'why' only")
+        norm_meta = {("why" if k == "reason" else k): v for k, v in meta.items()}
+        _fields(norm_meta, ("owner", "why"))
+        esc_spec[fname] = {"owner": _label(norm_meta["owner"]), "why": _label(norm_meta["why"])}
 
     unsettled = req["unsettled"]
     if not isinstance(unsettled, list) or len(unsettled) > 64:
@@ -398,7 +407,17 @@ def traps(request: dict) -> dict:
         _label(cname)
         if not isinstance(src, str) or not src.strip() or len(src) > 64_000:
             raise ValueError(f"invalid .ac source for {cname}")
-        clean_contracts[cname] = src
+        split_doms = ac.parse_domains(src)
+        if len(split_doms) == 1:
+            clean_contracts[cname] = src
+        else:
+            for dname, dsrc in split_doms.items():
+                key = f"{cname}::{dname}"
+                if key in clean_contracts:
+                    raise ValueError(f"duplicate split contract key {key!r}")
+                clean_contracts[key] = dsrc
+    if not 1 <= len(clean_contracts) <= 32:
+        raise ValueError("expected 1 to 32 total domains across contracts")
 
     scope = _digest({
         "experiment": "glue-traps-v1",
