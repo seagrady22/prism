@@ -6857,7 +6857,7 @@ def test_tier127_candbc_tofu_conllu_nef_ipkg_extractors() -> None:
     assert any("can:BRAKE_STATUS" in e.event_id for e in devs)
 
     # 2. Cloud IaC: OpenTofu / TFTest / Skaffold / Tilt (.tofu/.tftest/.skaffold, #618)
-    tofu = 'resource "aws_s3_bucket" "logs" {\n  bucket = "gex"\n}\n\noutput "arn" {\n  value = aws_s3_bucket.logs.arn\n}\n'
+    tofu = 'resource "aws_s3_bucket" "logs" {\n  bucket = "app-logs"\n}\n\noutput "arn" {\n  value = aws_s3_bucket.logs.arn\n}\n'
     tevs = extract_skeleton(tofu, "infra.tofu")
     _assert_disjoint_invariants(tevs, len(tofu.splitlines()))
     assert any("iac:aws_s3_bucket_logs" in e.event_id for e in tevs)

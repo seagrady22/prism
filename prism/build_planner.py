@@ -196,7 +196,7 @@ def plan_minimal_builds(
     """Order `n` tickets into minimal-build waves & risk-stratified bulk-test batches.
 
     Each ticket mapping requires:
-      - `id`: unique ticket identifier (e.g. "T-1", "GEX-1042")
+      - `id`: unique ticket identifier (e.g. "T-1", "APP-1042")
       - `files`: sequence of relative POSIX paths touched by the ticket
       - optional `risk`: float in [0.0, 1.0] (e.g. Prism `rework_risk_r`, defaults to 0.15)
       - optional `title`: short label

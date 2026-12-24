@@ -2,7 +2,7 @@
 
 > **Navigation:** [Docs Hub](README.md) · [How Prism Works](how-prism-works.md) · [Running & Working With Prism](running-and-working-with-prism.md) · [Why C++20 & Benchmarks](cpp-and-benchmarks.md) · [Math & Binning](binning-and-mathematics.md) · [Hypotheses Ledger](hypotheses-ledger.md) · [Roadmap](ROADMAP.md)
 
-*Snapshot date: 2026-12-12 · Grounded in **170 verified `libgex_*` pilot reports** (`167` full Prism 3-space spectroscopy + 4-engine latency builds across `39` domains + `3` Dec 12 FFI-verdict builds, covering `205` unique `gex/*.py` modules), **6 logged `lab.knobs` refactoring sessions**, a **207-ticket 7-day production git replay**, a **150-ticket multi-language benchmark**, and an **8,570-file repo stress sweep**.*
+*Snapshot date: 2026-12-12 · Grounded in **170 verified native pilot reports** (`167` full Prism 3-space spectroscopy + 4-engine latency builds across `39` domains + `3` Dec 12 FFI-verdict builds, covering `205` unique Python modules), **6 logged `lab.knobs` refactoring sessions**, a **207-ticket 7-day production git replay**, a **150-ticket multi-language benchmark**, and an **8,570-file repo stress sweep**.*
 
 ---
 
@@ -37,12 +37,12 @@ These numbers measure **Prism itself** running locally on CPU with zero external
 
 | Benchmark / Corpus | Scope | Raw Volume | Prism Output | Measured Win | Honesty / Verification Gate |
 | :--- | :--- | ---: | ---: | ---: | :--- |
-| **Live Refactoring Sessions** (`lab.knobs`) | `6` logged pilot sessions | `126,119` tok | `29,190` tok | **`4.32×` aggregate** (`8.03×` unweighted mean, up to **`23.79×`**) | `66.7%` cache hits · **`1` `OVER_COMP_TAX!` caught** on `PILOT3-HOURS` |
-| **7-Day Production Git Replay** (`knobs_gex_replay`) | `207` merged tickets (`718` files) | `8,936,319` tok | `1,815,903` skel / `3,068,165` adaptive | **`4.92×`** skel / **`2.91×`** adaptive | Saved `5.87M–7.12M` tok · high-$R_{\text{rework}}$ bounced **`+8.1 pt`** more |
-| **Wide Multi-Language Benchmark** (`GEX-5078`) | `150` shipped tickets + boot docs | `16,555,505` tok | `1.45M` sidechain / `4.42M` full-diff | **`11.40×`** sc / **`4.58×`** med full-diff | **`150/150` lossless** · **`150/150` KV prefix intact** (`4.54×` vs raw-cached) |
+| **Live Refactoring Sessions** (`lab.knobs`) | `6` logged pilot sessions | `126,119` tok | `29,190` tok | **`4.32×` aggregate** (`8.03×` unweighted mean, up to **`23.79×`**) | `66.7%` cache hits · **`1` `OVER_COMP_TAX!` caught** on `PILOT3-SHIFTS` |
+| **7-Day Production Git Replay** (`knobs_replay`) | `207` merged tickets (`718` files) | `8,936,319` tok | `1,815,903` skel / `3,068,165` adaptive | **`4.92×`** skel / **`2.91×`** adaptive | Saved `5.87M–7.12M` tok · high-$R_{\text{rework}}$ bounced **`+8.1 pt`** more |
+| **Wide Multi-Language Benchmark** (`150`-ticket corpus) | `150` shipped tickets + boot docs | `16,555,505` tok | `1.45M` sidechain / `4.42M` full-diff | **`11.40×`** sc / **`4.58×`** med full-diff | **`150/150` lossless** · **`150/150` KV prefix intact** (`4.54×` vs raw-cached) |
 | **Full-Repo Parser Stress Sweep** | `8,570` multi-language files | Entire repo | `38.69 s` total (`p50 = 1.93 ms/file`) | `p95 = 16.10 ms/file` | **`0` parse errors** · `977/977` lossless spans checked across `300` files |
 | **Prism on Its Own Repo** | `44` tracked `.py` + `.md` files | `143,281` tok | `18,400–33,028` tok (`233 ms` CPU) | **`4.34×–7.79×`** | Turn-2 `FrozenPrefixSession`: **`9.67×`** cached-equiv win vs naive re-send |
-| **Zero-Dep C++20 Header Skeletonizer** | `7` real `libgex_*` headers (`137` syms) | `25,467` tok | `5,023` tok | **`5.07×`** (up to **`9.05×`**) | **`100%` lossless** span hydration across all `7` headers |
+| **Zero-Dep C++20 Header Skeletonizer** | `7` production C++20 headers (`137` syms) | `25,467` tok | `5,023` tok | **`5.07×`** (up to **`9.05×`**) | **`100%` lossless** span hydration across all `7` headers |
 
 ### Track B — Fleet Outcome Across 170 Refactored Libraries (`205` Modules, `39` Domains)
 
@@ -75,12 +75,12 @@ Prism treats context like a studio multiband rack (`prism/bands.py`) paired with
 
 | Rank | Session | Raw → Compressed | Ratio | Tokens Saved | Compute Units | What Prism Learned |
 | ---: | :--- | ---: | ---: | ---: | ---: | :--- |
-| 1 | `PILOT5-AP-MATCH` (`libgex_ap_match`) | `37,843 → 1,591` | **`23.79×`** | `36,252` | `1,591.0` | `VERIFIED` · `0` drift across `114,048` fuzz checks |
+| 1 | `PILOT5-RECONCILE` (`libkern_reconcile`) | `37,843 → 1,591` | **`23.79×`** | `36,252` | `1,591.0` | `VERIFIED` · `0` drift across `114,048` fuzz checks |
 | 2 | `PILOT2-LIBTICKET` (`lab/libticket.py`) | `26,054 → 3,752` | **`6.94×`** | `22,302` | `3,752.0` | `VERIFIED` · typed algebraic ticketing DAG (`16/16` invariants) |
 | 3 | `AGENT5-COARCH` (native swarm recipe) | `21,748 → 1,761` | **`12.35×`** | `19,987` | `1,761.0` | `VERIFIED` · caught `job_time` P0 + `native/common/` ABI layout |
-| 4 | `PILOT3-HOURS` (`libgex_hours`) | `18,301 → 8,576` | **`2.13×`** | `9,725` | **`17,485.2`** | **`OVER_COMP_TAX!`** · `4` `MODEL` hydrations triggered `MODEL → loosen_default` |
-| 5 | `PILOT1-BILLING` (`libgex_billing`) | `15,902 → 8,734` | **`1.82×`** | `7,168` | `8,734.0` | `VERIFIED` · `135/135` oracle + `19,663` diff pairs, `0` drift |
-| 6 | `PILOT4-GPS` (`libgex_gps`) | `6,271 → 4,776` | **`1.31×`** | `1,495` | `2,089.5` | `0` rework hydrations · `344/344` oracle + `31.7 KB` WASM |
+| 4 | `PILOT3-SHIFTS` (`libkern_shifts`) | `18,301 → 8,576` | **`2.13×`** | `9,725` | **`17,485.2`** | **`OVER_COMP_TAX!`** · `4` `MODEL` hydrations triggered `MODEL → loosen_default` |
+| 5 | `PILOT1-RATES` (`libkern_rates`) | `15,902 → 8,734` | **`1.82×`** | `7,168` | `8,734.0` | `VERIFIED` · `135/135` oracle + `19,663` diff pairs, `0` drift |
+| 6 | `PILOT4-GEO` (`libkern_geo`) | `6,271 → 4,776` | **`1.31×`** | `1,495` | `2,089.5` | `0` rework hydrations · `344/344` oracle + `31.7 KB` WASM |
 
 `PILOT3-HOURS` is the proof of honesty: squeezing `MODEL` too hard looked like a `2.13×` input win on Turn 1, yet drove `4` rework hydrations and `17,485` compute units (`~11×` more compute than `PILOT5-AP-MATCH`). Prism flagged it automatically instead of burying it, and the 207-ticket historical replay confirmed the underlying signal: tickets scored **high** $R_{\text{rework}}$ bounced **`+8.1` percentage points more often** (`85.7%`) than **low**-risk slices (`77.6%`).
 
@@ -88,11 +88,11 @@ Prism treats context like a studio multiband rack (`prism/bands.py`) paired with
 
 ### 2. A Zero-LLM 3-Space Oscilloscope Validated Across 167 Real Libraries
 
-Most teams guess whether a refactor is clean, tight, or bloated. Prism's spectroscopy tools (`lab/spectrum.py`, `lab/cpp_study.py`, and `lab/gex_3space.py`) measure code deterministically across **Space 1 (Source)**, **Space 2 (Assembly / WAT)**, and **Space 3 (Binary Machine Code)** — and running them across **167 production libraries** confirmed two structural laws at scale:
+Most teams guess whether a refactor is clean, tight, or bloated. Prism's spectroscopy tools (`lab/spectrum.py`, `lab/cpp_study.py`, and `lab/spectroscopy_3space.py`) measure code deterministically across **Space 1 (Source)**, **Space 2 (Assembly / WAT)**, and **Space 3 (Binary Machine Code)** — and running them across **167 production libraries** confirmed two structural laws at scale:
 
 | Space & Target (`n=167` Libraries) | Median `BND%` | Median Shannon `H` | Median `P4` Peak | Empirical Meaning |
 | :--- | :---: | :---: | :---: | :--- |
-| **Space 1 — Pure Python** (`gex/*.py`) | `8.00%` *(mean `8.19%`)* | `7.27 b/tok` *(typical)* | n/a | Open-world dynamic source; rich semantic hints, unguarded runtime types |
+| **Space 1 — Pure Python** (`app/*.py`) | `8.00%` *(mean `8.19%`)* | `7.27 b/tok` *(typical)* | n/a | Open-world dynamic source; rich semantic hints, unguarded runtime types |
 | **Space 1 — C++20 Core / Full TU** | `5.70%` / `6.60%` *(peak `18.0%`)* | `6.7–7.2 b/tok` | n/a | Closed-world `enum class`, `std::span`, `constexpr`, and `struct_size` ABI walls |
 | **Space 2 — Native ARM64 ASM (`-O2`)** | **`1.60%`** | `5.7 b/tok` | n/a | Compile-time types & concepts evaporate during lowering (`0` RTTI/vtables) |
 | **Space 2 — WASM WAT (`-O2`)** | **`0.10%`** | `5.2 b/tok` | n/a | Nearly total semantic boundary evaporation in stack IR |
@@ -103,7 +103,7 @@ Most teams guess whether a refactor is clean, tight, or bloated. Prism's spectro
 Two practical engineering takeaways fall directly out of this table:
 
 1. **Boundaries evaporate to `0.0%` in Space 3 — enforce them at Space 1 and the C ABI:** Because zero compile-time type bits survive into `.text` or `.wasm`, undefined behavior and ABI mismatches are invisible at runtime. That is why every Prism-guided pilot pairs closed-world C++20 types (`enum class`, `std::span`, `-fno-exceptions -fno-rtti`) with explicit `struct_size` / alignment / bounds checks at the C boundary and zero native mutable globals.
-2. **Spectroscopy catches abstraction bloat and calibration limits honestly:** Earlier (`docs/cpp-and-benchmarks.md`), untyped Cython produced a **`701.8×`** `P4` boilerplate crystal (`78 KB` `.text`, `0.98×` slower than Python), whereas tight C++20 collapsed it `93×` to **`7.56×`** (`1 KB`). At `n=167` scale, Prism also exposed an honest calibration nuance: while compact contract-heavy kernels like `libgex_billing` hit **`18.0%`** C++ `BND%` (over `3×` Python's `5.5%`), large zero-libc string/date-formatting kernels average **`5.7%`** `BND%` because Prism's default token lexicon was tuned on Python/English contracts rather than bit-level ASCII loops — a real finding guiding future multilingual/polyglot lexicon work (`Note 12`).
+2. **Spectroscopy catches abstraction bloat and calibration limits honestly:** Earlier (`docs/cpp-and-benchmarks.md`), untyped Cython produced a **`701.8×`** `P4` boilerplate crystal (`78 KB` `.text`, `0.98×` slower than Python), whereas tight C++20 collapsed it `93×` to **`7.56×`** (`1 KB`). At `n=167` scale, Prism also exposed an honest calibration nuance: while compact contract-heavy kernels like `libkern_rates` hit **`18.0%`** C++ `BND%` (over `3×` Python's `5.5%`), large zero-libc string/date-formatting kernels average **`5.7%`** `BND%` because Prism's default token lexicon was tuned on Python/English contracts rather than bit-level ASCII loops — a real finding guiding future multilingual/polyglot lexicon work (`Note 12`).
 
 ---
 
@@ -113,14 +113,14 @@ Any benchmark blog can cherry-pick a `1,000×` loop. What makes Prism valuable i
 
 | Library / Case | Per-Call / End-to-End Result | Batched 8T Result | Verdict From Prism Workflow |
 | :--- | :---: | :---: | :--- |
-| **`libgex_hourly_shift`** *(Dec 12)* | **`0.22×`** (`5.28 µs` vs `1.15 µs` Py — **`4.6×` slower**) | Batch ABI / `1.45 KB` WASM | **Keep Python as default home**; use only via batch ABI or browser WASM |
-| **`libgex_billed_rates`** *(Dec 12)* | **`0.30×`** (`0.918 ms` vs `0.271 ms` Py — **`3.4×` slower**) | — | **Do not wire for speed**; `ctypes` marshaling dominates small period lists |
-| **`libgex_ap_copies`** | **`0.49×`** per-batch `ctypes` (`2.77 s` vs `1.36 s` Py) | **`85.3×`** 8T / `18.6×` 1T batch | **Batch across the seam** (`38×` jump from per-batch to batched 1T) |
-| **`libgex_billing`** | `1.39×` per-scalar `ctypes` (`96%` FFI overhead) | **`1,378×`** 8T / `461×` 1T batch | **Zero-copy typed arrays (`UnitCode` + `array('d')`)** or stay in Python |
-| **`libgex_wip_capital`** *(Dec 12)* | `1.32×–1.75×` end-to-end (`75.3 ms` vs `99.1 ms`) | C++ core is `~13 ms`; `~62 ms` is Python attr reads | **Marginal ROI** unless callers pass pre-packed buffers (`2.13 KB` WASM ready) |
-| **`libgex_notation`** | *Evaluated via `cProfile` before writing C++* | **DROPPED** | `87.8%` LRU-cached + `73%` C-level `re.Pattern.search`; promoted `libgex_gps_route` instead |
+| **`libkern_shift_scalar`** *(Dec 12)* | **`0.22×`** (`5.28 µs` vs `1.15 µs` Py — **`4.6×` slower**) | Batch ABI / `1.45 KB` WASM | **Keep Python as default home**; use only via batch ABI or browser WASM |
+| **`libkern_rate_lookup`** *(Dec 12)* | **`0.30×`** (`0.918 ms` vs `0.271 ms` Py — **`3.4×` slower**) | — | **Do not wire for speed**; `ctypes` marshaling dominates small period lists |
+| **`libkern_ap_copies`** | **`0.49×`** per-batch `ctypes` (`2.77 s` vs `1.36 s` Py) | **`85.3×`** 8T / `18.6×` 1T batch | **Batch across the seam** (`38×` jump from per-batch to batched 1T) |
+| **`libkern_rates`** | `1.39×` per-scalar `ctypes` (`96%` FFI overhead) | **`1,378×`** 8T / `461×` 1T batch | **Zero-copy typed arrays (`UnitCode` + `array('d')`)** or stay in Python |
+| **`libkern_wip_capital`** *(Dec 12)* | `1.32×–1.75×` end-to-end (`75.3 ms` vs `99.1 ms`) | C++ core is `~13 ms`; `~62 ms` is Python attr reads | **Marginal ROI** unless callers pass pre-packed buffers (`2.13 KB` WASM ready) |
+| **`libkern_notation`** | *Evaluated via `cProfile` before writing C++* | **DROPPED** | `87.8%` LRU-cached + `73%` C-level `re.Pattern.search`; promoted `libkern_route` instead |
 
-The 429,653-case cross-family audit (`docs/cpp-and-benchmarks.md`) reinforced this exact rule: **never silently wire native FFI into pure-logic Python modules by default** (which risks shadowing edits to Python constants and makes scalar wrappers slower). Land pure kernels unwired first, wire only measured batch callers, and keep `GEX_DISABLE_NATIVE=1` as an always-tested fallback.
+The 429,653-case cross-family audit (`docs/cpp-and-benchmarks.md`) reinforced this exact rule: **never silently wire native FFI into pure-logic Python modules by default** (which risks shadowing edits to Python constants and makes scalar wrappers slower). Land pure kernels unwired first, wire only measured batch callers, and keep `APP_DISABLE_NATIVE=1` as an always-tested fallback.
 
 ---
 
@@ -128,9 +128,9 @@ The 429,653-case cross-family audit (`docs/cpp-and-benchmarks.md`) reinforced th
 
 Token compression alone is never enough — Prism pairs compressed agent context with **mandatory, non-negotiable verification gates** (`pytest` Native ON + Fallback OFF, ASan+UBSan, TSan, zero-import WASM Node verification, and adversarial differential fuzzing against verbatim `origin/main` Python):
 
-- **`4,806,381+` differential fuzz checks** across the `140` reports with explicit fuzzer totals — led by `libgex_resolve_shift` (`276,535` checks), `libgex_resolve_keys` (`114,492`), `libgex_ap_match` (`114,048`), `libgex_cell_parsers` (`95,788`), and `libgex_textsearch` (`66,048`) — with **`0` drift**.
+- **`4,806,381+` differential fuzz checks** across the `140` reports with explicit fuzzer totals — led by `libkern_resolve_shift` (`276,535` checks), `libkern_resolve_keys` (`114,492`), `libkern_reconcile` (`114,048`), `libkern_cell_parsers` (`95,788`), and `libkern_textsearch` (`66,048`) — with **`0` drift**.
 - **`170/170`** libraries pass **ASan + UBSan** and **TSan** with zero leaks, zero undefined behavior, and zero multi-threaded data races (including zero mutable native globals verified via `nm -m` on ARM64; WASM static `.bss` scratch strictly isolated under `#if defined(__wasm__)`).
-- **12+ real upstream bugs discovered in mature production Python:** Forcing every function into a closed domain immediately exposed silent dark-matter bugs that unit tests had missed for months — including `GEX-5082` (`_even` 1-ULP overshoot), `GEX-5089`–`5103`, whitespace-only vendor/canonical shadowing in `ap/copies.py`, DST wait and `"bcy"` unit-list drift between `billing/onsite.py` and `load_size.py`, comma-only money / `"²"` / invalid-date `ValueError` crashes in `ar/aged_receivable.py`, and `date.max` `OverflowError` quirks in `schedule/dated.py`.
+- **12+ real upstream bugs discovered in mature production Python:** Forcing every function into a closed domain immediately exposed silent dark-matter bugs that unit tests had missed for months — including 1-ULP rounding overshoot, whitespace-only canonical key shadowing, DST wait and unit-list drift between sibling billing modules, comma-only money / superscript / invalid-date `ValueError` crashes in receivables parsing, and `date.max` `OverflowError` quirks in scheduling.
 
 The same closed-world design discipline applies equally to pure-Python agent infrastructure — demonstrated by sibling Prism libraries **`lab/libticket.py`** (`355L` algebraic ticketing DAG with `WaitState` and `MAX_ROUNDS=2` circuit breakers) and **`lab/libagreement.py`** (`429L` 3D+4D typed governance linker).
 
@@ -152,26 +152,26 @@ Unlike SaaS context proxies or model-specific wrappers:
 
 | Rank | Library | Domain | ARM64 8T | ARM64 1T | WASM 1T | `.wasm` | Baseline & Parity Note |
 | ---: | :--- | :--- | ---: | ---: | ---: | ---: | :--- |
-| 1 | `libgex_ap_match` | `ap` | **`50,176×`** *(`71.2×`)* | `7,503×` *(`10.7×`)* | `4,429×` *(`6.3×`)* | `21.5 KB` | `50,176×` vs naive 12.5M all-pairs; `71.2×` vs bucketed exact (`114k` fuzz, `0` drift) |
-| 2 | `libgex_gps_stops` | `gps` | **`32,677×`** | `6,435×` | `4,323×` | `22.0 KB` | `origin/main` 50k `stops_for_loads` (`28.49 s → 0.87 ms`; `608×` on 2.5M cycles) |
-| 3 | `libgex_schedule_dated` | `schedule` | **`6,854×`** | `1,075×` | `1,026×` | `24.4 KB` | 8,192 multi-year schedules / `385.5k` days (`5.29 s → 0.77 ms`; `31k` fuzz, `0` drift) |
-| 4 | `libgex_fuel_odometer` | `fuel` | **`6,467×`** | `877×` | `565×` | `60.5 KB` | 100k fills (`744×` on 1k full scenarios) |
-| 5 | `libgex_bid_wsdot` | `bid` | **`5,640×`** | `1,195×` | `872×` | `76.0 KB` | 250k bid-item matches (`82.6×` on 2k full specs) |
-| 6 | `libgex_maint_positions` | `maint` | **`3,137×`** | `639×` | `526×` | `19.6 KB` | 250k tire positions (`1,389×` on 25k fleets) |
-| 7 | `libgex_notify_approvals` | `notify` | **`2,975×`** | `536×` | `399×` | `32.7 KB` | 5k approval queues (`196×` on 200k replies) |
-| 8 | `libgex_ap_split` | `ap` | **`2,798×`** | `656×` | `471×` | `36.1 KB` | 50k rebills (`239×` on 50k splits) |
-| 9 | `libgex_cell_parsers` | `model` | **`2,418×`** | `608×` | `544×` | `15.4 KB` | 500k money / Excel serial / date / week parses (`95.8k` fuzz, `0` drift) |
-| 10 | `libgex_hours` | `billing` | **`2,197×`** | `329×` | `167×` | `8.5 KB` | 100k overlapping shift/DST calculations (`0` drift) |
+| 1 | `libkern_reconcile` | `ap` | **`50,176×`** *(`71.2×`)* | `7,503×` *(`10.7×`)* | `4,429×` *(`6.3×`)* | `21.5 KB` | `50,176×` vs naive 12.5M all-pairs; `71.2×` vs bucketed exact (`114k` fuzz, `0` drift) |
+| 2 | `libkern_geo_stops` | `geo` | **`32,677×`** | `6,435×` | `4,323×` | `22.0 KB` | 50k stop-clustering events (`28.49 s → 0.87 ms`; `608×` on 2.5M cycles) |
+| 3 | `libkern_schedule_dated` | `schedule` | **`6,854×`** | `1,075×` | `1,026×` | `24.4 KB` | 8,192 multi-year schedules / `385.5k` days (`5.29 s → 0.77 ms`; `31k` fuzz, `0` drift) |
+| 4 | `libkern_meter_series` | `usage` | **`6,467×`** | `877×` | `565×` | `60.5 KB` | 100k meter readings (`744×` on 1k full scenarios) |
+| 5 | `libkern_spec_match` | `quotes` | **`5,640×`** | `1,195×` | `872×` | `76.0 KB` | 250k line-item matches (`82.6×` on 2k full specs) |
+| 6 | `libkern_asset_wear` | `maint` | **`3,137×`** | `639×` | `526×` | `19.6 KB` | 250k asset positions (`1,389×` on 25k fleets) |
+| 7 | `libkern_notify_approvals` | `notify` | **`2,975×`** | `536×` | `399×` | `32.7 KB` | 5k approval queues (`196×` on 200k replies) |
+| 8 | `libkern_ap_split` | `ap` | **`2,798×`** | `656×` | `471×` | `36.1 KB` | 50k rebills (`239×` on 50k splits) |
+| 9 | `libkern_cell_parsers` | `model` | **`2,418×`** | `608×` | `544×` | `15.4 KB` | 500k money / Excel serial / date / week parses (`95.8k` fuzz, `0` drift) |
+| 10 | `libkern_shifts` | `billing` | **`2,197×`** | `329×` | `167×` | `8.5 KB` | 100k overlapping shift/DST calculations (`0` drift) |
 
 ### Compact Zero-Import WASM & Spectroscopy Standouts
 
 | Distinction | Leader | Measured Value | Why It Matters |
 | :--- | :--- | :--- | :--- |
-| **Smallest 0-import `.wasm`** | `libgex_hourly_shift` / `libgex_wip_capital` | **`1.45 KB`** / **`2.13 KB`** | Trivially embeddable in browsers or Cloudflare Workers with zero runtime glue |
-| **Smallest High-Speed `.wasm`** | `libgex_pit_witness` / `libgex_schedule_due` | **`3.77 KB`** (`191×` WASM / `1,272×` 8T) · **`4.28 KB`** (`383×` WASM / `1,451×` 8T) | Sub-5 KB standalone binary delivering `>100M` checks/sec in V8 |
-| **Largest `P4` Crystal Collapse** | `libgex_bid_invites` | **`1,643.0×`** (`ARM64 1,445.9× → WASM Code 0.88×`) | Dramatic confirmation of fixed-width ARM64 vs. LEB128 WASM spectral physics |
-| **Highest Space-3 Entropy** | `libgex_chart_bucket` | **`7.020 b/B`** (`8.6 KB` `.text`) | Approaches dense theoretical information packing in compiled ARM64 machine code |
-| **Highest Space-1 C++ `BND%`** | `libgex_billing` | **`18.00%`** (vs `5.50%` Python) | Explicit `UnitCode` enums + Shewchuk exact math lift source contracts `3.3×` |
+| **Smallest 0-import `.wasm`** | `libkern_shift_scalar` / `libkern_wip_capital` | **`1.45 KB`** / **`2.13 KB`** | Trivially embeddable in browsers or Cloudflare Workers with zero runtime glue |
+| **Smallest High-Speed `.wasm`** | `libkern_zone_witness` / `libkern_schedule_due` | **`3.77 KB`** (`191×` WASM / `1,272×` 8T) · **`4.28 KB`** (`383×` WASM / `1,451×` 8T) | Sub-5 KB standalone binary delivering `>100M` checks/sec in V8 |
+| **Largest `P4` Crystal Collapse** | `libkern_quote_invites` | **`1,643.0×`** (`ARM64 1,445.9× → WASM Code 0.88×`) | Dramatic confirmation of fixed-width ARM64 vs. LEB128 WASM spectral physics |
+| **Highest Space-3 Entropy** | `libkern_chart_bucket` | **`7.020 b/B`** (`8.6 KB` `.text`) | Approaches dense theoretical information packing in compiled ARM64 machine code |
+| **Highest Space-1 C++ `BND%`** | `libkern_rates` | **`18.00%`** (vs `5.50%` Python) | Explicit `UnitCode` enums + Shewchuk exact math lift source contracts `3.3×` |
 
 ---
 
@@ -181,7 +181,7 @@ Unlike SaaS context proxies or model-specific wrappers:
 | :--- | :--- |
 | **Multi-file feature work, debugging, or refactoring (`15k–250k+` raw tokens)** | **Use Prism.** Skeleton + sidechain focus + `FrozenPrefixSession` delivers `4×–11×` token savings while keeping KV caches intact (`0.10×` read). |
 | **Multi-agent / parallel refactoring at scale (Claude + Gemini)** | **Use Prism.** Shared task packets (`prism.hub`), `lab.knobs` telemetry, and `R_rework` risk presets prevent context bloat and over-compression loops. |
-| **Evaluating whether to port a Python module to C++20 / WASM** | **Use Prism + `cProfile` first.** Measure batch vs. per-call FFI overhead and run `lab.gex_3space` + differential fuzzing before wiring anything into production. |
+| **Evaluating whether to port a Python module to C++20 / WASM** | **Use Prism + `cProfile` first.** Measure batch vs. per-call FFI overhead and run `lab.spectroscopy_3space` + differential fuzzing before wiring anything into production. |
 | **One isolated `< 200`-line file with no neighbors** | **Skip solo compression** — pass it raw, or pull it in alongside its semantic neighborhood (callers, types, tests) where Prism's multiband rack shines. |
 | **Untested code with no compiler, type-checker, or test oracle** | **Add a mechanical gate first.** Compression reduces token cost; it never replaces automated verification. |
 | **Exact provider dollar accounting** | **Verify on provider receipts.** Prism's built-in estimator uses deterministic `UTF-8 bytes / 4` (great for relative ratios; exact BPE billing depends on tokenizer and cache tier). |

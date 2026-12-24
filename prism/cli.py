@@ -227,7 +227,7 @@ def _resolve_guard_ledger(
     root: Path,
     guard_ledger: GuardLedger | str | Path | None,
 ) -> tuple[GuardLedger | None, dict[str, Any]]:
-    """Resolve explicit or default (`<repo>/.prism_hub/guard_ledger.json`) ADR-0017 GuardLedger."""
+    """Resolve explicit or default (`<repo>/.prism_hub/guard_ledger.json`) GuardLedger."""
     if isinstance(guard_ledger, GuardLedger):
         d = guard_ledger.to_dict()
         return guard_ledger, {
@@ -489,7 +489,7 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         dq = gl.get("disqualified_rules") or []
         dq_s = ", ".join(dq) if dq else "none"
         lines.append(
-            f"   ADR-0017 Ledger   : {gl.get('tallies_count', 0)} guard rule(s) tracked | disqualified (fail-visible): {dq_s}"
+            f"   Guard Ledger      : {gl.get('tallies_count', 0)} guard rule(s) tracked | disqualified (fail-visible): {dq_s}"
         )
     if s.get("languages_read_in_part"):
         lines.append(f"   Checked in part   : {_endings(s['languages_read_in_part'])} · most of these checks read Python only")
@@ -655,7 +655,7 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument(
         "--guard-ledger",
         default=None,
-        help="Optional ADR-0017 GuardLedger JSON path (auto-loads <repo>/.prism_hub/guard_ledger.json when present)",
+        help="Optional GuardLedger JSON path (auto-loads <repo>/.prism_hub/guard_ledger.json when present)",
     )
     ap.add_argument(
         "--fail-on-critical",

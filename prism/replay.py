@@ -68,23 +68,16 @@ __all__ = [
 
 # Strip external/prod/paid-key environment variables from child replay runs (fail-closed)
 _STRIP_ENV_PREFIXES: tuple[str, ...] = (
-    "SAMSARA_",
     "FLY_",
     "NEON_",
     "DATABASE_URL",
     "POSTGRES_",
     "PG",
-    "DROPBOX_",
-    "LOADTRAXX_",
-    "BUSYBUSY_",
-    "BB_",
-    "FOUNDATION_",
     "B2_",
     "AWS_",
-    "GEX_TIMECLOCK_",
+    "STRIPE_",
     "AUTH_SECRET",
     "GOOGLE_CLIENT_",
-    "HCONNECT_",
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
 )

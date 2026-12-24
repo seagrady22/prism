@@ -1,4 +1,4 @@
-"""Tests for prism.guard_tallies (ADR-0017 graded suppression & exception pattern tallies)."""
+"""Tests for prism.guard_tallies (graded suppression & exception pattern tallies)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -123,7 +123,7 @@ def test_strict_bar_and_live_prism_guard_self_audit() -> None:
     assert readiness_summary([EXACT] * 11 + [CONFIRMED])["meets_bar"] is True
 
     # Unknown verdict fails visibly instead of silently distorting counts
-    with pytest.raises(ValueError, match="Unknown ADR-0017 verdict"):
+    with pytest.raises(ValueError, match="Unknown guard verdict"):
         readiness_summary([EXACT] * 11 + ["PASS"])
 
     # Corrupted negative or boolean tallies fail visibly

@@ -84,8 +84,8 @@ def test_2stage_structural_scar_scanners_detect_real_scars_without_homonym_noise
         encoding="utf-8",
     )
     (repo / "policy.mjs").write_text(
-        "const FORBIDDEN_SIBLINGS = new Set(['gex']);\n"
-        "const RX = /github\\.com\\/seandgrady\\/GEX(\\.git)?$/;\n"
+        "const FORBIDDEN_SIBLINGS = new Set(['private_sibling']);\n"
+        "const RX = /github\\.com\\/acme\\/private-app(\\.git)?$/;\n"
         "export function check(req) {\n"
         "  req.on('data', (c) => { if (c.length > 64000) reject(new Error('payload too large')); });\n"
         "}\n",

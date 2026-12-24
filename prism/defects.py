@@ -139,7 +139,7 @@ def scan_python_defects(
 
     When `guard_ledger` (`prism.guard_tallies.GuardLedger`) is provided, any suppression
     rule marked disqualified (`contradicted > confirmed`) is refused so it cannot silence
-    findings (ADR-0017 fail-toward-visible-error invariant).
+    findings (fail-toward-visible-error invariant).
     """
     out: list[dict[str, Any]] = []
     for path, src in sorted(sources_by_path.items()):

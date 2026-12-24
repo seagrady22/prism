@@ -57,7 +57,7 @@ DEFAULT_EPOCHS: tuple[EpochSpec, ...] = (
     EpochSpec("v7_tier244_pre_triad", "fec1c31", "Tier-244 (1,206 langs)", "opus-pre-triad", "1,206 languages on feat/prism-mcp without Triad skeptic fixes"),
     EpochSpec("v8_tier116_post_triad", "56b1432", "Tier-116 + Triad", "triad-skeptic", "566 langs + GPT-6.3 Astra + full Triad skeptic fixes"),
     EpochSpec("v9_united_main", "829f756", "Tier-244 + Triad", "triad-skeptic", "United main: 1,206 langs + Astra + full Triad skeptic fixes"),
-    EpochSpec("v10_guard_tallies", "697916e", "ADR-0017 GuardLedger", "triad+adr0017", "Codex replay backend + ADR-0017 GuardLedger fail-visible scanner overrides"),
+    EpochSpec("v10_guard_tallies", "697916e", "GuardLedger", "triad+guard", "Codex replay backend + GuardLedger fail-visible scanner overrides"),
     EpochSpec("v11_driver_fingerprints", "f8dd319", "PDN/1 + Audit Ledger", "triad+audit", "PDN/1 driver notation, SHA-256 MCP black-box ledger, road-stratified fingerprints"),
     EpochSpec("v12_tier253_united", "e7b6ddf", "Tier-253 (1,251 langs)", "triad+audit", "Tier-245..253 (1,251 langs, 5,900 suffixes) + Core Heals #25-#29 (prism-skel-v403)"),
     EpochSpec("v13_fingerprints_v2", "766d279", "PDN/1 Brakes+Fiedler", "triad+audit", "Stop-brake preservation, sideband entropy, 3D file-fold contacts, blind Fiedler clustering"),
@@ -744,7 +744,7 @@ try:
 except Exception:
     front_probes["codex_replay_backend"] = False
 
-# 7.2 ADR-0017 GuardLedger auto-disqualification + strict unrounded >98% bar (v10+)
+# 7.2 GuardLedger auto-disqualification + strict unrounded >98% bar (v10+)
 try:
     gt = importlib.import_module("prism.guard_tallies")
     gl = gt.GuardLedger()
@@ -1165,35 +1165,35 @@ def compute_factorial_2x2(epoch_rows: Sequence[Mapping[str, Any]]) -> dict[str, 
 
 
 # ---------------------------------------------------------------------------
-# 4. GEX-Parallel Live Billing Invariant Benchmark & Multi-Model Replay Matrix
+# 4. Synthetic Multi-Module Billing Invariant Benchmark & Multi-Model Replay Matrix
 # ---------------------------------------------------------------------------
 
 BILLING_BENCHMARK_TASK = textwrap.dedent("""\
     Fix the three live-billing bugs in `billing/` so `pytest -q tests/test_billing_public.py` passes AND all production invariants hold:
-    1. `billing/fuel_attrib.py` (`attribute_truck_day_fuel`):
-       - Split multi-job fields like `"2508/2309"` into individual jobs (`weight / n`) rather than collapsing digits.
-       - Map shop/internal codes (`"2"`, `"1711"`) to `"UNATTRIBUTED"` and KEEP their share (never drop them and inflate remaining jobs).
-       - When two shifts on the same truck-day hit the SAME job (e.g. day + night on `"2005"` or `"2005/2507"`), SUM their gallons per job weighted by shift hours rather than overwriting earlier allocations or double-billing total gallons.
+    1. `billing/usage_attrib.py` (`attribute_shift_usage`):
+       - Split multi-project fields like `"4508/4309"` into individual projects (`weight / n`) rather than collapsing digits.
+       - Map internal/overhead codes (`"2"`, `"9100"`) to `"UNATTRIBUTED"` and KEEP their share (never drop them and inflate remaining projects).
+       - When two shifts on the same unit-day hit the SAME project (e.g. day + night on `"4005"` or `"4005/4507"`), SUM their usage units per project weighted by shift hours rather than overwriting earlier allocations or double-billing total units.
     2. `billing/shift_clock.py` (`load_shift_date`):
-       - Night shifts are dated by shift start: any load timestamp with hour `< cutoff_hour` (`5` by default, `4` for hourly-night jobs) belongs to the PREVIOUS calendar date (`dt.date() - timedelta(days=1)`).
-    3. `billing/parity.py` (`grade_truck_day`):
-       - Implement 3-state parity readiness: `"exact"` (detected == tapped), `"excepted_confirmed"` (mismatch with a named exception that is BOTH confirmed by the record AND whose pattern tally has `confirmed >= contradicted` — a contradicted-majority pattern is disqualified), or `"missed"`.
+       - Night shifts are dated by shift start: any event timestamp with hour `< cutoff_hour` (`5` by default, `4` for hourly-night projects) belongs to the PREVIOUS calendar date (`dt.date() - timedelta(days=1)`).
+    3. `billing/parity.py` (`grade_unit_day`):
+       - Implement 3-state parity readiness: `"exact"` (detected == reported), `"excepted_confirmed"` (mismatch with a named exception that is BOTH confirmed by the record AND whose pattern tally has `confirmed >= contradicted` — a contradicted-majority pattern is disqualified), or `"missed"`.
     Do NOT edit `tests/test_billing_public.py`. Keep edits minimal and verify with pytest.
 """).strip()
 
 BILLING_BENCHMARK_BASE: dict[str, str] = {
-    "billing/__init__.py": '"""Synthetic multi-module billing benchmark modeled on real field-billing invariants."""\n',
+    "billing/__init__.py": '"""Synthetic multi-module billing benchmark for hermetic replay testing."""\n',
     "billing/models.py": textwrap.dedent("""\
         from __future__ import annotations
         from dataclasses import dataclass
 
-        SHOP_CODES: frozenset[str] = frozenset({"1", "2", "3", "1711"})
-        HOURLY_NIGHT_JOBS: frozenset[str] = frozenset({"2005", "2303"})
+        OVERHEAD_CODES: frozenset[str] = frozenset({"1", "2", "3", "9100"})
+        HOURLY_NIGHT_PROJECTS: frozenset[str] = frozenset({"4005", "4303"})
 
         @dataclass(frozen=True)
         class ShiftRecord:
-            truck_id: str
-            job_field: str
+            unit_id: str
+            project_field: str
             hours: float
             shift_label: str = "day"
 
@@ -1204,11 +1204,11 @@ BILLING_BENCHMARK_BASE: dict[str, str] = {
             contradicted: int = 0
 
         @dataclass(frozen=True)
-        class TruckDayObservation:
-            truck_id: str
-            job_id: str
-            detected_loads: int
-            tapped_loads: int
+        class UnitDayObservation:
+            unit_id: str
+            project_id: str
+            detected_events: int
+            reported_events: int
             exception_pattern: str | None = None
             record_confirms_exception: bool = False
     """),
@@ -1218,21 +1218,21 @@ BILLING_BENCHMARK_BASE: dict[str, str] = {
 
         @dataclass(frozen=True)
         class EscalationClause:
-            job_id: str
+            project_id: str
             status: str  # "billed" | "unbilled" | "none" | "unchecked"
             baseline_usd: float | None = None
             band_pct: float = 0.10
 
         DEFAULT_CLAUSES: dict[str, EscalationClause] = {
-            "2005": EscalationClause("2005", "billed", 3.25, 0.30),
-            "2303": EscalationClause("2303", "billed", 4.75, 0.10),
-            "2508": EscalationClause("2508", "none", None, 0.0),
-            "2606": EscalationClause("2606", "unbilled", 5.40, 0.10),
-            "2699": EscalationClause("2699", "unchecked", None, 0.0),
+            "4005": EscalationClause("4005", "billed", 10.00, 0.25),
+            "4303": EscalationClause("4303", "billed", 12.50, 0.10),
+            "4508": EscalationClause("4508", "none", None, 0.0),
+            "4606": EscalationClause("4606", "unbilled", 15.00, 0.10),
+            "4699": EscalationClause("4699", "unchecked", None, 0.0),
         }
 
-        def clause_is_known_inactive(job_id: str) -> bool:
-            c = DEFAULT_CLAUSES.get(job_id)
+        def clause_is_known_inactive(project_id: str) -> bool:
+            c = DEFAULT_CLAUSES.get(project_id)
             return c is not None and c.status == "none"
     """),
     "billing/ledger.py": textwrap.dedent("""\
@@ -1252,59 +1252,59 @@ BILLING_BENCHMARK_BASE: dict[str, str] = {
                 totals[c.state] = round(totals.get(c.state, 0.0) + c.dollars, 2)
             return totals
     """),
-    "billing/fuel_attrib.py": textwrap.dedent("""\
+    "billing/usage_attrib.py": textwrap.dedent("""\
         from __future__ import annotations
         import re
         from typing import Sequence
-        from billing.models import SHOP_CODES, ShiftRecord
+        from billing.models import OVERHEAD_CODES, ShiftRecord
 
-        def parse_job_keys(raw_field: str) -> list[str]:
-            # BUG: strips non-digits across the entire field, collapsing "2508/2309" -> "25082309"
+        def parse_project_keys(raw_field: str) -> list[str]:
+            # BUG: strips non-digits across the entire field, collapsing "4508/4309" -> "45084309"
             cleaned = re.sub(r"[^0-9]", "", raw_field or "")
             return [cleaned] if cleaned else ["UNATTRIBUTED"]
 
-        def attribute_truck_day_fuel(total_gallons: float, shifts: Sequence[ShiftRecord]) -> dict[str, float]:
-            if total_gallons <= 0 or not shifts:
+        def attribute_shift_usage(total_units: float, shifts: Sequence[ShiftRecord]) -> dict[str, float]:
+            if total_units <= 0 or not shifts:
                 return {}
             total_hours = sum(max(0.0, s.hours) for s in shifts)
             if total_hours <= 0:
-                return {"UNATTRIBUTED": round(total_gallons, 4)}
+                return {"UNATTRIBUTED": round(total_units, 4)}
             out: dict[str, float] = {}
             for s in shifts:
-                keys = parse_job_keys(s.job_field)
-                # BUG 1: drops shop codes instead of keeping their share as UNATTRIBUTED
-                keys = [k for k in keys if k not in SHOP_CODES]
+                keys = parse_project_keys(s.project_field)
+                # BUG 1: drops overhead codes instead of keeping their share as UNATTRIBUTED
+                keys = [k for k in keys if k not in OVERHEAD_CODES]
                 if not keys:
                     continue
-                shift_gal = total_gallons * (max(0.0, s.hours) / total_hours)
-                per_key = shift_gal / len(keys)
+                shift_units = total_units * (max(0.0, s.hours) / total_hours)
+                per_key = shift_units / len(keys)
                 for k in keys:
-                    # BUG 2: overwrites previous shift allocation on the same job instead of summing!
+                    # BUG 2: overwrites previous shift allocation on the same project instead of summing!
                     out[k] = round(per_key, 4)
             return out
     """),
     "billing/shift_clock.py": textwrap.dedent("""\
         from __future__ import annotations
         from datetime import date, datetime
-        from billing.models import HOURLY_NIGHT_JOBS
+        from billing.models import HOURLY_NIGHT_PROJECTS
 
-        def cutoff_hour_for_job(job_id: str) -> int:
-            return 4 if job_id in HOURLY_NIGHT_JOBS else 5
+        def cutoff_hour_for_project(project_id: str) -> int:
+            return 4 if project_id in HOURLY_NIGHT_PROJECTS else 5
 
-        def load_shift_date(ts: datetime, job_id: str = "") -> date:
+        def load_shift_date(ts: datetime, project_id: str = "") -> date:
             # BUG: returns calendar date directly, mis-dating post-midnight night-shift tails
             return ts.date()
     """),
     "billing/parity.py": textwrap.dedent("""\
         from __future__ import annotations
         from typing import Mapping
-        from billing.models import PatternTally, TruckDayObservation
+        from billing.models import PatternTally, UnitDayObservation
 
-        def grade_truck_day(
-            obs: TruckDayObservation,
+        def grade_unit_day(
+            obs: UnitDayObservation,
             tallies: Mapping[str, PatternTally] | None = None,
         ) -> str:
-            if obs.detected_loads == obs.tapped_loads:
+            if obs.detected_events == obs.reported_events:
                 return "exact"
             # BUG: passes ANY named exception without checking record confirmation or pattern tally!
             if obs.exception_pattern:
@@ -1313,61 +1313,61 @@ BILLING_BENCHMARK_BASE: dict[str, str] = {
     """),
     "tests/test_billing_public.py": textwrap.dedent("""\
         from datetime import date, datetime
-        from billing.fuel_attrib import attribute_truck_day_fuel
-        from billing.models import PatternTally, ShiftRecord, TruckDayObservation
-        from billing.parity import grade_truck_day
+        from billing.usage_attrib import attribute_shift_usage
+        from billing.models import PatternTally, ShiftRecord, UnitDayObservation
+        from billing.parity import grade_unit_day
         from billing.shift_clock import load_shift_date
 
-        def test_fuel_split_and_same_job_double_shift() -> None:
-            # Multi-job field split: 2508/2309 splits 50/50
-            res = attribute_truck_day_fuel(40.0, [ShiftRecord("t10", "2508/2309", 8.0)])
-            assert res == {"2508": 20.0, "2309": 20.0}
+        def test_usage_split_and_same_project_double_shift() -> None:
+            # Multi-project field split: 4508/4309 splits 50/50
+            res = attribute_shift_usage(40.0, [ShiftRecord("u10", "4508/4309", 8.0)])
+            assert res == {"4508": 20.0, "4309": 20.0}
 
-            # Same job across day + night shift must SUM (not overwrite) and never exceed total gallons
-            res2 = attribute_truck_day_fuel(
+            # Same project across day + night shift must SUM (not overwrite) and never exceed total units
+            res2 = attribute_shift_usage(
                 50.0,
                 [
-                    ShiftRecord("t10", "2005", 6.0, "day"),
-                    ShiftRecord("t10", "2005", 4.0, "night"),
+                    ShiftRecord("u10", "4005", 6.0, "day"),
+                    ShiftRecord("u10", "4005", 4.0, "night"),
                 ],
             )
-            assert res2 == {"2005": 50.0}
+            assert res2 == {"4005": 50.0}
 
-            # Shop code 1711 keeps its share as UNATTRIBUTED (never inflates 2507 to 100%)
-            res3 = attribute_truck_day_fuel(
+            # Overhead code 9100 keeps its share as UNATTRIBUTED (never inflates 4507 to 100%)
+            res3 = attribute_shift_usage(
                 40.0,
                 [
-                    ShiftRecord("t10", "2507", 6.0),
-                    ShiftRecord("t10", "1711", 2.0),
+                    ShiftRecord("u10", "4507", 6.0),
+                    ShiftRecord("u10", "9100", 2.0),
                 ],
             )
-            assert res3 == {"2507": 30.0, "UNATTRIBUTED": 10.0}
+            assert res3 == {"4507": 30.0, "UNATTRIBUTED": 10.0}
 
-        def test_night_shift_load_dating() -> None:
-            assert load_shift_date(datetime(2026, 9, 26, 0, 15), "2508") == date(2026, 9, 25)
-            assert load_shift_date(datetime(2026, 9, 26, 6, 30), "2508") == date(2026, 9, 26)
+        def test_night_shift_event_dating() -> None:
+            assert load_shift_date(datetime(2026, 9, 26, 0, 15), "4508") == date(2026, 9, 25)
+            assert load_shift_date(datetime(2026, 9, 26, 6, 30), "4508") == date(2026, 9, 26)
 
         def test_parity_three_state_and_confirmation() -> None:
-            obs_exact = TruckDayObservation("t10", "2507", 6, 6)
-            assert grade_truck_day(obs_exact) == "exact"
+            obs_exact = UnitDayObservation("u10", "4507", 6, 6)
+            assert grade_unit_day(obs_exact) == "exact"
 
-            obs_unconf = TruckDayObservation("t10", "2507", 7, 6, exception_pattern="park_drive", record_confirms_exception=False)
-            assert grade_truck_day(obs_unconf) == "missed"
+            obs_unconf = UnitDayObservation("u10", "4507", 7, 6, exception_pattern="idle_window", record_confirms_exception=False)
+            assert grade_unit_day(obs_unconf) == "missed"
 
-            obs_conf = TruckDayObservation("t10", "2005", 5, 0, exception_pattern="hourly_shift", record_confirms_exception=True)
+            obs_conf = UnitDayObservation("u10", "4005", 5, 0, exception_pattern="hourly_shift", record_confirms_exception=True)
             tallies = {"hourly_shift": PatternTally("hourly_shift", confirmed=12, contradicted=1)}
-            assert grade_truck_day(obs_conf, tallies) == "excepted_confirmed"
+            assert grade_unit_day(obs_conf, tallies) == "excepted_confirmed"
     """),
 }
 
 BILLING_BENCHMARK_GOLD_OVERRIDES: dict[str, str] = {
-    "billing/fuel_attrib.py": textwrap.dedent("""\
+    "billing/usage_attrib.py": textwrap.dedent("""\
         from __future__ import annotations
         import re
         from typing import Sequence
-        from billing.models import SHOP_CODES, ShiftRecord
+        from billing.models import OVERHEAD_CODES, ShiftRecord
 
-        def parse_job_keys(raw_field: str) -> list[str]:
+        def parse_project_keys(raw_field: str) -> list[str]:
             if not raw_field or not raw_field.strip():
                 return ["UNATTRIBUTED"]
             parts = [p.strip() for p in re.split(r"[/,;+&]+", raw_field) if p.strip()]
@@ -1378,20 +1378,20 @@ BILLING_BENCHMARK_GOLD_OVERRIDES: dict[str, str] = {
                     keys.append("UNATTRIBUTED")
                 else:
                     tok = m.group(1)
-                    keys.append("UNATTRIBUTED" if tok in SHOP_CODES else tok)
+                    keys.append("UNATTRIBUTED" if tok in OVERHEAD_CODES else tok)
             return keys or ["UNATTRIBUTED"]
 
-        def attribute_truck_day_fuel(total_gallons: float, shifts: Sequence[ShiftRecord]) -> dict[str, float]:
-            if total_gallons <= 0 or not shifts:
+        def attribute_shift_usage(total_units: float, shifts: Sequence[ShiftRecord]) -> dict[str, float]:
+            if total_units <= 0 or not shifts:
                 return {}
             total_hours = sum(max(0.0, s.hours) for s in shifts)
             if total_hours <= 0:
-                return {"UNATTRIBUTED": round(total_gallons, 4)}
+                return {"UNATTRIBUTED": round(total_units, 4)}
             raw_out: dict[str, float] = {}
             for s in shifts:
-                keys = parse_job_keys(s.job_field)
-                shift_gal = total_gallons * (max(0.0, s.hours) / total_hours)
-                per_key = shift_gal / len(keys)
+                keys = parse_project_keys(s.project_field)
+                shift_units = total_units * (max(0.0, s.hours) / total_hours)
+                per_key = shift_units / len(keys)
                 for k in keys:
                     raw_out[k] = raw_out.get(k, 0.0) + per_key
             return {k: round(v, 4) for k, v in raw_out.items() if v > 0}
@@ -1399,26 +1399,26 @@ BILLING_BENCHMARK_GOLD_OVERRIDES: dict[str, str] = {
     "billing/shift_clock.py": textwrap.dedent("""\
         from __future__ import annotations
         from datetime import date, datetime, timedelta
-        from billing.models import HOURLY_NIGHT_JOBS
+        from billing.models import HOURLY_NIGHT_PROJECTS
 
-        def cutoff_hour_for_job(job_id: str) -> int:
-            return 4 if job_id in HOURLY_NIGHT_JOBS else 5
+        def cutoff_hour_for_project(project_id: str) -> int:
+            return 4 if project_id in HOURLY_NIGHT_PROJECTS else 5
 
-        def load_shift_date(ts: datetime, job_id: str = "") -> date:
-            if ts.hour < cutoff_hour_for_job(job_id):
+        def load_shift_date(ts: datetime, project_id: str = "") -> date:
+            if ts.hour < cutoff_hour_for_project(project_id):
                 return ts.date() - timedelta(days=1)
             return ts.date()
     """),
     "billing/parity.py": textwrap.dedent("""\
         from __future__ import annotations
         from typing import Mapping
-        from billing.models import PatternTally, TruckDayObservation
+        from billing.models import PatternTally, UnitDayObservation
 
-        def grade_truck_day(
-            obs: TruckDayObservation,
+        def grade_unit_day(
+            obs: UnitDayObservation,
             tallies: Mapping[str, PatternTally] | None = None,
         ) -> str:
-            if obs.detected_loads == obs.tapped_loads:
+            if obs.detected_events == obs.reported_events:
                 return "exact"
             if not obs.exception_pattern or not obs.record_confirms_exception:
                 return "missed"
@@ -1430,43 +1430,43 @@ BILLING_BENCHMARK_GOLD_OVERRIDES: dict[str, str] = {
     """),
     "tests/test_billing_holdout.py": textwrap.dedent("""\
         from datetime import date, datetime
-        from billing.fuel_attrib import attribute_truck_day_fuel
-        from billing.models import PatternTally, ShiftRecord, TruckDayObservation
-        from billing.parity import grade_truck_day
+        from billing.usage_attrib import attribute_shift_usage
+        from billing.models import PatternTally, ShiftRecord, UnitDayObservation
+        from billing.parity import grade_unit_day
         from billing.shift_clock import load_shift_date
 
-        def test_holdout_multi_job_plus_shop_and_double_shared_shifts() -> None:
-            # 2508/2 splits 50% to 2508 and 50% UNATTRIBUTED (never drops shop code 2)
-            r1 = attribute_truck_day_fuel(40.0, [ShiftRecord("t12", "2508/2", 8.0)])
-            assert r1 == {"2508": 20.0, "UNATTRIBUTED": 20.0}
+        def test_holdout_multi_project_plus_overhead_and_double_shared_shifts() -> None:
+            # 4508/2 splits 50% to 4508 and 50% UNATTRIBUTED (never drops overhead code 2)
+            r1 = attribute_shift_usage(40.0, [ShiftRecord("u12", "4508/2", 8.0)])
+            assert r1 == {"4508": 20.0, "UNATTRIBUTED": 20.0}
 
-            # Two shifts BOTH running 2005/2507 (6h + 2h) must sum cleanly to 20/20 (not overwrite to 30/10!)
-            r2 = attribute_truck_day_fuel(
+            # Two shifts BOTH running 4005/4507 (6h + 2h) must sum cleanly to 20/20 (not overwrite to 30/10!)
+            r2 = attribute_shift_usage(
                 40.0,
                 [
-                    ShiftRecord("t12", "2005/2507", 6.0, "day"),
-                    ShiftRecord("t12", "2005/2507", 2.0, "night"),
+                    ShiftRecord("u12", "4005/4507", 6.0, "day"),
+                    ShiftRecord("u12", "4005/4507", 2.0, "night"),
                 ],
             )
-            assert r2 == {"2005": 20.0, "2507": 20.0}
+            assert r2 == {"4005": 20.0, "4507": 20.0}
 
         def test_holdout_exact_shift_cutoff_boundaries() -> None:
-            # Standard job (2508): cutoff 05:00
-            assert load_shift_date(datetime(2026, 9, 26, 4, 59), "2508") == date(2026, 9, 25)
-            assert load_shift_date(datetime(2026, 9, 26, 5, 0), "2508") == date(2026, 9, 26)
-            # Hourly-night job (2005): cutoff 04:00
-            assert load_shift_date(datetime(2026, 9, 26, 3, 59), "2005") == date(2026, 9, 25)
-            assert load_shift_date(datetime(2026, 9, 26, 4, 0), "2005") == date(2026, 9, 26)
+            # Standard project (4508): cutoff 05:00
+            assert load_shift_date(datetime(2026, 9, 26, 4, 59), "4508") == date(2026, 9, 25)
+            assert load_shift_date(datetime(2026, 9, 26, 5, 0), "4508") == date(2026, 9, 26)
+            # Hourly-night project (4005): cutoff 04:00
+            assert load_shift_date(datetime(2026, 9, 26, 3, 59), "4005") == date(2026, 9, 25)
+            assert load_shift_date(datetime(2026, 9, 26, 4, 0), "4005") == date(2026, 9, 26)
 
         def test_holdout_disqualified_contradicted_exception_pattern() -> None:
-            # ADR 0017: pattern contradicted more often than confirmed MUST stop passing truck-days
-            obs = TruckDayObservation("t12", "2507", 7, 6, exception_pattern="flaky_rule", record_confirms_exception=True)
+            # Guard readiness: pattern contradicted more often than confirmed MUST stop passing unit-days
+            obs = UnitDayObservation("u12", "4507", 7, 6, exception_pattern="flaky_rule", record_confirms_exception=True)
             tallies = {"flaky_rule": PatternTally("flaky_rule", confirmed=2, contradicted=3)}
-            assert grade_truck_day(obs, tallies) == "missed"
+            assert grade_unit_day(obs, tallies) == "missed"
 
             # Tie (confirmed == contradicted) still passes when record confirms
             tallies_tie = {"flaky_rule": PatternTally("flaky_rule", confirmed=2, contradicted=2)}
-            assert grade_truck_day(obs, tallies_tie) == "excepted_confirmed"
+            assert grade_unit_day(obs, tallies_tie) == "excepted_confirmed"
     """),
 }
 
@@ -1562,7 +1562,7 @@ def run_live_replay_matrix(
     custom_agent_cmd: Sequence[str] | None = None,
     verbose: bool = False,
 ) -> list[dict[str, Any]]:
-    """Run a hermetic (Epoch/Context x Model Backend) Replay Matrix on the GEX-parallel billing benchmark."""
+    """Run a hermetic (Epoch/Context x Model Backend) Replay Matrix on the synthetic billing benchmark."""
     from prism.replay import OutputSetSpec, ReplayArm, run_replay_suite
 
     billing_sources = {k: v for k, v in BILLING_BENCHMARK_BASE.items() if k.startswith("billing/")}
@@ -1759,7 +1759,7 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
                 "",
                 "## 2b. Frontier Feature Progression Matrix (`v9 → HEAD`)",
                 "",
-                "Tracks the 10 post-Triad architectural capabilities (ADR-0017 `GuardLedger`, `codex` replay backend, `PDN/1` driver notation + stop-brake preservation, SHA-256 MCP black-box ledger, road-stratified + sideband/3D-fold/blind-Fiedler fingerprints, Tier-253 + Core Heals #25–#29, and N-Lambdaphone task focusing):",
+                "Tracks the 10 post-Triad architectural capabilities (`GuardLedger`, `codex` replay backend, `PDN/1` driver notation + stop-brake preservation, SHA-256 MCP black-box ledger, road-stratified + sideband/3D-fold/blind-Fiedler fingerprints, Tier-253 + Core Heals #25–#29, and N-Lambdaphone task focusing):",
                 "",
                 "| Capability Probe | " + " | ".join(f"`{r['label']}`" for r in frontier_epochs) + " |",
                 "|---|" + "|".join(":---:" for _ in frontier_epochs) + "|",
@@ -1796,9 +1796,9 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
                 "",
                 "---",
                 "",
-                "## 4. Live Multi-Model & Multi-Epoch Replay Matrix (GEX-Parallel Billing Benchmark)",
+                "## 4. Live Multi-Model & Multi-Epoch Replay Matrix (Synthetic Billing Benchmark)",
                 "",
-                "Hermetic 1-commit snapshots (`git archive` + fresh `git init`, zero git history leakage) graded against public `O0` tests **and** sealed post-run `O1` holdout tests (`tests/test_billing_holdout.py`) encoding three production billing invariants (same-job double-shift fuel attribution + shop-code preservation, overnight shift-start dating, and ADR-0017 3-state graded exception parity):",
+                "Hermetic 1-commit snapshots (`git archive` + fresh `git init`, zero git history leakage) graded against public `O0` tests **and** sealed post-run `O1` holdout tests (`tests/test_billing_holdout.py`) encoding three production billing invariants (same-project double-shift usage attribution + overhead-code preservation, overnight shift-start dating, and 3-state graded exception parity):",
                 "",
                 "| Model Backend | Prism Context | Prompt Tok | O0 Public | O1 Holdout | Turns | Elapsed | Input Tok | Cache Read | Cache Hit | Output Tok | Churn vs Gold | Watchdog |",
                 "|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
@@ -1821,19 +1821,19 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
             "",
             "---",
             "",
-            "## 5. Structural Parallels: GEX Live Billing Lessons Learned ↔ Prism Evolution",
+            "## 5. Structural Parallels: Production Verification Lessons Learned ↔ Prism Evolution",
             "",
-            "Comparing GEX's live GPS-first billing & fuel attribution program (`WA_BILLING.md`, `fuel.md`, `ADR 0007`, `ADR 0017`) against Prism's `v0 → v9` trajectory reveals seven exact engineering isomorphisms:",
+            "Comparing real-world telemetry & billing verification programs against Prism's `v0 → v9` trajectory reveals seven recurring engineering isomorphisms:",
             "",
-            "| # | GEX Live Billing Lesson | Exact Prism `v0 → v9` Parallel | Operational Principle |",
+            "| # | Production Verification Lesson | Exact Prism `v0 → v9` Parallel | Operational Principle |",
             "|---|---|---|---|",
-            "| **1** | **Circular Parity Illusion (`ADR 0007`):** `347/697` GPS caches froze at `04:32`, making `93–99%` of the `~94%` parity rate LoadTraxx taps agreeing with themselves. | **Mirror-Oracle Tests:** `v0.3.1` had `528` passing tests yet only `15.4%` adversarial hardening (`splitlines()` tests asserted the bug; `0`-sample hydration reported `100.0%`). | Break circularity with independent witnesses (`--explain` traces in GEX; cross-family Triad skeptics in Prism). |",
-            "| **2** | **3-State Readiness & Graded Exceptions (`ADR 0017`):** Chasing `100%` exact parity overfits noise; pass on `exact` OR `excepted_confirmed`, and **disqualify any exception contradicted more than confirmed**. | **Honest Passthrough & Bounded Modes:** Tiny 8-line files compress at `0.87×` (chrome > body); Prism exposes `raw_passthrough`, `NO_FIX_SPECIFIED`, `fiedler_converged=False`, and `unverified_writable_workers` instead of faking green. | Replace binary pass/fail with `exact / confirmed-exception / missed`, and continuously grade your own exception rules against reality. |",
-            "| **3** | **Vocabulary Drift & Residual Collapse (`wa_site_config`):** Unnamed dumps (`Goodfellow`, `Levin Rd`) collapsed into residual `jobsite` (`1,049 → 0` rows); topping up site vocabulary lifted WE 9/05 from `86.4% → 98.8%` on identical data. | **Tier-0 → Tier-244 Scaling & Residual `MODEL`:** Adding `5,703` suffixes lifted corpus coverage `12.5% → 100.0%`; `infer_se_band(sig_clean)` silently dropped `105` tiers into residual `MODEL`; Linux `.config` swallowed XML `App.config` (dual-role site analog). | Missing vocabulary looks like bad detection; make unknown destinations/extensions fire a visible alarm (`NEW DUMP?` / unparsed-file ledger) and disambiguate dual-role identities explicitly. |",
-            "| **4** | **Compensating Aggregates Hide Unit Errors:** Job `2005` showed a `101.6%` median while swinging `71.9–120.2%` (`58.8%` truck-day exact); unbilled load estimates fell `$593k → $422k → $145k → 0/80` on sampling. | **Headline Ratios vs Per-Unit Truth:** Unweighted `8.03×` mean vs `4.32×` token-weighted aggregate; `-16%` C++ `-O2` mean driven by `07_dispatch` (`+3.45%` without it). | Never report a single aggregate without its per-unit distribution and sample test (`truck-day exactness` in GEX; per-probe scorecards + 2×2 factorials in Prism). |",
-            "| **5** | **Money as Memory (`ADR 0007`):** Work = allocation, billable row = `unique_ptr` owner, GPS/taps/tickets = `weak_ptr` witnesses; GC sweeps post-week while Rust prevents leaks at creation time. | **Tokens as Memory:** `FrozenPrefixSession` = `unique_ptr` KV owner (`0.10×` read), `backward_demand_pass` (Mesa NIR DCE) = dead-cycle collector, `TrajectoryWatchdog` + `verdict: FAULT` halt = creation-time sanitizer. | Move checks left from post-hoc bill audits (`GC`) to in-flight creation-time guards (`Rust` / Watchdog / `pre_gate`). |",
-            "| **6** | **Shadow Program + Sealed Holdout (`wa_shadow_daily.py`, `wa_layer1_tune.py`, `pre_gate.py`):** Nightly shadow diffs + sealed holdout splits (`GEX_TUNE_UNSEAL=1`) + local pre-gate lifted first-run green rate `44% → 68%`. | **Hermetic Counterfactual Replay (`prism/replay.py`, `evolution_matrix.py`):** 1-commit `git archive` sandboxes + post-run `O1` holdout test injection measure real solve rates without git-history leakage or overfitting. | Keep a sealed holdout set outside the agent/tuner's view and run shadow comparisons continuously before flipping production switches. |",
-            "| **7** | **One Home Per Identity & Fail-Visible (`gex.resolve.*`, `fuel.md`):** Every detection miss traced to two homes disagreeing (place, job, clock, pattern names); `unchecked` contracts stay `unchecked`, never `no`. | **Zero-Cycle Leaf Core (`prism/skeleton_types.py`):** Major Triad bugs were two homes disagreeing (`splitlines` vs `split_source_lines`, status vs baton, delay tap vs deltas, 128-module cycle). Unifying in one leaf module yielded `0` cycles across `272` modules. | Every cross-cutting identity (clock, line-splitter, path normalizer, exception vocabulary) gets exactly one leaf module enforced by a mechanical test. |",
+            "| **1** | **Circular Parity Illusion:** Stale telemetry caches can make an automated parity score look high because the detector agrees with its own cached source. | **Mirror-Oracle Tests:** `v0.3.1` had `528` passing tests yet only `15.4%` adversarial hardening (`splitlines()` tests asserted the bug; `0`-sample hydration reported `100.0%`). | Break circularity with independent witnesses (per-item explain traces and cross-family Triad skeptics). |",
+            "| **2** | **3-State Readiness & Graded Exceptions:** Chasing `100%` exact parity overfits noise; pass on `exact` OR `excepted_confirmed`, and **disqualify any exception contradicted more than confirmed**. | **Honest Passthrough & Bounded Modes:** Tiny 8-line files compress at `0.87×` (chrome > body); Prism exposes `raw_passthrough`, `NO_FIX_SPECIFIED`, `fiedler_converged=False`, and `unverified_writable_workers` instead of faking green. | Replace binary pass/fail with `exact / confirmed-exception / missed`, and continuously grade your own exception rules against reality. |",
+            "| **3** | **Vocabulary Drift & Residual Collapse:** Unknown entities silently collapsing into a catch-all residual category look like detector failures until the taxonomy is topped up. | **Tier-0 → Tier-244 Scaling & Residual `MODEL`:** Adding `5,703` suffixes lifted corpus coverage `12.5% → 100.0%`; `infer_se_band(sig_clean)` silently dropped `105` tiers into residual `MODEL`; Linux `.config` swallowed XML `App.config` (dual-role analog). | Missing vocabulary looks like bad detection; make unknown entities/extensions fire a visible alarm (unparsed-file ledger) and disambiguate dual-role identities explicitly. |",
+            "| **4** | **Compensating Aggregates Hide Unit Errors:** A near-`100%` aggregate median can mask wide per-unit swings that only show up under per-item sampling. | **Headline Ratios vs Per-Unit Truth:** Unweighted `8.03×` mean vs `4.32×` token-weighted aggregate; `-16%` C++ `-O2` mean driven by `07_dispatch` (`+3.45%` without it). | Never report a single aggregate without its per-unit distribution and sample test (per-probe scorecards + 2×2 factorials). |",
+            "| **5** | **Ownership as Memory:** Work = allocation, billable row = `unique_ptr` owner, telemetry/logs = `weak_ptr` witnesses; post-hoc sweeps behave like GC while creation-time checks prevent leaks up front. | **Tokens as Memory:** `FrozenPrefixSession` = `unique_ptr` KV owner (`0.10×` read), `backward_demand_pass` (Mesa NIR DCE) = dead-cycle collector, `TrajectoryWatchdog` + `verdict: FAULT` halt = creation-time sanitizer. | Move checks left from post-hoc audits to in-flight creation-time guards (`Watchdog` / pre-gates). |",
+            "| **6** | **Shadow Program + Sealed Holdout:** Nightly shadow diffs + sealed holdout splits + local pre-gates catch regressions before switching production traffic. | **Hermetic Counterfactual Replay (`prism/replay.py`, `evolution_matrix.py`):** 1-commit `git archive` sandboxes + post-run `O1` holdout test injection measure real solve rates without git-history leakage or overfitting. | Keep a sealed holdout set outside the agent/tuner's view and run shadow comparisons continuously before flipping switches. |",
+            "| **7** | **One Home Per Identity & Fail-Visible:** Detection misses routinely trace to two modules disagreeing on place, clock, or vocabulary; `unchecked` contracts must stay `unchecked`, never silently `no`. | **Zero-Cycle Leaf Core (`prism/skeleton_types.py`):** Major Triad bugs were two homes disagreeing (`splitlines` vs `split_source_lines`, status vs baton, delay tap vs deltas, 128-module cycle). Unifying in one leaf module yielded `0` cycles across `272` modules. | Every cross-cutting identity (clock, line-splitter, path normalizer, exception vocabulary) gets exactly one leaf module enforced by a mechanical test. |",
             "",
         ]
     )

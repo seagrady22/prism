@@ -119,13 +119,13 @@ Every local agent daemon is a high-value attack surface (DNS rebinding, cross-si
 
 ## 3. Cross-Family Swarm Pattern & Algebraic Tickets (`libticket`)
 
-In real multi-agent work (such as our GEX C++20/WASM native refactor), single-model self-review has correlated blind spots. Prism's workflow pairs **different model families** across three concrete mechanisms:
+In real multi-agent work (such as a large C++20/WASM native refactor), single-model self-review has correlated blind spots. Prism's workflow pairs **different model families** across three concrete mechanisms:
 
 1. **U-Curve Cross-Family Routing (`lab/knobs.py`):**
    - **High-reasoning Architect** defines the contract, ABI boundary, and `Done when:` criteria.
    - **Fast Builder** executes inside a sidechain-ducked, warm-contour minimal packet.
    - **Cross-Family Skeptic** (e.g., Claude reviewing Antigravity/Gemini, or vice versa) audits diff seams and edge cases independently.
-   - *Real catch:* On our GEX `libgex_hours` pilot, a cross-family Claude Co-Architect audit caught a genuine `NameError` (`job_time` unbound inside the DST fallback branch of `hours.py:218-230`) that passed the initial happy-path tests — fixed before merge and verified across `2,898/2,898` tests.
+   - *Real catch:* On a production shift/DST native pilot, a cross-family Claude Co-Architect audit caught a genuine `NameError` (an unbound variable inside the DST fallback branch) that passed the initial happy-path tests — fixed before merge and verified across the full test suite.
 2. **8-Field Handoff Packets:** Rather than passing chat transcripts between agents, handoffs carry only: branch + HEAD SHA, clean worktree state, exact files changed, mechanical gates run + counts, native vs. fallback parity, known caveats, exact next step, and non-goals.
 3. **Algebraic Ticket DAGs (`libticket`):** Tickets are modelled as typed nodes with explicit dependency edges, `owner_approved` gates (`WaitsOnGate`), and `ExecutionRef` provenance — replacing prose-heavy ticket parsing with deterministic scheduling (`22/22` tests passing in the standalone `prism-libticket` C++20/Python pilot).
 

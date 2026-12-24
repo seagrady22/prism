@@ -1,4 +1,4 @@
-"""Grow a small rule language from synthetic acceptance cases. No GEX source required.
+"""Grow a small rule language from synthetic acceptance cases. No external source required.
 
 Each dispatch key has a finite set of expressions. The product of the remaining
 sets is the exact continuation set for this grammar. Only synthetic labels from
@@ -22,21 +22,21 @@ from . import digest, encode, run_program, write_new
 # name -> (quantity expression, basis, optional test for an outlier)
 RULES = {
     "blank": ("null", "unset", ""),
-    "one": ("1", "per_load_line", ""),
-    "twelve": ("12", "solo_rate", ""),
+    "one": ("1", "per_unit_line", ""),
+    "twelve": ("12", "base_rate", ""),
     "nine": ("9", "material_default", ""),
-    "eight": ("8", "qty_per_load", ""),
-    "allowance": ("a", "solo_rate", ""),
+    "eight": ("8", "qty_per_unit", ""),
+    "allowance": ("a", "base_rate", ""),
     "material": ("m", "material_default", ""),
-    "fixed": ("f", "qty_per_load", ""),
-    "unchecked": ("x", "lt_units", ""),
-    "inclusive": ("x", "lt_units", "x >= cap"),
-    "round": ("ceil(x)", "lt_units", "x > cap"),
-    "hundred": ("x", "lt_units", "x > 100"),
-    "measured": ("x", "lt_units", "x > cap"),
+    "fixed": ("f", "qty_per_unit", ""),
+    "unchecked": ("x", "measured_units", ""),
+    "inclusive": ("x", "measured_units", "x >= cap"),
+    "round": ("ceil(x)", "measured_units", "x > cap"),
+    "hundred": ("x", "measured_units", "x > 100"),
+    "measured": ("x", "measured_units", "x > cap"),
 }
-BASIS = ("unset", "per_load_line", "solo_rate", "material_default", "qty_per_load",
-         "lt_units", "lt_units_outlier")
+BASIS = ("unset", "per_unit_line", "base_rate", "material_default", "qty_per_unit",
+         "measured_units", "measured_units_outlier")
 
 
 def grid(table, prefix, values, allowance, material, fixed, cap):
@@ -52,16 +52,16 @@ def grid(table, prefix, values, allowance, material, fixed, cap):
 
 def inputs(row):
     d = row["kwargs"]
-    fields = (d["solo_tcy_rate"], d["material_default"], d["qty_per_load"])
+    fields = (d["base_vol_rate"], d["material_default"], d["qty_per_unit"])
     key = (d["line_uom"], d["uses_vendor_scales"], *(x is not None for x in fields))
-    return key, (float(d["lt_units"]), d["outlier_cap"], *fields)
+    return key, (float(d["measured_units"]), d["outlier_cap"], *fields)
 
 
 def predict(rule, args):
     x, cap, a, m, f = args
     expr, basis, test = RULES[rule]
     if {"": False, "x >= cap": x >= cap, "x > cap": x > cap, "x > 100": x > 100}[test]:
-        return None, "lt_units_outlier"
+        return None, "measured_units_outlier"
     return {"null": None, "1": 1, "12": 12, "9": 9, "8": 8, "a": a, "m": m,
             "f": f, "x": x, "ceil(x)": math.ceil(x)}[expr], basis
 

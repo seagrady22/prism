@@ -203,7 +203,7 @@ MAX_FOCUS_SCAN_FILES = 600              # bounded directory scan ceiling before 
 MAX_COUNTED_LEFT_OUT = 2_000            # how far to count the files of a folder that are over a limit
 MAX_FOCUS_SCAN_BYTES = 16_000_000       # 16 MB cumulative text read cap during N-Lambdaphone focusing
 DEFAULT_SKELETON_MAX_TOKENS = 4_000     # safe inline default (< Claude Code tool-result spill cap)
-DEFAULT_PASSTHROUGH_BELOW_TOKENS = 400  # GEX-5078 raw passthrough floor (p90 <1.0x = 414 tok)
+DEFAULT_PASSTHROUGH_BELOW_TOKENS = 400  # Raw passthrough floor (p90 <1.0x = 414 tok)
 LARGE_MD_TOC_TOKENS = 10_000            # large Markdown (>10k tok, no task) -> headings-only TOC
 LARGE_CONTAINER_TOKENS = 3_000          # guard container hydration dumping whole files
 
@@ -968,7 +968,7 @@ def _resolve_event_ids(
         if "::" in ev.event_id:
             suf = ev.event_id.split("::", 1)[1]
             by_suffix.setdefault(suf, []).append(ev.event_id)
-            # Index dot-qualified tails (`gex.gps_route.find_silences` -> `gps_route.find_silences`, `find_silences`)
+            # Index dot-qualified tails (`geo.route_math.find_gaps` -> `route_math.find_gaps`, `find_gaps`)
             if "." in suf:
                 parts = suf.split(".")
                 for start_i in range(1, len(parts)):
@@ -1293,7 +1293,7 @@ class PrismMCPServer:
         """Compute a compact repo-relative (or root-relative) label for event IDs.
 
         Avoids burning ~35% of skeleton tokens on worktree container prefixes like
-        ``GEX-gemini-worktrees/<worktree>/...`` while staying strictly inside ``matched_root``.
+        ``repo-worktrees/<worktree>/...`` while staying strictly inside ``matched_root``.
         """
         cur = os.path.dirname(real_path)
         while _is_within_root(cur, matched_root):

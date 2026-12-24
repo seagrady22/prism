@@ -1,6 +1,6 @@
 # Note 12 — 3D + 4D Linker-Style Typed Governance (`libagreement`)
 
-*Date: 2026-12-11 · Status: Lab prototype / measured on live GEX snapshot (`d73c4a822`) · Touches: `lab/libagreement.py`, `lab/tests/test_libagreement.py`, `prism/skeleton.py`.*
+*Date: 2026-12-11 · Status: Lab prototype / measured on live production governance snapshot · Touches: `lab/libagreement.py`, `lab/tests/test_libagreement.py`, `prism/skeleton.py`.*
 
 > *"Blind-skeletonizing `AGENTS.md` collapsed 141 lines into 8 headings and hid Sean's 2026-12-08 order and all judgment scars. Governance does not need lossy prose compression — it needs a linker."*
 
@@ -45,11 +45,11 @@ flowchart LR
 
 ---
 
-## 3. Measured Read-Only Benchmark on Live GEX (`d73c4a822`)
+## 3. Measured Read-Only Benchmark on a Live Multi-Doc Governance Repo
 
-Measured via `python -m lab.libagreement --gex-root <gex-checkout> --seat <seat>` (read-only; `tests/rule_registry.py::RULES` is AST-parsed with zero code execution):
+Measured via `python -m lab.libagreement --repo-root <repo-checkout> --seat <seat>` (read-only; `tests/rule_registry.py::RULES` is AST-parsed with zero code execution):
 
-- **Raw GEX governance docs:** `AGENTS.md` **4,667 tok** (Part 1 alone: 2,120 tok), `CLAUDE.md` **4,094 tok** (`AGENTS.md + CLAUDE.md` = **8,761 tok**), `docs/codebase/agreement.md` **12,847 tok**, `docs/codebase/pitfalls.md` **22,252 tok** (4-doc total: **43,860 tok**).
+- **Raw governance docs:** `AGENTS.md` **4,667 tok** (Part 1 alone: 2,120 tok), `CLAUDE.md` **4,094 tok** (`AGENTS.md + CLAUDE.md` = **8,761 tok**), `docs/codebase/agreement.md` **12,847 tok**, `docs/codebase/pitfalls.md` **22,252 tok** (4-doc total: **43,860 tok**).
 - **Imported `GovernanceGraph`:** **213 typed rules** (`64 agents`, `44 claude`, `105 pitfall`; raw rendered graph: **38,336 tok**; deterministic `graph_sha256: d680dd17e6b05799`):
   - **114 `GraduatedToMechanical` (`MECHANICAL_TEST`)** — every 100% test-held rule (`no_test == ""`) in `tests/rule_registry.py`.
   - **98 `Active`** (`80 JUDGMENT_SCAR`, `18 CLI_RECIPE`) — intentionally keeps **24 partially-tested rules** (`tests` + non-empty `no_test`) live so untested human-judgment halves are never silently GC'd.
@@ -60,7 +60,7 @@ Measured via `python -m lab.libagreement --gex-root <gex-checkout> --seat <seat>
 | `BUILDER` (mechanical GC **off**) | 165 | 48 | 9,164 | 76.1% (4.18×) | −4.6% (0.96×) |
 | **`BUILDER` (default GC)** | **51** | **162** | **3,166** | **91.7% (12.11×)** | **63.9% (2.77×)** |
 | `BUILDER` @ `ui/app/page.tsx` | 41 | 172 | 2,525 | 93.4% (15.18×) | 71.2% (3.47×) |
-| `BUILDER` @ `gex/fuel/billing.py` | 44 | 169 | 2,692 | 93.0% (14.24×) | 69.3% (3.25×) |
+| `BUILDER` @ `app/billing/usage.py` | 44 | 169 | 2,692 | 93.0% (14.24×) | 69.3% (3.25×) |
 | `BUILDER` @ `api/routers/rows.py` | 46 | 167 | 2,862 | 92.5% (13.39×) | 67.3% (3.06×) |
 | `REVIEWER` | 41 | 172 | 2,576 | 93.3% (14.88×) | 70.6% (3.40×) |
 | `OWNER_INTERFACE` | 66 | 147 | 3,630 | 90.5% (10.56×) | 58.6% (2.41×) |

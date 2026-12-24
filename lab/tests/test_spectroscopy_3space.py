@@ -1,4 +1,4 @@
-"""Unit tests for the unified Prism 3-space spectroscopy driver (`lab/gex_3space.py`)."""
+"""Unit tests for the unified Prism 3-space spectroscopy driver (`lab/spectroscopy_3space.py`)."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from lab.gex_3space import (
+from lab.spectroscopy_3space import (
     analyze_binary_bytes,
     analyze_library,
     analyze_text_space,
@@ -288,16 +288,16 @@ def test_analyze_library_and_cli_end_to_end(tmp_path, capsys):
         analyze_library(tmp_path / "does_not_exist")
 
 
-def test_gex_3space_has_zero_dependency_on_cpp_study():
+def test_spectroscopy_3space_has_zero_dependency_on_cpp_study():
     code = """
 import sys
 class _BlockCppStudy:
     def find_spec(self, fullname, path=None, target=None):
         if fullname == 'lab.cpp_study' or fullname.endswith('.cpp_study'):
-            raise ImportError('lab.cpp_study must not be imported by lab.gex_3space')
+            raise ImportError('lab.cpp_study must not be imported by lab.spectroscopy_3space')
         return None
 sys.meta_path.insert(0, _BlockCppStudy())
-import lab.gex_3space as m
+import lab.spectroscopy_3space as m
 assert m.shannon_entropy([1, 2]) == 1.0
 print('SELF_CONTAINED_OK')
 """

@@ -1,8 +1,8 @@
-"""ADR-0017 Graded Exception & Suppression Pattern Tallies for Prism (pure stdlib leaf).
+"""Graded Exception & Suppression Pattern Tallies for Prism (pure stdlib leaf).
 
-Ports GEX's ADR-0017 readiness invariant ("exact, OR the miss carries a confirmed
+Implements a strict readiness invariant ("exact, OR the miss carries a confirmed
 exception — and any exception pattern contradicted more often than it is confirmed
-stops passing items") directly into Prism's scanner suppressions and passthrough rules.
+stops passing items") directly in Prism's scanner suppressions and passthrough rules.
 
 Why this exists:
   An exception or suppression rule that hides a real defect is worse than the miss,
@@ -12,7 +12,7 @@ Why this exists:
   **disqualified (`UNTRUSTED`)** the moment `contradicted > confirmed` — forcing
   scanners to fail visibly rather than silently suppressing findings.
 
-Six explicit per-item verdicts (exact mirror of GEX `gex/billing/parity_readiness.py`):
+Six explicit per-item verdicts for graded parity readiness:
   - `EXACT`         (pass): primary contract held directly (no exception needed)
   - `CONFIRMED`     (pass): exception/suppression fired, ground truth confirms it,
                             AND at least one firing rule is trusted (`confirmed >= contradicted`)
@@ -51,7 +51,7 @@ __all__ = [
     "audit_prism_guard_rules",
 ]
 
-#: Strict readiness threshold (mirrors GEX ADR-0017 `> 98%`).
+#: Strict readiness threshold (`> 98%`).
 BAR_PCT: float = 98.0
 #: Minimum graded samples needed for a readiness window to count (3/156 = 1.9% at 95% CI).
 MIN_GRADED: int = 12
@@ -245,7 +245,7 @@ class GuardLedger:
         rules_fired: Sequence[str] = (),
         record_confirms: bool | None = None,
     ) -> str:
-        """ADR-0017 6-state item verdict: EXACT / CONFIRMED / UNTRUSTED / CONTRADICTED / UNCONFIRMED / UNEXPLAINED."""
+        """6-state item verdict: EXACT / CONFIRMED / UNTRUSTED / CONTRADICTED / UNCONFIRMED / UNEXPLAINED."""
         if exact:
             return EXACT
         fired = [r for r in rules_fired if r]
@@ -300,7 +300,7 @@ def readiness_summary(
     bar_pct: float = BAR_PCT,
     min_graded: int = MIN_GRADED,
 ) -> dict[str, Any]:
-    """Compute strict ADR-0017 readiness over a sequence of 6-state verdicts."""
+    """Compute strict graded-exception readiness over a sequence of 6-state verdicts."""
     total = len(verdicts)
     counts = {
         EXACT: 0,
@@ -312,7 +312,7 @@ def readiness_summary(
     }
     for v in verdicts:
         if v not in ALL_VERDICTS:
-            raise ValueError(f"Unknown ADR-0017 verdict {v!r}; expected one of {sorted(ALL_VERDICTS)}")
+            raise ValueError(f"Unknown guard verdict {v!r}; expected one of {sorted(ALL_VERDICTS)}")
         counts[v] += 1
     passed = counts[EXACT] + counts[CONFIRMED]
     raw_pct = (100.0 * passed / total) if total > 0 else 0.0

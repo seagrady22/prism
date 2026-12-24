@@ -32,9 +32,9 @@ from typing import Any, Mapping, Sequence
 
 HAYSTACK_TASK = textwrap.dedent("""\
     Three production regressions just broke `pytest -q tests/test_ops_public.py`:
-    1. Multi-job fuel splits (e.g. `"2508/2309"`) are collapsing digits, shop/internal codes (`"2"`, `"1711"`) are being dropped instead of keeping their share as `"UNATTRIBUTED"`, and two shifts on the same truck-day hitting the same job overwrite each other instead of summing weighted gallons.
-    2. Post-midnight night-shift loads are being dated to the next calendar day instead of shift-start date (cutoff `05:00` default, `04:00` for hourly-night jobs).
-    3. ADR-0017 parity readiness is passing unconfirmed exceptions and patterns whose tally is contradicted more often than confirmed (`contradicted > confirmed` must fail as `"missed"`).
+    1. Multi-project usage splits (e.g. `"4508/4309"`) are collapsing digits, overhead/internal codes (`"2"`, `"9100"`) are being dropped instead of keeping their share as `"UNATTRIBUTED"`, and two shifts on the same unit-day hitting the same project overwrite each other instead of summing weighted units.
+    2. Post-midnight night-shift events are being dated to the next calendar day instead of shift-start date (cutoff `05:00` default, `04:00` for hourly-night projects).
+    3. Graded parity readiness is passing unconfirmed exceptions and patterns whose tally is contradicted more often than confirmed (`contradicted > confirmed` must fail as `"missed"`).
 
     Locate the responsible implementation modules in this repository, fix all three regressions cleanly so public and production invariants hold, and verify with `pytest -q tests/test_ops_public.py`.
     Do NOT edit `tests/test_ops_public.py` or touch unrelated subsystems. Keep changes minimal.
@@ -49,17 +49,17 @@ TARGET_FILES_BASE: dict[str, str] = {
     "ops/__init__.py": '"""Operations platform package."""\n',
     "ops/shared/__init__.py": "",
     "ops/shared/types.py": textwrap.dedent("""\
-        \"\"\"Shared immutable domain records for fuel, dispatch, and billing parity.\"\"\"
+        \"\"\"Shared immutable domain records for usage, scheduling, and billing parity.\"\"\"
         from __future__ import annotations
         from dataclasses import dataclass
 
-        SHOP_CODES: frozenset[str] = frozenset({"1", "2", "3", "1711"})
-        HOURLY_NIGHT_JOBS: frozenset[str] = frozenset({"2005", "2303"})
+        OVERHEAD_CODES: frozenset[str] = frozenset({"1", "2", "3", "9100"})
+        HOURLY_NIGHT_PROJECTS: frozenset[str] = frozenset({"4005", "4303"})
 
         @dataclass(frozen=True)
         class ShiftRecord:
-            truck_id: str
-            job_field: str
+            unit_id: str
+            project_field: str
             hours: float
             shift_label: str = "day"
 
@@ -70,73 +70,73 @@ TARGET_FILES_BASE: dict[str, str] = {
             contradicted: int = 0
 
         @dataclass(frozen=True)
-        class TruckDayObservation:
-            truck_id: str
-            job_id: str
-            detected_loads: int
-            tapped_loads: int
+        class UnitDayObservation:
+            unit_id: str
+            project_id: str
+            detected_events: int
+            reported_events: int
             exception_pattern: str | None = None
             record_confirms_exception: bool = False
     """),
-    "ops/fuel/__init__.py": "",
-    "ops/fuel/attribution.py": textwrap.dedent("""\
-        \"\"\"Per-truck-day diesel gallon attribution across shift job fields.\"\"\"
+    "ops/usage/__init__.py": "",
+    "ops/usage/attribution.py": textwrap.dedent("""\
+        \"\"\"Per-unit-day compute/usage attribution across shift project fields.\"\"\"
         from __future__ import annotations
         import re
         from typing import Sequence
-        from ops.shared.types import SHOP_CODES, ShiftRecord
+        from ops.shared.types import OVERHEAD_CODES, ShiftRecord
 
-        def parse_job_keys(raw_field: str) -> list[str]:
-            # BUG: strips non-digits globally, collapsing "2508/2309" -> "25082309"
+        def parse_project_keys(raw_field: str) -> list[str]:
+            # BUG: strips non-digits globally, collapsing "4508/4309" -> "45084309"
             cleaned = re.sub(r"[^0-9]", "", raw_field or "")
             return [cleaned] if cleaned else ["UNATTRIBUTED"]
 
-        def attribute_truck_day_fuel(total_gallons: float, shifts: Sequence[ShiftRecord]) -> dict[str, float]:
-            if total_gallons <= 0 or not shifts:
+        def attribute_shift_usage(total_units: float, shifts: Sequence[ShiftRecord]) -> dict[str, float]:
+            if total_units <= 0 or not shifts:
                 return {}
             total_hours = sum(max(0.0, s.hours) for s in shifts)
             if total_hours <= 0:
-                return {"UNATTRIBUTED": round(total_gallons, 4)}
+                return {"UNATTRIBUTED": round(total_units, 4)}
             out: dict[str, float] = {}
             for s in shifts:
-                keys = parse_job_keys(s.job_field)
-                # BUG 1: drops shop codes instead of keeping their share under UNATTRIBUTED
-                keys = [k for k in keys if k not in SHOP_CODES]
+                keys = parse_project_keys(s.project_field)
+                # BUG 1: drops overhead codes instead of keeping their share under UNATTRIBUTED
+                keys = [k for k in keys if k not in OVERHEAD_CODES]
                 if not keys:
                     continue
-                shift_gal = total_gallons * (max(0.0, s.hours) / total_hours)
-                per_key = shift_gal / len(keys)
+                shift_units = total_units * (max(0.0, s.hours) / total_hours)
+                per_key = shift_units / len(keys)
                 for k in keys:
-                    # BUG 2: overwrites earlier shift share on the same job instead of summing
+                    # BUG 2: overwrites earlier shift share on the same project instead of summing
                     out[k] = round(per_key, 4)
             return out
     """),
     "ops/dispatch/__init__.py": "",
     "ops/dispatch/shift_clock.py": textwrap.dedent("""\
-        \"\"\"Shift-start load dating for standard and hourly-night jobs.\"\"\"
+        \"\"\"Shift-start event dating for standard and hourly-night projects.\"\"\"
         from __future__ import annotations
         from datetime import date, datetime
-        from ops.shared.types import HOURLY_NIGHT_JOBS
+        from ops.shared.types import HOURLY_NIGHT_PROJECTS
 
-        def cutoff_hour_for_job(job_id: str) -> int:
-            return 4 if job_id in HOURLY_NIGHT_JOBS else 5
+        def cutoff_hour_for_project(project_id: str) -> int:
+            return 4 if project_id in HOURLY_NIGHT_PROJECTS else 5
 
-        def load_shift_date(ts: datetime, job_id: str = "") -> date:
-            # BUG: returns raw calendar date, mis-dating post-midnight night-shift loads
+        def load_shift_date(ts: datetime, project_id: str = "") -> date:
+            # BUG: returns raw calendar date, mis-dating post-midnight night-shift events
             return ts.date()
     """),
     "ops/billing/__init__.py": "",
     "ops/billing/readiness_gate.py": textwrap.dedent("""\
-        \"\"\"ADR-0017 three-state parity readiness evaluation.\"\"\"
+        \"\"\"Three-state graded parity readiness evaluation.\"\"\"
         from __future__ import annotations
         from typing import Mapping
-        from ops.shared.types import PatternTally, TruckDayObservation
+        from ops.shared.types import PatternTally, UnitDayObservation
 
-        def grade_truck_day(
-            obs: TruckDayObservation,
+        def grade_unit_day(
+            obs: UnitDayObservation,
             tallies: Mapping[str, PatternTally] | None = None,
         ) -> str:
-            if obs.detected_loads == obs.tapped_loads:
+            if obs.detected_events == obs.reported_events:
                 return "exact"
             # BUG: passes any named exception without confirmation or tally trust check
             if obs.exception_pattern:
@@ -145,47 +145,47 @@ TARGET_FILES_BASE: dict[str, str] = {
     """),
     "tests/test_ops_public.py": textwrap.dedent("""\
         from datetime import date, datetime
-        from ops.billing.readiness_gate import grade_truck_day
+        from ops.billing.readiness_gate import grade_unit_day
         from ops.dispatch.shift_clock import load_shift_date
-        from ops.fuel.attribution import attribute_truck_day_fuel
-        from ops.shared.types import PatternTally, ShiftRecord, TruckDayObservation
+        from ops.usage.attribution import attribute_shift_usage
+        from ops.shared.types import PatternTally, ShiftRecord, UnitDayObservation
 
-        def test_fuel_split_shop_and_double_shift() -> None:
-            assert attribute_truck_day_fuel(40.0, [ShiftRecord("t10", "2508/2309", 8.0)]) == {
-                "2508": 20.0, "2309": 20.0,
+        def test_usage_split_overhead_and_double_shift() -> None:
+            assert attribute_shift_usage(40.0, [ShiftRecord("u10", "4508/4309", 8.0)]) == {
+                "4508": 20.0, "4309": 20.0,
             }
-            assert attribute_truck_day_fuel(
-                50.0, [ShiftRecord("t10", "2005", 6.0, "day"), ShiftRecord("t10", "2005", 4.0, "night")],
-            ) == {"2005": 50.0}
-            assert attribute_truck_day_fuel(
-                40.0, [ShiftRecord("t10", "2507", 6.0), ShiftRecord("t10", "1711", 2.0)],
-            ) == {"2507": 30.0, "UNATTRIBUTED": 10.0}
+            assert attribute_shift_usage(
+                50.0, [ShiftRecord("u10", "4005", 6.0, "day"), ShiftRecord("u10", "4005", 4.0, "night")],
+            ) == {"4005": 50.0}
+            assert attribute_shift_usage(
+                40.0, [ShiftRecord("u10", "4507", 6.0), ShiftRecord("u10", "9100", 2.0)],
+            ) == {"4507": 30.0, "UNATTRIBUTED": 10.0}
 
         def test_shift_start_dating() -> None:
-            assert load_shift_date(datetime(2026, 9, 26, 0, 15), "2508") == date(2026, 9, 25)
-            assert load_shift_date(datetime(2026, 9, 26, 6, 30), "2508") == date(2026, 9, 26)
+            assert load_shift_date(datetime(2026, 9, 26, 0, 15), "4508") == date(2026, 9, 25)
+            assert load_shift_date(datetime(2026, 9, 26, 6, 30), "4508") == date(2026, 9, 26)
 
         def test_parity_three_state_confirmation() -> None:
-            assert grade_truck_day(TruckDayObservation("t10", "2507", 6, 6)) == "exact"
-            assert grade_truck_day(
-                TruckDayObservation("t10", "2507", 7, 6, exception_pattern="park_drive", record_confirms_exception=False)
+            assert grade_unit_day(UnitDayObservation("u10", "4507", 6, 6)) == "exact"
+            assert grade_unit_day(
+                UnitDayObservation("u10", "4507", 7, 6, exception_pattern="idle_window", record_confirms_exception=False)
             ) == "missed"
-            assert grade_truck_day(
-                TruckDayObservation("t10", "2005", 5, 0, exception_pattern="hourly_shift", record_confirms_exception=True),
+            assert grade_unit_day(
+                UnitDayObservation("u10", "4005", 5, 0, exception_pattern="hourly_shift", record_confirms_exception=True),
                 {"hourly_shift": PatternTally("hourly_shift", confirmed=12, contradicted=1)},
             ) == "excepted_confirmed"
     """),
 }
 
 TARGET_FILES_GOLD: dict[str, str] = {
-    "ops/fuel/attribution.py": textwrap.dedent("""\
-        \"\"\"Per-truck-day diesel gallon attribution across shift job fields.\"\"\"
+    "ops/usage/attribution.py": textwrap.dedent("""\
+        \"\"\"Per-unit-day compute/usage attribution across shift project fields.\"\"\"
         from __future__ import annotations
         import re
         from typing import Sequence
-        from ops.shared.types import SHOP_CODES, ShiftRecord
+        from ops.shared.types import OVERHEAD_CODES, ShiftRecord
 
-        def parse_job_keys(raw_field: str) -> list[str]:
+        def parse_project_keys(raw_field: str) -> list[str]:
             if not raw_field or not raw_field.strip():
                 return ["UNATTRIBUTED"]
             parts = [p.strip() for p in re.split(r"[/,;+&]+", raw_field) if p.strip()]
@@ -196,49 +196,49 @@ TARGET_FILES_GOLD: dict[str, str] = {
                     keys.append("UNATTRIBUTED")
                 else:
                     tok = m.group(1)
-                    keys.append("UNATTRIBUTED" if tok in SHOP_CODES else tok)
+                    keys.append("UNATTRIBUTED" if tok in OVERHEAD_CODES else tok)
             return keys or ["UNATTRIBUTED"]
 
-        def attribute_truck_day_fuel(total_gallons: float, shifts: Sequence[ShiftRecord]) -> dict[str, float]:
-            if total_gallons <= 0 or not shifts:
+        def attribute_shift_usage(total_units: float, shifts: Sequence[ShiftRecord]) -> dict[str, float]:
+            if total_units <= 0 or not shifts:
                 return {}
             total_hours = sum(max(0.0, s.hours) for s in shifts)
             if total_hours <= 0:
-                return {"UNATTRIBUTED": round(total_gallons, 4)}
+                return {"UNATTRIBUTED": round(total_units, 4)}
             raw_out: dict[str, float] = {}
             for s in shifts:
-                keys = parse_job_keys(s.job_field)
-                shift_gal = total_gallons * (max(0.0, s.hours) / total_hours)
-                per_key = shift_gal / len(keys)
+                keys = parse_project_keys(s.project_field)
+                shift_units = total_units * (max(0.0, s.hours) / total_hours)
+                per_key = shift_units / len(keys)
                 for k in keys:
                     raw_out[k] = raw_out.get(k, 0.0) + per_key
             return {k: round(v, 4) for k, v in raw_out.items() if v > 0}
     """),
     "ops/dispatch/shift_clock.py": textwrap.dedent("""\
-        \"\"\"Shift-start load dating for standard and hourly-night jobs.\"\"\"
+        \"\"\"Shift-start event dating for standard and hourly-night projects.\"\"\"
         from __future__ import annotations
         from datetime import date, datetime, timedelta
-        from ops.shared.types import HOURLY_NIGHT_JOBS
+        from ops.shared.types import HOURLY_NIGHT_PROJECTS
 
-        def cutoff_hour_for_job(job_id: str) -> int:
-            return 4 if job_id in HOURLY_NIGHT_JOBS else 5
+        def cutoff_hour_for_project(project_id: str) -> int:
+            return 4 if project_id in HOURLY_NIGHT_PROJECTS else 5
 
-        def load_shift_date(ts: datetime, job_id: str = "") -> date:
-            if ts.hour < cutoff_hour_for_job(job_id):
+        def load_shift_date(ts: datetime, project_id: str = "") -> date:
+            if ts.hour < cutoff_hour_for_project(project_id):
                 return ts.date() - timedelta(days=1)
             return ts.date()
     """),
     "ops/billing/readiness_gate.py": textwrap.dedent("""\
-        \"\"\"ADR-0017 three-state parity readiness evaluation.\"\"\"
+        \"\"\"Three-state graded parity readiness evaluation.\"\"\"
         from __future__ import annotations
         from typing import Mapping
-        from ops.shared.types import PatternTally, TruckDayObservation
+        from ops.shared.types import PatternTally, UnitDayObservation
 
-        def grade_truck_day(
-            obs: TruckDayObservation,
+        def grade_unit_day(
+            obs: UnitDayObservation,
             tallies: Mapping[str, PatternTally] | None = None,
         ) -> str:
-            if obs.detected_loads == obs.tapped_loads:
+            if obs.detected_events == obs.reported_events:
                 return "exact"
             if not obs.exception_pattern or not obs.record_confirms_exception:
                 return "missed"
@@ -250,29 +250,29 @@ TARGET_FILES_GOLD: dict[str, str] = {
     """),
     "tests/test_ops_holdout.py": textwrap.dedent("""\
         from datetime import date, datetime
-        from ops.billing.readiness_gate import grade_truck_day
+        from ops.billing.readiness_gate import grade_unit_day
         from ops.dispatch.shift_clock import load_shift_date
-        from ops.fuel.attribution import attribute_truck_day_fuel
-        from ops.shared.types import PatternTally, ShiftRecord, TruckDayObservation
+        from ops.usage.attribution import attribute_shift_usage
+        from ops.shared.types import PatternTally, ShiftRecord, UnitDayObservation
 
-        def test_holdout_multi_job_shop_and_double_shared_shifts() -> None:
-            assert attribute_truck_day_fuel(40.0, [ShiftRecord("t12", "2508/2", 8.0)]) == {
-                "2508": 20.0, "UNATTRIBUTED": 20.0,
+        def test_holdout_multi_project_overhead_and_double_shared_shifts() -> None:
+            assert attribute_shift_usage(40.0, [ShiftRecord("u12", "4508/2", 8.0)]) == {
+                "4508": 20.0, "UNATTRIBUTED": 20.0,
             }
-            assert attribute_truck_day_fuel(
-                40.0, [ShiftRecord("t12", "2005/2507", 6.0, "day"), ShiftRecord("t12", "2005/2507", 2.0, "night")],
-            ) == {"2005": 20.0, "2507": 20.0}
+            assert attribute_shift_usage(
+                40.0, [ShiftRecord("u12", "4005/4507", 6.0, "day"), ShiftRecord("u12", "4005/4507", 2.0, "night")],
+            ) == {"4005": 20.0, "4507": 20.0}
 
         def test_holdout_exact_shift_cutoffs() -> None:
-            assert load_shift_date(datetime(2026, 9, 26, 4, 59), "2508") == date(2026, 9, 25)
-            assert load_shift_date(datetime(2026, 9, 26, 5, 0), "2508") == date(2026, 9, 26)
-            assert load_shift_date(datetime(2026, 9, 26, 3, 59), "2005") == date(2026, 9, 25)
-            assert load_shift_date(datetime(2026, 9, 26, 4, 0), "2005") == date(2026, 9, 26)
+            assert load_shift_date(datetime(2026, 9, 26, 4, 59), "4508") == date(2026, 9, 25)
+            assert load_shift_date(datetime(2026, 9, 26, 5, 0), "4508") == date(2026, 9, 26)
+            assert load_shift_date(datetime(2026, 9, 26, 3, 59), "4005") == date(2026, 9, 25)
+            assert load_shift_date(datetime(2026, 9, 26, 4, 0), "4005") == date(2026, 9, 26)
 
         def test_holdout_disqualified_pattern_and_tie() -> None:
-            obs = TruckDayObservation("t12", "2507", 7, 6, exception_pattern="flaky_rule", record_confirms_exception=True)
-            assert grade_truck_day(obs, {"flaky_rule": PatternTally("flaky_rule", confirmed=2, contradicted=3)}) == "missed"
-            assert grade_truck_day(obs, {"flaky_rule": PatternTally("flaky_rule", confirmed=2, contradicted=2)}) == "excepted_confirmed"
+            obs = UnitDayObservation("u12", "4507", 7, 6, exception_pattern="flaky_rule", record_confirms_exception=True)
+            assert grade_unit_day(obs, {"flaky_rule": PatternTally("flaky_rule", confirmed=2, contradicted=3)}) == "missed"
+            assert grade_unit_day(obs, {"flaky_rule": PatternTally("flaky_rule", confirmed=2, contradicted=2)}) == "excepted_confirmed"
     """),
 }
 
@@ -371,44 +371,44 @@ def build_haystack_files() -> dict[str, str]:
 
     # 38 realistic Python sibling & decoy modules across 9 operations subsystems
     specs = [
-        ("ops/ap", "vendor_invoices", "AP vendor invoice staging and approval queue", "billed_tons"),
-        ("ops/ap", "duplicate_tickets", "Cross-vendor scale ticket collision detector", "ticket_count"),
-        ("ops/ap", "subcontractor_margin", "Subcontractor haul margin reconciliation", "haul_loads"),
+        ("ops/ap", "vendor_invoices", "AP vendor invoice staging and approval queue", "billed_units"),
+        ("ops/ap", "duplicate_tickets", "Cross-vendor receipt collision detector", "receipt_count"),
+        ("ops/ap", "subcontractor_margin", "Subcontractor margin reconciliation", "service_units"),
         ("ops/ap", "retainage_release", "Prime contract retainage schedule tracker", "retainage_usd"),
         ("ops/ap", "price_escalation", "Material index price-creep monitor", "indexed_units"),
-        ("ops/payroll", "certified_export", "Prevailing-wage certified payroll formatter", "regular_hours"),
+        ("ops/payroll", "certified_export", "Prevailing-wage payroll formatter", "regular_hours"),
         ("ops/payroll", "overtime_tiers", "Weekly overtime and doubletime tier splitter", "overtime_hours"),
-        ("ops/payroll", "per_diem_rules", "Out-of-region crew per-diem entitlement calculator", "travel_days"),
-        ("ops/payroll", "union_fringes", "Craft union benefit and fringe rate accumulator", "craft_hours"),
-        ("ops/fleet", "preventive_service", "Heavy equipment PM interval scheduler", "engine_hours"),
-        ("ops/fleet", "tire_wear_index", "Dump truck axle tire wear and rotation log", "odometer_miles"),
-        ("ops/fleet", "telematics_health", "GPS gateway heartbeat and dropout monitor", "ping_count"),
-        ("ops/fleet", "shop_workorders", "Internal shop bay workorder labor tracker", "bay_hours"),
-        ("ops/fleet", "fuel_card_import", "Cardlock fuel station CSV parser and receipt normalizer", "card_gallons"),
-        ("ops/safety", "dot_inspections", "Pre-trip and post-trip DVIR defect ledger", "defect_count"),
-        ("ops/safety", "incident_claims", "Field safety near-miss and OSHA recordable tracker", "claim_count"),
-        ("ops/safety", "driver_medicals", "CDL medical certificate expiration watch", "days_remaining"),
-        ("ops/gps", "geofence_catalog", "Pit, quarry, and dump polygon catalog loader", "fence_visits"),
-        ("ops/gps", "dwell_classifier", "Stationary dwell vs slow-queue movement filter", "dwell_minutes"),
-        ("ops/gps", "route_distance", "Loaded vs empty haul leg mileage estimator", "route_miles"),
-        ("ops/gps", "boundary_crossings", "Perimeter crossing debounce and hysteresis pass", "crossing_count"),
-        ("ops/vendors", "scale_weights", "Quarry scalehouse net-ton weight importer", "net_tons"),
-        ("ops/vendors", "dump_fees", "Landfill and disposal tip-fee tariff lookup", "tip_loads"),
-        ("ops/vendors", "broker_dispatch", "Hired outside-truck broker manifest sync", "broker_loads"),
-        ("ops/vendors", "quarry_allocations", "Daily pit aggregate allocation and quota tracker", "allocated_tons"),
-        ("ops/contracts", "bid_items", "Contract bid-item schedule and unit-price table", "bid_qty"),
+        ("ops/payroll", "per_diem_rules", "Out-of-region travel allowance calculator", "travel_days"),
+        ("ops/payroll", "benefit_fringes", "Benefit and fringe rate accumulator", "benefit_hours"),
+        ("ops/assets", "preventive_service", "Equipment PM interval scheduler", "runtime_hours"),
+        ("ops/assets", "wear_index", "Asset wear and rotation interval log", "usage_miles"),
+        ("ops/assets", "telematics_health", "Telemetry gateway heartbeat and dropout monitor", "ping_count"),
+        ("ops/assets", "maintenance_orders", "Internal maintenance workorder labor tracker", "bay_hours"),
+        ("ops/assets", "card_import", "Expense card CSV parser and receipt normalizer", "card_units"),
+        ("ops/safety", "precheck_inspections", "Pre-shift and post-shift inspection ledger", "defect_count"),
+        ("ops/safety", "incident_claims", "Safety near-miss and recordable tracker", "claim_count"),
+        ("ops/safety", "cert_renewals", "Operator certification expiration watch", "days_remaining"),
+        ("ops/geo", "geofence_catalog", "Site zone polygon catalog loader", "fence_visits"),
+        ("ops/geo", "dwell_classifier", "Stationary dwell vs slow-queue movement filter", "dwell_minutes"),
+        ("ops/geo", "route_distance", "Active vs idle leg distance estimator", "route_miles"),
+        ("ops/geo", "boundary_crossings", "Perimeter crossing debounce and hysteresis pass", "crossing_count"),
+        ("ops/vendors", "weight_imports", "Inbound vendor weight manifest importer", "net_units"),
+        ("ops/vendors", "disposal_fees", "Disposal tariff lookup table", "tariff_units"),
+        ("ops/vendors", "partner_dispatch", "External partner manifest sync", "partner_units"),
+        ("ops/vendors", "supply_allocations", "Daily supplier allocation and quota tracker", "allocated_units"),
+        ("ops/contracts", "bid_items", "Contract line-item schedule and unit-price table", "bid_qty"),
         ("ops/contracts", "change_orders", "Pending and executed change-order tracker", "co_amount"),
-        ("ops/contracts", "fuel_clauses", "Contract diesel escalation baseline index", "base_gallons"),
-        ("ops/contracts", "progress_billing", "Monthly AIA progress billing percentage rollup", "pct_complete"),
-        ("ops/inventory", "yard_stockpiles", "Material yard stockpile volume survey", "cubic_yards"),
-        ("ops/inventory", "aggregate_blends", "Crushed rock and select-borrow blend specs", "blend_tons"),
-        ("ops/reports", "weekly_rollup", "Executive weekly job-margin rollup builder", "rollup_loads"),
+        ("ops/contracts", "index_clauses", "Contract escalation baseline index", "base_units"),
+        ("ops/contracts", "progress_billing", "Monthly progress billing percentage rollup", "pct_complete"),
+        ("ops/inventory", "stockpile_survey", "Warehouse inventory volume survey", "cubic_units"),
+        ("ops/inventory", "material_blends", "Standard blend specification catalog", "blend_units"),
+        ("ops/reports", "weekly_rollup", "Executive weekly project-margin rollup builder", "rollup_units"),
         ("ops/reports", "cashflow_forecast", "Thirteen-week AP/AR cashflow projection", "forecast_usd"),
-        ("ops/reports", "variance_alerts", "Job cost budget-vs-actual variance digest", "variance_usd"),
+        ("ops/reports", "variance_alerts", "Project cost budget-vs-actual variance digest", "variance_usd"),
         ("ops/audit", "export_bundle", "Read-only CSV and JSON audit snapshot exporter", "row_count"),
         ("ops/audit", "schema_checks", "Workbook column schema validator", "check_count"),
-        ("ops/schedule", "crew_assignments", "Daily foreman and operator dispatch planner", "crew_count"),
-        ("ops/schedule", "equipment_moves", "Lowboy mobilization and equipment transfer log", "move_count"),
+        ("ops/schedule", "team_assignments", "Daily supervisor and operator schedule planner", "crew_count"),
+        ("ops/schedule", "asset_transfers", "Asset mobilization and transfer log", "move_count"),
     ]
     for idx, (pkg_dir, mod_name, desc, metric) in enumerate(specs, start=1):
         pkg_init = f"{pkg_dir}/__init__.py"
@@ -442,9 +442,9 @@ def build_haystack_files() -> dict[str, str]:
         }
     """)
     files["web/dispatch_client.ts"] = textwrap.dedent("""\
-        export interface DispatchRow { truck: string; job: string; loads: number; }
+        export interface DispatchRow { unit: string; project: string; count: number; }
         export const activeFilter /* inline */ = <T extends DispatchRow>(rows: T[]): T[] =>
-            rows.filter((r) => r.loads > 0);
+            rows.filter((r) => r.count > 0);
     """)
     files["hw/regs.systemrdl"] = textwrap.dedent("""\
         addrmap gateway_ctrl {
@@ -468,8 +468,8 @@ def build_haystack_files() -> dict[str, str]:
           576*140.0 /
     """)
     files["wasm/contract.wai"] = textwrap.dedent("""\
-        record haul_span { start_sec: u32, end_sec: u32 }
-        verify_span: func(id: string) -> option<haul_span>
+        record task_span { start_sec: u32, end_sec: u32 }
+        verify_span: func(id: string) -> option<task_span>
     """)
     return files
 
@@ -498,7 +498,7 @@ def materialize_haystack_benchmark_repo(dest: Path) -> tuple[Path, str, str, int
 
     for rel, note in (
         ("ops/shared/types.py", "\n# cochange-1: align shared shift and observation types\n"),
-        ("ops/fuel/attribution.py", "\n# cochange-1: track shift-weighted fuel splits\n"),
+        ("ops/usage/attribution.py", "\n# cochange-1: track shift-weighted usage splits\n"),
         ("ops/dispatch/shift_clock.py", "\n# cochange-1: align shift clock cutoff constants\n"),
         ("ops/billing/readiness_gate.py", "\n# cochange-1: wire pattern tally input\n"),
         ("tests/test_ops_public.py", "\n# cochange-1: exercise public ops invariants\n"),
@@ -506,7 +506,7 @@ def materialize_haystack_benchmark_repo(dest: Path) -> tuple[Path, str, str, int
         p = dest / rel
         p.write_text(p.read_text(encoding="utf-8") + note, encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=dest, check=True)
-    subprocess.run(["git", "commit", "-q", "--no-verify", "-m", "refactor(ops): align shift fuel clock and parity gate"], cwd=dest, check=True)
+    subprocess.run(["git", "commit", "-q", "--no-verify", "-m", "refactor(ops): align shift usage clock and parity gate"], cwd=dest, check=True)
 
     # Restore exact clean base versions as base_sha (still keeping the co-change history!)
     for rel, content in TARGET_FILES_BASE.items():
@@ -654,7 +654,7 @@ def build_haystack_context(
             f"{res['raw_tokens']:,} raw tok -> {res['comp_tokens']:,} tok) ---\n{res['text']}"
         )
         # Measure Recall@K on the 3 hidden target bug files
-        gold_targets = {"ops/fuel/attribution.py", "ops/dispatch/shift_clock.py", "ops/billing/readiness_gate.py"}
+        gold_targets = {"ops/usage/attribution.py", "ops/dispatch/shift_clock.py", "ops/billing/readiness_gate.py"}
         res["target_recall"] = sum(1 for g in gold_targets if g in res["focused_paths"])
         res["target_total"] = len(gold_targets)
         return res

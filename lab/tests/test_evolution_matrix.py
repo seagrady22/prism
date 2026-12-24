@@ -58,7 +58,7 @@ def test_pipeline_ablation_and_factorial_rendering() -> None:
     md = render_markdown_report({"epochs": fake_rows, "factorial_2x2": fact, "pipeline_ablation": ablation})
     assert "2×2 Factorial Matrix" in md
     assert "Feature Combination Ablation Matrix" in md
-    assert "GEX Live Billing Lessons Learned" in md
+    assert "Production Verification Lessons Learned" in md
 
 
 def test_billing_benchmark_repo_and_mock_replay_matrix(tmp_path: Path) -> None:

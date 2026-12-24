@@ -267,7 +267,7 @@ def from_json(raw: str) -> GovernanceGraph:
         g = res
     return g
 
-# ------------------------------------------------------------------ Read-Only GEX Importer & CLI
+# ------------------------------------------------------------------ Read-Only Repo Governance Importer & CLI
 _DATE_RX = re.compile(r"\b(202\d-\d\d-\d\d)\b")
 _CLI_RX = re.compile(r"`((?:py -3\.13 |python3? (?:-m )?|git |fly |\./|\.\\|bin/|grep )[^`\n]+)`")
 _PART_SEATS: dict[int, tuple[Seat, ...]] = {
@@ -278,14 +278,14 @@ _PART_SEATS: dict[int, tuple[Seat, ...]] = {
     5: (Seat.NON_CLAUDE,),
 }
 _CLAUDE_SECTION_PATHS: dict[str, tuple[str, ...]] = {
-    "The truck log workbooks": ("*tl*", "gex/xlsx/**", "weekly_tl_build.py"), "Code rules": ("gex/**", "api/**", "tests/**"),
-    "Traps that fail silently": ("gex/**", "api/**", "tools/**"), "Handwritten tickets": ("*ticket*", "*lakeside*", "gex/**"),
+    "The workbook pipelines": ("*wb*", "app/xlsx/**", "weekly_wb_build.py"), "Code rules": ("app/**", "api/**", "tests/**"),
+    "Traps that fail silently": ("app/**", "api/**", "tools/**"), "Scanned forms": ("*form*", "*scan*", "app/**"),
 }
 _AREA_PATHS: dict[str, tuple[str, ...]] = {
-    "tl": ("*tl*", "gex/xlsx/**"), "gps": ("*gps*", "*samsara*", "gex/gps/**"), "lt": ("*loadtraxx*", "*lt_*", "gex/**"),
-    "db": ("api/db/**", "api/routers/**", "api/ingest/**"), "time": ("gex/tz/**", "api/**"), "tickets": ("*ticket*", "*lakeside*"),
-    "trucks": ("gex/resolve/**", "*truck*"), "foundation": ("*foundation*", "gex/payroll/**"), "samsara": ("*samsara*", "gex/gps/**"),
-    "node_modules": ("ui/**",), "fly": ("api/**", "deploy*"),
+    "wb": ("*wb*", "app/xlsx/**"), "geo": ("*geo*", "*telemetry*", "app/geo/**"), "ingest": ("*ingest*", "*feed_*", "app/**"),
+    "db": ("api/db/**", "api/routers/**", "api/ingest/**"), "time": ("app/tz/**", "api/**"), "forms": ("*form*", "*scan*"),
+    "fleet": ("app/resolve/**", "*asset*"), "erp": ("*erp*", "app/payroll/**"), "telemetry": ("*telemetry*", "app/geo/**"),
+    "node_modules": ("ui/**",), "deploy": ("api/**", "deploy*"),
 }
 
 def _norm_key(text: str) -> str: return re.sub(r"\s+", " ", text).strip().rstrip(".:,").lower()
@@ -344,25 +344,25 @@ def _collect_md_bullets(text: str) -> list[tuple[str, int, str, str]]:
     if cur: out.append(cur)
     return out
 
-def import_gex_governance(repo_root: Path | str) -> GovernanceGraph:
+def import_repo_governance(repo_root: Path | str) -> GovernanceGraph:
     """Read-only importer parsing AGENTS.md, CLAUDE.md, agreement.md, and tests/rule_registry.py."""
     root = Path(repo_root)
     reg_raw = _parse_rule_registry_ast(root / "tests" / "rule_registry.py")
     reg_norm = {_norm_key(k): (k, tests, no_test) for k, (tests, no_test) in reg_raw.items()}
     stories, retired = _parse_agreement_stories(root / "docs" / "codebase" / "agreement.md")
-    matched_reg, used_ids, g, order_id = set(), set(), GovernanceGraph(), "agents::seans-order-2026-12-08"
+    matched_reg, used_ids, g, order_id = set(), set(), GovernanceGraph(), "agents::standing-order-2026-12-08"
 
     def _add(rule: Rule) -> None:
         nonlocal g
-        if isinstance(res := add_rule(g, rule), Refusal): raise ValueError(f"GEX importer refused {rule.id}: {res.reason}")
+        if isinstance(res := add_rule(g, rule), Refusal): raise ValueError(f"Governance importer refused {rule.id}: {res.reason}")
         g = res
 
     if (ap := root / "AGENTS.md").is_file():
         agents_text = ap.read_text(encoding="utf-8", errors="replace")
-        for m in re.finditer(r"^\*\*(Sean's order of 2026-12-08[^*]+)\*\*", agents_text, re.M):
+        for m in re.finditer(r"^\*\*(Standing order of 2026-12-08[^*]+)\*\*", agents_text, re.M):
             title, story = " ".join(m.group(1).split()).rstrip("."), stories.get(_norm_key(m.group(1)))
-            order_id = _slug("agents", "seans-order-2026-12-08", used_ids)
-            scar = story[2] if story else "Standing owner order after 254.6M-token gate polling loop."
+            order_id = _slug("agents", "standing-order-2026-12-08", used_ids)
+            scar = story[2] if story else "Standing owner order after runaway gate polling loop."
             _add(Rule(order_id, title, "No work without owner approval; pass branch to gate and stop (no polling loop).", tuple(Seat), Enforcement.JUDGMENT_SCAR, Active("2026-12-08", scar), scar, story_ref=f"docs/codebase/agreement.md#L{story[0]}" if story else "AGENTS.md"))
         for sec, lineno, lead, body in _collect_md_bullets(agents_text):
             if not (mp := re.match(r"^(\d+)\.", sec)) or int(mp.group(1)) not in _PART_SEATS: continue
@@ -376,8 +376,8 @@ def import_gex_governance(repo_root: Path | str) -> GovernanceGraph:
     if (cp := root / "CLAUDE.md").is_file():
         claude_text = cp.read_text(encoding="utf-8", errors="replace")
         entries = _collect_md_bullets(claude_text)
-        if (hw_ln := next((i + 1 for i, ln in enumerate(claude_text.splitlines()) if ln.strip() == "## Handwritten tickets"), None)):
-            entries.append(("Handwritten tickets", hw_ln, "Handwritten tickets", "No OCR on handwritten Grady tickets; null below 50% confidence, never (?)."))
+        if (hw_ln := next((i + 1 for i, ln in enumerate(claude_text.splitlines()) if ln.strip() == "## Scanned forms"), None)):
+            entries.append(("Scanned forms", hw_ln, "Scanned forms", "No OCR on handwritten scanned forms; null below 50% confidence, never (?)."))
         for sec, lineno, lead, body in entries:
             norm = _norm_key(lead)
             hit = reg_norm.get(norm)
@@ -386,7 +386,7 @@ def import_gex_governance(repo_root: Path | str) -> GovernanceGraph:
             seats = (Seat.CLAIM_OWNER, Seat.COORDINATOR, Seat.OWNER_INTERFACE, Seat.NON_CLAUDE) if sec in ("Start here", "Where everything else lives, and how to use it") else (Seat.BUILDER, Seat.CLAIM_OWNER, Seat.COORDINATOR, Seat.NON_CLAUDE, Seat.REVIEWER)
             born = (_DATE_RX.search(body) or [None, "2026-10-30"])[1]
             if norm in retired:
-                enf, lc, because, cmd = Enforcement.JUDGMENT_SCAR, Superseded("2026-12-11", order_id, "Retired under Sean's order of 2026-12-08"), body or lead, None
+                enf, lc, because, cmd = Enforcement.JUDGMENT_SCAR, Superseded("2026-12-11", order_id, "Retired under standing order of 2026-12-08"), body or lead, None
             elif tests and not no_test:
                 enf, lc, because, cmd = Enforcement.MECHANICAL_TEST, GraduatedToMechanical(born, tests[0]), body or lead, None
             else:
@@ -404,12 +404,12 @@ def import_gex_governance(repo_root: Path | str) -> GovernanceGraph:
     return g
 
 def main(argv: Sequence[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Link GEX governance rules into a minimal Turn-1 seat image.")
-    ap.add_argument("--gex-root", required=True); ap.add_argument("--seat", default="builder", choices=[s.value.lower() for s in Seat])
+    ap = argparse.ArgumentParser(description="Link repository governance rules into a minimal Turn-1 seat image.")
+    ap.add_argument("--repo-root", required=True); ap.add_argument("--seat", default="builder", choices=[s.value.lower() for s in Seat])
     ap.add_argument("--paths", default=""); ap.add_argument("--mode", action="append", default=[])
     ap.add_argument("--include-mechanical", action="store_true"); ap.add_argument("--deref", default=None); ap.add_argument("--json", action="store_true", dest="as_json")
     ns = ap.parse_args(argv)
-    root, graph = Path(ns.gex_root), import_gex_governance(ns.gex_root)
+    root, graph = Path(ns.repo_root), import_repo_governance(ns.repo_root)
     if ns.deref:
         res = deref(graph, ns.deref)
         print(json.dumps({"refusal": res.reason} if isinstance(res, Refusal) else res._to_dict(), indent=2, sort_keys=True))

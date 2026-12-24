@@ -66,9 +66,9 @@ def test_compiler_log_collapses_duplicate_warnings_keeps_errors_and_ubsan() -> N
 def test_diff_log_strips_unchanged_context_keeps_hunks_and_changes() -> None:
     ctx = "\n".join([f" unchanged_line_{i} = {i}" for i in range(80)])
     raw = (
-        "diff --git a/gex/demo.py b/gex/demo.py\n"
-        "--- a/gex/demo.py\n"
-        "+++ b/gex/demo.py\n"
+        "diff --git a/app/demo.py b/app/demo.py\n"
+        "--- a/app/demo.py\n"
+        "+++ b/app/demo.py\n"
         "@@ -1,84 +1,84 @@\n"
         f"{ctx}\n"
         "-old_val = 1\n"

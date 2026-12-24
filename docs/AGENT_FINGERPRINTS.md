@@ -86,7 +86,7 @@ Audited directly across **271 real sessions** spanning `prism-package/.prism-cac
 
 ### 3.2 Complementary 3-Family Live Replay Matrix (`claude` vs `codex` vs `agy`, $n=9$ Hermetic Runs)
 
-From [`PRISM_EVOLUTION_MATRIX.md`](PRISM_EVOLUTION_MATRIX.md) §4 (same GEX-parallel billing benchmark across `raw`, `v0_skeleton`, `v9_united`):
+From [`PRISM_EVOLUTION_MATRIX.md`](PRISM_EVOLUTION_MATRIX.md) §4 (same synthetic billing benchmark across `raw`, `v0_skeleton`, `v9_united`):
 
 - **`codex` (GPT-6.3 Astra):** 2-turn sniper (`91.2–93.1%` cache hit, `971–1,224` output tok, `0.31–0.33×` churn, `3/3 PASS`, `watchdog=ok`); **accelerates** with richer Prism context (`44.7s → 36.3s → 32.3s`).
 - **`claude`:** 7-turn steady cruiser (`89.3–89.4%` cache hit, `6,420–7,076` output tok, `0.40–0.44×` churn, `3/3 PASS`, `watchdog=ok`).

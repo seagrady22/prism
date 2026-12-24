@@ -4,7 +4,7 @@
 
 A reasonable question for any Python-first codebase is: *why invest in C++20 and standalone WebAssembly when Prism itself is written in Python?*
 
-The short answer is that **Prism's compression thesis and Modern C++20's type system are the same mathematical idea applied at two ends of the stack** — and our empirical measurements across both [`lab/cpp_study.py`](../lab/cpp_study.py) and **5 production C++20 + Standalone WASM pilots** on GEX proved exactly where bare-metal compilation wins by `100×–2,130×` (and where profiling proves you should leave Python alone).
+The short answer is that **Prism's compression thesis and Modern C++20's type system are the same mathematical idea applied at two ends of the stack** — and our empirical measurements across both [`lab/cpp_study.py`](../lab/cpp_study.py) and **5 production C++20 + Standalone WASM pilots** proved exactly where bare-metal compilation wins by `100×–2,130×` (and where profiling proves you should leave Python alone).
 
 ---
 
@@ -38,32 +38,32 @@ flowchart LR
 ```
 
 1. **The BND Evaporation Law:** Explicit semantic boundaries (`BND`) evaporate from **`12.9%`** (Space 1 C++20) → **`0.1%`** (Space 2 Assembly) → **`0.0%`** (Space 3 Binary). Because Space 3 has zero runtime knowledge of Space 1's types, dynamic casts, out-of-bounds indices, and signed overflows become **[Undefined Behavior (UB)](https://en.wikipedia.org/wiki/Undefined_behavior)** — demonstrated live in `08_overflow_ub`, where `-O2` legally deletes all `14` signed-overflow guard branches down to `0` (`16 B`)!
-2. **The Optimization–Linkability Conservation Law:** You *can* hot-swap or recall compiled functions without recompiling *only* across explicit, un-inlined Space-1 ABI seams (`extern "C"`, typed `std::span` batch structs). Once `-O2` inlines across a boundary, the seam disappears from Space 3 — proving why **strict C ABI + `gex_common/abi.h` boundaries** are mandatory for safe native integration.
+2. **The Optimization–Linkability Conservation Law:** You *can* hot-swap or recall compiled functions without recompiling *only* across explicit, un-inlined Space-1 ABI seams (`extern "C"`, typed `std::span` batch structs). Once `-O2` inlines across a boundary, the seam disappears from Space 3 — proving why **strict C ABI + shared `abi.h` boundaries** are mandatory for safe native integration.
 
 ### 4. One C++20 Source Compiles to Both Multi-Core Bare Metal and Zero-Glue Standalone `.wasm`
 
-Every production GEX native kernel builds from the **same single C++20 core header** into two targets:
+Every production native kernel builds from the **same single C++20 core header** into two targets:
 - **Native Shared Library (`.dylib` / `.so`):** Full ARM64/x86 SIMD + `std::thread` multi-core parallelism (`100×–2,130×` over Python), hardened in CI with **ASan + UBSan + TSan** (`-fsanitize=address,undefined` and `-fsanitize=thread`).
 - **Standalone Zero-Import WebAssembly (`.wasm`):** `13.6–31.5 KB` self-contained binaries with **zero WASI/host imports**, deterministic linear-memory scratch (guarded strictly under `#if defined(__wasm__)` so native multi-threaded servers like `uvicorn` never hit static global data races), ready to run identically in browsers, Cloudflare Workers, or sandboxed runners.
 
 ### 5. Zero-Copy Batch `std::span` Seams + Automatic Fallback Beat Per-Scalar FFI
 
-Our very first pilot (`libgex_billing`) proved an essential architectural lesson:
+Our very first pilot (`libkern_rates`) proved an essential architectural lesson:
 - Calling C++ **one scalar at a time** over Python `ctypes` only gained **`1.39×`** (`248.0 ms → 178.2 ms`) because FFI marshalling dominated the actual math.
 - Crossing the ABI boundary **once per batch** using flat typed buffers (`array('d')` + compact `UnitCode` enums → `std::span<const double>`) jumped to **`461×` single-threaded** (`0.538 ms`) and **`1,378×` on 8 threads** (`0.180 ms`)!
-- Every wrapper uses a shared loader (`gex/_native_loader.py`) supporting **`GEX_DISABLE_NATIVE=1`** for automatic, bit-identical pure-Python fallback — verified by running the entire **`2,898`-test suite** both Native ON and Native OFF.
+- Every wrapper uses a shared loader (`app/_native_loader.py`) supporting **`APP_DISABLE_NATIVE=1`** for automatic, bit-identical pure-Python fallback — verified by running the entire **`2,898`-test suite** both Native ON and Native OFF.
 
-> **Discipline gate (Profile before rewriting):** We **never** rewrite a module to C++ on intuition alone. On GEX, `cProfile` proved `notation.py` was already `87.8%` LRU-cached with `73%` of remaining runtime spent inside CPython's C-level `re.Pattern.search`. We **dropped** `libgex_notation` immediately and promoted `libgex_gps_route` instead — turning wasted engineering into a verified `6.0×` drop-in win (`0.714 ms` 50k-fix WASM RDP thinning).
+> **Discipline gate (Profile before rewriting):** We **never** rewrite a module to C++ on intuition alone. On one candidate parser module, `cProfile` proved `notation.py` was already `87.8%` LRU-cached with `73%` of remaining runtime spent inside CPython's C-level `re.Pattern.search`. We **dropped** `libkern_notation` immediately and promoted `libkern_route` instead — turning wasted engineering into a verified `6.0×` drop-in win (`0.714 ms` 50k-point WASM RDP thinning).
 
 ---
 
 ## Part II — Complete Verified Benchmark Suite
 
-Every figure below comes directly from reproducible local runs in Prism and GEX. Nothing is extrapolated or synthetic-marketing fluff; caveats are listed beside every table.
+Every figure below comes directly from reproducible local runs across Prism and private production pilot benchmarks. Nothing is extrapolated or synthetic-marketing fluff; caveats are listed beside every table.
 
 ### 1. Prism Core on Its Own Unified Repository
 
-**Scope:** All **44 tracked `.py` + `.md` files** in `/Users/seangrady/prism` (`143,281` estimated raw tokens, `676` extracted events). CPU time: **`228 ms`** extraction + **`4.7 ms`** compression, **0 LLM calls**, **0 external deps**.
+**Scope:** All **44 tracked `.py` + `.md` files** in `/path/to/prism` (`143,281` estimated raw tokens, `676` extracted events). CPU time: **`228 ms`** extraction + **`4.7 ms`** compression, **0 LLM calls**, **0 external deps**.
 
 | Workflow Mode | Prompt Tokens | Ratio vs. Raw | Reduction | Detail |
 |---|---:|---:|---:|---|
@@ -82,13 +82,13 @@ Every figure below comes directly from reproducible local runs in Prism and GEX.
 |---|---:|---:|---:|---|
 | **Prism Spec Corpus** (8 core files) | `77,827` | `18,297` | **`4.25×`** | Used to audit Prism itself (`LEARN-01..12`) |
 | **10 Open-Source Peer READMEs** (`rtk`, `headroom`, `claw-compactor`, `tokenfold`, `sqz`, `sigmap`, `Baize`, `TOMC`, `engram`, `claude-context-optimizer`) | `71,877` | `10,898` | **`6.60×`** | Exposed 6 concrete dogfooding bugs promoted to `LEARN-01`/`LEARN-02` |
-| **7 Real GEX C++20 Headers** (`extract_cpp_skeleton`, `137` extracted symbols) | `25,467` | `5,023` | **`5.07×`** *(up to **`9.05×`** on `ap_match_core.hpp`)* | **`100%` lossless** span hydration verified across all 7 headers |
+| **7 Production C++20 Headers** (`extract_cpp_skeleton`, `137` extracted symbols) | `25,467` | `5,023` | **`5.07×`** *(up to **`9.05×`** on `reconcile_core.hpp`)* | **`100%` lossless** span hydration verified across all 7 headers |
 
 ---
 
-### 3. 7-Day Real-World GEX `origin/main` Git Replay (`knobs_gex_replay.jsonl`)
+### 3. 7-Day Real-World Production Git Replay (`knobs_replay.jsonl`)
 
-**Scope:** **207** real merged `GEX-xxxx` code tickets touching **718** source files over 7 consecutive days of production work.
+**Scope:** **207** real merged production code tickets touching **718** source files over 7 consecutive days of engineering work.
 
 | Metric | Measured Result | Honest Takeaway |
 |---|---:|---|
@@ -112,7 +112,7 @@ Reproduce anytime via `python3 -m lab.cpp_study --opt both` ([Note 13](../notes/
 
 ---
 
-### 5. Four-Stage `bid_control` Micro-Benchmark (`100,000` Evaluations)
+### 5. Four-Stage Rate-Conversion Micro-Benchmark (`100,000` Evaluations)
 
 | Stage | Runtime (100k) | Speedup vs. Python | Binary Size | $P_4$ Peak | Notes |
 |---|---:|---:|---:|---:|---|
@@ -123,18 +123,18 @@ Reproduce anytime via `python3 -m lab.cpp_study --opt both` ([Note 13](../notes/
 
 ---
 
-### 6. Five Production GEX C++20 + Standalone WASM Pilots
+### 6. Five Production C++20 + Standalone WASM Pilots
 
-All 5 pilots live on unified branch `gemini/native-common-and-pilots` (`c10f60b69`), sharing `native/common/include/gex_common/{abi.h,parallel.hpp}` and `gex/_native_loader.py`, with **`2,898 / 2,898` tests passing Native ON**, **`2,898 / 2,898` passing `GEX_DISABLE_NATIVE=1` Fallback**, and **ASan + UBSan + TSan + 0-import Standalone `.wasm` green on all 5**:
+All 5 pilots share a unified C ABI header (`native/common/include/abi.h`, `parallel.hpp`) and Python loader (`app/_native_loader.py`), with **`2,898 / 2,898` tests passing Native ON**, **`2,898 / 2,898` passing `APP_DISABLE_NATIVE=1` Fallback**, and **ASan + UBSan + TSan + 0-import Standalone `.wasm` green on all 5**:
 
 | Pilot Library | Workload | Pure Python | Native 1-Thread | Native 8-Thread | Standalone `.wasm` | ARM64 vs. WASM Spectrum | Mechanical Gate |
 |---|---|---:|---:|---:|---:|---|---|
-| **`libgex_billing`** | Rate/unit conversion batch | `248.0 ms` *(per-scalar ctypes: `178.2 ms` = `1.39×`)* | `0.538 ms` (**`461×`**) | **`0.180 ms` (`1,378×`)** | `14.5 KB` · `16.25 ms` (**`15.3×`**) | ARM64 `P4 = 60.56×` vs. WASM `0.76×` | `135/135` + `19,663` diff pairs |
-| **`libgex_hours`** | 100k shift/DST calculations | `1,006.2 ms` | `10.0 ms` (**`100.6×`**) | **`1.62 ms` (`619.8×`)** | `17.3 KB` (0-import) | Clean DST `job_time` parity | `194+` tests + DST parity |
-| **`libgex_gps`** | 100k fixes × 20 geofences | `2,244.95 ms` | `7.12 ms` (**`315×`**) | **`1.054 ms` (`2,130×`)** | `31.5 KB` · **`6.84 ms` (`328×`)** | ARM64 `P4 = 115.68×` vs. WASM `0.89×` (`H = 6.56`) | `344/344` tests |
-| **`libgex_ap_match`** | 5k bills (`12.5M`-pair sweep) | `125.8 s` naive / `178.6 ms` bucketed | `16.8 ms` (**`10.6×`** bucketed) | **`2.507 ms` (`71.2×` / `50,176×` all-pairs)** | `22.0 KB` · `28.4 ms` | ARM64 `P4 = 138.21×` (`H = 6.63`) vs. WASM `0.98×` | `368/368`, `1,025` ext, `114,048` fuzz checks (`0` drift) |
-| **`libgex_gps_route`** | 50k-fix `thin + off_line + encode + decode` | `495.3 ms` | **`82.4 ms` (`6.0×` drop-in)** | — | `13.6 KB` · **`0.714 ms`** 50k RDP `thin` | Promoted after `cProfile` dropped `notation.py` | `158/158` tests |
-| *`libgex_notation`* | *Evaluated & DROPPED* | — | — | — | — | *`cProfile`: `87.8%` LRU-cached + `73%` C `re.Pattern.search`* | *Correctly skipped — negative ROI* |
+| **`libkern_rates`** | Rate/unit conversion batch | `248.0 ms` *(per-scalar ctypes: `178.2 ms` = `1.39×`)* | `0.538 ms` (**`461×`**) | **`0.180 ms` (`1,378×`)** | `14.5 KB` · `16.25 ms` (**`15.3×`**) | ARM64 `P4 = 60.56×` vs. WASM `0.76×` | `135/135` + `19,663` diff pairs |
+| **`libkern_shifts`** | 100k shift/DST calculations | `1,006.2 ms` | `10.0 ms` (**`100.6×`**) | **`1.62 ms` (`619.8×`)** | `17.3 KB` (0-import) | Clean DST boundary parity | `194+` tests + DST parity |
+| **`libkern_geo`** | 100k fixes × 20 geofences | `2,244.95 ms` | `7.12 ms` (**`315×`**) | **`1.054 ms` (`2,130×`)** | `31.5 KB` · **`6.84 ms` (`328×`)** | ARM64 `P4 = 115.68×` vs. WASM `0.89×` (`H = 6.56`) | `344/344` tests |
+| **`libkern_reconcile`** | 5k records (`12.5M`-pair sweep) | `125.8 s` naive / `178.6 ms` bucketed | `16.8 ms` (**`10.6×`** bucketed) | **`2.507 ms` (`71.2×` / `50,176×` all-pairs)** | `22.0 KB` · `28.4 ms` | ARM64 `P4 = 138.21×` (`H = 6.63`) vs. WASM `0.98×` | `368/368`, `1,025` ext, `114,048` fuzz checks (`0` drift) |
+| **`libkern_route`** | 50k-point `thin + off_line + encode + decode` | `495.3 ms` | **`82.4 ms` (`6.0×` drop-in)** | — | `13.6 KB` · **`0.714 ms`** 50k RDP `thin` | Promoted after `cProfile` dropped `notation.py` | `158/158` tests |
+| *`libkern_notation`* | *Evaluated & DROPPED* | — | — | — | — | *`cProfile`: `87.8%` LRU-cached + `73%` C `re.Pattern.search`* | *Correctly skipped — negative ROI* |
 
 ---
 
@@ -142,7 +142,7 @@ All 5 pilots live on unified branch `gemini/native-common-and-pilots` (`c10f60b6
 
 1. **Token counts use Prism's deterministic `UTF-8 bytes / 4` estimator** — great for apples-to-apples relative comparisons across modes, but always verify actual provider billing tokens (which vary by tokenizer and cache tier).
 2. **Input compression ≠ automatic dollar savings.** Without `FrozenPrefixSession` (to keep KV caches at `0.10×`) and mechanical gates (to prevent `OVER_COMP_TAX!` rework loops), naive high compression can cost *more* total tokens than a well-warmed `warm_contour` pass.
-3. **Micro-benchmarks measure batch kernels, not full HTTP/DB round-trips.** A `1,378×` billing kernel only saves wall-clock time on endpoints where billing math is a meaningful share of request latency — which is why **`cProfile` gating** (`libgex_notation` dropped, `libgex_gps_route` promoted) is mandatory before every native rewrite.
-4. **Cross-family second-read lessons (429,653-case differential & repo-rule audit on `c10f60b69`):**
-   - **Never wire `gex/` silently by default:** Default FFI interception broke pure-logic repo rules (`gex/` does no I/O or env lookup), created a silent shadowing footgun (editing Python constants like `ROSTER_COVER_S` or `_FAMILIES` did nothing while a `.dylib` was loaded), and made 8 of 17 single-call scalar wrappers *slower* than pure Python (`ctypes` FFI tax) while genuine batch calls won (`gps.route.thin` `2.43×`, `gps.route.encode` `3.51×`, `ap.keyed_twice` `3.24×`).
-   - **Land `native/` unwired first, wire explicitly per measured batch caller:** Keeping `native/` libraries + C++ tests standalone clears every repo purity gate, and an adversarial 429,653-case differential sweep caught real C++ core edge cases (`29` Unicode whitespace code points in `libgex_billing`, `NaN`/`1e300` `double → int64` UB & low-ASCII decoding in `libgex_gps_route`, `-0.0` sign in `libgex_hours`, ASCII `0x1F` in Python 3 `re \s` for `libgex_ap_match`, and Neumaier `sum()` + CPython `math.hypot` + `**` precedence in `libgex_gps`) that unit tests alone missed.
+3. **Micro-benchmarks measure batch kernels, not full HTTP/DB round-trips.** A `1,378×` rate-conversion kernel only saves wall-clock time on endpoints where math is a meaningful share of request latency — which is why **`cProfile` gating** (`libkern_notation` dropped, `libkern_route` promoted) is mandatory before every native rewrite.
+4. **Cross-family second-read lessons (429,653-case differential & repo-rule audit):**
+   - **Never wire pure-logic modules silently by default:** Default FFI interception broke pure-logic repo rules (core domain modules do no I/O or env lookup), created a silent shadowing footgun (editing Python constants did nothing while a `.dylib` was loaded), and made 8 of 17 single-call scalar wrappers *slower* than pure Python (`ctypes` FFI tax) while genuine batch calls won (`route.thin` `2.43×`, `route.encode` `3.51×`, `reconcile.keyed_twice` `3.24×`).
+   - **Land `native/` unwired first, wire explicitly per measured batch caller:** Keeping `native/` libraries + C++ tests standalone clears every repo purity gate, and an adversarial 429,653-case differential sweep caught real C++ core edge cases (`29` Unicode whitespace code points in `libkern_rates`, `NaN`/`1e300` `double → int64` UB & low-ASCII decoding in `libkern_route`, `-0.0` sign in `libkern_shifts`, ASCII `0x1F` in Python 3 `re \s` for `libkern_reconcile`, and Neumaier `sum()` + CPython `math.hypot` + `**` precedence in `libkern_geo`) that unit tests alone missed.

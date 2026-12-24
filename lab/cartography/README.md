@@ -21,7 +21,7 @@ The small learner in `criteria.py` groups cases by categorical values and numeri
 
 ## Start with the basis of a quantity
 
-The [H-16 experiment](../../notes/16-continuation-sets.md) supplies the example and [synthetic acceptance table](../../notes/16-acceptance.json). A truck has a 12 cubic yard allowance and a 12 ton measurement. Returning 12 leaves both sources possible. Recording the source of 12 distinguishes them. Even then, a program that always uses a cap of 100 can look right until the contract changes.
+The H-16 experiment supplies the example and [synthetic acceptance table](../../notes/16-acceptance.json). A shipment has a 12-unit volume allowance and a 12-unit weight measurement. Returning 12 leaves both sources possible. Recording the source of 12 distinguishes them. Even then, a program that always uses a cap of 100 can look right until the contract changes.
 
 [The learner](growth.py) builds four releases of a small rule language. A dispatch key combines the unit, whether scales are used and the presence of three optional quantities. Each of eight observed keys chooses one expression from a finite list. No project code enters the learner. A shared adapter supplies a numeric group and five inputs to generated Python, JavaScript and C. An unseen group has no binding. The adapter is part of the cost of the program.
 
