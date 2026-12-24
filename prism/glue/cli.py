@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from prism._safe_io import safe_read_regular_file
-from . import adapt, bridge, discover, experience, from_ac, memory, plan, recursive, refine, window, witness
+from . import adapt, align, bridge, discover, experience, from_ac, memory, plan, recursive, refine, window, witness
 
 
 def _read(path):
@@ -31,6 +31,8 @@ def _reject(number):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="prism glue", description="Plan evidence requests locally.")
     sub = parser.add_subparsers(dest="action", required=True)
+    p = sub.add_parser("align", help="align Boolean observations or ask for a separating reading")
+    p.add_argument("file", type=Path)
     p = sub.add_parser("recursive", help="discover minimal missing combinations across Boolean leaves")
     p.add_argument("file", type=Path)
     p = sub.add_parser("bridge", help="ask a family only for observations needed by the goal")
@@ -70,7 +72,7 @@ def main(argv=None):
         else:
             request = json.loads(_read(args.file), object_pairs_hook=_unique,
                                  parse_float=_reject, parse_constant=_reject)
-            actions = {"adapt": adapt, "bridge": bridge, "experience": experience,
+            actions = {"align": align, "adapt": adapt, "bridge": bridge, "experience": experience,
                        "memory": memory, "recursive": recursive, "refine": refine, "plan": plan}
             result = actions[args.action](request)
         print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))

@@ -8,7 +8,7 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.21.0b7"
+__version__ = "0.21.0b8"
 
 import os as _os
 import sys as _sys

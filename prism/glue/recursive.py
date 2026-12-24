@@ -88,6 +88,16 @@ def _rotate(left, right, work):
                 yield p | q
 
 
+def _auto(left, right, work):
+    # Approximate four bit operations per index visit. This proxy ignores
+    # mask widths, dictionary costs, early exits and repeated coverage hits.
+    visits = sum(mask.bit_count() for side in (left, right) for _, mask, _ in side)
+    if 4*visits < len(left)*len(right):
+        return _rotate(left, right, work)
+    work["scans"] += 1
+    return _scan(left, right, work)
+
+
 def _describe(pattern, names):
     return {names[(bit.bit_length()-1)//2]: (bit.bit_length()-1) % 2 for bit in _bits(pattern)}
 
@@ -100,8 +110,8 @@ class RecursiveGlue:
     """
 
     def __init__(self, *, rotate=True, memoize=True):
-        if type(rotate) is not bool or type(memoize) is not bool:
-            raise ValueError("expected Boolean rotation and memoization flags")
+        if (type(rotate) is not bool and rotate != "auto") or type(memoize) is not bool:
+            raise ValueError("expected Boolean rotation or 'auto' and Boolean memoization")
         self._rotate = rotate
         self._memoize = memoize
         self.clear()
@@ -121,6 +131,9 @@ class RecursiveGlue:
         full = (1 << len(events))-1
         work = dict(built=0, reused=0, comparisons=0, indexes=0, swaps=0)
         search = _rotate if self._rotate else _scan
+        if self._rotate == "auto":
+            work["scans"] = 0
+            search = _auto
 
         def visit(start, end):
             key = (start, end)

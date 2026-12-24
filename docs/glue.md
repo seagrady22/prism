@@ -1,6 +1,57 @@
-# Glue in Prism 0.21.0b7
+# Glue in Prism 0.21.0b8
 
 Glue is an experimental local planner. It helps a team find a question that separates competing interpretations of its acceptance criteria. Run it with Python 3.10 or later. It requires no model, credentials or network.
+
+## Align streams before combining them
+
+Two devices can each predict every reading correctly while disagreeing about which event a reading belongs to. Pass a panel and candidate marker fields to `glue.align`. The first leaf supplies the reference event order. Each field contains a list of short, nonempty strings for each leaf, in that leaf's local order. Here the day repeats and the slot repeats. Only their combination identifies an event.
+
+```python
+from prism import glue
+
+panel = dict(family="equipment", revision="A", events=["e0", "e1", "e2", "e3"],
+             leaves=[dict(name="meter", observed="1100", predicted="1100"),
+                     dict(name="relay", observed="1100", predicted="0100")])
+markers = dict(day={"meter": list("aabb"), "relay": list("abab")},
+               slot={"meter": list("0101"), "relay": list("1100")})
+result = glue.align(dict(mode="markers", panel=panel, markers=markers))
+assert result["status"] == "resolved"
+assert result["keys"] == {"relay": [["day", "slot"]]}
+assert result["panel"]["leaves"][1]["observed"] == "0101"
+session = glue.RecursiveGlue(rotate="auto")
+checked = session.observe(result["panel"])
+assert checked["errors"]["relay"] == 1
+assert session.observe(result["panel"])["work"]["reused"] == 3
+```
+
+Supply one to four fields. Glue searches combinations in increasing size, keeping one smallest key per distinct permutation for each leaf. A key must be unique on both sides with exactly the same values. An unmatched leaf gives `unmatched`. If every leaf has a match but legal keys disagree on order, the result is `ambiguous`. Both leave `panel` empty. Check that the markers actually refer to shared events. A consistent but mislabeled key can pass. Recheck each new snapshot before updating a session. Keep the session unchanged whenever alignment is unresolved.
+
+### Controlled experiments without markers
+
+Use `mode="coverage"` only for a known experimental design. Each projection omitting one leaf must contain all binary combinations exactly once, at most one leaf may be reordered, and local predictions and observations must agree. The event IDs describe the intended order. These assumptions are strong enough to infer possible value tables. Equal readings can still trade places.
+
+```python
+from prism import glue
+
+bits = ["0011", "0101", "0011"]
+panel = dict(family="calibration", revision="A", events=list("abcd"),
+             leaves=[dict(name=str(i), observed=b, predicted=b) for i, b in enumerate(bits)])
+request = dict(mode="coverage", panel=panel, authority="reference", evidence=[])
+# This separate instrument is simulated for the example only.
+instrument = {"0": "0011", "1": "0101", "2": "0110"}
+report = glue.align(request)
+while report["status"] == "ask":
+    q = report["next"]
+    bit = instrument[q["leaf"]][panel["events"].index(q["event"])]
+    request["evidence"].append(dict(q, answer=int(bit)))
+    report = glue.align(request)
+assert report["status"] == "resolved"
+assert report["panel"]["leaves"][2]["observed"] == "0110"
+```
+
+Each hypothesis identifies the changed leaf, its proposed bit string and the number of changed cells. An unchanged hypothesis uses null for the leaf and values. `ask` requests a cell that separates the surviving possibilities as evenly as possible. Append the returned fields and a verified integer answer of 0 or 1. Check the authority independently. The scope digest detects stale inputs and does not authenticate evidence. `ignored` counts rows with mismatched source or scope. `incompatible` means the design admits no repair. `conflict` means accepted readings eliminate every repair. Use only a `resolved` panel. Never use this mode to fill ordinary gaps in sampled data.
+
+Run either request through `prism glue align request.json` or SPL guest action `align` on `prism_glue` (result under `alignment`). Both are stateless. The Python session option `rotate="auto"` tries exact reuse first and chooses a scan or an event index for each remaining join. Its `work` includes `scans` and `indexes`. The default remains `rotate=True`. See [21i assumptions, cost model and tests](release-0.21.0b8.md).
 
 ## Discover missing combinations recursively
 
