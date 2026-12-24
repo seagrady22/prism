@@ -1,6 +1,50 @@
-# Glue in Prism 0.21.0b8
+# Glue in Prism 0.21.0b9
 
 Glue is an experimental local planner. It helps a team find a question that separates competing interpretations of its acceptance criteria. Run it with Python 3.10 or later. It requires no model, credentials or network.
+
+## Corroborate a reading across witnesses
+
+A device, two dashboards and a colleague may all relay the same sensor. How many readings do you really have? The experimental `glue.corroborate` function plans one question at a time. It uses previous disagreements to distinguish sources. Only a caller-verified exclusive event lets it positively link witnesses from history.
+
+```python
+from prism import glue
+
+# Each calibration event had at most one positive source.
+# The instrument and dashboard both responded to the first event.
+request = dict(family="meter", revision="run-4", question="event-42/high",
+               history={"a": "100", "b": "100", "c": "010", "d": "001"},
+               exclusive=[0, 1, 2], faults=1, evidence=[])
+# This simulated lookup stands in for live observations obtained by the caller.
+readings = {"a": 1, "b": 1, "c": 0, "d": 0}
+report = glue.corroborate(request)
+while report["status"] == "ask":
+    q = report["next"]
+    request["evidence"].append(dict(q, answer=readings[q["source"]]))
+    report = glue.corroborate(request)
+assert report["status"] == "resolved" and report["answer"] == 0
+assert report["certificate"] == ["c", "d"]
+assert report["rejected"] == ["a", "b"]
+```
+
+Use `prism glue corroborate request.json` or the `corroborate` action of the SPL guest tool `prism_glue` (response under `corroboration`). The calls are stateless. No message is sent automatically.
+
+### Preconditions
+
+* Each of 1 to 9 named witnesses faithfully relays one stable origin. All histories share the same ordered event axis, with 0 to 4,096 characters each. Use `0`, `1` or `?` for missing. Two witnesses that disagree on a common event must have different origins under this assumption.
+* `exclusive` is an optional list of zero-based event positions. Supply only independently verified events at which **at most one origin could have emitted 1**. Witnesses positive together on such an event must share an origin. Links are transitive. Inconsistent linked histories raise a validation error. Ordinary matching histories can still come from distinct sources.
+* `faults` bounds the number of distinct origins that could be wrong on this question. Set it using external knowledge. An underestimated bound, changed source or defective relay can produce a confident wrong result. Distinct origins can also share the same cause of failure. The procedure does not establish statistical independence.
+* Bind `question` to a particular observation. For a question from `glue.align`, include its scope, event and leaf. Preserve the original alignment question separately. Append an independently obtained integer 0 or 1 to each returned packet as `answer`. The scope digest detects mismatched inputs. The caller must verify who responded and whether these premises hold.
+
+### Reading a result
+
+`groups` lists the components linked through exclusive events. Singletons may still share an origin. Each pair in `separated` identifies groups with incompatible histories by their first names. `ignored` counts stale, misaddressed or unknown-source records. Exact repeats add no support.
+
+* `ask` gives the next source. `worst_case` counts remaining live readings in an optimal worst-case policy, including the next one. A value of zero can mean there is nothing more to learn from these witnesses.
+* `resolved` includes the bit and a smallest supporting subset of the observed replies in `certificate`. `rejected` includes the witnesses who returned the other bit and their linked group members. The error applies to this one question.
+* `unknown` means that even the remaining replies cannot establish the bit. Obtain different evidence or independent calibration.
+* `conflict` means the supplied readings contradict a verified link or exceed the assumed fault bound under both bit values. Recheck the premises.
+
+For 21i alignment, only after verifying the assumptions and receiving a resolved result, supply `dict(original_question, answer=report["answer"])` to the alignment caller as a new evidence row. The caller is responsible for authorizing that source. The two scopes are distinct. See [21j methods, exhaustive checks and timing](release-0.21.0b9.md).
 
 ## Align streams before combining them
 
