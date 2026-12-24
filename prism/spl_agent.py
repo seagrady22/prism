@@ -13,7 +13,7 @@ while keeping ALL real LLM API keys strictly on the host inside `spl_secret_prox
   2. **Confined In-VM Prism Toolbox (`SPLGuestToolbox`):**
      Exposes `prism_skeleton`, `prism_hydrate`, `prism_ac_check`, `prism_ac_assess`,
      `prism_ac_probe`, `prism_ac_audit`, `prism_ac_continue`, `prism_ac_learn`, `prism_ac_diff`,
-     `prism_defects`, `list_files`, and atomic `/workspace/out` artifact writes strictly inside
+     `prism_glue`, `prism_defects`, `list_files`, and atomic `/workspace/out` artifact writes strictly inside
      confined roots honoring `prism/security_gate.py`.
   3. **Zero-Key Fail-Closed Guard (`assert_zero_real_keys_in_env`):**
      Refuses to start inside a guest if any real API key pattern appears in guest environment vars.
@@ -41,7 +41,7 @@ import urllib.request
 
 from prism import ac as prism_ac
 from prism._safe_io import safe_read_regular_file
-from prism.defects import scan_python_defects
+from prism.defects import scan_boundary_defects, scan_python_defects
 from prism.security_gate import SecurityError, _matches_deny_list
 from prism.skeleton import compress_skeleton, extract_skeleton, hydrate_spans, render_skeleton
 
@@ -399,7 +399,8 @@ def _decode_ac_json_value(obj: Any) -> Any:
 class SPLGuestToolbox:
     """Zero-dependency Prism tool surface confined to `repo_root` (RO) and `out_dir` (WO)."""
 
-    def __init__(self, repo_root: str | Path, out_dir: str | Path) -> None:
+    def __init__(self, repo_root: str | Path, out_dir: str | Path, *, glue_seat=None) -> None:
+        self._glue_seat = glue_seat
         self.repo_root = Path(os.path.realpath(str(repo_root)))
         self.out_dir = Path(os.path.realpath(str(out_dir)))
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -532,8 +533,51 @@ class SPLGuestToolbox:
                 },
             },
             {
+                "name": "prism_glue",
+                "description": "Plan local distinguishing questions from a finite Glue request. "
+                               "Returns a minimal batch, an adaptive next question and scope. "
+                               "Consult can dispatch to host-provided callbacks. Verify evidence separately.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["plan", "refine", "memory", "experience", "adapt", "bridge", "recursive", "align", "corroborate", "step", "traps", "scaffold"]
+                                   + (["consult"] if self._glue_seat is not None else [])},
+                        "request": {"type": "object",
+                            "description": "family, revision, authority. Default plan uses questions "
+                                           "[{id,prompt,answers}], optional evidence and suggestions. "
+                                           "Refine uses token pairs with optional case, alphabet and "
+                                           "evidence [{scope,source,left,right,changed}]. Memory uses "
+                                           "alphabet, depth and evidence [{scope,source,word,answer}]. "
+                                           "Experience profiles a complete memory request. Adapt accepts "
+                                           "target and optional families, cases and budget. "
+                                           "Corroborate takes family, revision, question, history, faults, optional exclusive and evidence. "
+                                           "Align takes a panel and either mode markers with markers or mode coverage with authority. "
+                                           "Recursive takes family, revision, events and Boolean leaves. "
+                                           "Bridge takes goals by candidate, source-specific questions and evidence. "
+                                           "Step runs any Glue method behind the unified Height-2 RESOLVED/ASK/ESCALATE envelope. "
+                                           "Traps builds an AC -> Requirements Trap Registry lighting up every jump branch. "
+                                           "Consult asks an attached seat for advisory replies only. "
+                                           "An open ask seat takes family, revision, authority, id and prompt."},
+                    },
+                    "required": ["request"],
+                },
+            },
+            {
+                "name": "prism_ac_codegen",
+                "description": "Synthesize standalone exact-rational code (python, julia, javascript, c, fortran, or rust) plus runtime conservation invariant checks from a compiled .ac file inside the confined workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "language": {"type": "string", "enum": ["python", "julia", "javascript", "c", "fortran", "rust"]},
+                        "with_tests": {"type": "boolean"},
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
                 "name": "prism_defects",
-                "description": "Run zero-dependency Python AST defect scan on specified repo paths.",
+                "description": "Run zero-dependency Python AST security & boundary defect scans on specified repo paths.",
                 "parameters": {
                     "type": "object",
                     "properties": {"paths": {"type": "array", "items": {"type": "string"}}},
@@ -553,6 +597,8 @@ class SPLGuestToolbox:
 
     def execute(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
         try:
+            if not isinstance(args, Mapping):
+                raise TypeError(f"Tool arguments must be a JSON object, got {type(args).__name__}")
             if name == "list_files":
                 sub = str(args.get("subdir") or ".").strip() or "."
                 base = self._confine_repo(sub)
@@ -804,6 +850,80 @@ class SPLGuestToolbox:
                     payload["new_path"] = new_rel
                 return payload
 
+            if name == "prism_glue":
+                from prism.glue import adapt, align, bridge, corroborate, experience, memory, plan, recursive, refine, scaffold, step, traps
+                action = args.get("action", "plan")
+                if action == "consult":
+                    if self._glue_seat is None:
+                        raise ValueError("no Glue seat attached")
+                    return {"ok": True, "advice": self._glue_seat.consult(args["request"])}
+                if action == "step":
+                    return {"ok": True, "step": step(args["request"])}
+                if action == "traps":
+                    return {"ok": True, "traps": traps(args["request"])}
+                if action == "scaffold":
+                    return {"ok": True, "scaffold": scaffold(args["request"])}
+                if action == "corroborate":
+                    return {"ok": True, "corroboration": corroborate(args["request"])}
+                if action == "align":
+                    return {"ok": True, "alignment": align(args["request"])}
+                if action == "recursive":
+                    return {"ok": True, "recursive": recursive(args["request"])}
+                if action == "bridge":
+                    return {"ok": True, "bridge": bridge(args["request"])}
+                if action == "adapt":
+                    return {"ok": True, "adaptation": adapt(args["request"])}
+                if action == "experience":
+                    return {"ok": True, "experience": experience(args["request"])}
+                if action == "memory":
+                    return {"ok": True, "memory": memory(args["request"])}
+                if action == "refine":
+                    return {"ok": True, "refinement": refine(args["request"])}
+                if action != "plan":
+                    raise ValueError("unknown Glue action")
+                return {"ok": True, "plan": plan(args["request"])}
+
+            if name == "prism_ac_codegen":
+                fp = self._confine_repo(str(args.get("path") or ""))
+                txt, _, err = safe_read_regular_file(fp, strict_utf8=True, follow_symlink=False)
+                if txt is None or err:
+                    raise ValueError(err or "Cannot read AC file")
+                rel = fp.relative_to(self.repo_root).as_posix()
+                self._record_path(rel)
+                lang = str(args.get("language") or "python").strip().lower()
+                raw_wt = args.get("with_tests", False)
+                if isinstance(raw_wt, bool):
+                    with_tests = raw_wt
+                elif isinstance(raw_wt, str) and raw_wt.strip().lower() in ("true", "false"):
+                    with_tests = raw_wt.strip().lower() == "true"
+                else:
+                    raise ValueError(f"with_tests must be a boolean, got {raw_wt!r}")
+                dom, laws = prism_ac.parse(txt)
+                prog = prism_ac.compile_release(laws)
+                invs = prism_ac.output_invariants(prog, laws)
+                probes = prism_ac.probe_empty_space(prog, laws, limit=12) if with_tests else None
+                code = prism_ac.emit_code(
+                    prog,
+                    dom,
+                    language=lang,
+                    invariants=invs,
+                    with_tests=with_tests,
+                    laws=laws if with_tests else None,
+                    probes=probes,
+                )
+                if len(code.encode("utf-8")) > 256_000:
+                    cmt = "//" if lang in ("c", "javascript", "rust") else ("!" if lang == "fortran" else "#")
+                    code = code[:250_000] + f"\n{cmt} [truncated at 256 KB cap]\n"
+                return {
+                    "ok": True,
+                    "path": rel,
+                    "domain": dom,
+                    "language": lang,
+                    "outputs": len(prog.get("outputs") or {}),
+                    "invariants": len(invs),
+                    "code": code,
+                }
+
             if name == "prism_defects":
                 srcs: dict[str, str] = {}
                 for rp in (args.get("paths") or [])[:16]:
@@ -814,11 +934,20 @@ class SPLGuestToolbox:
                         self._record_path(rel)
                         srcs[rel] = txt
                 hits = scan_python_defects(srcs, max_findings=20)
-                return {"ok": True, "findings": hits}
+                bhits = scan_boundary_defects(srcs, max_findings=20)
+                return {"ok": True, "findings": hits, "boundary_findings": bhits}
 
             if name == "write_artifact":
                 raw_name = str(args.get("name") or "").strip()
-                if not raw_name or "/" in raw_name or "\\" in raw_name or ".." in raw_name or raw_name.startswith("."):
+                if (
+                    not raw_name
+                    or "/" in raw_name
+                    or "\\" in raw_name
+                    or ":" in raw_name
+                    or "\x00" in raw_name
+                    or ".." in raw_name
+                    or raw_name.startswith(".")
+                ):
                     raise SecurityError(f"Unsafe output artifact name: {raw_name!r}")
                 content = str(args.get("content") or "")
                 if len(content.encode("utf-8")) > 256_000:
@@ -838,7 +967,7 @@ class SPLGuestToolbox:
                 return {"ok": True, "written": raw_name, "bytes": dest.stat().st_size}
 
             return {"ok": False, "error": f"Unknown tool: {name!r}"}
-        except (SecurityError, ValueError, TypeError, KeyError, OSError, ArithmeticError) as exc:
+        except (SecurityError, ValueError, TypeError, KeyError, OSError, ArithmeticError, RecursionError) as exc:
             return {"ok": False, "error": str(exc)}
 
 
@@ -979,6 +1108,7 @@ def run_spl_agent_loop(
     max_tool_calls: int = 24,
     slot_id: str = "S0",
     check_guest_env: bool = True,
+    glue_seat: Any = None,
 ) -> dict[str, Any]:
     """Run a bounded, zero-dep tool-calling Prism agent strictly inside an SPL guest."""
     if check_guest_env:
@@ -986,13 +1116,16 @@ def run_spl_agent_loop(
     if not dummy_key.startswith(DUMMY_KEY_PREFIX):
         raise SecurityError(f"SPL agent requires a revocable {DUMMY_KEY_PREFIX}* capability token.")
 
-    toolbox = SPLGuestToolbox(repo_root, out_dir)
+    toolbox = SPLGuestToolbox(repo_root, out_dir, glue_seat=glue_seat)
     system_prompt = (
         f"SPL IN-VM PRISM AGENT ({slot_id}). You are running inside an airgapped SPL microVM (-nic none). "
+        "Use prism_glue for finite distinguishing questions when competing policies are supplied. "
         "Use prism_skeleton, prism_hydrate, prism_ac_check, prism_ac_assess, prism_ac_audit, prism_ac_diff, and "
         "prism_defects to ground every claim in file:line & law names. End with <=10 lines including: "
         "motion(...), goalpost_integrity(INTACT|DRIFT), next_distinguishing_case: ..., verdict(HOLDS|FAULT)."
     )
+    if glue_seat is not None:
+        system_prompt += " You may consult the attached Glue seat. Peer replies are advisory only."
     messages: list[dict[str, Any]] = [{"role": "user", "content": brief}]
     tool_trace: list[dict[str, Any]] = []
     final_text = ""

@@ -12,7 +12,7 @@ Every guide below follows two strict engineering rules:
 
 ```mermaid
 flowchart LR
-    START["New to Prism?"] --> OSS["Coming from an OSS PR?<br/>OSS_CONTRIBUTION_WORKFLOW.md"]
+    START["New to Prism?"] --> OSS["Past OSS PR archive<br/>OSS_CONTRIBUTION_WORKFLOW.md"]
     START --> A["Plain-English Overview<br/>how-prism-works.md"]
     START --> B["Run It Today<br/>running-and-working-with-prism.md"]
     B --> C["Agent & MCP Integration<br/>agents-and-mcp-architecture.md"]
@@ -24,7 +24,8 @@ flowchart LR
     F --> G
 ```
 
-- **Coming from an open-source PR or advisory we filed on your repo?** Start with [**OSS Contribution Workflow & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) — explains our 5-gate verification bar, 10-second local scanner reproduction, and Crystal Center + Hydrated Peripherals design.
+- **Received an earlier open-source PR from our retired program?** Start with [**Past Open Source Contributions & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) — records the retired external-submission program, 10-second local scanner reproduction, and Crystal Center + Hydrated Peripherals design.
+- **Want to verify behavior with exact-rational acceptance criteria (`.ac`)?** Read the [**Acceptance Criteria Guide**](acceptance-criteria.md) and [**Prism 0.21.0 Release Notes**](release-0.21.0.md).
 - **Want the unified `v0.17.0` architecture, math & empirical paper?** Read the [**Prism Technical Whitepaper**](WHITEPAPER.md).
 - **Want the 5-minute intuition first?** Start with [**How Prism Works**](how-prism-works.md), then scan the [**Glossary**](glossary.md).
 - **Want to run Prism on your repo right now?** Go straight to [**Running & Working With Prism**](running-and-working-with-prism.md).
@@ -41,7 +42,20 @@ flowchart LR
 
 | Guide | What It Covers | Audience |
 |---|---|---|
-| [**OSS Contribution Workflow & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) | 5-gate OSS PR verification bar (AST scan → airgapped SPL microVM → mutation test → Skeptics Triad → Santa Gate), 10-second local scanner guide, and the Crystal Center + Hydrated Peripherals architecture. | OSS maintainers & newcomers |
+| [**Past Open Source Contributions & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) | Historical record of the retired external OSS submission program, 10-second local scanner guide, and the Crystal Center + Hydrated Peripherals architecture. | OSS maintainers & newcomers |
+| [**Acceptance Criteria Guide (`.ac`)**](acceptance-criteria.md) | Exact-rational `.ac` language, `verified` vs. `predicted` vs. `unknown` evidence reporting, two-source reversed-reading walkthrough, and release-matrix checks. | Engineers & auditors |
+| [**Prism 0.21.0 Release Notes**](release-0.21.0.md) | Unified stable `0.21.0` summary: `.ac` evidence hardening & multi-domain parsing, 6-language codegen, capped Height-2 [Glue](glue.md) (`step`, `traps`, `probe_boundaries`, `scaffold`, plus `21b`–`21j` planners), 17 advisory Python AST boundary checks, and cross-platform Linux & Windows qualification. | Everyone |
+| [**Prism 0.21.0b11 · 21z2**](release-0.21.0b11.md) | Multi-domain `.ac` parsing (`parse_domains`), single-call `memory()`, adversarial `probe_boundaries()`, and AC → guard/`pytest`/`RED_CALL_ADMIN` `scaffold()`. | Everyone |
+| [**Prism 0.21.0b10 · 21z**](release-0.21.0b10.md) | Capped Height-2 [Glue](glue.md) envelope (`step`), Assumption Ledger, and AC Trap Registry (`traps`). | Everyone |
+| [**Prism 0.21.0b9 · 21j**](release-0.21.0b9.md) | [Glue](glue.md) finds shared sources and minimizes witness questions. | Everyone |
+| [**Prism 0.21.0b8 · 21i**](release-0.21.0b8.md) | [Glue](glue.md) aligns observations and selects joins by estimated cost. | Everyone |
+| [**Prism 0.21.0b7 · 21h**](release-0.21.0b7.md) | [Glue](glue.md) finds missing combinations across locally correct agents. | Everyone |
+| [**Prism 0.21.0b6 · 21g**](release-0.21.0b6.md) | [Glue](glue.md) tests local limits and delegates a missing measurement to a selected family. | Everyone |
+| [**Prism 0.21.0b5 · 21f**](release-0.21.0b5.md) | [Glue](glue.md) finds the fewest family observations needed to settle a decision. | Everyone |
+| [**Prism 0.21.0b4 · 21e**](release-0.21.0b4.md) | [Glue](glue.md) checks whether a memory strategy still works and tests alternatives. | Everyone |
+| [**Prism 0.21.0b3 · 21d**](release-0.21.0b3.md) | [Glue](glue.md) measures memory requirements and routes questions to peer agents. | Everyone |
+| [**Prism 0.21.0b2 · 21c**](release-0.21.0b2.md) | [Glue](glue.md) checks whether item counts hide a difference between outcomes. | Everyone |
+| [**Prism 0.21.0b1**](release-0.21.0b1.md) | [Glue](glue.md) plans questions and measurements for competing acceptance criteria. | Everyone |
 | [**Technical Whitepaper (`v0.17.0`)**](WHITEPAPER.md) | Unified architecture, exact mathematical foundations (`v0.1.0`–`v0.17.0`), Density-Paged Suspect Primes & IUPAC Periodic Atomic Table compression (`prism/primes.py`), Crystal Core refactor, cross-family skeptic verification, and reproducible benchmarks. | Everyone / Researchers |
 | [**How Prism Works**](how-prism-works.md) | Visual, plain-English walkthrough of Token Skeletons, 12-Band Multiband Compression, Sidechain Ducking, Frozen KV Prefixes, and signal-processing intuition. | Everyone |
 | [**Running & Working With Prism**](running-and-working-with-prism.md) | Complete operator runbook: install, `python3 -m prism` CLI, `FrozenPrefixSession` Python API, `prism.hub` Control Deck, `lab.knobs` leaderboards, `lab.fluid`, `lab.cpp_study`, and troubleshooting. | Operators & developers |
@@ -61,10 +75,11 @@ flowchart LR
 
 ---
 
-## Shipped Today (`v0.17.0`) vs. Planned Roadmap (At a Glance)
+## Shipped (`v0.21.0`) vs. Planned Roadmap (At a Glance)
 
 | Capability | Status | Exact Module / Ticket |
 |---|---|---|
+| Exact-rational `.ac` evidence, multi-domain parsing (`parse_domains`), 6-language codegen (`prism ac codegen`), capped Height-2 Glue planner (`step`, `traps`, `probe_boundaries`, `scaffold`, `21b`–`21j`), and 17 advisory Python AST boundary checks | **Shipped (`v0.21.0`)** | [`prism/ac/`](../prism/ac/), [`prism/glue/`](../prism/glue/), [`prism/defects.py`](../prism/defects.py), [`docs/release-0.21.0.md`](release-0.21.0.md) |
 | Density-Paged Suspect Prime Engine & IUPAC Periodic Atomic Table compression (`P = (D << 8) \| L`, `D=0` = 54 primes `H..Xe`, unlabeled composite formulas, scale-jumping condense/fission, Baillie-PSW & Brent-Pollard rho) | **Shipped (`v0.17.0`)** | [`prism/primes.py`](../prism/primes.py), [`docs/WHITEPAPER.md`](WHITEPAPER.md) |
 | Acoustic-Focused Thermodynamic Contention Furnace (`prism furnace`: 8-opcode VM, Gor'kov focusing, Bjorklund `CLASH`, Wien radiation, Feynman–Smoluchowski ratchet, Pfann zone refine, Gibbs quench) | **Shipped (`v0.16.0`)** | [`prism/furnace.py`](../prism/furnace.py) |
 | Protein Fluorescence Tagging, directional FRET Molecular Ruler & Householder-QR NNLS Flow Cytometry (`prism fluor`) | **Shipped (`v0.15.0`)** | [`prism/fluor.py`](../prism/fluor.py) |

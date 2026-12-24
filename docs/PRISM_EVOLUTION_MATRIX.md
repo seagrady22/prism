@@ -111,7 +111,7 @@ Hermetic 1-commit snapshots (`git archive` + fresh `git init`, zero git history 
 | `v9_whole_repo` (`829f756`) | Whole-repo skeleton | 28,138 | 18,465 | 18,745 | 49 / 49 | 3/3 *(all 49 dumped)* | **1 / 6 (16.7%)** |
 | `v14_lambdaphone` (`HEAD`) | 4-channel N-Lambdaphone (`bm25_lexical`, `norm_adj_d12`, `test_sibling`, `cosine_cochange`) + Multiband EQ | 28,138 | **2,286** *(8.08× smaller)* | **2,567** *(7.30× smaller)* | **7 / 49** | **3 / 3 (100%)** *(6.6× score cliff to #6 decoy)* | **6 / 6 (100.0%)** |
 
-Top-5 N-Lambdaphone hits out of 50 files with zero filenames in the prompt: `tests/test_ops_public.py` (`1.491`), `ops/fuel/attribution.py` (`1.378`, bug #1), `ops/shared/types.py` (`1.203`, shared records), `ops/dispatch/shift_clock.py` (`1.049`, bug #2), `ops/billing/readiness_gate.py` (`0.982`, bug #3) — vs nearest lexical decoy `ops/fleet/shop_workorders.py` (`0.149`).
+Top-5 N-Lambdaphone hits out of 50 files with zero filenames in the prompt: `tests/test_ops_public.py` (`1.491`), `ops/usage/attribution.py` (`1.378`, bug #1), `ops/shared/types.py` (`1.203`, shared records), `ops/dispatch/shift_clock.py` (`1.049`, bug #2), `ops/billing/readiness_gate.py` (`0.982`, bug #3) — vs nearest lexical decoy `ops/assets/maintenance_orders.py` (`0.149`).
 
 ### Live 9-Arm Multi-Model Showdown Results (`claude`, `codex`, `agy`)
 

@@ -160,7 +160,7 @@ def analyze(source, path, focus="", presets=False):
 def package():
     archive = ASSETS / "prism_core.zip"
     modules = (
-        "__init__ _numeric _safe_io _comments _plain_names _powershell _tree_walk _native_loader _ast_tape "
+        "__init__ _numeric _safe_io _comments _plain_names _powershell _tree_walk "
         "security_gate bands skeleton skeleton_types radiation lang_builtin lang_registry prompt_lint log_filter "
         "watchdog eidophone platonic_hz blind_prime recursive bio_primitives dsp_fx "
         "lang_jvm_clr lang_script_sci lang_polyglot_ext lang_whitepaper"
@@ -288,6 +288,9 @@ def build_helix_ac_data():
         return best
 
     isomer_buckets: dict[tuple[str, str], list[dict]] = {}
+    total_compiled_rules = 0
+    supported_compiled_rules = 0
+    from prism.ac.codegen import _is_supported_rule as _cg_supported
     if ac_root.is_dir():
         for p in sorted(ac_root.rglob("*.ac")):
             rel = p.relative_to(ROOT).as_posix()
@@ -322,6 +325,9 @@ def build_helix_ac_data():
                         )
                     )
                 for out_name, out_rule in sorted(prog["outputs"].items()):
+                    total_compiled_rules += 1
+                    if _cg_supported(out_rule):
+                        supported_compiled_rules += 1
                     cf = _canon_blind_rule(out_rule)
                     if cf is not None:
                         isomer_buckets.setdefault((out_rule["form"], cf), []).append(
@@ -672,12 +678,6 @@ def build_helix_ac_data():
                 avg_corner_90_lift_pct=agg.get("avg_corner_90_lift_pct", 34.5),
                 y_flip_count=agg.get("y_flip_count", 17),
             )
-    elif (PUBLIC / "data" / "helix_ac_lab.json").is_file():
-        prev_lab = json.loads((PUBLIC / "data" / "helix_ac_lab.json").read_text(encoding="utf-8"))
-        if isinstance(prev_lab.get("oss_repos"), list):
-            oss_repos = [r for r in prev_lab["oss_repos"] if str(r.get("slug") or "") in public_oss_slugs]
-        if isinstance(prev_lab.get("oss_aggregate"), dict):
-            oss_aggregate.update(prev_lab["oss_aggregate"])
 
     # 4. Live Self-Heal 90-deg corridor demonstration snapshot
     def _demo_field(az_deg):
@@ -839,6 +839,106 @@ def build_helix_ac_data():
         domains_connected=len({d for c in iso_clusters for d in c["domains"]}),
         clusters=iso_clusters,
     )
+    import prism.ac as _ac
+    codegen_dir = DATA / "codegen"
+    if codegen_dir.exists():
+        shutil.rmtree(codegen_dir)
+    codegen_dir.mkdir(parents=True, exist_ok=True)
+    codegen_showcase = []
+    showcase_specs = [
+        ("geodesy_navigation_wgs84_mercator.ac", "Geodesy WGS-84 Ellipsoid, Mercator 1569 & Mod-60/360 Navigation (6 classes)"),
+        ("astrophysics_cosmology_frw_doppler.ac", "Astrophysics Planck FRW Cosmology, Bondi Doppler & 24h RA (6 classes)"),
+        ("chemical_engineering_vle_ntu.ac", "Chemical Engineering VLE, Counterflow NTU & Gudermannian PFR (6 classes)"),
+        ("aerospace_compressible_naca1135.ac", "Aerospace NACA 1135 Compressible Air & Rankine–Hugoniot (6 classes)"),
+        ("materials_gibbs_lever_crystal.ac", "Materials Science, Gibbs Phase, Voigt–Reuss & Hyperbolic Slip (6 classes)"),
+        ("power_electronics_threephase_ieee1459.ac", "Power Electronics, IEEE 1459 PF, Poynting & 6-Pulse SVPWM (6 classes)"),
+        ("control_tustin_nyquist_pid.ac", "Control Theory, Bode S+T=1, Tustin & PID Simplex (6 classes)"),
+        ("ieee754_numerical_analysis.ac", "IEEE 754-2019 & Numerical Analysis (6 classes)"),
+        ("optics_interferometry_colorimetry.ac", "Optics, CIE 1931 Chromaticity & Malus / Poincaré (6 classes)"),
+        ("structural_mechanics_mohr_beam.ac", "Structural Mechanics, Mohr's Circle & A36 Yield (6 classes)"),
+        ("quantum_spin_nuclear_conservation.ac", "Quantum Spin, Gell-Mann–Nishijima & Born Rule (6 classes)"),
+        ("geophysics_radiative_seismology.ac", "Geophysics, Aki–Richards Seismology & Radiative Balance (6 classes)"),
+        ("pharmacokinetics_bioreactor_balance.ac", "Clinical Pharmacokinetics & Mass-Action Binding (6 classes)"),
+        ("robotics_kinematics_projective.ac", "Robotics Kinematics & Projective S¹ (6 classes)"),
+        ("platonic_geometry.ac", "Platonic Solids & Euler V+F-E=2"),
+        ("electrical_circuits.ac", "Electrical Circuits & Diode Knees"),
+        ("codata_si.ac", "NIST CODATA 2022 Vacuum SI"),
+        ("pubchem_stoich.ac", "PubChem Stoichiometry & Nitrogen Rule"),
+    ]
+    langs_order = ("python", "julia", "javascript", "c", "fortran", "rust")
+    for fname, title in showcase_specs:
+        fpath = ROOT / "lab" / "cartography" / "laws" / fname
+        if not fpath.is_file():
+            continue
+        dom_c, laws_c = _ac.parse(fpath.read_text(encoding="utf-8"))
+        prog_c = _ac.compile_release(laws_c)
+        invs_c = _ac.output_invariants(prog_c, laws_c)
+        probes_c = _ac.probe_empty_space(prog_c, laws_c, limit=8)
+        codes = {
+            lang: _ac.emit_code(prog_c, dom_c, language=lang, invariants=invs_c)
+            for lang in langs_order
+        }
+        codes_with_tests = {
+            lang: _ac.emit_code(
+                prog_c, dom_c, language=lang, invariants=invs_c,
+                with_tests=True, laws=laws_c, probes=probes_c,
+            )
+            for lang in langs_order
+        }
+        bundle_rel = f"data/codegen/{dom_c}.json"
+        bundle_path = PUBLIC / bundle_rel
+        bundle_path.write_text(
+            json.dumps(dict(domain=dom_c, file=fname, code=codes, code_with_tests=codes_with_tests), allow_nan=False),
+            encoding="utf-8",
+        )
+        codegen_showcase.append(
+            dict(
+                file=fname,
+                domain=dom_c,
+                title=title,
+                output_count=len(prog_c.get("outputs") or {}),
+                invariant_count=len(invs_c),
+                conservation_classes=sorted({str(i.get("kind", "")) for i in invs_c}),
+                pole_guard_count=sum(1 for r in (prog_c.get("outputs") or {}).values() if r.get("form") == "rational"),
+                invariants=[str(i.get("equation", "")) for i in invs_c],
+                languages=list(langs_order),
+                test_languages=list(langs_order),
+                bundle=bundle_rel,
+            )
+        )
+    boundary_rules = dict(
+        count=17,
+        advisory=True,
+        rules=[
+            dict(id="nan_equality_or_order_comparison", group="numeric", summary="Comparing against `float('nan')` / `math.nan` always fails; use `math.isnan()`."),
+            dict(id="bool_ordered_comparison", group="numeric", summary="Ordered `<, <=, >, >=` against literal `True`/`False` relies on `bool <: int` coercion."),
+            dict(id="inverted_numeric_clamp_or_range", group="bounds", summary="Contradictory literal bounds in `min(hi, max(lo, x))`, `lo <= x <= hi`, `and`, or allow-all `or`."),
+            dict(id="shadowed_bool_after_int", group="partition", summary="Unreachable `elif isinstance(x, bool)` after unguarded `if isinstance(x, int)`."),
+            dict(id="shadowed_except_handler", group="control", summary="Unreachable `except SubError` shadowed by an earlier broader builtin exception class."),
+            dict(id="assert_always_true_tuple", group="control", summary="Non-empty `assert (cond, msg)` tuple is always truthy and silently disables the guard."),
+            dict(id="duplicate_dict_literal_key", group="injectivity", summary="Duplicate dict literal keys (including `1 == True` / `0 == False` hash collisions) break injectivity."),
+            dict(id="is_literal_comparison", group="identity", summary="`is`/`is not` against value literals (`int`, `float`, `str`, `bytes`) fails outside interning caches."),
+            dict(id="return_or_break_in_finally", group="conservation", summary="`return`/`break`/`continue` escaping `finally:` silently swallows active exceptions (PEP 765)."),
+            dict(id="unraised_exception_instantiation", group="conservation", summary="Bare `BaseException(...)` expression statement without `raise` silently drops error guards."),
+            dict(id="unreachable_duplicate_if_branch", group="partition", summary="Duplicate pure condition in an `if`/`elif` chain violates Boolean partition completeness."),
+            dict(id="identical_ternary_branches", group="partition", summary="Ternary `a if cond else a` has identical True/False ASTs; condition has zero effect."),
+            dict(id="literal_division_by_zero", group="pole", summary="Literal `x / 0` or `x // 0` unconditionally raises `ZeroDivisionError` (excludes `%` formatting)."),
+            dict(id="duplicate_boolop_operand", group="partition", summary="Duplicate pure operand inside `and`/`or` (e.g. `a.w > 0 and a.w > 0`) signals a dropped guard."),
+            dict(id="self_swallowed_raise_in_try", group="conservation", summary="Explicit `raise Exc` inside multi-statement `try:` silently swallowed by matching `except:` (`pass`/`...`)."),
+            dict(id="non_none_return_in_init", group="contract", summary="Returning `self` or a provably non-None literal/container from `__init__` raises `TypeError`."),
+            dict(id="irreflexive_self_comparison", group="numeric", summary="Strict `x < x` or `x > x` on identical pure Name/Attribute is always `False` (even for NaN)."),
+        ],
+    )
+    codegen_coverage = dict(
+        domains=len(ac_catalog),
+        total_rules=total_compiled_rules,
+        supported_rules=supported_compiled_rules,
+        unsupported_rules=total_compiled_rules - supported_compiled_rules,
+        coverage_pct=round(100.0 * supported_compiled_rules / max(1, total_compiled_rules), 2),
+        languages=6,
+        conservation_classes_enforced=6,
+        mutation_classes_max=5,
+    )
     return dict(
         ac_summary=dict(
             files=len(ac_catalog),
@@ -850,6 +950,9 @@ def build_helix_ac_data():
         ac_catalog=ac_catalog,
         conservation_taxonomy=dict(counts=taxonomy_counts, items=taxonomy_items),
         isomorphism_map=isomorphism_map,
+        codegen_showcase=codegen_showcase,
+        codegen_coverage=codegen_coverage,
+        boundary_rules=boundary_rules,
         pubchem=pubchem_walkthrough,
         codata_si=codata_walkthrough,
         platonic=platonic_walkthrough,

@@ -674,6 +674,9 @@ def _fit_minmax_linear(rows, keys):
     return matches[0] if len(matches) == 1 else None
 
 
+_EXTENDED_SCIENTIFIC_MODULI = (30, 32, 36, 48, 60, 64, 90, 100, 120, 128, 180, 256, 360, 1000)
+
+
 def _numeric_rule(rows):
     """Only expanded input and expected values enter fitting. No AC expressions."""
     keys = sorted({k for x, _ in rows for k in x})
@@ -691,6 +694,26 @@ def _numeric_rule(rows):
                         rem_quot_hits.append({"form": op, "field": k, "modulus": m})
         if len(rem_quot_hits) == 1:
             return rem_quot_hits[0]
+        if not rem_quot_hits:
+            ext_hits = []
+            for k in keys:
+                vals = [x[k] for x, _ in rows]
+                if not vals:
+                    continue
+                span = max(vals) - min(vals)
+                for m in _EXTENDED_SCIENTIFIC_MODULI:
+                    if span < m or len({v // m for v in vals}) < 3:
+                        continue
+                    for op in ("remainder", "quotient"):
+                        fn = (lambda a, b: a % b) if op == "remainder" else (lambda a, b: a // b)
+                        if not all(fn(x[k], m) == y for x, y in rows):
+                            continue
+                        # Neighbor uniqueness: reject sparse-grid collisions where m-1 or m+1 also fits all rows.
+                        if any(all(fn(x[k], nb) == y for x, y in rows) for nb in (m - 1, m + 1)):
+                            continue
+                        ext_hits.append({"form": op, "field": k, "modulus": m})
+            if len(ext_hits) == 1:
+                return ext_hits[0]
         underdet_poly = None
         for d in (2, 3):
             program = _fit(rows, keys, d)

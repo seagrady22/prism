@@ -1,40 +1,26 @@
-# How We Contribute to Open Source (and How Prism + SPL Work)
+# Past open source contributions
 
-> **Navigation:** [Docs Hub](README.md) · [Technical Whitepaper](WHITEPAPER.md) · [SPL Dual-Kernel Sandbox](SPL_INTEGRATION.md) · [Defensive Primitives & Santa Gate](DEFENSIVE_PRIMITIVES.md) · [LLM Triad Audit](LLM_TRIAD_AUDIT.md) · [Contributing to Prism](../CONTRIBUTING.md)
+Prism’s external submission and hosted fork program has ended. This page records how earlier contributions were made.
 
-If you landed here from an open-source Pull Request, Issue, or Security Advisory we opened on your repository — **welcome.**
+I’m [Sean Grady](https://github.com/seagrady22), Prism’s solo maintainer. I paid for the models and computing time. AI agents investigated reports, wrote changes and tests, ran checks, reviewed one another’s work and opened pull requests from my account. I did not personally review every change before submission.
 
-Open-source maintainers are understandably skeptical of AI-assisted contributions. Too many automated tools spam drive-by diffs that break edge cases, hallucinate APIs, or waste reviewer time. This page explains the exact deterministic pipeline behind our contributions, how you can run the exact same zero-dependency scanner locally in 10 seconds, and how **Prism** + **Sealed-Programmable Linux (`SPL`)** are architected under the hood.
+If you received one of those pull requests and aren’t interested in agentic development, please disregard it or close it without explanation. If you’re considering a change, please check that the reported behavior is a bug in your project, review the diff and run your usual tests before merging. A model can make the same mistaken assumption in a fix and its test.
+
+[Docs Hub](README.md) · [Technical Whitepaper](WHITEPAPER.md) · [SPL Dual-Kernel Sandbox](SPL_INTEGRATION.md) · [Defensive Primitives & Santa Gate](DEFENSIVE_PRIMITIVES.md) · [LLM Triad Audit](LLM_TRIAD_AUDIT.md) · [Contributing to Prism](../CONTRIBUTING.md)
 
 ---
 
-## 1. Our 5-Gate OSS Contribution Bar (Zero Drive-By Diffs)
+## 1. What the earlier checks covered
 
-Every bug report or Pull Request we open passes **five independent gates** before a human opens it upstream:
+The workflow used Prism’s local scanner to identify possible problems. Agents could run a reproducer against the original and patched code in [SPL](SPL_INTEGRATION.md), ask a second model to look for regressions and check repository policies. The specific commands and limitations vary by submission. Model review alone provides no evidence of personal review.
 
-```mermaid
-flowchart LR
-    G1["1. Deterministic AST Scan<br/>prism.defects (CPU · Zero LLM · Zero Deps)"] --> G2["2. Airgapped SPL Repro<br/>Dual-Kernel ARM64 MicroVM (-nic none)<br/>Live Prism Physical RAM Witness"]
-    G2 --> G3["3. Mutation & Edge-Case Proof<br/>Fail on unpatched · Pass on patched<br/>Python 3.10–3.13 + OS edge cases"]
-    G3 --> G4["4. Cross-Family Skeptics Triad<br/>Independent read-only audit:<br/>Claude + GPT-6.3 Astra"]
-    G4 --> G5["5. Santa Gate & Human Review<br/>Private advisory vs public PR ·<br/>Repo policy, CI & formatter parity"]
-```
+### How Earlier Maintainer Feedback Improved Prism
 
-1. **Deterministic Stage-1 AST Detection (`prism.defects`):** We never prompt an LLM to "go look for bugs." Candidates come from deterministic, pure-stdlib Python AST analyzers (`prism/defects.py` + `prism/_defects_*.py`) with precision guards against common false positives (e.g., PEP 706 `tarfile.extraction_filter` + `hasattr` fallbacks, safe YAML loader wrappers, zero-argument `.keys()/.items()/.values()` snapshot checks, transitive `except`-handler helpers).
-2. **Airgapped Execution Inside `SPL` (`prism-linux-test`):** Untrusted repos, minimal reproducers, and regression tests run inside **Sealed-Programmable Linux (`SPL`)** — an airgapped (`-nic none`) dual-kernel ARM64 microVM with zero API keys in guest RAM, Linux Landlock ABI v3, a `BPF-LSM` credential Stopband, and an external `#![no_std]` Rust witness (**Kernel B**) verifying 9 pinned Kernel A `.text` pages (`36 KiB`) directly from physical DRAM (`Live Prism`). Every run is appended to a SHA-256 hash-chained forensic ledger (`1,282+` verified entries across `312` OSS repositories, `255/255` consecutive shard passes).
-3. **Minimal Repro + Mutation Check:** We require a failing test on the unpatched code, a green test on the minimal patch, and an explicit check that the surrounding code does not have a dominating trust-boundary bug.
-4. **Adversarial Cross-Family Skeptics Triad (`prism.tag_team --runner triad`):** Before submission, independent read-only skeptic models from **different model families** (Claude + Codex / GPT-6.3 Astra) try to *break our own patch* — hunting for subtle regressions, dangling-symlink edge cases, cross-platform issues, or public API breaks.
-5. **5-Point Santa Gate & Human Review ([`DEFENSIVE_PRIMITIVES.md`](DEFENSIVE_PRIMITIVES.md#2-the-5-point-santa-gate-pre-pr-safety-protocol)):**
-   - **Remotely exploitable security bugs** are never posted as public issues or PRs; they are routed to private vulnerability reporting (`SECURITY.md` / GitHub Private Security Advisories).
-   - **Repository governance comes first:** We check `CONTRIBUTING.md`, `AGENTS.md`, `SECURITY.md`, pre-commit hooks, and AI-contribution policies. If a project prohibits AI-assisted PRs, we do not open one.
+During that earlier program, when a maintainer flagged a false positive, subtle edge case, or project-specific convention, those lessons were folded back into Prism's deterministic AST scanner and regression test suite:
 
-### How Maintainer Feedback Makes Prism Better
-
-Whenever a maintainer flags a false positive, subtle edge case, or project-specific convention, we fold that lesson directly back into Prism's deterministic AST scanner and regression test suite:
-
-- **PEP 706 `tarfile.extraction_filter` & `hasattr` compatibility (`eac4c53`):** Recognized instance-level `tf.extraction_filter = tarfile.data_filter` and `if hasattr(tarfile, "data_filter"):` fallbacks so Python 3.9–3.14 dual-path code is never falsely flagged as `tarfile_extractall_no_filter`.
+- **PEP 706 `tarfile.extraction_filter` & `hasattr` compatibility (`eac4c53`):** Recognized instance-level `tf.extraction_filter = tarfile.data_filter` and `if hasattr(tarfile, "data_filter"):` fallbacks so Python 3.9–3.14 dual-path code is not falsely flagged as `tarfile_extractall_no_filter`.
 - **Zero-arg `.keys()/.items()/.values()` precision (`f4b434a`):** Eliminated false positives on custom non-dict objects with parameterized `.values(x)` methods while catching real dict-mutation crashes during iteration.
-- **Skeptic-caught edge cases on real upstream PRs:** Across `36` verified OSS fixes — including `flet-dev/flet#7204`, `fastmachinelearning/hls4ml#1682` (dangling-symlink TarSlip edge case caught by Astra), `gee-community/geemap#2960` (HTML-unescape + `eval()` removal), `mealie-recipes/mealie#9507` (bare `raise` outside `except`), plus verified patches across `ipython`, `trio`, `pipenv`, `panel`, `skypilot`, `bentoml`, `sqlfluff`, `keras`, and `pdm` — cross-family review catches real bugs *before* maintainers ever see a diff.
+- **Earlier cross-review edge cases:** Past submissions — including `flet-dev/flet#7204`, `fastmachinelearning/hls4ml#1682` (dangling-symlink TarSlip edge case), `gee-community/geemap#2960` (HTML-unescape + `eval()` removal), and `mealie-recipes/mealie#9507` (bare `raise` outside `except`) — informed local scanner rules. Prism no longer opens external PRs, issues, or hosted forks.
 
 ---
 
@@ -58,10 +44,12 @@ python3 -c '
 from pathlib import Path
 from prism.defects import scan_python_defects
 
-for path in sorted(Path(".").rglob("*.py")):
-    src = path.read_text(encoding="utf-8", errors="ignore")
-    for f in scan_python_defects(src, str(path)):
-        print(f"[{f.severity.upper():8s}] {f.kind} @ {f.file}:{f.line} — {f.detail}")
+sources = {
+    str(path): path.read_text(encoding="utf-8", errors="ignore")
+    for path in sorted(Path(".").rglob("*.py"))
+}
+for f in scan_python_defects(sources):
+    print(f"[{f[\"severity\"].upper():8s}] {f[\"scar_type\"]} @ {f[\"file\"]}:{f[\"line\"]} — {f[\"detail\"]}")
 '
 ```
 
@@ -129,4 +117,4 @@ flowchart TB
 - **Connect Prism to Claude Code, Codex, Cursor, or Antigravity:** [`README.md`](../README.md) & [`docs/agents-and-mcp-architecture.md`](agents-and-mcp-architecture.md)
 - **Read the full mathematics & empirical whitepaper:** [`docs/WHITEPAPER.md`](WHITEPAPER.md)
 - **Explore the airgapped dual-kernel sandbox (`SPL`):** [`docs/SPL_INTEGRATION.md`](SPL_INTEGRATION.md)
-- **Report a false positive or propose an improvement:** Open an issue or PR via [`CONTRIBUTING.md`](../CONTRIBUTING.md) — every real-world edge case makes the deterministic scanner sharper for the entire ecosystem.
+- **Report a false positive or propose an improvement to Prism itself:** Open an issue or PR in `seagrady22/prism` via [`CONTRIBUTING.md`](../CONTRIBUTING.md) (external submissions to other repositories remain retired).

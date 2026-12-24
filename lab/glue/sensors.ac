@@ -1,0 +1,8 @@
+domain sensors
+law alternatives
+    for a in [false, true]
+    for b in [false, true]
+    expect first = a
+    expect second = b
+    expect either = a or b
+    expect both = a and b

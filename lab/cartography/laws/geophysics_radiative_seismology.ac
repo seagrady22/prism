@@ -1,0 +1,82 @@
+# Geophysics, Planetary Radiative Balance, Aki-Richards Seismology, Elasticity Poisson Ratio,
+# Geodetic Meridian Projection, UTC 15-Deg Time Zones & Tectonic Isostasy.
+# Grounded in NASA Radiative Transfer, IASPEI Elasticity / Aki-Richards & WGS84 UTC Zones —
+# pure exact-rational Q exercising ALL SIX conservation classes simultaneously (6th full-6-class domain):
+#   1. Product (Q×)     : albedo * flux_total = flux_ref, absorptivity * flux_total = flux_abs,
+#                         one_minus_2nu * r_minus_1 = 1, sec_half_sq * t_merid = sin_lat
+#   2. Affine (Q)       : albedo + absorptivity = 1, flux_abs + flux_ref = flux_total,
+#                         refl_amp + trans_amp = 1, refl_energy + trans_energy = 1,
+#                         2 * poisson_nu + one_minus_2nu = 1, 3 * bulk_to_shear - 3 * r_vel_sq = -4,
+#                         temp_clamped + temp_excess = temp_in
+#   3. Quadratic (Q²)   : cos_lat^2 + sin_lat^2 = 1
+#   4. Euclidean (mq+r) : 15 * utc_zone + zone_rem = lon_out
+#   5. Lattice (Z)      : lon_out - half_deg - prev_half_deg = 1
+#   6. Partition (B)    : is_buoyant + is_subducting = 1
+domain geophysics_radiative_seismology
+
+law planetary_radiative_balance
+    # Kirchhoff planetary radiative budget: incident flux splits into absorbed + reflected; albedo + absorptivity = 1
+    for f_abs in [1, 2, 3, 4, 5]
+    for f_ref in [1, 2, 3, 4]
+    expect flux_abs = f_abs
+    expect flux_ref = f_ref
+    expect flux_total = f_abs + f_ref
+    expect albedo = f_ref / (f_abs + f_ref)
+    expect absorptivity = f_abs / (f_abs + f_ref)
+
+law seismology_poisson_elasticity
+    # IASPEI elastic rock relation for r = (Vp / Vs)^2 > 2:
+    # Poisson ratio nu = (r - 2) / (2r - 2); empty-space pole r == 1 and auxetic zero r == 2 sit outside grid!
+    for r_sq in [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    expect r_vel_sq = r_sq
+    expect r_minus_1 = r_sq - 1
+    expect poisson_nu = (r_sq - 2) / (2 * r_sq - 2)
+    expect one_minus_2nu = 1 / (r_sq - 1)
+    expect bulk_to_shear = r_sq - 4 / 3
+
+law aki_richards_seismic_impedance
+    # Normal-incidence seismic reflection/transmission across geological strata (z1 > z2 > 0):
+    # Conserves BOTH amplitude continuity (refl_amp + trans_amp = 1) AND wave energy (refl_energy + trans_energy = 1)!
+    for z1 in [5, 6, 7, 8, 9]
+    for z2 in [1, 2, 3, 4]
+    expect refl_amp = (z1 - z2) / (z1 + z2)
+    expect trans_amp = (2 * z2) / (z1 + z2)
+    expect refl_energy = ((z1 - z2) * (z1 - z2)) / ((z1 + z2) * (z1 + z2))
+    expect trans_energy = (4 * z1 * z2) / ((z1 + z2) * (z1 + z2))
+
+law geodetic_meridian_circle
+    # Rational stereographic latitude parameterization t = tan(phi / 2) on unit Earth meridian S^1
+    for t in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect t_merid = t
+    expect cos_lat = (1 - t * t) / (1 + t * t)
+    expect sin_lat = (2 * t) / (1 + t * t)
+    expect sec_half_sq = 2 / (1 + t * t)
+
+law utc_longitude_zone_lattice
+    # 15-degree solar UTC longitude zones (Euclidean 15*q + r = lon) + integer half-degree lattice (Z)
+    for lon in [0, 3, 7, 14, 15, 16, 22, 29, 30, 31, 37, 44, 45, 46, 52, 59]
+    expect lon_out = lon
+    expect utc_zone = lon // 15
+    expect zone_rem = lon % 15
+    expect half_deg = lon // 2
+    expect prev_half_deg = (lon - 1) // 2
+
+law atmospheric_temp_clamp
+    # Symmetric tropospheric sensor clamp on [-50, +50] C (knees -50 and +50 sit in empty space!)
+    for temp_c in [-90, -75, -60, -30, -10, 0, 10, 30, 60, 75, 90]
+    expect temp_in = temp_c
+    expect temp_clamped = -50 if temp_c <= -50 else (50 if temp_c >= 50 else temp_c)
+    expect temp_excess = temp_c + 50 if temp_c <= -50 else (temp_c - 50 if temp_c >= 50 else 0)
+
+law tectonic_isostasy_partition
+    # Lithospheric buoyancy vs subduction threshold rho_plate vs rho_mantle
+    for rho_mantle in [1, 2, 3, 4, 5]
+    for rho_plate in [1, 2, 3, 4, 5]
+    expect is_buoyant = rho_plate <= rho_mantle
+    expect is_subducting = rho_plate > rho_mantle
+
+law habitable_thermal_band
+    # Symmetric planetary thermal comfort zone |temp_off| <= half_band
+    for half_band in [1, 2, 3, 4]
+    for temp_off in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect in_habitable_band = temp_off <= half_band and -temp_off <= half_band

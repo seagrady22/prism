@@ -1207,14 +1207,16 @@ def test_biology_genetics_ac_discovers_hardy_weinberg_michaelis_codons_and_charg
     assert ac.assess(prog, {"a_nt": 100, "g_nt": 50, "t_nt": 80, "c_nt": 70}, laws)["predicted"]["is_chargaff_balanced"] is True
     assert ac.assess(prog, {"a_nt": 100, "g_nt": 50, "t_nt": 80, "c_nt": 69}, laws)["predicted"]["is_chargaff_balanced"] is False
 
-    # 4 exact biological conservation laws discovered automatically (with 3-vector unimodular L1
-    # reduction surfacing canonical Hardy-Weinberg `geno_aa_dom + geno_aa_rec + geno_het = 1` directly!)
+    # 6 exact biological conservation laws discovered automatically (affine Hardy-Weinberg +
+    # codon Euclidean + square-power homozygous equilibrium p^2 = AA, q^2 = aa!)
     eqs = {inv["equation"] for inv in ac.output_invariants(prog, laws)}
     assert "freq_p + freq_q = 1" in eqs
     assert "geno_aa_dom + geno_aa_rec + geno_het = 1" in eqs
     assert "freq_p + geno_aa_rec - freq_q - geno_aa_dom = 0" in eqs
     assert "3 * codon_count + overhang_nt = bp_len" in eqs
-    assert len(eqs) == 4
+    assert "freq_p^2 = geno_aa_dom" in eqs
+    assert "freq_q^2 = geno_aa_rec" in eqs
+    assert len(eqs) == 6
 
 
 def test_shifted_quotient_remainder_and_z_lattice_conservation(tmp_path):
@@ -2818,7 +2820,7 @@ def test_linear_algebra_matrices_ac_inverse_pole_vieta_spd_and_so2():
     assert all(row["posture"] == "COMPRESSING_LAW" for row in comp["outputs"].values())
 
     invs = ac.output_invariants(prog, laws)
-    assert len(invs) == 10
+    assert len(invs) == 12
     eqs = {inv["equation"] for inv in invs}
     assert {
         "det_a * det_inv = 1",
@@ -2829,6 +2831,8 @@ def test_linear_algebra_matrices_ac_inverse_pole_vieta_spd_and_so2():
         "l_max * l_min = det_v",
         "cos_r^2 + sin_r^2 = 1",
         "signed_gap^2 - spec_gap^2 = 0",
+        "signed_gap^2 = disc_v",
+        "spec_gap^2 = disc_v",
         "is_singular_or_indef + is_strict_diag_dom = 1",
     }.issubset(eqs)
 
@@ -3046,7 +3050,7 @@ def test_electromagnetism_fresnel_rf_ac_scattering_vswr_and_maxwell():
     assert all(row["posture"] == "COMPRESSING_LAW" for row in comp["outputs"].values())
 
     invs = ac.output_invariants(prog, laws)
-    assert len(invs) == 11
+    assert len(invs) == 12
     eqs = {inv["equation"] for inv in invs}
     assert {
         "pow_refl + pow_trans = 1",
@@ -3059,6 +3063,7 @@ def test_electromagnetism_fresnel_rf_ac_scattering_vswr_and_maxwell():
         "eps_out * z_sq = mu_out",
         "inv_vswr * vswr = 1",
         "inv_vswr * v_max = v_min",
+        "gamma_refl^2 = pow_refl",
         "mismatched + within_vswr = 1",
     } == eqs
 
@@ -3134,7 +3139,7 @@ def test_kepler_conics_crystallography_ac_apsides_bragg_and_bcc_parity():
     assert all(row["posture"] == "COMPRESSING_LAW" for row in comp["outputs"].values())
 
     invs = ac.output_invariants(prog, laws)
-    assert len(invs) == 9
+    assert len(invs) == 10
     eqs = {inv["equation"] for inv in invs}
     assert {
         "ecc_sq + one_minus_e2 = 1",
@@ -3146,6 +3151,7 @@ def test_kepler_conics_crystallography_ac_apsides_bragg_and_bcc_parity():
         "r_apo * r_peri = b_sq",
         "semi_latus * semi_major = b_sq",
         "d_sq * inv_d_sq = 1",
+        "ecc_signed^2 = ecc_sq",
     } == eqs
 
     # Empty-space discoveries: circular diagonal (7,7), rectilinear free-fall (0,1), parabolic boundary e=1 (5,5), (0,1,1) Miller plane
@@ -3169,7 +3175,7 @@ def test_kepler_conics_crystallography_ac_apsides_bragg_and_bcc_parity():
     diff_payload = json.loads(buf.getvalue())
     assert diff_payload["old_domain"] == "wave_acoustics_and_standing"
     assert diff_payload["new_domain"] == "kepler_conics_crystallography"
-    assert len(diff_payload["invariants"]["gained"]) == 9
+    assert len(diff_payload["invariants"]["gained"]) == 10
 
 
 def test_game_theory_nash_shapley_ac_all_six_conservation_classes():
@@ -3187,7 +3193,7 @@ def test_game_theory_nash_shapley_ac_all_six_conservation_classes():
     assert all(row["posture"] == "COMPRESSING_LAW" for row in comp["outputs"].values())
 
     invs = ac.output_invariants(prog, laws)
-    assert len(invs) == 14
+    assert len(invs) == 15
     assert {inv["kind"] for inv in invs} == {
         "affine_conservation",
         "lattice_conservation",
@@ -3201,6 +3207,7 @@ def test_game_theory_nash_shapley_ac_all_six_conservation_classes():
         "p_nash + q_nash = 1",
         "p_nash * ua_out = v_nash",
         "q_nash * ub_out = v_nash",
+        "phi_1 * phi_2 = phi_max * phi_min",
         "grand_v - phi_1 - phi_2 = 0",
         "phi_diff^2 - phi_gap^2 = 0",
         "claim_out - payout - shortfall = 0",
@@ -3417,30 +3424,96 @@ def test_live_double_helix_catches_decode_nonfinite_and_extend_iterator():
     assert ac.score(ext_prog, laws[1].cases) == [3, 3]
 
 
+def test_product_conservation_discovers_square_power_and_four_term_voigt_reuss_without_transitivity_dups():
+    """5c (`a^2 = b`) and 5d (`a*b = c*d`) discover Poynting/Voigt-Reuss while filtering polynomial duplicates."""
+    laws_dir = Path(__file__).resolve().parents[1] / "lab" / "cartography" / "laws"
+    # 1. Materials Science: Voigt-Reuss irreducible 4-term AM*HM = E1*E2 product law + hyperbolic cosh^2 - sinh^2 = 1
+    _, mat_laws = ac.parse((laws_dir / "materials_gibbs_lever_crystal.ac").read_text(encoding="utf-8"))
+    mat_invs = ac.output_invariants(ac.compile_release(mat_laws), mat_laws)
+    mat_eqs = {i["equation"] for i in mat_invs}
+    assert "e1_out * e2_out = e_reuss * e_voigt" in mat_eqs
+    assert "hyp_cosh^2 - hyp_sinh^2 = 1" in mat_eqs
+
+    # 2. Power Electronics: square-power Poynting identity gamma_refl^2 = pwr_refl
+    _, pe_laws = ac.parse((laws_dir / "power_electronics_threephase_ieee1459.ac").read_text(encoding="utf-8"))
+    pe_invs = ac.output_invariants(ac.compile_release(pe_laws), pe_laws)
+    assert any(i["kind"] == "product_conservation" and i["equation"] == "gamma_refl^2 = pwr_refl" for i in pe_invs)
+
+    # 3. Control Theory: redundant simplex cross-products (`ki_out * w_p = kp_out * w_i`) stay filtered out
+    _, ctrl_laws = ac.parse((laws_dir / "control_tustin_nyquist_pid.ac").read_text(encoding="utf-8"))
+    ctrl_invs = ac.output_invariants(ac.compile_release(ctrl_laws), ctrl_laws)
+    assert not any(i["equation"].count("*") == 2 for i in ctrl_invs)
 
 
+def test_extended_scientific_moduli_sexagesimal_byte_and_circle_degree_discovery():
+    """Extended constant moduli (60, 256, 360) synthesize COMPRESSING_LAW + Euclidean conservation + fail-closed span guard."""
+    from fractions import Fraction
+
+    src = """domain sexagesimal_byte_circle
+law sexagesimal_arcmin
+    for arc in [0, 1, 29, 59, 60, 61, 119, 120, 121, 179, 180, 239]
+    expect deg_q = arc // 60
+    expect arc_r = arc % 60
+law byte_wrap_256
+    for raw in [0, 1, 127, 255, 256, 257, 511, 512, 767]
+    expect hi_byte = raw // 256
+    expect lo_byte = raw % 256
+law circle_360
+    for ang in [-360, -1, 0, 1, 180, 359, 360, 361, 719, 720]
+    expect turns = ang // 360
+    expect wrapped = ang % 360
+"""
+    dom, laws = ac.parse(src)
+    prog = ac.compile_release(laws)
+    comp = ac.rule_compression(prog, laws)
+    assert all(r["posture"] == "COMPRESSING_LAW" for r in comp["outputs"].values())
+    assert prog["outputs"]["arc_r"] == {"form": "remainder", "field": "arc", "modulus": 60}
+    assert prog["outputs"]["lo_byte"] == {"form": "remainder", "field": "raw", "modulus": 256}
+    assert prog["outputs"]["wrapped"] == {"form": "remainder", "field": "ang", "modulus": 360}
+    # Negative empty-space prediction preserves exact Euclidean floor semantics (-1 % 60 == 59, -90 % 360 == 270)
+    assert ac.assess(prog, {"arc": -1}, laws)["predicted"] == {"deg_q": Fraction(-1), "arc_r": Fraction(59)}
+    assert ac.assess(prog, {"ang": -90}, laws)["predicted"] == {"turns": Fraction(-1), "wrapped": Fraction(270)}
+    invs = {i["equation"] for i in ac.output_invariants(prog, laws)}
+    assert {"60 * deg_q + arc_r = arc", "256 * hi_byte + lo_byte = raw", "360 * turns + wrapped = ang"}.issubset(invs)
+
+    # Fail-closed span guard: a narrow 3-point boundary step [59, 60, 61] (span 2 < 60)
+    # must NOT hallucinate global period-60 quotient law.
+    narrow_src = """domain narrow_step
+law step_only
+    for x in [59, 60, 61]
+    expect q = x // 60
+"""
+    _, narrow_laws = ac.parse(narrow_src)
+    narrow_prog = ac.compile_release(narrow_laws)
+    assert narrow_prog["outputs"]["q"] != {"form": "quotient", "field": "x", "modulus": 60}
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+def test_geodesy_navigation_wgs84_mercator_6_classes_and_extended_moduli():
+    """Domain #76 (Geodesy/WGS-84/Mercator) achieves 27/27 COMPRESSING_LAW, 20 invariants across 6/6 classes, and mod 60/360."""
+    ac_path = Path(__file__).resolve().parents[1] / "lab" / "cartography" / "laws" / "geodesy_navigation_wgs84_mercator.ac"
+    dom, laws = ac.parse(ac_path.read_text(encoding="utf-8"))
+    assert dom == "geodesy_navigation_wgs84_mercator"
+    prog = ac.compile_release(laws)
+    comp = ac.rule_compression(prog, laws)
+    assert len(comp["outputs"]) == 27
+    assert comp["memorizing_outputs"] == []
+    assert comp["underdetermined_outputs"] == []
+    invs = ac.output_invariants(prog, laws)
+    assert len(invs) == 20
+    assert len({i["kind"] for i in invs}) == 6
+    eqs = {i["equation"] for i in invs}
+    assert {
+        "60 * dms_deg + dms_min = arc_min",
+        "360 * compass_turns + azimuth_deg = hdg",
+        "a_share * e_sq = f_flat",
+        "a_share * f_flat = n_third",
+        "axis_ratio^2 = axis_ratio_sq",
+        "merc_scale^2 - merc_tan^2 = 1",
+        "parallel_r^2 + sin_lat^2 = 1",
+        "merc_scale * parallel_r = 1",
+        "above_horizon + below_horizon = 1",
+        "arc_out - dms_even - dms_odd = 1",
+    }.issubset(eqs)
 
 
 

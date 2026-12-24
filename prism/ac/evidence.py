@@ -1,4 +1,5 @@
 """Report which returned fields are supported by the supplied AC examples, and probe empty space."""
+from collections.abc import Mapping
 from fractions import Fraction
 from itertools import combinations, combinations_with_replacement
 import math
@@ -18,7 +19,7 @@ def assess(program, inputs, laws):
     defaults, examples = combine(laws)
     if _identity(defaults) != _identity(program["defaults"]):
         raise ValueError("program and laws disagree on defaults")
-    if isinstance(inputs, dict) and any(isinstance(v, float) for v in inputs.values()):
+    if isinstance(inputs, Mapping) and any(isinstance(v, float) for v in inputs.values()):
         raise ValueError("use an exact Fraction or integer instead of a float for AC evidence")
     raw = _row(inputs)
     key = _identity({**defaults, **raw})
@@ -1455,6 +1456,145 @@ def output_invariants(program, laws, *, empty_limit=24):
                     }
                     schema_prod_invs.append(entry)
                     invariants.append(entry)
+        # Index 5b three-output identities `u * x = y` (including earlier schemas whose outputs
+        # are subsets of `varying`) so 5d skips pure polynomial consequences implied without division:
+        #   (a) shared-factor cross-product: `u * x1 = y1` & `u * x2 = y2` => `y1 * x2 = y2 * x1`
+        #   (b) shared-RHS transitivity: `a * b = w` & `c * d = w` => `a * b = c * d`
+        #   (c) square substitution with 5c: `x^2 = y` & `x * w = z` => `y * w = x * z`
+        varying_set = set(varying)
+        three_term_by_factor = {}
+        three_term_by_rhs = {}
+        three_term_triples = set()
+        square_pairs = set()
+        for inv_b in invariants:
+            if inv_b.get("kind") != "product_conservation" or Fraction(inv_b.get("rhs", 1)) != 1:
+                continue
+            ex_b = inv_b.get("exponents") or ()
+            if not all(str(k) in varying_set for _, k in ex_b):
+                continue
+            if len(ex_b) == 3:
+                pos_b = [str(k) for e, k in ex_b if int(e) == 1]
+                neg_b = [str(k) for e, k in ex_b if int(e) == -1]
+                if len(pos_b) == 2 and len(neg_b) == 1:
+                    u1, u2 = pos_b
+                    rhs_k = neg_b[0]
+                    three_term_by_factor.setdefault(u1, set()).add((u2, rhs_k))
+                    three_term_by_factor.setdefault(u2, set()).add((u1, rhs_k))
+                    three_term_by_rhs.setdefault(rhs_k, set()).add(frozenset((u1, u2)))
+                    three_term_triples.add((u1, u2, rhs_k))
+                    three_term_triples.add((u2, u1, rhs_k))
+            elif len(ex_b) == 2:
+                sq_pos = [str(k) for e, k in ex_b if int(e) == 2]
+                sq_neg = [str(k) for e, k in ex_b if int(e) == -1]
+                if len(sq_pos) == 1 and len(sq_neg) == 1:
+                    square_pairs.add((sq_pos[0], sq_neg[0]))
+        # 5c. Exact square-power / intensity identity: y_a^2 = y_b
+        #     Captures Hardy-Weinberg (p^2 = AA), Fresnel/Poynting/Seismic (gamma^2 = R),
+        #     and discriminant (spec_gap^2 = disc).
+        for a in varying:
+            for b in varying:
+                if a == b:
+                    continue
+                if not all(y[a] * y[a] == y[b] for _, y in rows):
+                    continue
+                eq = f"{a}^2 = {b}"
+                if eq in seen_eqs:
+                    continue
+                cand_spec = {
+                    "equation": eq,
+                    "kind": "product_conservation",
+                    "exponents": ((2, a), (-1, b)),
+                    "rhs": Fraction(1),
+                }
+                if schema_prod_invs and _product_in_span(cand_spec, schema_prod_invs):
+                    continue
+                empty_checked = 0
+                falsified = False
+                for pr in _probes_for_outputs([a, b]):
+                    pred = pr.get("predicted") or {}
+                    if type(pred.get(a)) is Fraction and type(pred.get(b)) is Fraction:
+                        empty_checked += 1
+                        if pred[a] * pred[a] != pred[b]:
+                            falsified = True
+                            break
+                if falsified or empty_checked < 2:
+                    continue
+                seen_eqs.add(eq)
+                entry = {
+                    "equation": eq,
+                    "kind": "product_conservation",
+                    "outputs": [a, b],
+                    "exponents": [[2, a], [-1, b]],
+                    "rhs": 1,
+                    "verified_rows": len(rows),
+                    "empty_space_checked": empty_checked,
+                }
+                schema_prod_invs.append(entry)
+                invariants.append(entry)
+                square_pairs.add((a, b))
+        # 5d. Exact 4-output multiplicative balance: y_a * y_b = y_c * y_d
+        #     Captures irreducible cross-product laws like Voigt-Reuss AM*HM = E1*E2.
+        if 4 <= len(varying) <= 14:
+            for x0, x1, x2, x3 in combinations(varying, 4):
+                for (a, b), (c, d) in (((x0, x1), (x2, x3)), ((x0, x2), (x1, x3)), ((x0, x3), (x1, x2))):
+                    if not all(y[a] * y[b] == y[c] * y[d] for _, y in rows):
+                        continue
+                    if sum(1 for _, y in rows if y[a] != 0 and y[b] != 0) < 4:
+                        continue
+                    lhs_set = frozenset((a, b))
+                    rhs_set = frozenset((c, d))
+                    if any(lhs_set in pairs and rhs_set in pairs for pairs in three_term_by_rhs.values()):
+                        continue
+                    if any(
+                        ((b, c) in pairs and (d, a) in pairs)
+                        or ((b, d) in pairs and (c, a) in pairs)
+                        or ((a, c) in pairs and (d, b) in pairs)
+                        or ((a, d) in pairs and (c, b) in pairs)
+                        for pairs in three_term_by_factor.values()
+                    ):
+                        continue
+                    if any(
+                        (
+                            (sx in (a, b) and sy in (c, d) and (sx, d if sy == c else c, b if sx == a else a) in three_term_triples)
+                            or (sx in (c, d) and sy in (a, b) and (sx, b if sy == a else a, d if sx == c else c) in three_term_triples)
+                        )
+                        for sx, sy in square_pairs
+                    ):
+                        continue
+                    eq = f"{a} * {b} = {c} * {d}"
+                    if eq in seen_eqs:
+                        continue
+                    cand_spec = {
+                        "equation": eq,
+                        "kind": "product_conservation",
+                        "exponents": ((1, a), (1, b), (-1, c), (-1, d)),
+                        "rhs": Fraction(1),
+                    }
+                    if schema_prod_invs and _product_in_span(cand_spec, schema_prod_invs):
+                        continue
+                    empty_checked = 0
+                    falsified = False
+                    for pr in _probes_for_outputs([a, b, c, d]):
+                        pred = pr.get("predicted") or {}
+                        if all(type(pred.get(k)) is Fraction for k in (a, b, c, d)):
+                            empty_checked += 1
+                            if pred[a] * pred[b] != pred[c] * pred[d]:
+                                falsified = True
+                                break
+                    if falsified or empty_checked < 2:
+                        continue
+                    seen_eqs.add(eq)
+                    entry = {
+                        "equation": eq,
+                        "kind": "product_conservation",
+                        "outputs": [a, b, c, d],
+                        "exponents": [[1, a], [1, b], [-1, c], [-1, d]],
+                        "rhs": 1,
+                        "verified_rows": len(rows),
+                        "empty_space_checked": empty_checked,
+                    }
+                    schema_prod_invs.append(entry)
+                    invariants.append(entry)
     return invariants
 
 
@@ -1536,12 +1676,28 @@ def _parse_product_spec(inv):
     if " = " not in eq:
         return None
     lhs_s, rhs_s = eq.split(" = ", 1)
-    lhs_parts = [p.strip() for p in lhs_s.split("*") if p.strip()]
-    if not lhs_parts:
-        return None
+    def _add_side(side_str, sign):
+        for raw_tok in side_str.split("*"):
+            tok = raw_tok.strip()
+            if not tok:
+                continue
+            if "^" in tok:
+                name_p, exp_p = tok.rsplit("^", 1)
+                name_p = name_p.strip()
+                try:
+                    ei = int(exp_p.strip())
+                except ValueError:
+                    return False
+                if not name_p or ei <= 0:
+                    return False
+                vmap[name_p] = vmap.get(name_p, 0) + sign * ei
+            else:
+                vmap[tok] = vmap.get(tok, 0) + sign
+        return True
+
     vmap = {}
-    for p in lhs_parts:
-        vmap[p] = vmap.get(p, 0) + 1
+    if not _add_side(lhs_s, 1) or not vmap:
+        return None
     rhs_s = rhs_s.strip()
     try:
         rhs = Fraction(rhs_s)
@@ -1549,7 +1705,8 @@ def _parse_product_spec(inv):
             return None
         return (vmap, rhs)
     except ValueError:
-        vmap[rhs_s] = vmap.get(rhs_s, 0) - 1
+        if not _add_side(rhs_s, -1):
+            return None
         vmap = {k: e for k, e in vmap.items() if e}
         return (vmap, Fraction(1)) if vmap else None
 
@@ -1674,12 +1831,60 @@ def _product_in_span(target_inv, basis_invs):
 
     if all(k in units for k in t_vmap):
         return _in_z_span(t_vec, unit_rows)
-    # Non-unit target: may only be rewritten by multiplying ONE non-unit law by unit laws (never cancels 0).
+    # Non-unit target: may be rewritten by multiplying ONE non-unit law by unit laws (never cancels 0),
+    # OR if target is a 4-term pure-polynomial cross-product `a * b = c * d` (rhs=1) implied without
+    # division by 5b/5c basis laws (shared-factor cross-product, shared-RHS transitivity, square sub).
     for r_vec in non_unit_rows:
         if _in_z_span([a - b for a, b in zip(t_vec, r_vec)], unit_rows):
             return True
         if _in_z_span([a + b for a, b in zip(t_vec, r_vec)], unit_rows):
             return True
+    if t_spec[1] == 1 and len(t_vmap) == 4:
+        pos_t = [k for k, e in t_vmap.items() if e == 1]
+        neg_t = [k for k, e in t_vmap.items() if e == -1]
+        if len(pos_t) == 2 and len(neg_t) == 2:
+            a, b = pos_t
+            c, d = neg_t
+            by_factor: dict[str, set[tuple[str, str]]] = {}
+            by_rhs: dict[str, set[frozenset[str]]] = {}
+            triples: set[tuple[str, str, str]] = set()
+            squares: set[tuple[str, str]] = set()
+            for vmap, rhs in b_specs:
+                if rhs != 1:
+                    continue
+                if len(vmap) == 3:
+                    ps = [k for k, e in vmap.items() if e == 1]
+                    ns = [k for k, e in vmap.items() if e == -1]
+                    if len(ps) == 2 and len(ns) == 1:
+                        u1, u2 = ps
+                        rk = ns[0]
+                        by_factor.setdefault(u1, set()).add((u2, rk))
+                        by_factor.setdefault(u2, set()).add((u1, rk))
+                        by_rhs.setdefault(rk, set()).add(frozenset((u1, u2)))
+                        triples.add((u1, u2, rk))
+                        triples.add((u2, u1, rk))
+                elif len(vmap) == 2:
+                    sp = [k for k, e in vmap.items() if e == 2]
+                    sn = [k for k, e in vmap.items() if e == -1]
+                    if len(sp) == 1 and len(sn) == 1:
+                        squares.add((sp[0], sn[0]))
+            lhs_set, rhs_set = frozenset((a, b)), frozenset((c, d))
+            if any(lhs_set in ps and rhs_set in ps for ps in by_rhs.values()):
+                return True
+            if any(
+                ((b, c) in ps and (d, a) in ps)
+                or ((b, d) in ps and (c, a) in ps)
+                or ((a, c) in ps and (d, b) in ps)
+                or ((a, d) in ps and (c, b) in ps)
+                for ps in by_factor.values()
+            ):
+                return True
+            if any(
+                (sx in (a, b) and sy in (c, d) and (sx, d if sy == c else c, b if sx == a else a) in triples)
+                or (sx in (c, d) and sy in (a, b) and (sx, b if sy == a else a, d if sx == c else c) in triples)
+                for sx, sy in squares
+            ):
+                return True
     return False
 
 

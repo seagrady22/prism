@@ -1,0 +1,79 @@
+# Chemical Engineering & Process Thermodynamics (Perry's Handbook & Incropera-DeWitt):
+# McCabe-Thiele Vapor-Liquid Equilibrium (alpha = 2), Balanced Counterflow Heat Exchanger
+# (epsilon-NTU, C_r = 1), Gudermannian Hyperbolic-Euclidean PFR Dispersion
+# (cosh^2 - sinh^2 = 1 AND tanh^2 + sech^2 = 1 linked by cosh * sech = 1!),
+# ASME Pressure-Relief Clamp, and 24-Hour Continuous Plant Shift Lattice.
+# Pure exact-rational Q exercising ALL SIX conservation classes simultaneously (14th full-6-class domain):
+#   1. Product (Q×)     : pfr_cosh * pfr_sech = 1, pfr_cosh * pfr_tanh = pfr_sinh,
+#                         hx_gain * unexchanged = 1, ntu_out * unexchanged = eps_hx,
+#                         x_heavy_liq * liq_odds = x_liq, y_heavy_vap * vap_odds = y_vap
+#   2. Affine (Q)       : x_liq + x_heavy_liq = 1, y_vap + y_heavy_vap = 1,
+#                         vap_odds - 2 * liq_odds = 0 (Raoult relative volatility alpha = 2!),
+#                         eps_hx + unexchanged = 1, hx_gain - ntu_out = 1,
+#                         dp_contained + dp_vented - dp_in = 0
+#   3. Quadratic (Q²)   : pfr_cosh^2 - pfr_sinh^2 = 1 (hyperbola) AND
+#                         pfr_tanh^2 + pfr_sech^2 = 1 (Gudermannian circle!)
+#   4. Euclidean (mq+r) : 24 * plant_day + plant_hour = hr_out (24h plant shift clock!)
+#   5. Lattice (Z)      : hr_out - day_half - night_half = 1
+#   6. Partition (B)    : is_safe_temp + is_runaway_trip = 1
+domain chemical_engineering_vle_ntu
+
+law mccabe_thiele_vle_alpha2
+    # Binary Vapor-Liquid Equilibrium with relative volatility alpha = 2 (e.g. n-pentane/n-hexane):
+    # Liquid mole balance x_l + x_h = 1, vapor mole balance y_l + y_h = 1, vap_odds = 2 * liq_odds.
+    for x_l in [1, 2, 3, 4, 5]
+    for x_h in [1, 2, 3, 4]
+    expect x_liq = x_l / (x_l + x_h)
+    expect x_heavy_liq = x_h / (x_l + x_h)
+    expect y_vap = (2 * x_l) / (2 * x_l + x_h)
+    expect y_heavy_vap = x_h / (2 * x_l + x_h)
+    expect liq_odds = x_l / x_h
+    expect vap_odds = (2 * x_l) / x_h
+
+law balanced_counterflow_hx_ntu
+    # Incropera & DeWitt balanced counterflow heat exchanger (C_r = 1):
+    # Exact rational effectiveness eps = NTU / (1 + NTU); empty-space pole at NTU = -1!
+    for ntu in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    expect ntu_out = ntu
+    expect hx_gain = 1 + ntu
+    expect eps_hx = ntu / (1 + ntu)
+    expect unexchanged = 1 / (1 + ntu)
+
+law gudermannian_pfr_dispersion_duality
+    # Simultaneous Hyperbola (cosh^2 - sinh^2 = 1) and Gudermannian Circle (tanh^2 + sech^2 = 1)
+    # coupled via cosh * sech = 1 over exact rational axial-dispersion parameter s > 1 (pole at s = 0)!
+    for s in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect pfr_cosh = (s * s + 1) / (2 * s)
+    expect pfr_sinh = (s * s - 1) / (2 * s)
+    expect pfr_tanh = (s * s - 1) / (s * s + 1)
+    expect pfr_sech = (2 * s) / (s * s + 1)
+
+law asme_pressure_relief_clamp
+    # Symmetric +/-150 bar differential pressure relief clamp (knees -150 and +150 sit in empty space!)
+    # Conserves contained pressure + relief-vented surge = raw differential pressure.
+    for dp_bar in [-280, -210, -170, -100, -40, 0, 40, 100, 170, 210, 280]
+    expect dp_in = dp_bar
+    expect dp_contained = -150 if dp_bar <= -150 else (150 if dp_bar >= 150 else dp_bar)
+    expect dp_vented = dp_bar + 150 if dp_bar <= -150 else (dp_bar - 150 if dp_bar >= 150 else 0)
+
+law continuous_plant_24h_shift_lattice
+    # 24-hour continuous plant shift decomposition (24 * day + hour = hr) + half-hour parity lattice (Z)
+    for hr in [0, 1, 11, 23, 24, 25, 35, 47, 48, 49, 59, 71, 72, 73, 83, 95]
+    expect hr_out = hr
+    expect plant_day = hr // 24
+    expect plant_hour = hr % 24
+    expect day_half = hr // 2
+    expect night_half = (hr - 1) // 2
+
+law cstr_thermal_runaway_partition
+    # Binary CSTR reactor thermal-runaway interlock partition
+    for t_crit in [1, 2, 3, 4, 5]
+    for t_cstr in [1, 2, 3, 4, 5]
+    expect is_safe_temp = t_cstr <= t_crit
+    expect is_runaway_trip = t_cstr > t_crit
+
+law distillate_purity_spec_band
+    # Symmetric overhead distillate composition specification band |comp_err| <= comp_tol
+    for comp_tol in [1, 2, 3, 4]
+    for comp_err in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect in_purity_spec = comp_err <= comp_tol and -comp_err <= comp_tol

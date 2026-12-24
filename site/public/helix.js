@@ -761,6 +761,34 @@ function initOssSection(data) {
   }
   sortEl?.addEventListener("change", renderTable);
   renderTable();
+
+  const br = data.boundary_rules;
+  const brGrid = $("boundaryRulesGrid");
+  const brBadge = $("boundaryRulesBadge");
+  if (br && brBadge) {
+    brBadge.textContent = `${br.count} RULES · REVIEW REQUIRED`;
+  }
+  if (br && brGrid && Array.isArray(br.rules)) {
+    brGrid.textContent = "";
+    for (const rule of br.rules) {
+      const card = document.createElement("div");
+      card.className = "quad-card";
+      const grp = document.createElement("small");
+      grp.style.color = "var(--accent)";
+      grp.textContent = String(rule.group || "invariant").toUpperCase();
+      const title = document.createElement("code");
+      title.style.display = "block";
+      title.style.margin = "4px 0";
+      title.style.fontSize = "12px";
+      title.textContent = rule.id;
+      const desc = document.createElement("p");
+      desc.style.margin = "4px 0 0";
+      desc.style.fontSize = "12px";
+      desc.textContent = rule.summary;
+      card.append(grp, title, desc);
+      brGrid.appendChild(card);
+    }
+  }
 }
 
 // ------------------------------------------------ Section 4: Astra & Claude Prompts

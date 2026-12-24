@@ -5,6 +5,7 @@ requirements, with no authority to rewrite their source or the observations.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from fractions import Fraction
 import hashlib
 import json
@@ -33,7 +34,7 @@ def _value(v):
 
 
 def _row(values):
-    if not isinstance(values, dict):
+    if not isinstance(values, Mapping):
         raise ValueError("expected an object with named fields")
     if any(not re.fullmatch(r"[a-z][a-z0-9_]*", k) or k in {"true", "false", "null"}
            for k in values):

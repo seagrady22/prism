@@ -167,3 +167,38 @@ def test_helix_corridors_ac_parity_with_self_heal_engine() -> None:
                 assert round(float(out["corridor_high"]) % 360.0, 4) == c.safe_max_deg
                 assert round(float(out["corridor_width"]), 4) == round(c.width_deg - 2.0 * margin, 4)
 
+
+def test_self_heal_wrap360_zero_deg_migration_and_double_antipode_respawn() -> None:
+    import pytest
+    from prism.helix_self_heal import _wrap_360
+
+    # 1. Half-open [0, 360) invariant holds even for tiny negative floats, and rejects NaN/Inf
+    assert _wrap_360(-1e-6) == 0.0
+    assert _wrap_360(360.0) == 0.0
+    with pytest.raises(ValueError, match="finite"):
+        _wrap_360(float("nan"))
+
+    # 2. observed_angle_deg == 0.0 is NOT falsy-dropped during QUADRANT_MIGRATE logging
+    zero_collided = [
+        {"slot_id": "Q0", "model_alias": "astra", "family": "openai", "azimuth_deg": 30.0, "cardioid_response": 0.9, "ok": True},
+        {"slot_id": "Q1", "model_alias": "opus", "family": "anthropic", "observed_angle_deg": 0.0, "azimuth_deg": 120.0, "cardioid_response": 0.2, "ok": True},
+        {"slot_id": "Q2", "model_alias": "neon", "family": "google", "azimuth_deg": 210.0, "cardioid_response": 0.9, "ok": True},
+        {"slot_id": "Q3", "model_alias": "sol", "family": "openai", "azimuth_deg": 300.0, "cardioid_response": 0.9, "ok": True},
+    ]
+    res_z = self_heal_helix_ring(zero_collided, eval_fn=_synthetic_peak_eval, origin_deg=0.0)
+    mig = next(a for a in res_z["heal_actions"] if a["action"] == "QUADRANT_MIGRATE")
+    assert mig["from_deg"] == 0.0
+
+    # 3. Simultaneous antipodal failure (Q0 + Q2 both fail) still preserves cross-family antipodal diversity!
+    pool = [asdict(m) for m in MODEL_ROSTER]
+    for seed in range(20):
+        both_dead = [
+            {"slot_id": "Q0", "model_alias": "astra", "family": "openai", "azimuth_deg": 35.0, "status": "TIMEOUT", "ok": False},
+            {"slot_id": "Q1", "model_alias": "opus", "family": "anthropic", "azimuth_deg": 130.0, "ok": True},
+            {"slot_id": "Q2", "model_alias": "neon", "family": "google", "azimuth_deg": 215.0, "status": "TIMEOUT", "ok": False},
+            {"slot_id": "Q3", "model_alias": "sol", "family": "openai", "azimuth_deg": 310.0, "ok": True},
+        ]
+        res_d = self_heal_helix_ring(both_dead, eval_fn=_synthetic_peak_eval, model_pool=pool, rng=random.Random(seed))
+        q0 = next(s for s in res_d["slots"] if s["slot_id"] == "Q0")
+        q2 = next(s for s in res_d["slots"] if s["slot_id"] == "Q2")
+        assert q0["family"] != q2["family"], f"Simultaneous antipode respawn picked same family on seed={seed}"

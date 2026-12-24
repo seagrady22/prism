@@ -1,0 +1,76 @@
+# Optical Interferometry, CIE 1931 Chromaticity, Malus's Law / Poincare Polarization Sphere,
+# Fresnel Energy Conservation, 12-bit Sensor Readout Clamp, Bayer RGGB Grid & Total Internal Reflection.
+# Grounded in CIE 1931 Standard Observer, Fresnel Equations & Stokes Polarization Algebra —
+# pure exact-rational Q exercising ALL SIX conservation classes simultaneously (9th full-6-class domain):
+#   1. Product (Q×)     : chrom_x * tri_sum = x_out, chrom_y * tri_sum = y_out, chrom_z * tri_sum = z_out,
+#                         brewster_tan * inv_brewster = 1, malus_cos2 * t_sq = malus_sin2
+#   2. Affine (Q)       : chrom_x + chrom_y + chrom_z = 1 (CIE 1931 simplex!),
+#                         opt_refl + opt_trans = 1 (Fresnel energy!),
+#                         malus_cos2 + malus_sin2 = 1 (Malus law!), malus_cos2 - malus_sin2 = stokes_q,
+#                         adu_clamped + adu_bloom = adu_in
+#   3. Quadratic (Q²)   : stokes_q^2 + stokes_u^2 = 1 (Poincare polarization unitarity!)
+#   4. Euclidean (mq+r) : 4 * bayer_cell + bayer_sub = px_out
+#   5. Lattice (Z)      : px_out - half_px - prev_half_px = 1
+#   6. Partition (B)    : is_refracted + is_tir = 1
+domain optics_interferometry_colorimetry
+
+law cie1931_chromaticity_simplex
+    # CIE 1931 (X, Y, Z) -> (x, y, z) chromaticity coordinates on the 3-term simplex x + y + z = 1!
+    for x_tri in [1, 2, 3]
+    for y_tri in [1, 2, 3]
+    for z_tri in [1, 2, 3]
+    expect x_out = x_tri
+    expect y_out = y_tri
+    expect z_out = z_tri
+    expect tri_sum = x_tri + y_tri + z_tri
+    expect chrom_x = x_tri / (x_tri + y_tri + z_tri)
+    expect chrom_y = y_tri / (x_tri + y_tri + z_tri)
+    expect chrom_z = z_tri / (x_tri + y_tri + z_tri)
+
+law fresnel_dielectric_interface
+    # Normal-incidence Fresnel reflection/transmission across refractive indices (n1 > n2 > 0) + Brewster ratio
+    for n1 in [5, 6, 7, 8, 9]
+    for n2 in [1, 2, 3, 4]
+    expect opt_refl = ((n1 - n2) * (n1 - n2)) / ((n1 + n2) * (n1 + n2))
+    expect opt_trans = (4 * n1 * n2) / ((n1 + n2) * (n1 + n2))
+    expect brewster_tan = n1 / n2
+    expect inv_brewster = n2 / n1
+
+law poincare_stokes_malus
+    # Rational linear polarization angle t = tan(psi):
+    # Rediscovers Malus law (cos^2 + sin^2 = 1), Stokes Q = cos^2 - sin^2, and Poincare unitarity Q^2 + U^2 = 1!
+    for t in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect t_sq = t * t
+    expect malus_cos2 = 1 / (1 + t * t)
+    expect malus_sin2 = (t * t) / (1 + t * t)
+    expect stokes_q = (1 - t * t) / (1 + t * t)
+    expect stokes_u = (2 * t) / (1 + t * t)
+
+law sensor_12bit_adc_clamp
+    # Signed 12-bit differential photodetector clamp on [-2047, +2047] (knees -2047 and +2047 in empty space!)
+    for raw_adu in [-3200, -2600, -2200, -1200, -400, 0, 400, 1200, 2200, 2600, 3200]
+    expect adu_in = raw_adu
+    expect adu_clamped = -2047 if raw_adu <= -2047 else (2047 if raw_adu >= 2047 else raw_adu)
+    expect adu_bloom = raw_adu + 2047 if raw_adu <= -2047 else (raw_adu - 2047 if raw_adu >= 2047 else 0)
+
+law bayer_rggb_sensor_lattice
+    # 4-phase Bayer RGGB pixel interleaving (Euclidean 4*q + r = px) + integer half-pixel lattice (Z)
+    for px in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    expect px_out = px
+    expect bayer_cell = px // 4
+    expect bayer_sub = px % 4
+    expect half_px = px // 2
+    expect prev_half_px = (px - 1) // 2
+
+law total_internal_reflection_partition
+    # Binary refraction vs Total Internal Reflection (TIR) threshold sin(theta_i) vs sin(theta_c)
+    for sin_crit in [1, 2, 3, 4, 5]
+    for sin_inc in [1, 2, 3, 4, 5]
+    expect is_refracted = sin_inc <= sin_crit
+    expect is_tir = sin_inc > sin_crit
+
+law optical_bandpass_filter
+    # Symmetric dichroic bandpass envelope |delta_nm| <= half_bw
+    for half_bw in [1, 2, 3, 4]
+    for delta_nm in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect in_passband = delta_nm <= half_bw and -delta_nm <= half_bw

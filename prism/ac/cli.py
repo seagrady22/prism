@@ -11,9 +11,9 @@ import re
 import sys
 
 from prism._safe_io import safe_read_regular_file
-from . import (assess, combine, compile_release, continue_from, diff_releases, formula, learn,
-               observations, output_invariants, parse, probe_empty_space, replay, rule_compression,
-               serial, series)
+from . import (SUPPORTED_LANGUAGES, assess, combine, compile_release, continue_from, diff_releases,
+               emit_code, formula, learn, observations, output_invariants, parse, probe_empty_space,
+               replay, rule_compression, serial, series)
 
 
 def _read(path):
@@ -60,7 +60,10 @@ def _records(text):
             raise ValueError("$rational exceeds 512-bit AC scalar limit")
         return frac
 
-    return json.loads(text, object_pairs_hook=tagged, parse_float=decimal)
+    def reject_constant(token):
+        raise ValueError(f"non-finite JSON constant {token!r}")
+
+    return json.loads(text, object_pairs_hook=tagged, parse_float=decimal, parse_constant=reject_constant)
 
 
 def _hash(text):
@@ -88,11 +91,16 @@ def _parser():
         ("probe", "synthesize minimal unobserved inputs in empty space around verified laws"),
         ("audit", "one-shot summary of compiled formulas, MDL compression, and empty-space poles/knees/flips"),
         ("diff", "semantic diff between two .ac files: formulas, MDL, Q/Z/B invariants, and distinguishing witnesses"),
+        ("codegen", "synthesize standalone exact-rational code (python, julia, javascript, c, fortran, rust) + conservation checks"),
         ("learn", "recover prior successes and write proposed laws to a new directory"),
     ]:
         p = actions.add_parser(command, help=help_text)
         p.add_argument("source", type=Path, help="AC file" + (
-            " or a learned directory" if command in {"run", "compile", "probe", "audit", "diff"} else ""))
+            " or a learned directory" if command in {"run", "compile", "probe", "audit", "diff", "codegen"} else ""))
+        if command == "codegen":
+            p.add_argument("--lang", choices=SUPPORTED_LANGUAGES, default="python", help="target language (default: python)")
+            p.add_argument("--with-tests", action="store_true", help="append runnable witness, empty-space pole, knee, and conservation-mutation self-tests (all 6 languages)")
+            p.add_argument("--json", action="store_true", help="emit JSON wrapper with domain, invariant count, and code")
         if command == "diff":
             p.add_argument("revised_source", type=Path, help="Revised AC file or learned directory to compare against source")
             p.add_argument("--limit", type=int, default=6, help="maximum empty-space probes to return")
@@ -307,6 +315,41 @@ def main(argv=None):
                             for k, d in sorted((pr.get("divergent") or {}).items())
                         )
                         print(f"  [{pr['kind']:14s}] {{{inp}}}  ({div})")
+        elif args.action == "codegen":
+            from .codegen import _is_c_supported_rule, _is_supported_rule
+
+            dom, program, laws = _load_source(args.source)
+            invs = output_invariants(program, laws)
+            outputs_map = program.get("outputs") or {}
+            pred = _is_c_supported_rule if args.lang in ("c", "fortran", "rust") else _is_supported_rule
+            emitted_outs = sorted(k for k, r in outputs_map.items() if pred(r))
+            omitted_outs = sorted(k for k, r in outputs_map.items() if not pred(r))
+            if args.with_tests and (not emitted_outs or any(r.get("form") == "select" for r in outputs_map.values())):
+                raise ValueError(
+                    f"codegen --with-tests cannot verify unsupported outputs for {args.lang}: {', '.join(omitted_outs or ['<none>'])}"
+                )
+            probes = probe_empty_space(program, laws, limit=12) if args.with_tests else None
+            code = emit_code(
+                program,
+                dom,
+                language=args.lang,
+                invariants=invs,
+                with_tests=bool(args.with_tests),
+                laws=laws if args.with_tests else None,
+                probes=probes,
+            )
+            if args.json:
+                _emit({
+                    "domain": dom,
+                    "language": args.lang,
+                    "outputs": len(outputs_map),
+                    "emitted_outputs": len(emitted_outs),
+                    "omitted_outputs": omitted_outs,
+                    "invariants": len(invs),
+                    "code": code,
+                })
+            else:
+                print(code, end="")
         elif args.action == "learn":
             _learn(args)
         elif args.action == "compile":
