@@ -1,0 +1,233 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 726" width="1200" height="726" role="img" aria-labelledby="title desc">
+<title id="title">Prism Spectral Token Separation and Closed-Loop Surgical Model Editing (dark)</title>
+<desc id="desc">Diagram showing how Prism separates a raw token stream on local CPU into Hz frequency bands, 7-band optical colors and 12 semantic primes, and 12 software engineering domains, enabling a coding model to hydrate and alter only the target band while locking types, ABI contracts, and 1-hop callers, then return an exact surgical diff.</desc>
+<defs>
+  <linearGradient id="rainbowV" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stop-color="#BA72FF"/>
+    <stop offset="18%" stop-color="#5294FF"/>
+    <stop offset="36%" stop-color="#00E5FF"/>
+    <stop offset="52%" stop-color="#34D399"/>
+    <stop offset="68%" stop-color="#FACC15"/>
+    <stop offset="84%" stop-color="#FB923C"/>
+    <stop offset="100%" stop-color="#FF5272"/>
+  </linearGradient>
+  <linearGradient id="rainbowH" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#BA72FF"/>
+    <stop offset="25%" stop-color="#5294FF"/>
+    <stop offset="50%" stop-color="#00E5FF"/>
+    <stop offset="75%" stop-color="#34D399"/>
+    <stop offset="100%" stop-color="#FB923C"/>
+  </linearGradient>
+  <marker id="arrAccent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#00E5FF"/>
+  </marker>
+  <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#34D399"/>
+  </marker>
+</defs>
+
+<rect x="1" y="1" width="1198" height="724" rx="18" fill="#070913" stroke="#24314E" stroke-width="1.5"/>
+<rect x="24" y="12" width="1152" height="3" rx="1.5" fill="url(#rainbowH)" opacity="0.9"/>
+<circle cx="34" cy="36" r="4" fill="#00E5FF"/>
+<text x="46" y="40" fill="#00E5FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="11" font-weight="700" text-anchor="start" letter-spacing="1.4">PRISM  ·  SPECTRAL TOKEN SEPARATION &amp; CLOSED-LOOP SURGICAL EDITING</text>
+<text x="28" y="64" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="14.2" font-weight="600" text-anchor="start">Receive a token stream  →  bin by Hz frequency, optical color &amp; engineering domain  →  alter only the target band  →  return exact changes</text>
+<line x1="24" y1="80" x2="1176" y2="80" stroke="#24314E" stroke-width="1"/>
+<rect x="24" y="96" width="186" height="486" rx="14" fill="#0D1224" stroke="#24314E" stroke-width="1.2"/>
+<text x="38" y="118" fill="#98A6C8" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10" font-weight="700" text-anchor="start" letter-spacing="1.1">01 · INPUT STREAM</text>
+<text x="38" y="140" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="14.5" font-weight="700" text-anchor="start">Raw &quot;White Light&quot;</text>
+<text x="38" y="156" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="11" font-weight="400" text-anchor="start">Unseparated token stream</text>
+<rect x="36" y="170" width="162" height="292" rx="10" fill="#090D1C" stroke="#24314E" stroke-width="1"/>
+<rect x="191" y="178" width="4" height="276" rx="2" fill="url(#rainbowV)" opacity="0.85"/>
+<text x="46" y="193" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" text-anchor="start">abi.h</text>
+<text x="46" y="205" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.2" font-weight="500" text-anchor="start">C ABI / structs</text>
+<line x1="44" y1="208" x2="184" y2="208" stroke="#24314E" stroke-opacity="0.55" stroke-width="1"/>
+<text x="46" y="223" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" text-anchor="start">schema.hpp</text>
+<text x="46" y="235" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.2" font-weight="500" text-anchor="start">C++20 types</text>
+<line x1="44" y1="238" x2="184" y2="238" stroke="#24314E" stroke-opacity="0.55" stroke-width="1"/>
+<text x="46" y="253" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" text-anchor="start">router.py</text>
+<text x="46" y="265" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.2" font-weight="500" text-anchor="start">API routes</text>
+<line x1="44" y1="268" x2="184" y2="268" stroke="#24314E" stroke-opacity="0.55" stroke-width="1"/>
+<text x="46" y="283" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" text-anchor="start">engine.cpp</text>
+<text x="46" y="295" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.2" font-weight="500" text-anchor="start">hot compute</text>
+<line x1="44" y1="298" x2="184" y2="298" stroke="#24314E" stroke-opacity="0.55" stroke-width="1"/>
+<text x="46" y="313" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" text-anchor="start">billing.py</text>
+<text x="46" y="325" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.2" font-weight="500" text-anchor="start">domain math</text>
+<line x1="44" y1="328" x2="184" y2="328" stroke="#24314E" stroke-opacity="0.55" stroke-width="1"/>
+<text x="46" y="343" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" text-anchor="start">caller.cpp</text>
+<text x="46" y="355" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.2" font-weight="500" text-anchor="start">1-hop caller</text>
+<line x1="44" y1="358" x2="184" y2="358" stroke="#24314E" stroke-opacity="0.55" stroke-width="1"/>
+<text x="46" y="373" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" text-anchor="start">test_eng.cpp</text>
+<text x="46" y="385" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.2" font-weight="500" text-anchor="start">unit asserts</text>
+<line x1="44" y1="388" x2="184" y2="388" stroke="#24314E" stroke-opacity="0.55" stroke-width="1"/>
+<text x="46" y="403" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" text-anchor="start">deploy.yml</text>
+<text x="46" y="415" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.2" font-weight="500" text-anchor="start">CI pipeline</text>
+<line x1="44" y1="418" x2="184" y2="418" stroke="#24314E" stroke-opacity="0.55" stroke-width="1"/>
+<text x="46" y="433" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" text-anchor="start">runbook.md</text>
+<text x="46" y="445" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.2" font-weight="500" text-anchor="start">4k-tok docs</text>
+<rect x="36" y="474" width="162" height="94" rx="10" fill="#111830" stroke="#24314E" stroke-width="1"/>
+<text x="46" y="494" fill="#FF5272" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="700" text-anchor="start" letter-spacing="0.8">WHY FLAT FAILS</text>
+<text x="46" y="513" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.8" font-weight="500" text-anchor="start">Flat context blends</text>
+<text x="46" y="528" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.8" font-weight="500" text-anchor="start">30-line ABI contracts</text>
+<text x="46" y="543" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.8" font-weight="500" text-anchor="start">with 4,000-line docs —</text>
+<text x="46" y="558" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.8" font-weight="600" text-anchor="start">truncation breaks seams.</text>
+<path d="M 210 316 C 224 316, 222 198, 235 198" fill="none" stroke="#00E5FF" stroke-width="1.8" stroke-opacity="0.85" marker-end="url(#arrAccent)"/>
+<path d="M 210 316 C 224 316, 222 340, 235 340" fill="none" stroke="#BA72FF" stroke-width="1.8" stroke-opacity="0.85" marker-end="url(#arrAccent)"/>
+<path d="M 210 316 C 224 316, 222 494, 235 494" fill="none" stroke="#5294FF" stroke-width="1.8" stroke-opacity="0.85" marker-end="url(#arrAccent)"/>
+<rect x="236" y="96" width="464" height="486" rx="14" fill="#0D1224" stroke="#334770" stroke-width="1.4"/>
+<text x="252" y="118" fill="#00E5FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.8" font-weight="700" text-anchor="start" letter-spacing="0.6">02 · PRISM LOCAL CPU DISPERSION (ZERO DEPS · ZERO LLM CALLS)</text>
+<rect x="248" y="130" width="440" height="142" rx="11" fill="#111830" stroke="#24314E" stroke-width="1"/>
+<text x="262" y="149" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="11.3" font-weight="700" text-anchor="start">A. FREQUENCY (Hz) — 1D Radix-2 FFT · 8 Octaves · Platonic 4-Shell</text>
+<rect x="266" y="178" width="26" height="40" rx="4" fill="#BA72FF" fill-opacity="0.82"/>
+<rect x="300" y="185" width="26" height="33" rx="4" fill="#BA72FF" fill-opacity="0.82"/>
+<rect x="334" y="175" width="26" height="43" rx="4" fill="#5294FF" fill-opacity="0.82"/>
+<rect x="368" y="188" width="26" height="30" rx="4" fill="#5294FF" fill-opacity="0.82"/>
+<rect x="402" y="170" width="26" height="48" rx="4" fill="#00E5FF" fill-opacity="0.82"/>
+<rect x="436" y="174" width="26" height="44" rx="4" fill="#00E5FF" fill-opacity="0.82"/>
+<rect x="470" y="181" width="26" height="37" rx="4" fill="#34D399" fill-opacity="0.82"/>
+<rect x="504" y="186" width="26" height="32" rx="4" fill="#34D399" fill-opacity="0.82"/>
+<rect x="538" y="194" width="26" height="24" rx="4" fill="#FACC15" fill-opacity="0.82"/>
+<rect x="572" y="191" width="26" height="27" rx="4" fill="#FB923C" fill-opacity="0.82"/>
+<rect x="606" y="198" width="26" height="20" rx="4" fill="#FF5272" fill-opacity="0.82"/>
+<rect x="640" y="202" width="26" height="16" rx="4" fill="#FF5272" fill-opacity="0.82"/>
+<line x1="398" y1="162" x2="398" y2="248" stroke="#334770" stroke-dasharray="3 3" stroke-width="1"/>
+<line x1="534" y1="162" x2="534" y2="248" stroke="#334770" stroke-dasharray="3 3" stroke-width="1"/>
+<text x="330" y="234" fill="#BA72FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="8.8" font-weight="700" text-anchor="middle">LOW-Hz · DC/Dipole</text>
+<text x="330" y="246" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="8.3" font-weight="600" text-anchor="middle">128–512+ tok (map)</text>
+<text x="466" y="234" fill="#00E5FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="8.8" font-weight="700" text-anchor="middle">MID-Hz · Quadrupole</text>
+<text x="466" y="246" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="8.3" font-weight="600" text-anchor="middle">16–64 tok (functions)</text>
+<text x="604" y="234" fill="#FB923C" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="8.8" font-weight="700" text-anchor="middle">HIGH-Hz · Nyquist</text>
+<text x="604" y="246" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="8.3" font-weight="600" text-anchor="middle">2–8 tok (exact lines)</text>
+<text x="262" y="264" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.1" font-weight="500" text-anchor="start">Low-Hz architecture map stays frozen; pull exact High-Hz lines only where you edit.</text>
+<rect x="248" y="280" width="440" height="124" rx="11" fill="#111830" stroke="#24314E" stroke-width="1"/>
+<text x="262" y="299" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="11.3" font-weight="700" text-anchor="start">B. COLOR &amp; SEMANTIC PRIMES — 7-Band ROYGBIV + 12 Prime Poles</text>
+<rect x="260" y="310" width="56" height="44" rx="7" fill="#BA72FF" fill-opacity="0.14" stroke="#BA72FF" stroke-opacity="0.58" stroke-width="1.2"/>
+<rect x="266" y="315" width="44" height="3" rx="1.5" fill="#BA72FF"/>
+<text x="288.0" y="333" fill="#BA72FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.6" font-weight="700" text-anchor="middle">Violet</text>
+<text x="288.0" y="346" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="8.6" font-weight="600" text-anchor="middle">Concepts</text>
+<rect x="320" y="310" width="56" height="44" rx="7" fill="#5294FF" fill-opacity="0.14" stroke="#5294FF" stroke-opacity="0.58" stroke-width="1.2"/>
+<rect x="326" y="315" width="44" height="3" rx="1.5" fill="#5294FF"/>
+<text x="348.0" y="333" fill="#5294FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.6" font-weight="700" text-anchor="middle">Blue</text>
+<text x="348.0" y="346" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="8.6" font-weight="600" text-anchor="middle">Actions</text>
+<rect x="380" y="310" width="56" height="44" rx="7" fill="#00E5FF" fill-opacity="0.14" stroke="#00E5FF" stroke-opacity="0.58" stroke-width="1.2"/>
+<rect x="386" y="315" width="44" height="3" rx="1.5" fill="#00E5FF"/>
+<text x="408.0" y="333" fill="#00E5FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.6" font-weight="700" text-anchor="middle">Cyan</text>
+<text x="408.0" y="346" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="8.6" font-weight="600" text-anchor="middle">Types</text>
+<rect x="440" y="310" width="56" height="44" rx="7" fill="#34D399" fill-opacity="0.14" stroke="#34D399" stroke-opacity="0.58" stroke-width="1.2"/>
+<rect x="446" y="315" width="44" height="3" rx="1.5" fill="#34D399"/>
+<text x="468.0" y="333" fill="#34D399" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.6" font-weight="700" text-anchor="middle">Green</text>
+<text x="468.0" y="346" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="8.6" font-weight="600" text-anchor="middle">Literals</text>
+<rect x="500" y="310" width="56" height="44" rx="7" fill="#FACC15" fill-opacity="0.14" stroke="#FACC15" stroke-opacity="0.58" stroke-width="1.2"/>
+<rect x="506" y="315" width="44" height="3" rx="1.5" fill="#FACC15"/>
+<text x="528.0" y="333" fill="#FACC15" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.6" font-weight="700" text-anchor="middle">Amber</text>
+<text x="528.0" y="346" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="8.6" font-weight="600" text-anchor="middle">Keywords</text>
+<rect x="560" y="310" width="56" height="44" rx="7" fill="#FB923C" fill-opacity="0.14" stroke="#FB923C" stroke-opacity="0.58" stroke-width="1.2"/>
+<rect x="566" y="315" width="44" height="3" rx="1.5" fill="#FB923C"/>
+<text x="588.0" y="333" fill="#FB923C" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.6" font-weight="700" text-anchor="middle">Orange</text>
+<text x="588.0" y="346" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="8.6" font-weight="600" text-anchor="middle">Ops</text>
+<rect x="620" y="310" width="56" height="44" rx="7" fill="#FF5272" fill-opacity="0.14" stroke="#FF5272" stroke-opacity="0.58" stroke-width="1.2"/>
+<rect x="626" y="315" width="44" height="3" rx="1.5" fill="#FF5272"/>
+<text x="648.0" y="333" fill="#FF5272" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.6" font-weight="700" text-anchor="middle">Red</text>
+<text x="648.0" y="346" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="8.6" font-weight="600" text-anchor="middle">Syntax</text>
+<text x="262" y="375" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="start">12 Primes (ENT..ERR) → Rework Risk R = (SEP+ORD+END)/(BND+0.01)</text>
+<text x="262" y="393" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.1" font-weight="500" text-anchor="start">High R auto-loosens to warm_contour / seam_shield to prevent fix → fix thrashing.</text>
+<rect x="248" y="412" width="440" height="158" rx="11" fill="#111830" stroke="#24314E" stroke-width="1"/>
+<text x="262" y="431" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="11.3" font-weight="700" text-anchor="start">C. DOMAIN MAPPING — 12 SE Bands (6 Major Logic ↔ 6 Minor Seams)</text>
+<text x="262" y="459" fill="#00E5FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="8.6" font-weight="700" text-anchor="start">AIR · SEAMS (1.15–1.5:1)</text>
+<rect x="398" y="444" width="58" height="22" rx="6" fill="#00E5FF" fill-opacity="0.14" stroke="#00E5FF" stroke-opacity="0.58" stroke-width="1"/><text x="427.0" y="458.4" fill="#00E5FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">TYPES</text>
+<rect x="462" y="444" width="74" height="22" rx="6" fill="#FCD34D" fill-opacity="0.14" stroke="#FCD34D" stroke-opacity="0.58" stroke-width="1"/><text x="499.0" y="458.4" fill="#FCD34D" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">CONTRACT</text>
+<rect x="542" y="444" width="52" height="22" rx="6" fill="#34D399" fill-opacity="0.14" stroke="#34D399" stroke-opacity="0.58" stroke-width="1"/><text x="568.0" y="458.4" fill="#34D399" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">UNIT</text>
+<text x="602" y="459" fill="#98A6C8" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.0" font-weight="500" text-anchor="start">locked crisp</text>
+<text x="262" y="493" fill="#5294FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="8.6" font-weight="700" text-anchor="start">MID · LOGIC (3–4:1)</text>
+<rect x="398" y="478" width="70" height="22" rx="6" fill="#5294FF" fill-opacity="0.24" stroke="#5294FF" stroke-opacity="1" stroke-width="1.8"/><text x="433.0" y="492.4" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="700" text-anchor="middle">MODEL ★</text>
+<rect x="474" y="478" width="54" height="22" rx="6" fill="#FB923C" fill-opacity="0.14" stroke="#FB923C" stroke-opacity="0.58" stroke-width="1"/><text x="501.0" y="492.4" fill="#FB923C" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">CTRL</text>
+<rect x="534" y="478" width="46" height="22" rx="6" fill="#F472B6" fill-opacity="0.14" stroke="#F472B6" stroke-opacity="0.58" stroke-width="1"/><text x="557.0" y="492.4" fill="#F472B6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">VIEW</text>
+<rect x="586" y="478" width="44" height="22" rx="6" fill="#BA72FF" fill-opacity="0.14" stroke="#BA72FF" stroke-opacity="0.58" stroke-width="1"/><text x="608.0" y="492.4" fill="#BA72FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">DOM</text>
+<rect x="636" y="478" width="42" height="22" rx="6" fill="#D0B8FF" fill-opacity="0.14" stroke="#D0B8FF" stroke-opacity="0.58" stroke-width="1"/><text x="657.0" y="492.4" fill="#D0B8FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">ARCH</text>
+<text x="262" y="527" fill="#94A3B8" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="8.6" font-weight="700" text-anchor="start">SUB · BULK (8–12:1)</text>
+<rect x="398" y="512" width="56" height="22" rx="6" fill="#F472B6" fill-opacity="0.14" stroke="#F472B6" stroke-opacity="0.58" stroke-width="1"/><text x="426.0" y="526.4" fill="#F472B6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">UI/UX</text>
+<rect x="460" y="512" width="62" height="22" rx="6" fill="#6EE7B7" fill-opacity="0.14" stroke="#6EE7B7" stroke-opacity="0.58" stroke-width="1"/><text x="491.0" y="526.4" fill="#6EE7B7" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">INTEG</text>
+<rect x="528" y="512" width="68" height="22" rx="6" fill="#FF5272" fill-opacity="0.14" stroke="#FF5272" stroke-opacity="0.58" stroke-width="1"/><text x="562.0" y="526.4" fill="#FF5272" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">DEVOPS</text>
+<rect x="602" y="512" width="76" height="22" rx="6" fill="#94A3B8" fill-opacity="0.14" stroke="#94A3B8" stroke-opacity="0.58" stroke-width="1"/><text x="640.0" y="526.4" fill="#94A3B8" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="600" text-anchor="middle">PROCESS</text>
+<text x="262" y="556" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.1" font-weight="500" text-anchor="start">Form (Minor seams) stays pinned while Solo (Major target ★) hydrates on demand.</text>
+<line x1="700" y1="340" x2="725" y2="340" stroke="#00E5FF" stroke-width="2" marker-end="url(#arrAccent)"/>
+<rect x="726" y="96" width="210" height="486" rx="14" fill="#0D1224" stroke="#24314E" stroke-width="1.2"/>
+<text x="740" y="118" fill="#98A6C8" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10" font-weight="700" text-anchor="start" letter-spacing="1.1">03 · MODEL RECEIVES</text>
+<text x="740" y="140" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="14.5" font-weight="700" text-anchor="start">Characterized Stream</text>
+<text x="740" y="156" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="11" font-weight="500" text-anchor="start">Binned, addressed &amp; guarded</text>
+<rect x="738" y="170" width="186" height="54" rx="9" fill="#090D1C" stroke="#00E5FF" stroke-opacity="0.55" stroke-width="1"/>
+<text x="748" y="186" fill="#00E5FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.6" font-weight="700" text-anchor="start">[TYPES:full]</text>
+<text x="748" y="201" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.3" font-weight="700" text-anchor="start">abi.h · schema.hpp</text>
+<text x="748" y="215" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.4" font-weight="500" text-anchor="start">Seam locked (1.2:1)</text>
+<rect x="738" y="232" width="186" height="54" rx="9" fill="#10213D" stroke="#5294FF" stroke-opacity="0.95" stroke-width="1.8"/>
+<text x="748" y="248" fill="#5294FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.6" font-weight="700" text-anchor="start">[MODEL:full] ★</text>
+<text x="748" y="263" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.3" font-weight="700" text-anchor="start">engine.cpp::solve</text>
+<text x="748" y="277" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.4" font-weight="500" text-anchor="start">Hydrated L42–L88 (High-Hz)</text>
+<rect x="738" y="294" width="186" height="54" rx="9" fill="#090D1C" stroke="#D0B8FF" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="4 2"/>
+<text x="748" y="310" fill="#D0B8FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.6" font-weight="700" text-anchor="start">[MODEL:stub]</text>
+<text x="748" y="325" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.3" font-weight="700" text-anchor="start">caller.cpp::run</text>
+<text x="748" y="339" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.4" font-weight="500" text-anchor="start">1-hop call guard kept</text>
+<rect x="738" y="356" width="186" height="54" rx="9" fill="#090D1C" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
+<text x="748" y="372" fill="#34D399" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.6" font-weight="700" text-anchor="start">[UNIT:full]</text>
+<text x="748" y="387" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.3" font-weight="700" text-anchor="start">test_engine.cpp</text>
+<text x="748" y="401" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.4" font-weight="500" text-anchor="start">Invariants kept intact</text>
+<rect x="738" y="418" width="186" height="54" rx="9" fill="#090D1C" stroke="#94A3B8" stroke-opacity="0.55" stroke-width="1"/>
+<text x="748" y="434" fill="#94A3B8" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.6" font-weight="700" text-anchor="start">[DEVOPS:addr]</text>
+<text x="748" y="449" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.3" font-weight="700" text-anchor="start">deploy.yml · runbook</text>
+<text x="748" y="463" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="9.4" font-weight="500" text-anchor="start">Ducked to 1-line address</text>
+<rect x="738" y="486" width="186" height="82" rx="10" fill="#111830" stroke="#24314E" stroke-width="1"/>
+<text x="748" y="505" fill="#00E5FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.3" font-weight="700" text-anchor="start" letter-spacing="0.8">SESSION GUARANTEES</text>
+<text x="748" y="523" fill="#34D399" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.8" font-weight="600" text-anchor="start">prefix_sha256 : FROZEN</text>
+<text x="748" y="540" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.8" font-weight="500" text-anchor="start">R_rework      : 0.48 (low)</text>
+<text x="748" y="557" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.8" font-weight="500" text-anchor="start">1-hop guards  : ACTIVE</text>
+<line x1="936" y1="340" x2="961" y2="340" stroke="#00E5FF" stroke-width="2" marker-end="url(#arrAccent)"/>
+<rect x="962" y="96" width="214" height="486" rx="14" fill="#0D1224" stroke="#34D399" stroke-opacity="0.7" stroke-width="1.4"/>
+<text x="976" y="118" fill="#34D399" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10" font-weight="700" text-anchor="start" letter-spacing="1.1">04 · EXACT RETURN</text>
+<text x="976" y="140" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="14.5" font-weight="700" text-anchor="start">Band-Isolated Edit</text>
+<text x="976" y="156" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="11" font-weight="500" text-anchor="start">Alters only target span</text>
+<rect x="974" y="170" width="190" height="176" rx="10" fill="#090D1C" stroke="#334770" stroke-width="1.1"/>
+<text x="984" y="189" fill="#5294FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10.3" font-weight="700" text-anchor="start">engine.cpp::solve</text>
+<text x="984" y="203" fill="#6E7EA6" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.2" font-weight="500" text-anchor="start">L42–L88 · [MODEL] only</text>
+<rect x="980" y="213" width="178" height="34" rx="5" fill="#3A1322"/>
+<text x="986" y="227" fill="#FF5272" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.7" font-weight="600" text-anchor="start">- for (auto x : v)</text>
+<text x="986" y="241" fill="#FF5272" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.7" font-weight="600" text-anchor="start">-   acc += scalar(x);</text>
+<rect x="980" y="253" width="178" height="48" rx="5" fill="#0D2F26"/>
+<text x="986" y="267" fill="#34D399" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.7" font-weight="600" text-anchor="start">+ // C++20 batch span</text>
+<text x="986" y="281" fill="#34D399" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.7" font-weight="600" text-anchor="start">+ return batch_span(</text>
+<text x="986" y="295" fill="#34D399" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.7" font-weight="600" text-anchor="start">+   std::span{v});</text>
+<rect x="984" y="312" width="170" height="24" rx="6" fill="#34D399" fill-opacity="0.24" stroke="#34D399" stroke-opacity="1" stroke-width="1.8"/><text x="1069.0" y="327.4" fill="#F2F6FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.4" font-weight="700" text-anchor="middle">ONLY [MODEL] ALTERED</text>
+<rect x="974" y="358" width="190" height="210" rx="10" fill="#111830" stroke="#24314E" stroke-width="1"/>
+<text x="984" y="378" fill="#34D399" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.5" font-weight="700" text-anchor="start" letter-spacing="0.8">WHY THIS MATTERS</text>
+<text x="985" y="403" fill="#00E5FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="11.5" font-weight="700" text-anchor="start">✓</text>
+<text x="1002" y="403" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.8" font-weight="500" text-anchor="start">Types &amp; ABI untouched</text>
+<text x="985" y="430" fill="#D0B8FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="11.5" font-weight="700" text-anchor="start">✓</text>
+<text x="1002" y="430" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.8" font-weight="500" text-anchor="start">1-hop callers preserved</text>
+<text x="985" y="457" fill="#5294FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="11.5" font-weight="700" text-anchor="start">✓</text>
+<text x="1002" y="457" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.8" font-weight="500" text-anchor="start">0 drift in other bands</text>
+<text x="985" y="484" fill="#34D399" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="11.5" font-weight="700" text-anchor="start">✓</text>
+<text x="1002" y="484" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.8" font-weight="500" text-anchor="start">Blast-cone tests pass</text>
+<text x="985" y="511" fill="#FACC15" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="11.5" font-weight="700" text-anchor="start">✓</text>
+<text x="1002" y="511" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.8" font-weight="500" text-anchor="start">Phase-Delta Δφ aligned</text>
+<text x="985" y="538" fill="#FB923C" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="11.5" font-weight="700" text-anchor="start">✓</text>
+<text x="1002" y="538" fill="#F2F6FF" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.8" font-weight="500" text-anchor="start">Binary X-Ray / ASan ok</text>
+<path d="M 1069 582 L 1069 596 L 470 596 L 470 584" fill="none" stroke="#34D399" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrGreen)"/>
+<rect x="24" y="610" width="1152" height="96" rx="14" fill="#0D1224" stroke="#24314E" stroke-width="1.2"/>
+<text x="42" y="633" fill="#00E5FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="10" font-weight="700" text-anchor="start" letter-spacing="1.0">CLOSED-LOOP ENGINEERING STACK  ·  ONE SPECTRAL ENGINE FOR REFACTORING, C++20 APPS &amp; VERIFIED EDITS</text>
+<rect x="42" y="646" width="270" height="46" rx="9" fill="#111830" stroke="#5294FF" stroke-opacity="0.52" stroke-width="1.1"/>
+<rect x="42" y="646" width="4" height="46" rx="2" fill="#5294FF"/>
+<text x="56" y="664" fill="#5294FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.6" font-weight="700" text-anchor="start" letter-spacing="0.7">REFACTORING</text>
+<text x="56" y="681" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.1" font-weight="500" text-anchor="start">Eidophone Nodal Cuts · Blast-Cone Waves</text>
+<rect x="324" y="646" width="270" height="46" rx="9" fill="#111830" stroke="#00E5FF" stroke-opacity="0.52" stroke-width="1.1"/>
+<rect x="324" y="646" width="4" height="46" rx="2" fill="#00E5FF"/>
+<text x="338" y="664" fill="#00E5FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.6" font-weight="700" text-anchor="start" letter-spacing="0.7">C++20 &amp; NATIVE</text>
+<text x="338" y="681" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.1" font-weight="500" text-anchor="start">#include Cones · Py→C++ Tagger · Binary X-Ray</text>
+<rect x="606" y="646" width="270" height="46" rx="9" fill="#111830" stroke="#BA72FF" stroke-opacity="0.52" stroke-width="1.1"/>
+<rect x="606" y="646" width="4" height="46" rx="2" fill="#BA72FF"/>
+<text x="620" y="664" fill="#BA72FF" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.6" font-weight="700" text-anchor="start" letter-spacing="0.7">AUDITS &amp; CLONES</text>
+<text x="620" y="681" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.1" font-weight="500" text-anchor="start">1-WL Isomers · Chiral Guards · Phase-Delta Δφ</text>
+<rect x="888" y="646" width="270" height="46" rx="9" fill="#111830" stroke="#34D399" stroke-opacity="0.52" stroke-width="1.1"/>
+<rect x="888" y="646" width="4" height="46" rx="2" fill="#34D399"/>
+<text x="902" y="664" fill="#34D399" font-family='ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace' font-size="9.6" font-weight="700" text-anchor="start" letter-spacing="0.7">VERIFICATION</text>
+<text x="902" y="681" fill="#98A6C8" font-family='system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' font-size="10.1" font-weight="500" text-anchor="start">.ac Invariants · Prompt-Lint · SPL MicroVMs</text>
+
+</svg>

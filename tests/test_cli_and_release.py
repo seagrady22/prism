@@ -707,7 +707,7 @@ def test_readme_assets_and_links_resolve_on_disk_and_pypi() -> None:
 
     # PyPI does not resolve repo-relative targets, so every asset and link must be absolute.
     assets = re.findall(r'(?:src|srcset)="([^"]+)"', readme)
-    assert len(assets) == 3
+    assert len(assets) == 6
     for url in assets:
         assert url.startswith(raw_base), url
         assert (PRISM_ROOT / url.removeprefix(raw_base)).is_file(), url
