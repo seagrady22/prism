@@ -11,6 +11,7 @@ include docs/release-0.21.0b6.md
 include docs/release-0.21.0b7.md
 include docs/release-0.21.0b8.md
 include docs/release-0.21.0b9.md
+include docs/release-0.21.0b10.md
 include docs/glue.md
 include scripts/check_lossless.py
 include .github/workflows/ci.yml
@@ -53,6 +54,7 @@ include tests/test_cli_and_release.py
 include tests/test_v5_polyglot.py
 include tests/test_defects_and_posture.py
 include tests/test_glue.py
+include tests/test_glue_cap.py
 include tests/test_glue_corroboration.py
 include tests/test_glue_alignment.py
 include tests/test_glue_recursive.py

@@ -1,6 +1,13 @@
-# Glue in Prism 0.21.0b9
+# Glue in Prism 0.21.0b10
 
 Glue is an experimental local planner. It helps a team find a question that separates competing interpretations of its acceptance criteria. Run it with Python 3.10 or later. It requires no model, credentials or network.
+
+
+## Cap recursion with Height-2 `step` and `traps` (`21z`)
+
+Wrap any of the nine Glue methods (`plan`, `refine`, `memory`, `adapt`, `bridge`, `align`, `corroborate`, `recursive`, `delegate`) behind `prism.glue.step(request)` for one uniform return contract: `RESOLVED`, `ASK`, or `ESCALATE`, paired with an explicit `assumptions` ledger and hard `max_synthesis` cap (`halt_to_human=true` and `banner="RED_CALL_ADMIN"` on authoritative contradictions, unobservable cutoffs, fault-budget violations, or exhausted reframing budgets).
+
+Run `prism.glue.traps(request)` (or `prism glue traps request.json`) over 1–32 `.ac` contracts before code generation to light up every `unsettled_ac_stub`, `contradiction_guard`, and `named_operational_escalation` with PII-safe diagnostic fields. See [21z release notes](release-0.21.0b10.md).
 
 ## Corroborate a reading across witnesses
 

@@ -540,7 +540,7 @@ class SPLGuestToolbox:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["plan", "refine", "memory", "experience", "adapt", "bridge", "recursive", "align", "corroborate"]
+                        "action": {"type": "string", "enum": ["plan", "refine", "memory", "experience", "adapt", "bridge", "recursive", "align", "corroborate", "step", "traps"]
                                    + (["consult"] if self._glue_seat is not None else [])},
                         "request": {"type": "object",
                             "description": "family, revision, authority. Default plan uses questions "
@@ -554,6 +554,8 @@ class SPLGuestToolbox:
                                            "Align takes a panel and either mode markers with markers or mode coverage with authority. "
                                            "Recursive takes family, revision, events and Boolean leaves. "
                                            "Bridge takes goals by candidate, source-specific questions and evidence. "
+                                           "Step runs any Glue method behind the unified Height-2 RESOLVED/ASK/ESCALATE envelope. "
+                                           "Traps builds an AC -> Requirements Trap Registry lighting up every jump branch. "
                                            "Consult asks an attached seat for advisory replies only. "
                                            "An open ask seat takes family, revision, authority, id and prompt."},
                     },
@@ -849,12 +851,16 @@ class SPLGuestToolbox:
                 return payload
 
             if name == "prism_glue":
-                from prism.glue import adapt, align, bridge, corroborate, experience, memory, plan, recursive, refine
+                from prism.glue import adapt, align, bridge, corroborate, experience, memory, plan, recursive, refine, step, traps
                 action = args.get("action", "plan")
                 if action == "consult":
                     if self._glue_seat is None:
                         raise ValueError("no Glue seat attached")
                     return {"ok": True, "advice": self._glue_seat.consult(args["request"])}
+                if action == "step":
+                    return {"ok": True, "step": step(args["request"])}
+                if action == "traps":
+                    return {"ok": True, "traps": traps(args["request"])}
                 if action == "corroborate":
                     return {"ok": True, "corroboration": corroborate(args["request"])}
                 if action == "align":
