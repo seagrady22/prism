@@ -172,3 +172,17 @@ def test_the_client_handles_http_protocol_errors_cleanly() -> None:
                 hub._api(port, "GET", "/status", token="t")
         finally:
             t.join(timeout=2)
+
+
+def test_hub_server_bind_does_not_call_reverse_dns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Loopback HubServer.server_bind must not call socket.getfqdn() (stalls 10-35s on macOS CI / offline hosts)."""
+    def _forbid_getfqdn(*_args, **_kwargs):
+        raise AssertionError("HubServer.server_bind must not trigger reverse DNS via socket.getfqdn()")
+
+    monkeypatch.setattr(socket, "getfqdn", _forbid_getfqdn)
+    srv = make_http_server(NodeBroker(tmp_path), host="127.0.0.1", port=0)
+    try:
+        assert srv.server_name == "127.0.0.1"
+        assert srv.server_port == srv.server_address[1] > 0
+    finally:
+        srv.server_close()
