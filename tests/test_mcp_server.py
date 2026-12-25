@@ -2164,10 +2164,58 @@ def test_v024_hydrate_symbol_boundary_notice_expand_symbol_and_resolved_path(tmp
         "    def stop(self) -> None:\n"
         "        return None\n"
     )
-    (repo / "mod.py").write_text(src, encoding="utf-8")
+    (repo / "mod.py").write_bytes(src.encode("utf-8"))
+    # Explicit CRLF fixture via write_bytes to verify lossless CRLF hydration across platforms (esp. Windows!)
+    (repo / "crlf_mod.py").write_bytes(src.replace("\n", "\r\n").encode("utf-8"))
     # Huge function exceeding LARGE_CONTAINER_TOKENS (~3,000 tok) to verify expand_symbol respects guard
     big_body = "\n".join(f"    val_{i} = x + {i} * 1234567890" for i in range(420))
-    (repo / "huge.py").write_text(f"def giant_fn(x: int) -> int:\n{big_body}\n    return x\n", encoding="utf-8")
+    (repo / "huge.py").write_bytes(f"def giant_fn(x: int) -> int:\n{big_body}\n    return x\n".encode("utf-8"))
+    # Go struct + unrelated func + external receiver method (must NOT stretch struct over unrelated func!)
+    (repo / "svc.go").write_bytes(
+        (
+            "package main\n\n"
+            "type Svc struct {\n"
+            "    x int\n"
+            "}\n\n"
+            "func unrelated() int {\n"
+            "    return 42\n"
+            "}\n\n"
+            "func (s *Svc) Run() int {\n"
+            "    return s.x\n"
+            "}\n"
+        ).encode("utf-8")
+    )
+    # C++ closed class + unrelated func + out-of-line method (must NOT stretch class over unrelated func!)
+    (repo / "outofline.cpp").write_bytes(
+        (
+            "class Foo {\n"
+            "    int x;\n"
+            "};\n"
+            "int other() {\n"
+            "    return 1;\n"
+            "}\n"
+            "int Foo::bar() {\n"
+            "    return 2;\n"
+            "}\n"
+        ).encode("utf-8")
+    )
+    # Markdown heading + Rust impl method fixtures for non-Python expand_symbol
+    (repo / "doc.md").write_bytes(
+        "# Title\nintro\n\n## Sec1\nline a\nline b\n\n## Sec2\nline c\n".encode("utf-8")
+    )
+    (repo / "lib.rs").write_bytes(
+        (
+            "pub struct Engine {\n"
+            "    x: i32,\n"
+            "}\n\n"
+            "impl Engine {\n"
+            "    pub fn run(&self) -> i32 {\n"
+            "        let a = self.x + 1;\n"
+            "        a\n"
+            "    }\n"
+            "}\n"
+        ).encode("utf-8")
+    )
 
     srv = PrismMCPServer(allowed_roots=[str(repo)])
     real_mod = os.path.realpath(str(repo / "mod.py"))
@@ -2237,3 +2285,39 @@ def test_v024_hydrate_symbol_boundary_notice_expand_symbol_and_resolved_path(tmp
     cli_snap = srv_repo.tool_prism_hydrate({"path": "prism/cli.py", "lines": ["445-500"], "expand_symbol": True})
     assert cli_snap["spans"][0]["end_line"] == bounds["end_line"]
     assert cli_snap["resolved_path"] == os.path.realpath(str(repo_root / "prism/cli.py"))
+
+    # 8. CRLF byte-exact preservation under both default and expand_symbol=True
+    crlf_mid = srv.tool_prism_hydrate({"path": "crlf_mod.py", "lines": ["3-4"]})
+    assert crlf_mid["spans"][0]["source"] == "def alpha(x: int) -> int:\r\n    a = x + 1\r\n"
+    assert crlf_mid["spans"][0]["truncated_mid_symbol"] is True
+    crlf_snap = srv.tool_prism_hydrate({"path": "crlf_mod.py", "lines": ["3-4"], "expand_symbol": True})
+    assert crlf_snap["spans"][0]["source"].endswith("return b\r\n")
+    assert "truncated_mid_symbol" not in crlf_snap["spans"][0]
+
+    # 9. Go external receiver methods & C++ out-of-line methods MUST NOT swallow unrelated top-level functions
+    go_struct = srv.tool_prism_hydrate({"path": "svc.go", "lines": ["3-5"]})
+    assert "truncated_mid_symbol" not in go_struct["spans"][0]
+    go_unrel = srv.tool_prism_hydrate({"path": "svc.go", "lines": ["7-9"]})
+    assert "truncated_mid_symbol" not in go_unrel["spans"][0]
+    cpp_cls = srv.tool_prism_hydrate({"path": "outofline.cpp", "lines": ["1-3"]})
+    assert "truncated_mid_symbol" not in cpp_cls["spans"][0]
+    cpp_other = srv.tool_prism_hydrate({"path": "outofline.cpp", "lines": ["4-6"]})
+    assert "truncated_mid_symbol" not in cpp_other["spans"][0]
+
+    # 10. Non-Python expand_symbol (Markdown heading & Rust impl method) + multi-drive commonpath fallback
+    md_snap = srv.tool_prism_hydrate({"path": "doc.md", "lines": ["4-5"], "expand_symbol": True})
+    assert (md_snap["spans"][0]["start_line"], md_snap["spans"][0]["end_line"]) == (4, 7)
+    rs_snap = srv.tool_prism_hydrate({"path": "lib.rs", "lines": ["6-7"], "expand_symbol": True})
+    assert (rs_snap["spans"][0]["start_line"], rs_snap["spans"][0]["end_line"]) == (6, 9)
+    from prism.mcp_server import _FileFingerprint, _resolved_path_fields
+
+    # Simulate cross-drive paths (commonpath raises ValueError on Windows when drives differ)
+    fps_xdrive = [
+        _FileFingerprint(label="a.py", real_path="C:\\repo_a\\a.py", mtime_ns=0, sha256="0"),
+        _FileFingerprint(label="b.py", real_path="D:\\repo_b\\b.py", mtime_ns=0, sha256="1"),
+    ]
+    res_xd = _resolved_path_fields(fps_xdrive, ["C:\\repo_a"])
+    assert "resolved_path" in res_xd and res_xd["resolved_paths"] == {
+        "a.py": "C:\\repo_a\\a.py",
+        "b.py": "D:\\repo_b\\b.py",
+    }

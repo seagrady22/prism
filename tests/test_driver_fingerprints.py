@@ -1149,6 +1149,24 @@ def test_replay_schema_validation_codex_ndjson_and_native_agy_stream_ingestion(t
     for non_prism in ("session", "binary", "hydrate", "skeleton", "packet", "spectrum", "mcp_other_log", "mcp_other_hydrate"):
         assert normalize_tool_verb(non_prism) == "OTH"
 
+    # Mixed-case direct-bound `MCP_PRISM_<tool>` maps consistently across fingerprints & agy telemetry parser
+    from prism.fingerprints import _extract_agy_direct_prism_tool
+    from prism._tag_team_runners import parse_agy_jsonl_output
+
+    assert _extract_agy_direct_prism_tool("MCP_PRISM_HYDRATE") == "prism_hydrate"
+    assert _extract_agy_direct_prism_tool("MCP_PRISM_PRISM_PACKET") == "prism_packet"
+    mixed_tel = parse_agy_jsonl_output(
+        "\n".join(
+            json.dumps(x)
+            for x in (
+                {"event": "init", "conversation_id": "c-mc", "init": {"model": "gemini-4-carbon-high"}},
+                {"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "MCP_PRISM_HYDRATE"}},
+                {"event": "result", "result": {"conversation_id": "c-mc", "status": "SUCCESS", "response": "ok"}},
+            )
+        )
+    )
+    assert mixed_tel is not None and mixed_tel["prism_mcp_calls"] == 1
+
     short_dir = tmp_path / "agy_short_alias"
     short_dir.mkdir()
     short_lines = [

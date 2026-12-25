@@ -1253,16 +1253,28 @@ def _resolved_path_fields(
 
 def _effective_symbol_bounds(events: Sequence[SkeletonEvent]) -> list[tuple[SkeletonEvent, int, int]]:
     """Return `(event, start_line, full_end_line)` for symbol boundaries (functions, methods, classes, headings)."""
+    ordered = sorted(events, key=lambda e: (e.path, e.start_line, len(e.event_id)))
     out: list[tuple[SkeletonEvent, int, int]] = []
-    for ev in events:
+    n = len(ordered)
+    for idx, ev in enumerate(ordered):
         if ev.kind not in _SYMBOL_BOUNDARY_KINDS:
             continue
-        end = ev.end_line
-        if ev.kind == "class" or ev.container_end_line > end:
-            end = max(
-                [end, ev.container_end_line]
-                + [m.end_line for m in events if m.path == ev.path and m.event_id.startswith(ev.event_id + ".")]
-            )
+        if ev.container_end_line > 0:
+            # Extractor already computed exact lexical container end (e.g. C++/Java/Rust/Ruby/C#/Kotlin/Swift/PHP);
+            # never stretch past it onto external out-of-line methods like C++ `Foo::bar()`.
+            end = max(ev.end_line, ev.container_end_line)
+        elif ev.kind == "class" and Path(ev.path).suffix.lower() != ".go":
+            # Walk lexically contiguous child members in source order (e.g. Python class methods/attrs);
+            # stop at the first non-child sibling so external methods never swallow unrelated symbols.
+            end = ev.end_line
+            prefix = ev.event_id + "."
+            for j in range(idx + 1, n):
+                m = ordered[j]
+                if m.path != ev.path or not m.event_id.startswith(prefix):
+                    break
+                end = max(end, m.end_line, m.container_end_line)
+        else:
+            end = ev.end_line
         if ev.start_line >= 1 and end >= ev.start_line:
             out.append((ev, ev.start_line, end))
     return out
@@ -3691,6 +3703,7 @@ class PrismMCPServer:
                     ),
                     "min_budget_tokens": min_budget_needed,
                     "files": files,
+                    **resolved_meta_pkt,
                     "budget_tokens": budget_tokens,
                 }
 
@@ -3985,11 +3998,6 @@ class PrismMCPServer:
                 orig_pos_7b = {ev.event_id: pos for pos, ev in enumerate(skel_events)}
                 rel_sym_7b = (
                     dict(zip((ev.event_id for ev in skel_events), score_task_relevance(skel_events, task, include_path_terms=False)))
-                    if task.strip()
-                    else {}
-                )
-                rel_path_7b = (
-                    dict(zip((ev.event_id for ev in skel_events), score_task_relevance(skel_events, task, include_path_terms=True)))
                     if task.strip()
                     else {}
                 )

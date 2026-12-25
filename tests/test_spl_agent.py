@@ -828,10 +828,20 @@ def test_v024_wave3_spl_verdict_parser_security_loop_and_transport_fixes(
     pv_slash_note = parse_agent_verdict("verdict: FAULT / missing bool check\n")
     assert pv_slash_note["verdict"] == "FAULT"
 
+    # Adversarial prose after pipe/slash starting with English words that match enum tokens MUST NOT fail open!
+    assert parse_agent_verdict("verdict: FAULT | holds false invariant\n")["verdict"] == "FAULT"
+    assert parse_agent_verdict("verdict: HOLDS\nverdict: FAULT | holds false invariant\n")["verdict"] == "FAULT"
+    assert parse_agent_verdict("verdict: FAULT | fault at line 137\n")["verdict"] == "FAULT"
+    assert parse_agent_verdict("verdict: FAULT / unverified assumption\n")["verdict"] == "FAULT"
+    assert parse_agent_verdict("verdict: HOLDS\nverdict: FAULT / unverified assumption\n")["verdict"] == "FAULT"
+    assert parse_agent_verdict("verdict: **FAULT** | holds nothing\n")["verdict"] == "FAULT"
+    assert parse_agent_verdict("goalpost_integrity: DRIFT | drift in AC law 3\n")["goalpost_integrity"] == "DRIFT"
+
     # Genuine template echoes MUST still be rejected
     for tpl in (
         "verdict: HOLDS|FAULT\n",
         "verdict: HOLDS / FAULT\n",
+        "verdict: HOLDS|FAULT (choose one)\n",
         "goalpost_integrity: INTACT|DRIFT\n",
         "motion: CODE_BURN_DOWN|AC_EXPANDING\n",
     ):
@@ -860,8 +870,21 @@ def test_v024_wave3_spl_verdict_parser_security_loop_and_transport_fixes(
                 {"v": 1, "provider": "anthropic", "path": "/v1/messages", "headers": {"x-api-key": smuggled}}
             )
 
-    # 4. run_spl_agent_loop invalidates stale intermediate final_text on max_turns & max_tool_calls exhaustion, and checks write_artifact status
+    # 4. run_spl_agent_loop blocks smuggled real keys in dummy_key even with check_guest_env=False,
+    # invalidates stale intermediate final_text on max_turns & max_tool_calls exhaustion, and checks write_artifact status
     repo = _make_sample_repo(tmp_path)
+
+    with pytest.raises(SecurityError, match="smuggled"):
+        run_spl_agent_loop(
+            provider="anthropic",
+            model="anthropic-default",
+            dummy_key=f"{DUMMY_KEY_PREFIX}sk-ant-api03-abcdefghijklmnopqrstuvwx",
+            brief="Check",
+            repo_root=repo,
+            out_dir=tmp_path / "out_smug",
+            transport=object(),
+            check_guest_env=False,
+        )
 
     class _AlwaysToolCallTransport:
         def send(self, provider, path, headers, body):
@@ -954,6 +977,8 @@ def test_v024_wave3_spl_verdict_parser_security_loop_and_transport_fixes(
 
         def write(self, data) -> int:
             self.write_calls += 1
+            if self.write_calls == 2:
+                raise BlockingIOError("EAGAIN simulated on virtio-serial")
             chunk = bytes(data)[:7]  # simulate 7-byte short writes on virtio-serial chardev
             self.written.extend(chunk)
             return len(chunk)

@@ -901,10 +901,11 @@ def parse_agy_jsonl_output(
                 ti = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
                 tname = str(su.get("tool_name") or ti.get("name") or "")
                 params = ti.get("parameters") if isinstance(ti.get("parameters"), dict) else {}
+                low_tname = tname.lower()
                 is_prism_mcp = (
-                    (tname == "call_mcp_tool" and str(params.get("ServerName") or "") == "prism")
-                    or (tname.startswith("mcp_prism_") and len(tname) > len("mcp_prism_"))
-                    or (tname.startswith("mcp__prism__") and len(tname) > len("mcp__prism__"))
+                    (tname == "call_mcp_tool" and str(params.get("ServerName") or "").lower() == "prism")
+                    or (low_tname.startswith("mcp_prism_") and len(low_tname) > len("mcp_prism_"))
+                    or (low_tname.startswith("mcp__prism__") and len(low_tname) > len("mcp__prism__"))
                 )
                 if is_prism_mcp and state == "DONE":
                     prism_mcp_calls += 1

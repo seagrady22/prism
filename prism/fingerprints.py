@@ -507,14 +507,21 @@ _PRISM_SHORT_TOOL_ALIASES: Mapping[str, str] = {
 
 def _extract_agy_direct_prism_tool(tool_name: str) -> str | None:
     """Return canonical `prism_<tool>` name when `agy` emits direct-bound `mcp_prism_<tool>` or `mcp__prism__<tool>`."""
+    raw = str(tool_name or "")
+    low = raw.lower()
     tail: str | None = None
-    if tool_name.startswith("mcp__prism__") and len(tool_name) > len("mcp__prism__"):
-        tail = tool_name[len("mcp__prism__") :]
-    elif tool_name.startswith("mcp_prism_") and len(tool_name) > len("mcp_prism_"):
-        tail = tool_name[len("mcp_prism_") :]
+    if low.startswith("mcp__prism__") and len(raw) > len("mcp__prism__"):
+        tail = raw[len("mcp__prism__") :]
+    elif low.startswith("mcp_prism_") and len(raw) > len("mcp_prism_"):
+        tail = raw[len("mcp_prism_") :]
     if tail is None:
         return None
-    return _PRISM_SHORT_TOOL_ALIASES.get(tail.lower(), tail)
+    tail_low = tail.lower()
+    if tail_low in _PRISM_SHORT_TOOL_ALIASES:
+        return _PRISM_SHORT_TOOL_ALIASES[tail_low]
+    if tail_low.startswith("prism_") and tail_low[len("prism_") :] in _PRISM_SHORT_TOOL_ALIASES:
+        return tail_low
+    return tail
 
 
 def _map_agy_tool_call(

@@ -31,7 +31,7 @@ import math
 import os
 from pathlib import Path
 import re
-import select
+import selectors
 import socket
 import stat
 import sys
@@ -397,11 +397,11 @@ class StreamProxyTransport:
         rem = deadline - time.monotonic()
         if rem <= 0:
             raise TimeoutError(f"SPL secret proxy transport timed out after {self.timeout_s}s.")
+        ev_mask = selectors.EVENT_WRITE if mode == "w" else selectors.EVENT_READ
         try:
-            if mode == "w":
-                _, ready, _ = select.select([], [fd], [], rem)
-            else:
-                ready, _, _ = select.select([fd], [], [], rem)
+            with selectors.DefaultSelector() as sel:
+                sel.register(fd, ev_mask)
+                ready = sel.select(timeout=rem)
         except (OSError, ValueError):
             return
         if not ready:
@@ -448,7 +448,10 @@ class StreamProxyTransport:
                 written = 0
                 while written < len(payload):
                     self._wait_fd_ready(dev_fd, mode="w", deadline=deadline)
-                    n = dev.write(view[written:])
+                    try:
+                        n = dev.write(view[written:])
+                    except BlockingIOError:
+                        n = None
                     if n is None:
                         if time.monotonic() >= deadline:
                             raise TimeoutError(f"SPL secret proxy transport timed out after {self.timeout_s}s.")
@@ -461,7 +464,10 @@ class StreamProxyTransport:
                     buf = bytearray()
                     while len(buf) <= MAX_FRAME_BYTES:
                         self._wait_fd_ready(dev_fd, mode="r", deadline=deadline)
-                        ch = dev.read(1)
+                        try:
+                            ch = dev.read(1)
+                        except BlockingIOError:
+                            ch = None
                         if ch is None:
                             if time.monotonic() >= deadline:
                                 raise TimeoutError(f"SPL secret proxy transport timed out after {self.timeout_s}s.")
@@ -1162,18 +1168,74 @@ _GOALPOST_VALS = r"INTACT|DRIFT|UNVERIFIED"
 _VERDICT_VALS = r"HOLDS|FAULT|UNVERIFIED"
 
 
+_MD_OPT = r"(?:\*{1,2}|`)?"
+_TPL_PLAIN_TAIL_RX = re.compile(r"^(?:\s*\))?[\s.,;:\u2014\u2013-]*$")
+_TPL_UPPER_TAIL_RX = re.compile(r"^(?:\s*\))?(?:\s*[\(\[\u2014\u2013.,;:].*)?$")
+
+
 def _build_field_rx(field_name: str, values_pat: str) -> re.Pattern[str]:
     return re.compile(
         _LINE_LEAD
         + field_name
-        + r"(?:\*{1,2}|`)?\s*(?:[:=](?:\*{1,2}|`)?\s*(?:\*{1,2}|`)?("
+        + _MD_OPT
+        + r"\s*(?:[:=]"
+        + _MD_OPT
+        + r"\s*"
+        + _MD_OPT
+        + r"("
         + values_pat
-        + r")\b(?:\*{1,2}|`)?(?!\s*[|/]\s*(?:\*{1,2}|`)?(?:"
+        + r")\b"
+        + _MD_OPT
+        + r"(?!\s*[|/]\s*"
+        + _MD_OPT
+        + r"(?!\1\b)(?:"
         + values_pat
-        + r")\b)|\(\s*(?:\*{1,2}|`)?("
+        + r")\b"
+        + _MD_OPT
+        + r"(?:\s*[|/]\s*"
+        + _MD_OPT
+        + r"(?:"
         + values_pat
-        + r")(?:\*{1,2}|`)?\s*\))",
+        + r")\b"
+        + _MD_OPT
+        + r")*(?:\s*\))?[\s.,;:\u2014\u2013-]*$)|\(\s*"
+        + _MD_OPT
+        + r"("
+        + values_pat
+        + r")"
+        + _MD_OPT
+        + r"\s*\))",
         re.IGNORECASE | re.MULTILINE,
+    )
+
+
+def _build_template_echo_rx(field_name: str, values_pat: str) -> re.Pattern[str]:
+    return re.compile(
+        _LINE_LEAD
+        + field_name
+        + _MD_OPT
+        + r"\s*[:=(]"
+        + _MD_OPT
+        + r"\s*"
+        + _MD_OPT
+        + r"(?P<v1>"
+        + values_pat
+        + r")\b"
+        + _MD_OPT
+        + r"\s*[|/]\s*"
+        + _MD_OPT
+        + r"(?P<v2>"
+        + values_pat
+        + r")\b"
+        + _MD_OPT
+        + r"(?:\s*[|/]\s*"
+        + _MD_OPT
+        + r"(?:"
+        + values_pat
+        + r")\b"
+        + _MD_OPT
+        + r")*(?P<tail>.*)$",
+        re.IGNORECASE,
     )
 
 
@@ -1186,11 +1248,16 @@ _PIPE_FIELD_SPLIT_AT_RX = re.compile(
     r"\s*\|\s*(?=(?:\*{1,2}|`)?" + _STRUCTURED_FIELD_NAMES + r"(?:\*{1,2}|`)?\s*[:=(])",
     re.IGNORECASE,
 )
+_TEMPLATE_ECHO_SPEC_RXS: tuple[re.Pattern[str], ...] = (
+    _build_template_echo_rx("motion", _MOTION_VALS),
+    _build_template_echo_rx("goalpost_integrity", _GOALPOST_VALS),
+    _build_template_echo_rx("verdict", _VERDICT_VALS),
+)
 _TEMPLATE_ECHO_SEG_RX = re.compile(
     _LINE_LEAD
     + "(?:"
     + "|".join(
-        rf"(?:{fname}(?:\*{{1,2}}|` )?\s*[:=(](?:\*{{1,2}}|` )?\s*(?:\*{{1,2}}|` )?(?:{vals})\b(?:\*{{1,2}}|` )?\s*[|/]\s*(?:\*{{1,2}}|` )?(?:{vals})\b)".replace("` )", "`)")
+        rf"(?:{fname}{_MD_OPT}\s*[:=(]{_MD_OPT}\s*{_MD_OPT}(?:{vals})\b{_MD_OPT}\s*[|/]\s*{_MD_OPT}(?:{vals})\b{_MD_OPT}(?:\s*[|/]\s*{_MD_OPT}(?:{vals})\b{_MD_OPT})*(?:\s*\))?[\s.,;:\u2014\u2013-]*$)"
         for fname, vals in (
             ("motion", _MOTION_VALS),
             ("goalpost_integrity", _GOALPOST_VALS),
@@ -1200,6 +1267,25 @@ _TEMPLATE_ECHO_SEG_RX = re.compile(
     + ")",
     re.IGNORECASE,
 )
+
+
+def _is_template_echo_segment(seg: str) -> bool:
+    """Return True only when `seg` is a genuine `<field>: <ENUM1>|<ENUM2>` template echo (never prose notes)."""
+    for rx in _TEMPLATE_ECHO_SPEC_RXS:
+        m = rx.match(seg)
+        if m is None:
+            continue
+        v1 = m.group("v1")
+        v2 = m.group("v2")
+        if v1.upper() == v2.upper():
+            return False
+        tail = m.group("tail")
+        if _TPL_PLAIN_TAIL_RX.match(tail):
+            return True
+        if v2.isupper() and _TPL_UPPER_TAIL_RX.match(tail):
+            return True
+        return False
+    return False
 _FENCE_OPEN_RX = re.compile(r"^\s*(`{3,}|~{3,})")
 _MOTION_RX = _build_field_rx("motion", _MOTION_VALS)
 _GOALPOST_RX = _build_field_rx("goalpost_integrity", _GOALPOST_VALS)
@@ -1289,7 +1375,7 @@ def parse_agent_verdict(text: str, *, cited_paths: Sequence[str] = ()) -> dict[s
         if not _STRUCTURED_LINE_START_RX.match(line):
             continue
         segs = _split_unquoted_field_pipes(line)
-        if any(_TEMPLATE_ECHO_SEG_RX.match(seg) for seg in segs):
+        if any(_is_template_echo_segment(seg) for seg in segs):
             continue
         for seg in segs:
             val = _match_val(_MOTION_RX.match(seg))
@@ -1458,6 +1544,8 @@ def run_spl_agent_loop(
         assert_zero_real_keys_in_env()
     if not dummy_key.startswith(DUMMY_KEY_PREFIX):
         raise SecurityError(f"SPL agent requires a revocable {DUMMY_KEY_PREFIX}* capability token.")
+    if any(rx.search(dummy_key) for rx in _REAL_KEY_PATTERNS):
+        raise SecurityError("Real API key pattern smuggled inside SPL dummy capability token.")
 
     toolbox = SPLGuestToolbox(repo_root, out_dir, glue_seat=glue_seat)
     system_prompt = (

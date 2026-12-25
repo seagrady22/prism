@@ -2515,7 +2515,9 @@ def _select_call_edge_targets(
         if dedup_key in seen_keys:
             continue
         seen_keys.add(dedup_key)
-        is_cross = 0 if (tgt_path and tgt_path != ev.path) else 1
+        norm_ev_path = ev.path.replace("\\", "/")
+        norm_tgt_path = tgt_path.replace("\\", "/")
+        is_cross = 0 if (norm_tgt_path and norm_tgt_path != norm_ev_path) else 1
         is_func = 0 if (kind_by_id is not None and kind_by_id.get(tgt) in ("func", "async_func", "method")) else 1
         is_priv = 0 if leaf.startswith("_") else 1
         filtered.append((is_cross, is_func, is_priv, short, tgt_path, tgt))
@@ -2545,9 +2547,11 @@ def _format_call_edge_suffix(
     if not selected:
         return ""
     shown: list[str] = []
+    norm_ev_path = ev.path.replace("\\", "/")
     for tgt in selected:
         tgt_path, _, short = tgt.partition("::")
-        if tgt_path and tgt_path != ev.path:
+        norm_tgt_path = tgt_path.replace("\\", "/")
+        if norm_tgt_path and norm_tgt_path != norm_ev_path:
             file_lbl = (
                 short_path_by_path.get(tgt_path)
                 if short_path_by_path is not None
