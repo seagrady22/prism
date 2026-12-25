@@ -2045,7 +2045,9 @@ def test_prism_hydrate_optional_line_numbers_preserves_lossless_default(tmp_path
         "    return 'ok'\n"
     )
     (repo / "calc.py").write_text(src, encoding="utf-8")
-    (repo / "notes.txt").write_text("alpha\r\nbeta\r\n", encoding="utf-8")
+    (repo / "notes.txt").write_bytes(b"alpha\r\nbeta\r\n")
+    (repo / "cr_only.txt").write_bytes(b"first\rsecond\rthird")
+    (repo / "latin1.py").write_bytes(b"# -*- coding: latin-1 -*-\nLABEL = 'caf\xe9'\n\ndef greet():\n    return LABEL\n")
     (repo / "empty.txt").write_text("", encoding="utf-8")
 
     srv = PrismMCPServer(allowed_roots=[str(repo)])
@@ -2071,6 +2073,16 @@ def test_prism_hydrate_optional_line_numbers_preserves_lossless_default(tmp_path
     num_crlf = srv.tool_prism_hydrate({"path": "notes.txt", "lines": ["1-2"], "line_numbers": True})
     assert num_crlf["ok"] is True
     assert num_crlf["spans"][0]["source"] == "L1: alpha\nL2: beta"
+
+    num_cr = srv.tool_prism_hydrate({"path": "cr_only.txt", "lines": ["1-3"], "line_numbers": True})
+    assert num_cr["ok"] is True
+    assert num_cr["spans"][0]["source"] == "L1: first\nL2: second\nL3: third"
+
+    num_lat = srv.tool_prism_hydrate({"path": "latin1.py", "include_constants": True, "line_numbers": True})
+    assert num_lat["ok"] is True
+    assert num_lat["line_numbers"] is True
+    assert num_lat["spans"][0]["source"] == "L1: # -*- coding: latin-1 -*-\nL2: LABEL = 'café'"
+    assert "iso8859-1" in num_lat.get("note", "")
 
     # line_numbers=True on packed_ids fallback (non-empty and empty)
     sk_txt = srv.tool_prism_skeleton({"paths": ["notes.txt"], "pack": "lossless"})

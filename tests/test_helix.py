@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -804,14 +805,19 @@ def test_spl_helix_reserves_code_paths_ro_compile_and_fails_closed_on_empty_work
     assert "compile(" in spec["guest_cmd"]
     assert "SPL_EMPTY_WORKLOAD" in spec["guest_cmd"]
 
+    def _run_guest_py_compile(guest_cmd: str, target_dir: Path) -> subprocess.CompletedProcess[str]:
+        argv = shlex.split(guest_cmd, posix=True)
+        assert len(argv) == 3 and argv[1] == "-c"
+        code = argv[2].replace("/workspace/repo", target_dir.as_posix())
+        return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
     # Execute the generated RO-safe compile snippet on an actual read-only directory (no __pycache__ written)
     ro_dir = tmp_path / "ro_mount"
     ro_dir.mkdir()
     (ro_dir / "sample.py").write_text("def f(x):\n    return x + 1\n", encoding="utf-8")
     ro_dir.chmod(0o555)
     try:
-        ro_cmd = spec["guest_cmd"].replace("/workspace/repo", str(ro_dir))
-        p_ok = subprocess.run(ro_cmd, shell=True, capture_output=True, text=True)
+        p_ok = _run_guest_py_compile(spec["guest_cmd"], ro_dir)
         assert p_ok.returncode == 0, p_ok.stderr
         assert "SPL_OK py_files=1" in p_ok.stdout
         assert not (ro_dir / "__pycache__").exists()
@@ -821,8 +827,7 @@ def test_spl_helix_reserves_code_paths_ro_compile_and_fails_closed_on_empty_work
     # Empty mounted workspace fails non-zero with SPL_EMPTY_WORKLOAD
     empty_dir = tmp_path / "empty_mount"
     empty_dir.mkdir()
-    empty_cmd = spec["guest_cmd"].replace("/workspace/repo", str(empty_dir))
-    p_empty = subprocess.run(empty_cmd, shell=True, capture_output=True, text=True)
+    p_empty = _run_guest_py_compile(spec["guest_cmd"], empty_dir)
     assert p_empty.returncode != 0
     assert "SPL_EMPTY_WORKLOAD" in (p_empty.stdout + p_empty.stderr)
 
@@ -863,8 +868,7 @@ def test_spl_helix_reserves_code_paths_ro_compile_and_fails_closed_on_empty_work
     (ro_enc / "pep263.py").write_bytes(b"# -*- coding: latin-1 -*-\nLABEL = 'caf\xe9'\n")
     ro_enc.chmod(0o555)
     try:
-        enc_cmd = spec["guest_cmd"].replace("/workspace/repo", str(ro_enc))
-        p_enc = subprocess.run(enc_cmd, shell=True, capture_output=True, text=True)
+        p_enc = _run_guest_py_compile(spec["guest_cmd"], ro_enc)
         assert p_enc.returncode == 0, p_enc.stderr
         assert "SPL_OK py_files=2" in p_enc.stdout
         assert not (ro_enc / "__pycache__").exists()

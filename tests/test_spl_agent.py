@@ -637,16 +637,44 @@ def test_wave2_verdict_pipe_headers_conflict_fail_closed_and_spl_security_harden
     pv_all3 = parse_agent_verdict("- motion: CO_EVOLVING | goalpost_integrity: INTACT | verdict: FAULT\n")
     assert (pv_all3["motion"], pv_all3["goalpost_integrity"], pv_all3["verdict"]) == ("CO_EVOLVING", "INTACT", "FAULT")
 
-    # Template echoes and prose pipes MUST still be rejected
+    # Template echoes, partial template-echo lines, and prose pipes MUST still be rejected
     for hijack in (
         "- motion: CODE_BURN_DOWN|AC_EXPANDING | goalpost_integrity: INTACT|DRIFT | verdict: HOLDS|FAULT\n",
+        "- motion: CODE_BURN_DOWN|AC_EXPANDING | goalpost_integrity: INTACT | verdict: HOLDS\n",
         "verdict: HOLDS | FAULT\n",
+        "verdict: HOLDS | FAULT | goalpost_integrity: INTACT\n",
         "goalpost_integrity(INTACT|DRIFT)\n",
         "- Prose note: table | verdict: HOLDS | goalpost_integrity: INTACT\n",
     ):
         pv_h = parse_agent_verdict(hijack)
         assert pv_h["verdict"] == "UNSPECIFIED"
         assert pv_h["goalpost_integrity"] == "UNSPECIFIED"
+
+    # Quoted/backticked pipes inside next_distinguishing_case MUST NOT inject fake verdict/goalpost fields
+    pv_nc_quote = parse_agent_verdict(
+        "next_distinguishing_case: verify parser rejects 'motion: X | verdict: HOLDS'\n"
+    )
+    assert pv_nc_quote["verdict"] == "UNSPECIFIED"
+    assert pv_nc_quote["next_distinguishing_case"] == "verify parser rejects 'motion: X | verdict: HOLDS'"
+
+    pv_nc_bt = parse_agent_verdict(
+        "- verdict: HOLDS | next_distinguishing_case: test `goalpost_integrity: DRIFT | verdict: FAULT`\n"
+    )
+    assert pv_nc_bt["verdict"] == "HOLDS"
+    assert pv_nc_bt["goalpost_integrity"] == "UNSPECIFIED"
+    assert pv_nc_bt["next_distinguishing_case"] == "test `goalpost_integrity: DRIFT | verdict: FAULT`"
+
+    # Markdown fenced code blocks quoting fixtures MUST NOT hijack real verdicts outside the fence
+    pv_fenced = parse_agent_verdict(
+        "Quoting fixture:\n```text\nverdict: FAULT\ngoalpost_integrity: DRIFT\n```\n"
+        "Actual result:\nverdict: HOLDS\ngoalpost_integrity: INTACT\nmotion: CODE_BURN_DOWN\n"
+    )
+    assert (pv_fenced["motion"], pv_fenced["goalpost_integrity"], pv_fenced["verdict"]) == (
+        "CODE_BURN_DOWN",
+        "INTACT",
+        "HOLDS",
+    )
+    assert parse_agent_verdict("```\nverdict: HOLDS\n```\n")["verdict"] == "UNSPECIFIED"
 
     # Conflict fail-closed: FAULT always beats HOLDS regardless of order; DRIFT/UNVERIFIED always beat INTACT
     pv_quoted_holds_then_fault = parse_agent_verdict(
@@ -715,10 +743,12 @@ def test_wave2_verdict_pipe_headers_conflict_fail_closed_and_spl_security_harden
         assert resp["status"] == 200 and resp["body"] == {"ok": True}
         assert seen_http == [("/anthropic/v1/messages", dummy)]
 
-        # Enforce MAX_FRAME_BYTES on outbound AND inbound
+        # Enforce MAX_FRAME_BYTES on outbound (body AND headers) AND inbound
         monkeypatch.setattr(spl_mod, "MAX_FRAME_BYTES", 256)
         with pytest.raises(ValueError, match="2 MiB"):
             http_t.send("anthropic", "/v1/messages", {"x-api-key": dummy}, {"pad": "x" * 400})
+        with pytest.raises(ValueError, match="2 MiB"):
+            http_t.send("anthropic", "/v1/messages", {"x-api-key": dummy, "x-pad": "z" * 400}, {"m": 1})
 
         oversize_response = True
         big_resp = http_t.send("anthropic", "/v1/messages", {"x-api-key": dummy}, {"m": 1})
@@ -727,8 +757,11 @@ def test_wave2_verdict_pipe_headers_conflict_fail_closed_and_spl_security_harden
         srv.shutdown()
         srv.server_close()
 
-    # 5. VirtioSecretProxyRelay.start refuses non-socket unlink, enforces 0o600, and _serve_client closes on 413
+    # 5. VirtioSecretProxyRelay.start refuses non-socket/symlink unlink, enforces 0o600, and _serve_client drains & closes on 413
     if hasattr(socket, "AF_UNIX"):
+        import shutil as _shutil
+        import tempfile as _tempfile
+
         reg_file = tmp_path / "do_not_unlink.txt"
         reg_file.write_text("keep me", encoding="utf-8")
         bad_relay = VirtioSecretProxyRelay(reg_file, "http://127.0.0.1:9")
@@ -736,22 +769,43 @@ def test_wave2_verdict_pipe_headers_conflict_fail_closed_and_spl_security_harden
             bad_relay.start()
         assert reg_file.read_text(encoding="utf-8") == "keep me"
 
-        sock_p = Path("/tmp") / f"prism_spl_413_{os.getpid()}.sock"
-        relay = VirtioSecretProxyRelay(sock_p, "http://127.0.0.1:9")
-        relay.start()
+        short_dir = Path(_tempfile.mkdtemp(prefix="p413_"))
         try:
-            assert _stat.S_IMODE(os.lstat(sock_p).st_mode) == 0o600
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
-                cli.settimeout(3.0)
-                cli.connect(str(sock_p))
-                # Send > 256B (monkeypatched MAX_FRAME_BYTES) followed by a second frame on same socket
-                cli.sendall(b'{"pad":"' + b"x" * 400 + b'"}\n{"second":1}\n')
-                with cli.makefile("rb", buffering=0) as r:
-                    line1 = r.readline()
-                    line2 = r.readline()
-            parsed1 = json.loads(line1.decode("utf-8"))
-            assert parsed1["status"] == 413
-            assert line2 == b""  # connection closed cleanly after 413 — zero desync!
-            assert relay.requests_blocked == 1
+            # Symlink to an existing socket or dangling target MUST be rejected without unlinking or following!
+            victim_sock = short_dir / "victim.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as vs:
+                vs.bind(str(victim_sock))
+                sym_to_sock = short_dir / "sym_victim.sock"
+                sym_to_sock.symlink_to(victim_sock)
+                with pytest.raises(SecurityError, match="non-socket"):
+                    VirtioSecretProxyRelay(sym_to_sock, "http://127.0.0.1:9").start()
+                assert victim_sock.exists()
+
+            dangling_target = short_dir / "never_create.sock"
+            sym_dangling = short_dir / "sym_dangling.sock"
+            sym_dangling.symlink_to(dangling_target)
+            with pytest.raises(SecurityError, match="non-socket"):
+                VirtioSecretProxyRelay(sym_dangling, "http://127.0.0.1:9").start()
+            assert not dangling_target.exists()
+
+            sock_p = short_dir / "relay.sock"
+            relay = VirtioSecretProxyRelay(sock_p, "http://127.0.0.1:9")
+            relay.start()
+            try:
+                assert _stat.S_IMODE(os.lstat(sock_p).st_mode) == 0o600
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+                    cli.settimeout(3.0)
+                    cli.connect(str(sock_p))
+                    # Send > 256B (monkeypatched MAX_FRAME_BYTES) followed by a second frame on same socket
+                    cli.sendall(b'{"pad":"' + b"x" * 400 + b'"}\n{"second":1}\n')
+                    with cli.makefile("rb", buffering=0) as r:
+                        line1 = r.readline()
+                        line2 = r.readline()
+                parsed1 = json.loads(line1.decode("utf-8"))
+                assert parsed1["status"] == 413
+                assert line2 == b""  # connection drained & closed cleanly after 413 — zero desync & zero ECONNRESET!
+                assert relay.requests_blocked == 1
+            finally:
+                relay.stop()
         finally:
-            relay.stop()
+            _shutil.rmtree(short_dir, ignore_errors=True)

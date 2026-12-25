@@ -36,6 +36,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, Callable, Mapping, Sequence
 import urllib.error
 import urllib.request
@@ -211,7 +212,10 @@ class VirtioSecretProxyRelay:
         expected_dummy_key: str | None = None,
         timeout_s: float = 30.0,
     ) -> None:
-        self.socket_path = Path(socket_path).expanduser().resolve()
+        raw_sock = Path(socket_path).expanduser()
+        if raw_sock.name in ("", ".", ".."):
+            raise SecurityError(f"Unsafe virtio socket path: {socket_path!r}")
+        self.socket_path = raw_sock.parent.resolve() / raw_sock.name
         self.proxy_base_url = proxy_base_url.rstrip("/")
         self.expected_dummy_key = expected_dummy_key
         self.timeout_s = float(timeout_s)
@@ -288,9 +292,23 @@ class VirtioSecretProxyRelay:
                 except OSError:
                     break
                 if oversized:
-                    # Close connection cleanly after 413 so unread tail bytes can never desync subsequent frames.
+                    # Shut down write half after 413, then drain unread inbound bytes (bounded by
+                    # time & size) before closing `conn` so Linux AF_UNIX never raises ECONNRESET
+                    # on the peer and unread tail bytes can never desync subsequent frames.
                     try:
                         conn.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    drain_cap = max(MAX_FRAME_BYTES, 65536)
+                    drained = 0
+                    deadline = time.monotonic() + 0.5
+                    try:
+                        conn.settimeout(0.15)
+                        while drained < drain_cap and time.monotonic() < deadline:
+                            chunk = conn.recv(min(65536, drain_cap - drained))
+                            if not chunk:
+                                break
+                            drained += len(chunk)
                     except OSError:
                         pass
                     break
@@ -424,7 +442,20 @@ class HTTPProxyTransport:
             }
         )
         data = json.dumps(v_body).encode("utf-8") if v_body is not None else None
-        if data is not None and len(data) > MAX_FRAME_BYTES:
+        frame_bytes = len(
+            json.dumps(
+                {
+                    "v": PROXY_FRAME_VERSION,
+                    "provider": v_provider,
+                    "method": v_method,
+                    "path": v_path,
+                    "headers": v_headers,
+                    "body": v_body,
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        if frame_bytes > MAX_FRAME_BYTES:
             raise ValueError("Outbound proxy frame exceeds 2 MiB cap.")
         url = f"{self.proxy_base_url}/{v_provider}{v_path}"
         hdrs = dict(v_headers)
@@ -1082,10 +1113,22 @@ _STRUCTURED_LINE_START_RX = re.compile(
     _LINE_LEAD + _STRUCTURED_FIELD_NAMES + r"(?:\*{1,2}|`)?\s*[:=(]",
     re.IGNORECASE,
 )
-_PIPE_FIELD_SPLIT_RX = re.compile(
+_PIPE_FIELD_SPLIT_AT_RX = re.compile(
     r"\s*\|\s*(?=(?:\*{1,2}|`)?" + _STRUCTURED_FIELD_NAMES + r"(?:\*{1,2}|`)?\s*[:=(])",
     re.IGNORECASE,
 )
+_TEMPLATE_ECHO_SEG_RX = re.compile(
+    _LINE_LEAD
+    + r"(?:motion|goalpost_integrity|verdict)(?:\*{1,2}|`)?\s*[:=(](?:\*{1,2}|`)?\s*(?:\*{1,2}|`)?(?:"
+    + _MOTION_VALS
+    + "|"
+    + _GOALPOST_VALS
+    + "|"
+    + _VERDICT_VALS
+    + r")\b(?:\*{1,2}|`)?\s*[|/]",
+    re.IGNORECASE,
+)
+_FENCE_OPEN_RX = re.compile(r"^\s*(`{3,}|~{3,})")
 _MOTION_RX = _build_field_rx("motion", _MOTION_VALS)
 _GOALPOST_RX = _build_field_rx("goalpost_integrity", _GOALPOST_VALS)
 _VERDICT_RX = _build_field_rx("verdict", _VERDICT_VALS)
@@ -1102,13 +1145,51 @@ def _match_val(m: re.Match[str] | None) -> str:
     return (m.group(1) if m.group(1) is not None else (m.group(2) or "")).strip()
 
 
+def _split_unquoted_field_pipes(line: str) -> list[str]:
+    """Split a structured verdict line on `| <field>:` outside backticks and quoted spans."""
+    parts: list[str] = []
+    start = 0
+    in_quote: str | None = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_quote is not None:
+            if ch == "\\" and in_quote in ("'", '"') and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ("`", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == "'" and (i == 0 or not line[i - 1].isalnum()):
+            in_quote = "'"
+            i += 1
+            continue
+        if ch == "|":
+            m = _PIPE_FIELD_SPLIT_AT_RX.match(line, i)
+            if m is not None:
+                parts.append(line[start:i].rstrip())
+                start = m.end()
+                i = start
+                continue
+        i += 1
+    parts.append(line[start:].strip())
+    return parts
+
+
 def parse_agent_verdict(text: str, *, cited_paths: Sequence[str] = ()) -> dict[str, Any]:
     """Parse structured Helix/Double-Helix verdict fields from an agent's final reply.
 
     Supports both one-field-per-line and pipe-separated single-line headers
     (e.g. ``- motion: CO_EVOLVING | goalpost_integrity: INTACT | verdict: FAULT``)
-    while rejecting template echoes (``HOLDS|FAULT``, ``INTACT|DRIFT``) and failing
-    closed on conflicts (``FAULT`` beats ``HOLDS``; ``DRIFT``/``UNVERIFIED`` beat ``INTACT``).
+    while ignoring Markdown fenced code blocks, preserving quoted/backticked pipes inside
+    ``next_distinguishing_case``, rejecting template echoes (``HOLDS|FAULT``, ``INTACT|DRIFT``),
+    and failing closed on conflicts (``FAULT`` beats ``HOLDS``; ``DRIFT``/``UNVERIFIED`` beat ``INTACT``).
     """
     src = text or ""
     motions: list[str] = []
@@ -1116,10 +1197,29 @@ def parse_agent_verdict(text: str, *, cited_paths: Sequence[str] = ()) -> dict[s
     verdicts: list[str] = []
     next_cases: list[str] = []
 
+    fence_char = ""
+    fence_len = 0
     for line in src.splitlines():
+        if fence_char:
+            stripped = line.strip()
+            if stripped and set(stripped) == {fence_char} and len(stripped) >= fence_len:
+                fence_char = ""
+                fence_len = 0
+            continue
+        m_fence = _FENCE_OPEN_RX.match(line)
+        if m_fence is not None:
+            tok = m_fence.group(1)
+            # Backtick info strings cannot contain backticks (CommonMark)
+            if tok[0] != "`" or "`" not in line[m_fence.end() :]:
+                fence_char = tok[0]
+                fence_len = len(tok)
+                continue
         if not _STRUCTURED_LINE_START_RX.match(line):
             continue
-        for seg in _PIPE_FIELD_SPLIT_RX.split(line):
+        segs = _split_unquoted_field_pipes(line)
+        if any(_TEMPLATE_ECHO_SEG_RX.match(seg) for seg in segs):
+            continue
+        for seg in segs:
             val = _match_val(_MOTION_RX.match(seg))
             if val:
                 motions.append(val.upper())

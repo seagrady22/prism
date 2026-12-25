@@ -1552,7 +1552,7 @@ class PrismMCPServer:
 
     def _outside_roots_error(self) -> SecurityError:
         """Return a fail-closed outside-root SecurityError naming configured allowed_roots (zero secret/outside leakage)."""
-        roots_hint = ", ".join(repr(r) for r in self.allowed_roots)
+        roots_hint = ", ".join(str(r).replace("\r", " ").replace("\n", " ") for r in self.allowed_roots)
         return SecurityError(
             f"Access denied: path escapes allowed roots (allowed_roots=[{roots_hint}])."
         )
