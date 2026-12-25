@@ -1078,8 +1078,9 @@ inline bool match_deny_membership(ByteSpan ln) noexcept {
 }
 
 inline bool match_anchored_remote(ByteSpan ln) noexcept {
-    // /(?:\\/|[^/\n])*?(?:github|gitlab|bitbucket|seandgrady|seagrady)(?:\\/|[^/\n])*?\(\\\.git\)\?\$/
-    static constexpr const char* kHosts[] = {"github", "gitlab", "bitbucket", "seandgrady", "seagrady"};
+    // /(?:\\/|[^/\n])*?(?:github|gitlab|bitbucket)(?:\\/|[^/\n])*?\(\\\.git\)\?\$/
+    static constexpr const char* kHosts[] = {"github", "gitlab", "bitbucket"};
+    constexpr size_t kNumHosts = sizeof(kHosts) / sizeof(kHosts[0]);
     static const char kTail[] = "(\\.git)?$/";
     constexpr size_t kTailLen = sizeof(kTail) - 1u;
     for (size_t i = 0; i < ln.len; ++i) {
@@ -1088,7 +1089,7 @@ inline bool match_anchored_remote(ByteSpan ln) noexcept {
         bool found_host = false;
         while (j < ln.len && ln.ptr[j] != '\n') {
             if (!found_host) {
-                for (size_t k = 0; k < 5u; ++k) {
+                for (size_t k = 0; k < kNumHosts; ++k) {
                     size_t hl = prism::rt::c_strlen(kHosts[k]);
                     if (j + hl <= ln.len && prism::rt::mem_cmp(ln.ptr + j, kHosts[k], hl) == 0) {
                         found_host = true;

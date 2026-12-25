@@ -32,7 +32,7 @@ from prism.llm_anatomy import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-SCRATCH_OSS = Path("/Users/seangrady/.gemini/antigravity/brain/c94cd5df-8e7d-4c04-9f1f-5e5decafc537/scratch/oss")
+SCRATCH_OSS = Path(os.environ["PRISM_OSS_CORPUS"]) if os.environ.get("PRISM_OSS_CORPUS") else (REPO_ROOT / ".local_oss_corpus")
 
 LINE_ENDS = ["\n", "\r\n", "\r", "\u0085", "\x0b\n", "\x0c\n", "\x1c\n", "\x1d\n", "\x1e\n", "\u2028\n", "\u2029\n"]
 UNI_TOKENS = ["\u0130", "\u0131", "\u017f", "\u212a", "é", "α", "🚀"]

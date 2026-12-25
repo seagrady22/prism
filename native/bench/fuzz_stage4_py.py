@@ -10,7 +10,7 @@ Checks two hard soundness invariants on every generated case (module + eval-mode
 
 Run on both Python 3.15.1 and Python 3.10.9:
     PYTHONPATH=. .venv/bin/python native/bench/fuzz_stage4_py.py --iters 4000 --seed 20261219
-    PYTHONPATH=. /Users/seangrady/miniforge3/bin/python3.10 native/bench/fuzz_stage4_py.py --iters 4000 --seed 20261219
+    PYTHONPATH=. python3.10 native/bench/fuzz_stage4_py.py --iters 4000 --seed 20261219
 """
 from __future__ import annotations
 

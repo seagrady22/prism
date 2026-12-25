@@ -18,9 +18,7 @@ from prism.defects import assess_security_posture, scan_python_defects
 from prism.skeleton import extract_ast_seam_edges, extract_python_skeleton
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRATCH_OSS = Path(
-    "/Users/seangrady/.gemini/antigravity/brain/c94cd5df-8e7d-4c04-9f1f-5e5decafc537/scratch/oss"
-)
+SCRATCH_OSS = Path(os.environ["PRISM_OSS_CORPUS"]) if os.environ.get("PRISM_OSS_CORPUS") else (REPO_ROOT / ".local_oss_corpus")
 
 
 def _require_stage4():
@@ -1391,3 +1389,22 @@ def test_triad_audit_regression_fixes(monkeypatch):
             pyi_names.add(node.target.id)
     missing = set(sk_mod.__all__) - pyi_names
     assert not missing, f"prism/skeleton.pyi missing exports: {sorted(missing)}"
+
+
+def test_stage4_policy_anchored_remote_hosts_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify native match_anchored_remote matches Python _ANCHORED_REMOTE_RX hosts exactly."""
+    _require_stage4()
+    from prism.autocomplete import scan_policy_scars
+
+    cases = {
+        "gh.mjs": "const RX = /github\\.com\\/acme\\/app(\\.git)?$/;\n",
+        "gl.mjs": "const RX = /gitlab\\.com\\/acme\\/app(\\.git)?$/;\n",
+        "bb.mjs": "const RX = /bitbucket\\.org\\/acme\\/app(\\.git)?$/;\n",
+        "other.mjs": "const RX = /example\\.org\\/acme\\/app(\\.git)?$/;\n",
+    }
+    nat = scan_policy_scars(cases)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py = scan_policy_scars(cases)
+    assert nat == py
+    hit_files = {f["file"] for f in nat}
+    assert hit_files == {"gh.mjs", "gl.mjs", "bb.mjs"}

@@ -36,7 +36,7 @@ from prism.skeleton import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-SCRATCH_OSS = Path("/Users/seangrady/.gemini/antigravity/brain/c94cd5df-8e7d-4c04-9f1f-5e5decafc537/scratch/oss")
+SCRATCH_OSS = Path(os.environ["PRISM_OSS_CORPUS"]) if os.environ.get("PRISM_OSS_CORPUS") else (REPO_ROOT / ".local_oss_corpus")
 
 PY_FNS = {
     1: _py_extract_cpp_skeleton,

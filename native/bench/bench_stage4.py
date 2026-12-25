@@ -14,9 +14,7 @@ from prism.defects import assess_security_posture, scan_python_defects
 from prism.skeleton import extract_ast_seam_edges, extract_python_skeleton
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-SCRATCH_OSS = Path(
-    "/Users/seangrady/.gemini/antigravity/brain/c94cd5df-8e7d-4c04-9f1f-5e5decafc537/scratch/oss"
-)
+SCRATCH_OSS = Path(os.environ["PRISM_OSS_CORPUS"]) if os.environ.get("PRISM_OSS_CORPUS") else (REPO_ROOT / ".local_oss_corpus")
 
 
 def _load_py(root: Path, limit: int | None = None) -> dict[str, str]:
