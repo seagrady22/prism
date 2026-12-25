@@ -1922,6 +1922,7 @@ def _print_help() -> None:
         "  prism primes [paths]     Density-Paged Suspect Primes & Periodic Atomic Table compression (alias: periodic, atoms, suspect)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
+        "  prism jury <cmd>         Prism Voir Dire behavioral micro-probes & orthogonal jury selection\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
         "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server (--audit-log PATH)\n"
         "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / VS Code / Antigravity\n"
@@ -2007,6 +2008,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):
         return _fingerprint_main(rest)
+    if cmd == "jury":
+        from prism.jury import main as jury_main
+        return jury_main(rest)
     if cmd == "mcp-config":
         return _mcp_config_main(rest)
     if cmd == "spl":
