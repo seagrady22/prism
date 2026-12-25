@@ -1394,17 +1394,23 @@ def test_triad_audit_regression_fixes(monkeypatch):
 def test_stage4_policy_anchored_remote_hosts_parity(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify native match_anchored_remote matches Python _ANCHORED_REMOTE_RX hosts exactly."""
     _require_stage4()
-    from prism.autocomplete import scan_policy_scars
+    from prism.autocomplete import _scan_policy_native, scan_policy_scars
 
     cases = {
         "gh.mjs": "const RX = /github\\.com\\/acme\\/app(\\.git)?$/;\n",
         "gl.mjs": "const RX = /gitlab\\.com\\/acme\\/app(\\.git)?$/;\n",
         "bb.mjs": "const RX = /bitbucket\\.org\\/acme\\/app(\\.git)?$/;\n",
+        "escaped_multi.mjs": "const RX = /https?:\\/\\/gitlab\\.com\\/org\\/repo(\\.git)?$/;\n",
+        "unescaped_slash.mjs": "const RX = /github.com/acme(\\.git)?$/;\n",
         "other.mjs": "const RX = /example\\.org\\/acme\\/app(\\.git)?$/;\n",
+        "codeberg.mjs": "const RX = /codeberg\\.org\\/acme\\/app(\\.git)?$/;\n",
     }
+    direct_nat = _scan_policy_native(sorted(cases.items()), None, None)
+    assert direct_nat is not None, "Expected native policy scanner to execute"
     nat = scan_policy_scars(cases)
+    assert nat == direct_nat
     monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
     py = scan_policy_scars(cases)
     assert nat == py
     hit_files = {f["file"] for f in nat}
-    assert hit_files == {"gh.mjs", "gl.mjs", "bb.mjs"}
+    assert hit_files == {"gh.mjs", "gl.mjs", "bb.mjs", "escaped_multi.mjs"}

@@ -24,6 +24,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import zipfile
@@ -91,31 +92,33 @@ def _update_record(record_raw: bytes, updated: dict[str, bytes]) -> bytes:
 
 def finalize_platform_wheel(wheel_path: Path, *, platform_tag: str) -> None:
     """Normalize WHEEL (`Root-Is-Purelib: false`, valid RFC 822 `Tag`) & RECORD in-place."""
+    wheel_path = Path(wheel_path)
     if platform_tag == "any":
         raise ValueError("finalize_platform_wheel is only for non-'any' platform wheels")
     expected_suffix = f"-py3-none-{platform_tag}.whl"
     if not wheel_path.name.endswith(expected_suffix):
         raise ValueError(f"Wheel filename {wheel_path.name!r} must end with {expected_suffix!r}")
 
-    with zipfile.ZipFile(wheel_path, "r") as zin:
-        names = zin.namelist()
-        wheel_member = _find_single_dist_info_member(names, ".dist-info/WHEEL")
-        record_member = _find_single_dist_info_member(names, ".dist-info/RECORD")
+    orig_mode = stat.S_IMODE(wheel_path.stat().st_mode)
+    fd, tmp_name = tempfile.mkstemp(prefix=".retag_", suffix=".whl", dir=str(wheel_path.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(wheel_path, "r") as zin:
+            names = zin.namelist()
+            wheel_member = _find_single_dist_info_member(names, ".dist-info/WHEEL")
+            record_member = _find_single_dist_info_member(names, ".dist-info/RECORD")
 
-        new_wheel_bytes = _normalize_wheel_metadata(
-            zin.read(wheel_member),
-            platform_tag=platform_tag,
-            purelib=False,
-        )
-        new_record_bytes = _update_record(
-            zin.read(record_member),
-            {wheel_member: new_wheel_bytes},
-        )
+            new_wheel_bytes = _normalize_wheel_metadata(
+                zin.read(wheel_member),
+                platform_tag=platform_tag,
+                purelib=False,
+            )
+            new_record_bytes = _update_record(
+                zin.read(record_member),
+                {wheel_member: new_wheel_bytes},
+            )
 
-        fd, tmp_name = tempfile.mkstemp(prefix=".retag_", suffix=".whl", dir=str(wheel_path.parent))
-        os.close(fd)
-        tmp_path = Path(tmp_name)
-        try:
             with zipfile.ZipFile(tmp_path, "w") as zout:
                 for info in zin.infolist():
                     out_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
@@ -128,10 +131,13 @@ def finalize_platform_wheel(wheel_path: Path, *, platform_tag: str) -> None:
                         zout.writestr(out_info, new_record_bytes)
                     else:
                         zout.writestr(out_info, zin.read(info.filename))
-            os.replace(tmp_path, wheel_path)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        # Both zin and zout must be closed before atomic replace (Windows forbids replacing open files).
+        if os.name != "nt":
+            os.chmod(tmp_path, orig_mode)
+        os.replace(tmp_path, wheel_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def verify_wheel(
@@ -141,6 +147,7 @@ def verify_wheel(
     expect_lib: str | None = None,
 ) -> dict[str, object]:
     """Strictly verify filename, RFC 822 WHEEL headers, METADATA zero-deps, binaries, and RECORD hashes."""
+    wheel_path = Path(wheel_path)
     expected_suffix = f"-py3-none-{platform_tag}.whl"
     if not wheel_path.name.endswith(expected_suffix):
         raise ValueError(f"Wheel filename {wheel_path.name!r} does not end with {expected_suffix!r}")

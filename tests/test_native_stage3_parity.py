@@ -706,10 +706,11 @@ def test_loader_candidate_precedence_and_require_native(monkeypatch, tmp_path):
         ) = saved
 
 
-def test_retag_wheel_repairs_blank_line_and_sets_platlib(tmp_path):
+def test_retag_wheel_repairs_blank_line_and_sets_platlib(tmp_path, monkeypatch):
     """Verify native/retag_wheel.py repairs wheel 0.41.3 CRLF blank-line WHEEL corruption and sets Root-Is-Purelib: false."""
     import email.parser
     import importlib.util
+    import stat
     import zipfile
 
     spec = importlib.util.spec_from_file_location("retag_wheel", REPO_ROOT / "native" / "retag_wheel.py")
@@ -725,46 +726,78 @@ def test_retag_wheel_repairs_blank_line_and_sets_platlib(tmp_path):
         b"\r\n"
         b"Tag: py3-none-macosx_11_0_arm64\r\n"
     )
-    meta_bytes = b"Metadata-Version: 2.1\nName: prism-tokens\nVersion: 0.21.0\nRequires-Dist: pytest>=8.0 ; extra == 'dev'\n"
+    meta_bytes = b"Metadata-Version: 2.1\nName: prism-tokens\nVersion: 0.22.0\nRequires-Dist: pytest>=8.0 ; extra == 'dev'\n"
     files = {
-        "prism/__init__.py": b"__version__ = '0.21.0'\n",
+        "prism/__init__.py": b"__version__ = '0.22.0'\n",
         "prism/skeleton.pyi": b"# stub\n",
         "prism/libprism_native.dylib": b"\xcf\xfa\xed\xfeFAKE",
-        "prism_tokens-0.21.0.dist-info/METADATA": meta_bytes,
-        "prism_tokens-0.21.0.dist-info/WHEEL": broken_wheel_bytes,
+        "prism_tokens-0.22.0.dist-info/METADATA": meta_bytes,
+        "prism_tokens-0.22.0.dist-info/WHEEL": broken_wheel_bytes,
     }
     rec_lines = []
     for k, v in files.items():
         h, sz = mod._record_hash(v)
         rec_lines.append(f"{k},{h},{sz}")
-    rec_name = "prism_tokens-0.21.0.dist-info/RECORD"
+    rec_name = "prism_tokens-0.22.0.dist-info/RECORD"
     rec_lines.append(f"{rec_name},,")
     files[rec_name] = ("\n".join(rec_lines) + "\n").encode("utf-8")
 
-    whl = tmp_path / "prism_tokens-0.21.0-py3-none-macosx_11_0_arm64.whl"
+    whl = tmp_path / "prism_tokens-0.22.0-py3-none-macosx_11_0_arm64.whl"
     with zipfile.ZipFile(whl, "w") as zf:
         for k, v in files.items():
             zf.writestr(k, v)
+    if os.name != "nt":
+        os.chmod(whl, 0o644)
 
     # Verify the broken wheel is strictly rejected before repair
     with pytest.raises(ValueError, match="unexpected RFC 822 body"):
         mod.verify_wheel(whl, platform_tag="macosx_11_0_arm64", expect_lib="prism/libprism_native.dylib")
 
+    # Mechanically guard against Windows WinError 5 (os.replace while zin/zout still open) on all OSes
+    opened_zips: list[zipfile.ZipFile] = []
+    real_zipfile = mod.zipfile.ZipFile
+    real_replace = mod.os.replace
+
+    def _tracking_zipfile(*args, **kwargs):
+        zf = real_zipfile(*args, **kwargs)
+        opened_zips.append(zf)
+        return zf
+
+    def _checked_replace(src, dst):
+        assert opened_zips, "Expected ZipFile handles to be tracked during finalize_platform_wheel"
+        open_handles = [z.filename for z in opened_zips if z.fp is not None]
+        assert not open_handles, f"ZipFile handle(s) still open during os.replace (breaks Windows): {open_handles}"
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(mod.zipfile, "ZipFile", _tracking_zipfile)
+    monkeypatch.setattr(mod.os, "replace", _checked_replace)
+
     # Repair & verify
     mod.finalize_platform_wheel(whl, platform_tag="macosx_11_0_arm64")
+    monkeypatch.undo()
+    if os.name != "nt":
+        assert stat.S_IMODE(whl.stat().st_mode) == 0o644
     info = mod.verify_wheel(whl, platform_tag="macosx_11_0_arm64", expect_lib="prism/libprism_native.dylib")
     assert info["root_is_purelib"] is False
     assert info["tag"] == "py3-none-macosx_11_0_arm64"
     assert info["binaries"] == ["prism/libprism_native.dylib"]
 
     with zipfile.ZipFile(whl, "r") as zf:
-        msg = email.parser.BytesParser().parsebytes(zf.read("prism_tokens-0.21.0.dist-info/WHEEL"))
+        msg = email.parser.BytesParser().parsebytes(zf.read("prism_tokens-0.22.0.dist-info/WHEEL"))
         assert msg.get_all("Root-Is-Purelib") == ["false"]
         assert msg.get_all("Tag") == ["py3-none-macosx_11_0_arm64"]
         assert msg.get_payload() == ""
 
+    # Error path must clean up temporary .retag_*.whl file
+    missing_wheel = tmp_path / "prism_tokens-0.22.0-py3-none-linux_x86_64.whl"
+    with zipfile.ZipFile(missing_wheel, "w") as zf:
+        zf.writestr("prism/__init__.py", b"__version__ = '0.22.0'\n")
+    with pytest.raises(ValueError, match="Expected exactly 1"):
+        mod.finalize_platform_wheel(missing_wheel, platform_tag="linux_x86_64")
+    assert not list(tmp_path.glob(".retag_*.whl"))
+
     # Pure-wheel check must reject any native binary
-    pure_bad = tmp_path / "prism_tokens-0.21.0-py3-none-any.whl"
+    pure_bad = tmp_path / "prism_tokens-0.22.0-py3-none-any.whl"
     with zipfile.ZipFile(pure_bad, "w") as zf:
         for k, v in files.items():
             zf.writestr(k, v)
