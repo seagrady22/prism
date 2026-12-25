@@ -704,7 +704,7 @@ def _apply_synergy_bus(
         for ev, sc in zip(skel_events, score_task_relevance(skel_events, task, include_path_terms=True)):
             rel_by_id[ev.event_id] = sc
 
-    hard_protected = frozenset({"sidechain_key", "focus"})
+    hard_protected = frozenset({"sidechain_key", "fm_modulator", "focus"})
     items = list(comp.events)
     changed = False
 
@@ -771,6 +771,9 @@ def _demote_compressed_to_budget(
     blind: bool = False,
     blind_path_order: Sequence[str] | None = None,
     call_edges: Mapping[str, Sequence[str]] | None = None,
+    collapse_gaps: bool = False,
+    all_events_by_path: Mapping[str, Sequence[SkeletonEvent | CompressedEvent]] | None = None,
+    position_independent: bool = False,
 ) -> tuple[CompressedSkeleton, list[str], bool]:
     """Progressively demote full->stub->addr, then drop lowest-priority entries to fit ``max_tokens``.
 
@@ -788,6 +791,9 @@ def _demote_compressed_to_budget(
             render_skeleton(
                 comp,
                 sources_by_path,
+                collapse_gaps=collapse_gaps,
+                all_events_by_path=all_events_by_path,
+                position_independent=position_independent,
                 blind=blind,
                 blind_path_order=blind_path_order,
                 call_edges=call_edges,
@@ -884,7 +890,7 @@ def _demote_compressed_to_budget(
         )
 
     def _fits(curr: Sequence[CompressedEvent]) -> CompressedSkeleton | None:
-        if not blind and est_total > int(max_tokens * 1.15) + 96:
+        if not blind and not collapse_gaps and est_total > int(max_tokens * 1.15) + 96:
             return None
         cand = _rebuild_compressed(comp, curr)
         if (
@@ -892,6 +898,9 @@ def _demote_compressed_to_budget(
                 render_skeleton(
                     cand,
                     sources_by_path,
+                    collapse_gaps=collapse_gaps,
+                    all_events_by_path=all_events_by_path,
+                    position_independent=position_independent,
                     blind=blind,
                     blind_path_order=blind_path_order,
                     call_edges=call_edges,
@@ -903,7 +912,9 @@ def _demote_compressed_to_budget(
 
     keep_flags = [True] * len(items)
     file_counts = Counter(ce.event.path for ce in items)
-    _protected_reasons = frozenset({"sidechain_key", "fm_modulator", "focus", "anti_alias", "synergy_fuse", "parallel_upward"})
+    _protected_reasons = frozenset(
+        {"sidechain_key", "fm_modulator", "focus", "anti_alias", "synergy_fuse", "parallel_upward", "neighbor_guard", "reverb_1hop"}
+    )
     peak_rel = max(rel_sym, default=0.0)
     gate_thresh = min(0.18, 0.25 * peak_rel) if peak_rel > 0.0 else 0.0
 
@@ -1281,13 +1292,15 @@ def _strip_none_args(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _coerce_paths_arg(arguments: Mapping[str, Any]) -> Any:
-    """Coerce missing `paths` when an agent guesses singular `path`/`file`/`file_path`; keep bare string `paths` rejected with a hint."""
+    """Coerce missing `paths` when an agent guesses `path`/`file`/`file_path`/`files`/`file_paths`; keep bare string `paths` rejected with a hint."""
     raw = arguments.get("paths")
     if raw is None:
-        for alias in ("path", "file", "file_path"):
+        for alias in ("files", "file_paths", "path", "file", "file_path"):
             cand = arguments.get(alias)
             if isinstance(cand, str) and cand.strip():
                 return [cand.strip()]
+            if isinstance(cand, list) and cand and all(isinstance(x, str) and x.strip() for x in cand):
+                return [x.strip() for x in cand]
         return None
     if isinstance(raw, str):
         example = raw.strip() or "src/app.py"
@@ -1296,7 +1309,7 @@ def _coerce_paths_arg(arguments: Mapping[str, Any]) -> Any:
 
 
 def _coerce_single_path_arg(arguments: Mapping[str, Any]) -> Any:
-    """Coerce common single-file aliases (`file_path`, `file`) when `path` is omitted."""
+    """Coerce common single-file aliases (`file_path`, `file`, or 1-element `paths`) when `path` is omitted."""
     raw = arguments.get("path")
     if raw is not None:
         return raw
@@ -1304,13 +1317,22 @@ def _coerce_single_path_arg(arguments: Mapping[str, Any]) -> Any:
         cand = arguments.get(alias)
         if isinstance(cand, str) and cand.strip():
             return cand.strip()
+    raw_paths = arguments.get("paths")
+    if isinstance(raw_paths, list) and raw_paths:
+        if len(raw_paths) == 1 and isinstance(raw_paths[0], str) and raw_paths[0].strip():
+            return raw_paths[0].strip()
+        if len(raw_paths) > 1:
+            raise ValueError(
+                f"This tool takes a single 'path' string (got {len(raw_paths)} items in 'paths'); "
+                f"call once per file with {{\"path\": {raw_paths[0]!r}}}."
+            )
     return None
 
 
 def _coerce_hydrate_lines(arguments: Mapping[str, Any], *, packed: bool) -> list[str]:
     """Accept canonical `'10-45'` strings plus natural `[[10, 45]]`, `[10]`, `start_line`/`end_line` shapes."""
     raw_lines = arguments.get("lines")
-    if raw_lines is None:
+    if raw_lines is None or raw_lines == []:
         if not packed and ("start_line" in arguments or "end_line" in arguments):
             s_val = arguments.get("start_line")
             e_val = arguments.get("end_line", s_val)
@@ -2377,6 +2399,7 @@ class PrismMCPServer:
         pt_tokens = estimate_tokens(pt_text) + 4 if pt_text else 0
         skel_budget = max(MIN_MAX_TOKENS, max_tokens - pt_tokens)
         blind_order_skel = [event_labels[lbl] for lbl in files] if blind_mode else None
+        ev_by_skel_lbl_s = {event_labels[lbl]: events_by_canonical[lbl] for lbl in skeleton_files}
         comp, omitted_ids, truncated = _demote_compressed_to_budget(
             comp,
             skel_sources,
@@ -2385,11 +2408,14 @@ class PrismMCPServer:
             blind=blind_mode,
             blind_path_order=blind_order_skel,
             call_edges=skel_directed_edges,
+            all_events_by_path=ev_by_skel_lbl_s,
+            position_independent=position_independent,
         )
 
         rendered_skel = render_skeleton(
             comp,
             skel_sources,
+            all_events_by_path=ev_by_skel_lbl_s,
             position_independent=position_independent,
             blind=blind_mode,
             blind_path_order=blind_order_skel,
@@ -3164,8 +3190,8 @@ class PrismMCPServer:
         budget_tokens = raw_budget
 
         raw_keys = arguments.get("sidechain_key_ids", [])
-        if raw_keys is None:
-            raw_keys = []
+        if isinstance(raw_keys, str) and raw_keys.strip():
+            raw_keys = [raw_keys.strip()]
         if not isinstance(raw_keys, list) or not all(isinstance(k, str) for k in raw_keys):
             raise ValueError("'sidechain_key_ids' must be a list of strings.")
 
@@ -3719,8 +3745,10 @@ class PrismMCPServer:
                     render_skeleton(
                         comp,
                         skel_sources,
+                        position_independent=position_independent,
                         blind=blind_mode,
                         blind_path_order=display_files if blind_mode else None,
+                        call_edges=pkt_call_edges,
                     )
                 )
                 reverb_headroom = max(0, skel_body_budget - direct_tok)
@@ -3736,6 +3764,86 @@ class PrismMCPServer:
                     duck_gain=duck_gain,
                     call_edges=shared_call_edges,
                 )
+
+            # [7b] Direct Call-Edge Closure Backfill: when unused budget headroom remains, promote/rescue
+            # direct callable callees of visible [full]/[stub] dispatchers to compact 1-line [stub]s
+            # so private helpers on the live call chain (e.g. `_materialize_skel_batch`) never vanish into gaps.
+            if not blind_mode and directed_call_edges and comp.events:
+                ev_by_id_all = {ev.event_id: ev for ev in skel_events}
+                ev_by_skel_lbl_7b = {event_labels[lbl]: events_by_canonical[lbl] for lbl in skeleton_files}
+                has_vis_7b = any(ce.mode in ("full", "stub") for ce in comp.events)
+                cg_7b = bool(arguments.get("collapse_gaps", (truncated or preset_name in ("M", "L")) and has_vis_7b))
+                curr_tok_7b = estimate_tokens(
+                    render_skeleton(
+                        comp,
+                        skel_sources,
+                        collapse_gaps=cg_7b,
+                        all_events_by_path=ev_by_skel_lbl_7b,
+                        position_independent=position_independent,
+                        call_edges=pkt_call_edges,
+                    )
+                )
+                callee_headroom = skel_body_budget - curr_tok_7b - 64
+                if callee_headroom >= 32:
+                    comp_idx_by_id = {ce.event.event_id: idx for idx, ce in enumerate(comp.events)}
+                    _primary_reasons_7b = frozenset(
+                        {"sidechain_key", "fm_modulator", "focus", "neighbor_guard", "reverb_1hop", "task", "synergy_fuse"}
+                    )
+                    visible_callers = [ce for ce in comp.events if ce.mode in ("full", "stub")]
+                    visible_set = {ce.event.event_id for ce in visible_callers}
+                    callee_hits: Counter[str] = Counter()
+                    primary_callee_hits: Counter[str] = Counter()
+                    for ce_c in visible_callers:
+                        cid = ce_c.event.event_id
+                        is_pri = ce_c.reason in _primary_reasons_7b
+                        for tgt in directed_call_edges.get(cid, ()):
+                            if tgt == cid or tgt in visible_set:
+                                continue
+                            ev_t = ev_by_id_all.get(tgt)
+                            if ev_t is not None and ev_t.kind in ("func", "async_func", "method"):
+                                callee_hits[tgt] += 1
+                                if is_pri:
+                                    primary_callee_hits[tgt] += 1
+                    if callee_hits:
+                        ranked_callees = sorted(
+                            callee_hits.keys(),
+                            key=lambda eid: (
+                                -primary_callee_hits[eid],
+                                -callee_hits[eid],
+                                0 if eid in comp_idx_by_id else 1,
+                                -ev_by_id_all[eid].raw_tokens,
+                                eid,
+                            ),
+                        )
+                        items_7b = list(comp.events)
+                        rescued_ids: set[str] = set()
+                        added_7b = 0
+                        changed_7b = False
+                        for eid in ranked_callees:
+                            ev_t = ev_by_id_all[eid]
+                            est_need = max(16, ev_t.stub_tokens + (14 if directed_call_edges.get(eid) else 0))
+                            if added_7b + est_need > callee_headroom:
+                                continue
+                            if eid in comp_idx_by_id:
+                                idx_c = comp_idx_by_id[eid]
+                                if items_7b[idx_c].mode == "addr":
+                                    items_7b[idx_c] = CompressedEvent(ev_t, "stub", ev_t.stub_tokens, "reverb_1hop")
+                                    added_7b += est_need
+                                    changed_7b = True
+                            else:
+                                items_7b.append(CompressedEvent(ev_t, "stub", ev_t.stub_tokens, "reverb_1hop"))
+                                rescued_ids.add(eid)
+                                added_7b += est_need
+                                changed_7b = True
+                        if changed_7b:
+                            # Restore source order within each file before Phaser
+                            orig_pos = {ev.event_id: pos for pos, ev in enumerate(skel_events)}
+                            items_7b.sort(key=lambda ce: orig_pos.get(ce.event.event_id, 10**9))
+                            comp = _rebuild_compressed(comp, items_7b)
+                            if rescued_ids:
+                                omitted_ids = [oid for oid in omitted_ids if oid not in rescued_ids]
+                                gated_ids = [gid for gid in gated_ids if gid not in rescued_ids]
+                                truncated = bool(omitted_ids)
 
             # [8] Anti-starvation floor (Blender conservative fallback / NIR assert_not_starved):
             # If the budget limiter demoted every event to `addr`, promote top task-ranked events
@@ -3793,6 +3901,7 @@ class PrismMCPServer:
                         position_independent=position_independent,
                         blind=blind_mode,
                         blind_path_order=display_files if blind_mode else None,
+                        call_edges=pkt_call_edges,
                     )
                 )
                 promoted_f = 0
@@ -3945,6 +4054,52 @@ class PrismMCPServer:
                         self._last_node_ids.pop(k, None)
                 self._last_node_ids.update(curr_nids)
 
+            # Render with libembroidery / Audacity `-N` jump-run gap collapse when truncated or M/L corpus
+            # AND at least 1 stub/full event survives (never collapse an entire packet into gap markers).
+            ev_by_skel_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in skeleton_files}
+            has_visible_sig = any(ce.mode in ("full", "stub") for ce in comp.events)
+            use_gap_collapse = bool(arguments.get("collapse_gaps", (truncated or preset_name in ("M", "L")) and has_visible_sig))
+            skel_body = render_skeleton(
+                comp,
+                skel_sources,
+                collapse_gaps=use_gap_collapse,
+                all_events_by_path=ev_by_skel_lbl,
+                position_independent=position_independent,
+                blind=blind_mode,
+                blind_path_order=display_files if blind_mode else None,
+                call_edges=pkt_call_edges,
+            ).rstrip("\n")
+            # Graceful post-reverb/post-phaser budget fit so call_edges/halo never trigger tail-chopping an entire file!
+            if estimate_tokens(skel_body) > skel_body_budget:
+                comp, post_omitted, post_trunc = _demote_compressed_to_budget(
+                    comp,
+                    skel_sources,
+                    skel_body_budget,
+                    task=task,
+                    preserve_per_file=True,
+                    blind=blind_mode,
+                    blind_path_order=display_files if blind_mode else None,
+                    call_edges=pkt_call_edges,
+                    collapse_gaps=use_gap_collapse,
+                    all_events_by_path=ev_by_skel_lbl,
+                    position_independent=position_independent,
+                )
+                if post_omitted:
+                    omitted_ids = [*omitted_ids, *post_omitted]
+                truncated = truncated or post_trunc
+                has_visible_sig = any(ce.mode in ("full", "stub") for ce in comp.events)
+                use_gap_collapse = bool(arguments.get("collapse_gaps", (truncated or preset_name in ("M", "L")) and has_visible_sig))
+                skel_body = render_skeleton(
+                    comp,
+                    skel_sources,
+                    collapse_gaps=use_gap_collapse,
+                    all_events_by_path=ev_by_skel_lbl,
+                    position_independent=position_independent,
+                    blind=blind_mode,
+                    blind_path_order=display_files if blind_mode else None,
+                    call_edges=pkt_call_edges,
+                ).rstrip("\n")
+
             # Audacity `FrameStats` (excludes unparsed 0-event files from effective ratio!)
             unparsed_tok = sum(
                 per_file_raw_tok[lbl]
@@ -3975,21 +4130,6 @@ class PrismMCPServer:
                 unparsed_tokens=unparsed_tok,
             )
 
-            # Render with libembroidery / Audacity `-N` jump-run gap collapse when truncated or M/L corpus
-            # AND at least 1 stub/full event survives (never collapse an entire packet into gap markers).
-            ev_by_skel_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in skeleton_files}
-            has_visible_sig = (frame_stats["full_kept"] + frame_stats["stub_kept"]) > 0
-            use_gap_collapse = bool(arguments.get("collapse_gaps", (truncated or preset_name in ("M", "L")) and has_visible_sig))
-            skel_body = render_skeleton(
-                comp,
-                skel_sources,
-                collapse_gaps=use_gap_collapse,
-                all_events_by_path=ev_by_skel_lbl,
-                position_independent=position_independent,
-                blind=blind_mode,
-                blind_path_order=display_files if blind_mode else None,
-                call_edges=pkt_call_edges,
-            ).rstrip("\n")
             body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
             included_ids = [ce.event.event_id for ce in comp.events]
         elif pt_text:

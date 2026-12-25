@@ -1858,7 +1858,14 @@ def test_mcp_guess_proof_params_none_normalization_and_allowed_roots_hint(tmp_pa
 
     # 4. Carbon-style guessed aliases coerce cleanly; bare string `paths` fails with actionable 1-line hint
     assert srv.tool_prism_skeleton({"path": "app.py"})["ok"] is True
-    assert srv.tool_prism_packet({"paths": ["app.py"], "query": "trace alpha beta"})["ok"] is True
+    assert srv.tool_prism_skeleton({"files": ["app.py"]})["ok"] is True
+    assert srv.tool_prism_skeleton({"file_paths": ["app.py"]})["ok"] is True
+    assert srv.tool_prism_skeleton({"path": ["app.py"]})["ok"] is True
+    assert srv.tool_prism_packet({"paths": ["app.py"], "query": "trace alpha beta", "sidechain_key_ids": "app.py::alpha"})["ok"] is True
+    assert srv.tool_prism_hydrate({"paths": ["app.py"], "lines": ["3-4"]})["ok"] is True
+    assert srv.tool_prism_hydrate({"path": "app.py", "lines": [], "start_line": 3, "end_line": 4})["ok"] is True
+    with pytest.raises(ValueError, match="single 'path' string"):
+        srv.tool_prism_hydrate({"paths": ["app.py", "other.py"], "lines": ["1-2"]})
     r_str_paths = srv.handle_message(
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "prism_skeleton", "arguments": {"paths": "app.py"}}}
     )
@@ -1908,5 +1915,23 @@ def test_budgeted_skeleton_preserves_private_defs_and_call_edges_on_wave1_t4_cor
     # Call-edge context connects native dispatch chain
     assert "-> " in skel
     assert "get_stage4_lib" in skel
+
+    # prism_packet at budget_tokens=4000 ALSO retains all 3 private defs WITHOUT tail-clipping prism/skeleton.py!
+    for pkt_task in (
+        "Trace how native C++20 acceleration dispatches across run_repo_xray (_init_xray_fused -> skeleton -> eidophone) and identify every exact location where Python fallback happens.",
+        "run_repo_xray _init_xray_fused native fallback stage4 stage3 kernel",
+    ):
+        pkt_res = srv.tool_prism_packet({"paths": paths, "task": pkt_task, "budget_tokens": 4000})
+        assert pkt_res["ok"] is True
+        assert pkt_res["packet_tokens"] <= 4000
+        pkt_txt = pkt_res["packet"]
+        assert "[clipped to budget]" not in pkt_txt
+        for sym in (
+            "_materialize_skel_batch",
+            "_extract_python_skeletons_from_fused",
+            "_extract_ast_seam_edges_stage4_native",
+        ):
+            assert f"::{sym} (" in pkt_txt, f"Expected private def {sym} in 4k packet for task {pkt_task!r}"
+        assert "-> " in pkt_txt
 
 

@@ -945,8 +945,8 @@ def parse_agy_jsonl_output(
             for d in denied_actions
         ]
         err_parts.append(f"denied_actions: {', '.join(labels)}")
-    if status and status != "SUCCESS":
-        err_parts.append(f"status={status}")
+    if res_obj is not None and status != "SUCCESS":
+        err_parts.append(f"status={status or 'MISSING'}")
 
     is_error = bool(err_parts) or (res_obj is None)
     denom = in_tok + cache_read

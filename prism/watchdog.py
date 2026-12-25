@@ -41,8 +41,8 @@ __all__ = [
 _WORD_RX = re.compile(r"[a-z_][a-z0-9_]{3,}")
 _PROGRESS_TOOL_RECEIPT_RX = re.compile(
     r"^(?:the file .+ has been updated successfully|file created successfully|"
-    r"successfully wrote|edited |updated |read .+:\s*\d+\s+lines|"
-    r"read\s*\(\{[^\n]*\}\)\s*->\s*\d+\s+lines(?:\s*,\s*\d+\s+bytes)?\s*$)",
+    r"successfully wrote|edited |updated |read .+:\s*\d+\s+lines?|"
+    r"(?:read|read_file|view_file)\s*\(\{[^\n]*\)\s*->\s*\d+\s+lines?(?:\s*,\s*\d+\s+bytes?)?\s*$)",
     re.IGNORECASE,
 )
 _EDIT_RECEIPT_RX = re.compile(

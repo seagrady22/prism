@@ -516,8 +516,9 @@ def _map_agy_tool_call(
         if "/mcp/prism/" in norm_p:
             return "ToolSearch", {"query": f"prism:{Path(norm_p).name}", "schema_path": norm_p}, "mcp_discovery"
         # Classify spilled MCP tool outputs as MCP follow-up (OTH), never raw repo RD!
+        # Match exact step index when known (never misclassifying non-MCP run_command/grep spills).
         m_spill = _AGY_SPILL_OUTPUT_RX.search(norm_p)
-        if m_spill and (int(m_spill.group(1)) in mcp_step_indices or saw_mcp_call):
+        if m_spill and (int(m_spill.group(1)) in mcp_step_indices or (not mcp_step_indices and saw_mcp_call)):
             return "mcp_output_read", {"step": int(m_spill.group(1)), "file_path": norm_p}, "mcp_spill_read"
         out: dict[str, Any] = {"file_path": raw_p}
         sline = params.get("StartLine", params.get("offset"))
@@ -962,53 +963,63 @@ def ingest_tag_team_dir(path: str | Path) -> list[DriverTrip]:
                 raw_txt = read_text_file(raw_by_worker[wid]).strip()
                 if "\n--- STDERR ---\n" in raw_txt:
                     raw_txt = raw_txt.split("\n--- STDERR ---\n", 1)[0].strip()
+                # Parse JSON lines cleanly (handles single-line AND multi-line Codex/agy NDJSON, plus leading non-JSON warnings)
+                ndjson_objs: list[dict[str, Any]] = []
+                for ln in raw_txt.splitlines():
+                    s = ln.strip()
+                    if s.startswith("{") and s.endswith("}"):
+                        try:
+                            rec = json.loads(s)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(rec, dict):
+                            ndjson_objs.append(rec)
+                single_obj: dict[str, Any] | None = None
                 if raw_txt.startswith("{"):
                     try:
-                        obj = json.loads(raw_txt)
+                        parsed_single = json.loads(raw_txt)
+                        if isinstance(parsed_single, dict):
+                            single_obj = parsed_single
                     except json.JSONDecodeError:
-                        obj = None
-                    if isinstance(obj, dict):
-                        mu = obj.get("modelUsage") if isinstance(obj.get("modelUsage"), dict) else {}
-                        models = sorted(str(k) for k in mu.keys() if isinstance(k, str) and k.strip())
-                        raw_model = models[0] if models else _recover_tag_team_worker_model(rdir, wid)
-                        u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
-                        in_t = int(u.get("input_tokens") or 0)
-                        cc_t = int(u.get("cache_creation_input_tokens") or 0)
-                        cr_t = int(u.get("cache_read_input_tokens") or 0)
-                        out_t = int(u.get("output_tokens") or 0)
-                        denom = in_t + cc_t + cr_t
-                        raw_meta = {
-                            "num_turns": int(obj.get("num_turns") or 0),
-                            "total_cost_usd": float(obj.get("total_cost_usd") or 0.0),
-                            "input_tokens": in_t,
-                            "cache_creation_tokens": cc_t,
-                            "cache_read_tokens": cr_t,
-                            "output_tokens": out_t,
-                            "cache_hit_pct": round(100.0 * cr_t / denom, 1) if denom > 0 else None,
-                            "subtype": str(obj.get("subtype") or ""),
-                            "permission_denials": len(obj.get("permission_denials") or []),
-                        }
-                    else:
-                        # Multi-line NDJSON `.raw.log` (Codex exec --json or agy stream-json)
-                        ndjson_objs: list[dict[str, Any]] = []
-                        for ln in raw_txt.splitlines():
-                            s = ln.strip()
-                            if s.startswith("{") and s.endswith("}"):
-                                try:
-                                    rec = json.loads(s)
-                                except json.JSONDecodeError:
-                                    continue
-                                if isinstance(rec, dict):
-                                    ndjson_objs.append(rec)
-                        if ndjson_objs and any(o.get("type") in _CODEX_EVENT_TYPES for o in ndjson_objs):
-                            raw_runner = "codex"
-                            raw_model = _recover_tag_team_worker_model(rdir, wid) or "codex"
-                            raw_meta, raw_maneuvers = _parse_codex_raw_log(ndjson_objs)
-                        elif ndjson_objs and any(o.get("event") in ("init", "step_update", "result") for o in ndjson_objs):
-                            agy_trips = ingest_agy_stream(raw_by_worker[wid])
-                            if agy_trips and wid not in audit_by_worker:
-                                trips.extend(agy_trips)
-                                continue
+                        single_obj = None
+                if single_obj is not None and not ndjson_objs:
+                    ndjson_objs = [single_obj]
+
+                if ndjson_objs and any(o.get("type") in _CODEX_EVENT_TYPES for o in ndjson_objs):
+                    raw_runner = "codex"
+                    raw_model = _recover_tag_team_worker_model(rdir, wid) or "codex"
+                    raw_meta, raw_maneuvers = _parse_codex_raw_log(ndjson_objs)
+                elif ndjson_objs and any(o.get("event") in ("init", "step_update", "result") for o in ndjson_objs):
+                    raw_runner = "agy"
+                    agy_trips = ingest_agy_stream(raw_by_worker[wid])
+                    if agy_trips:
+                        if wid not in audit_by_worker:
+                            trips.extend(agy_trips)
+                            continue
+                        raw_model = agy_trips[0].model or _recover_tag_team_worker_model(rdir, wid)
+                        raw_meta = dict(agy_trips[0].summary_metrics)
+                elif isinstance(single_obj, dict):
+                    obj = single_obj
+                    mu = obj.get("modelUsage") if isinstance(obj.get("modelUsage"), dict) else {}
+                    models = sorted(str(k) for k in mu.keys() if isinstance(k, str) and k.strip())
+                    raw_model = models[0] if models else _recover_tag_team_worker_model(rdir, wid)
+                    u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+                    in_t = int(u.get("input_tokens") or 0)
+                    cc_t = int(u.get("cache_creation_input_tokens") or 0)
+                    cr_t = int(u.get("cache_read_input_tokens") or 0)
+                    out_t = int(u.get("output_tokens") or 0)
+                    denom = in_t + cc_t + cr_t
+                    raw_meta = {
+                        "num_turns": int(obj.get("num_turns") or 0),
+                        "total_cost_usd": float(obj.get("total_cost_usd") or 0.0),
+                        "input_tokens": in_t,
+                        "cache_creation_tokens": cc_t,
+                        "cache_read_tokens": cr_t,
+                        "output_tokens": out_t,
+                        "cache_hit_pct": round(100.0 * cr_t / denom, 1) if denom > 0 else None,
+                        "subtype": str(obj.get("subtype") or ""),
+                        "permission_denials": len(obj.get("permission_denials") or []),
+                    }
 
             if wid in audit_by_worker:
                 at = ingest_audit_ledger(audit_by_worker[wid])

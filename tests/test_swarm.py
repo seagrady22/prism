@@ -949,6 +949,15 @@ def test_build_agy_argv_and_parse_agy_jsonl_detects_denied_actions_fail_closed(
     t_tr = parse_agy_jsonl_output(trunc_stream)
     assert t_tr is not None and t_tr["is_error"] is True
 
+    # Missing/empty result.status MUST fail closed (never treated as clean SUCCESS!)
+    missing_status_stream = "\n".join([
+        json.dumps({"event": "init", "conversation_id": "c-ms", "init": {"model": "gemini-4-neon-medium"}}),
+        json.dumps({"event": "result", "result": {"conversation_id": "c-ms", "status": "", "response": ""}}),
+    ])
+    t_ms = parse_agy_jsonl_output(missing_status_stream)
+    assert t_ms is not None and t_ms["is_error"] is True
+    assert "status=MISSING" in t_ms["error_message"]
+
     # 4. End-to-end run_swarm(runner="agy") treats exit-0 denied_actions stream as ok=False!
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -962,6 +971,8 @@ def test_build_agy_argv_and_parse_agy_jsonl_detects_denied_actions_fail_closed(
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
         "assert '--disable-slash-commands' not in sys.argv\n"
+        "# Brief already passed via -p <prompt>; stdin MUST NOT duplicate the brief!\n"
+        "assert sys.stdin.read() == ''\n"
         "if os.environ.get('FAKE_AGY_DENY') == '1':\n"
         "    print(json.dumps({'event': 'init', 'conversation_id': 'c-1', 'init': {'model': 'claude-sonnet-5-5-medium'}}))\n"
         "    print(json.dumps({'event': 'result', 'result': {'conversation_id': 'c-1', 'status': 'SUCCESS', 'response': '', 'denied_actions': [{'action': 'mcp'}]}}))\n"

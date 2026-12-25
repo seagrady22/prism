@@ -856,6 +856,41 @@ def test_spl_helix_reserves_code_paths_ro_compile_and_fails_closed_on_empty_work
     bad_res = run_spl_gate(bad_spec)
     assert bad_res["ok"] is False and bad_res["status"] == "SPL_EMPTY_WORKLOAD"
 
+    # RO-safe compile(f.read_bytes(), ...) handles UTF-8 BOM & PEP 263 encoding cookies without writing __pycache__
+    ro_enc = tmp_path / "ro_enc"
+    ro_enc.mkdir()
+    (ro_enc / "bom.py").write_bytes(b"\xef\xbb\xbfdef bom_ok():\n    return 1\n")
+    (ro_enc / "pep263.py").write_bytes(b"# -*- coding: latin-1 -*-\nLABEL = 'caf\xe9'\n")
+    ro_enc.chmod(0o555)
+    try:
+        enc_cmd = spec["guest_cmd"].replace("/workspace/repo", str(ro_enc))
+        p_enc = subprocess.run(enc_cmd, shell=True, capture_output=True, text=True)
+        assert p_enc.returncode == 0, p_enc.stderr
+        assert "SPL_OK py_files=2" in p_enc.stdout
+        assert not (ro_enc / "__pycache__").exists()
+    finally:
+        ro_enc.chmod(0o755)
+
+    # "." is rejected and inner "./" path segments deduplicate cleanly
+    with pytest.raises(ValueError, match="SPL_EMPTY_WORKLOAD"):
+        build_spl_helix_spec(repo, ac_paths=[], code_paths=["."])
+    dedup_spec = build_spl_helix_spec(repo, ac_paths=[], code_paths=["prism/./helix_spl.py", "prism/helix_spl.py"])
+    assert dedup_spec["mounted_code_paths"] == ["prism/helix_spl.py"]
+
+    # run_per_agent_spl_pool also fails closed pre-exec when a unit has requested_code_count>0 & 0 mounted code
+    from prism.helix_spl import reconcile_helix_verdicts, run_per_agent_spl_pool
+
+    pool_res = run_per_agent_spl_pool(
+        {"units": [{"slot": 0, "slot_id": "S0", "spl": bad_spec}]},
+        cpu_slots=1,
+    )
+    assert pool_res["ok"] is False
+    assert pool_res["units"][0]["status"] == "SPL_EMPTY_WORKLOAD"
+
+    # reconcile_helix_verdicts MUST NOT return UNANIMOUS_HOLDS when goalpost_integrity is UNSPECIFIED
+    r_unspec = reconcile_helix_verdicts([{"slot_id": "S0", "verdict": "HOLDS", "goalpost_integrity": "UNSPECIFIED"}])
+    assert r_unspec["ok"] is False and r_unspec["consensus"] == "INCOMPLETE"
+
 
 def test_double_helix_triad_preserves_distinct_per_strand_briefs(tmp_path: Path) -> None:
     """Fix 4: Double-Helix claude+codex must NEVER concatenate Strand A (0°) and Strand B (180°) into one brief."""

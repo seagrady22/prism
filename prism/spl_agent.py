@@ -976,7 +976,7 @@ class SPLGuestToolbox:
 # ---------------------------------------------------------------------------
 
 
-_LINE_LEAD = r"^\s*(?:[-*]\s*)?(?:\*{1,2})?"
+_LINE_LEAD = r"^\s*(?:(?:[-*]|\d+[.)])\s*)?(?:\*{1,2}|`)?"
 _MOTION_VALS = (
     r"CODE_BURN_DOWN|AC_EXPANDING|AC_GOALPOST_SHIFT|CO_EVOLVING|CODE_CHURN_NO_BURN|CODE_PRE_AC|UNVERIFIED"
 )
@@ -988,11 +988,11 @@ def _build_field_rx(field_name: str, values_pat: str) -> re.Pattern[str]:
     return re.compile(
         _LINE_LEAD
         + field_name
-        + r"(?:\*{1,2})?\s*(?:[:=]\s*\*{0,2}("
+        + r"(?:\*{1,2}|`)?\s*(?:[:=](?:\*{1,2}|`)?\s*(?:\*{1,2}|`)?("
         + values_pat
-        + r")\b(?!\s*\|)|\(\s*\*{0,2}("
+        + r")\b(?:\*{1,2}|`)?(?!\s*[|/])|\(\s*(?:\*{1,2}|`)?("
         + values_pat
-        + r")\*{0,2}\s*\))",
+        + r")(?:\*{1,2}|`)?\s*\))",
         re.IGNORECASE | re.MULTILINE,
     )
 
@@ -1001,7 +1001,8 @@ _MOTION_RX = _build_field_rx("motion", _MOTION_VALS)
 _GOALPOST_RX = _build_field_rx("goalpost_integrity", _GOALPOST_VALS)
 _VERDICT_RX = _build_field_rx("verdict", _VERDICT_VALS)
 _NEXT_CASE_RX = re.compile(
-    _LINE_LEAD + r"next_distinguishing_case(?:\*{1,2})?\s*(?:[:=]\s*([^\n]+)|\(\s*([^\n]+?)\s*\)\s*$)",
+    _LINE_LEAD
+    + r"next_distinguishing_case(?:\*{1,2}|`)?\s*(?:[:=](?:\*{1,2}|`)?\s*([^\n]+)|\(\s*([^\n]+?)\s*\)\.?\s*$)",
     re.IGNORECASE | re.MULTILINE,
 )
 

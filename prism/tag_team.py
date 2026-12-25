@@ -661,7 +661,9 @@ def run_tag_team(
                 errors="replace",
             )
             try:
-                stdout_txt, stderr_txt = proc.communicate(input=w.brief_text, timeout=timeout_seconds)
+                # When agy already received the brief via `-p <prompt>`, don't pipe it a second time on stdin!
+                stdin_payload = None if (w_runner == "agy" and len(w.brief_text) <= 60_000) else w.brief_text
+                stdout_txt, stderr_txt = proc.communicate(input=stdin_payload, timeout=timeout_seconds)
             except subprocess.TimeoutExpired as exc:
                 # Kill everything it started too, so a prism-mcp grandchild never holds the pipes open
                 stop_worker(proc)

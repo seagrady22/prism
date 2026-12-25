@@ -2459,7 +2459,7 @@ def _format_call_edge_suffix(
     raw_targets = call_edges.get(ev.event_id)
     if not raw_targets:
         return ""
-    filtered: list[tuple[int, int, str]] = []
+    filtered: list[tuple[int, int, int, str]] = []
     seen_short: set[str] = set()
     for tgt in raw_targets:
         if tgt == ev.event_id:

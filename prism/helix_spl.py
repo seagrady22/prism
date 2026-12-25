@@ -92,18 +92,22 @@ def _validate_pkg_lock_outside_root(pkg_lock: Path, repo_dir: Path) -> None:
 
 def _normalize_mount_relpath(raw: str) -> str | None:
     """Normalize a repo-relative SPL mount path and reject traversal, absolute, or denied paths."""
-    norm = str(raw or "").strip().replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
+    raw_s = str(raw or "").strip().replace("\\", "/")
+    while raw_s.startswith("./"):
+        raw_s = raw_s[2:]
     if (
-        not norm
-        or "\x00" in norm
-        or norm.startswith("/")
-        or Path(norm).is_absolute()
-        or (len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha())
-        or ".." in Path(norm).parts
-        or _matches_deny_list(norm)
+        not raw_s
+        or raw_s == "."
+        or "\x00" in raw_s
+        or raw_s.startswith("/")
+        or Path(raw_s).is_absolute()
+        or (len(raw_s) >= 2 and raw_s[1] == ":" and raw_s[0].isalpha())
+        or ".." in Path(raw_s).parts
+        or _matches_deny_list(raw_s)
     ):
+        return None
+    norm = Path(raw_s).as_posix()
+    if not norm or norm == "." or norm.startswith("/") or ".." in Path(norm).parts or _matches_deny_list(norm):
         return None
     return norm
 
@@ -115,14 +119,14 @@ def _build_ro_python_compile_cmd(*, require_py_files: bool = True) -> str:
             "import pathlib, sys; "
             'fs=sorted(pathlib.Path("/workspace/repo").rglob("*.py")); '
             'fs or sys.exit("SPL_EMPTY_WORKLOAD: 0 .py files mounted in /workspace/repo"); '
-            '[compile(f.read_text(encoding="utf-8"), str(f), "exec") for f in fs]; '
+            '[compile(f.read_bytes(), str(f), "exec") for f in fs]; '
             'print(f"SPL_OK py_files={len(fs)}")'
         )
     else:
         script = (
             "import pathlib; "
             'fs=sorted(pathlib.Path("/workspace/repo").rglob("*.py")); '
-            '[compile(f.read_text(encoding="utf-8"), str(f), "exec") for f in fs]; '
+            '[compile(f.read_bytes(), str(f), "exec") for f in fs]; '
             'print(f"SPL_OK py_files={len(fs)}")'
         )
     return f"python3 -c {shlex.quote(script)}"
@@ -780,6 +784,14 @@ def run_per_agent_spl_pool(
         spec = u["spl"]
         t0 = time.perf_counter()
         updated_spl = dict(spec)
+        if int(spec.get("requested_code_count") or 0) > 0 and not (spec.get("mounted_code_paths") or []):
+            updated_spl["wall_s"] = 0.0
+            updated_spl["exit_code"] = 2
+            updated_spl["stdout_tail"] = ""
+            updated_spl["stderr_tail"] = "SPL_EMPTY_WORKLOAD: code_paths requested but 0 target code files mounted."
+            updated_spl["status"] = "SPL_EMPTY_WORKLOAD"
+            updated_spl["ok"] = False
+            return {**u, "ok": False, "status": "SPL_EMPTY_WORKLOAD", "spl": updated_spl}
         try:
             proc = subprocess.run(spec["argv"], capture_output=True, text=True, timeout=timeout, errors="replace")
         except subprocess.TimeoutExpired as exc:
@@ -866,7 +878,7 @@ def reconcile_helix_verdicts(
     after_slots = [v for v in slot_verdicts if v.get("snapshot_role") == "after"]
 
     has_drift = "DRIFT" in goalposts
-    has_unverified_goalpost = "UNVERIFIED" in goalposts
+    has_unverified_goalpost = any(g != "INTACT" for g in goalposts)
     has_fault = "FAULT" in verdicts
     has_unspecified = any(v in ("UNSPECIFIED", "UNVERIFIED") for v in verdicts)
     # Match before->after per partner when partner is recorded; otherwise require unanimous before HOLDS + after FAULT

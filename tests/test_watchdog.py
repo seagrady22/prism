@@ -277,6 +277,9 @@ def test_watchdog_accepts_paginated_read_receipts_but_trips_on_repeated_mcp_erro
         'Read({"file_path": "/repo/prism/eidophone.py", "limit": 800, "offset": 1601}) -> 3133 lines, 125235 bytes',
         'Read({"file_path": "/repo/prism/eidophone.py", "limit": 800, "offset": 2401}) -> 3133 lines, 125235 bytes',
         'Read({"file_path": "/repo/prism/skeleton.py", "limit": 800, "offset": 1}) -> 3072 lines',
+        'Read({"file_path": "/repo/prism/one.py"}) -> 1 line, 12 bytes',
+        'Read({"file_path": "/very/long/truncated/path/without/closing/brace) -> 500 lines, 12000 bytes',
+        'read_file({"Path": "/repo/prism/cli.py", "StartLine": 1, "EndLine": 800}) -> 2036 lines, 93740 bytes',
     ]
     for i, receipt in enumerate(pages):
         wd_ok.observe("assistant", f"Inspecting unique_chunk_{i} dispatch_path_{i} symbol_table_{i}")

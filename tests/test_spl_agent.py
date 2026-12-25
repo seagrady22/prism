@@ -552,9 +552,27 @@ def test_parse_agent_verdict_blocks_live_t2_hijack_and_preserves_parenthesized_n
     assert pv_tpl["goalpost_integrity"] == "UNSPECIFIED"
     assert pv_tpl["motion"] == "UNSPECIFIED"
 
-    # Parenthesized next_distinguishing_case with inner parens stays intact
+    # Parenthesized next_distinguishing_case with inner parens stays intact (with or without trailing period)
     pv_nc_paren = parse_agent_verdict("next_distinguishing_case(check foo(1, 2) == 3)\n")
     assert pv_nc_paren["next_distinguishing_case"] == "check foo(1, 2) == 3"
+    pv_nc_dot = parse_agent_verdict("next_distinguishing_case(check foo(1, 2) == 3).\n")
+    assert pv_nc_dot["next_distinguishing_case"] == "check foo(1, 2) == 3"
+
+    # Markdown bold colon (`- **verdict:** HOLDS`), backticks, numbered lists, and slash-template rejection
+    md_reply = (
+        "- **verdict:** `HOLDS`\n"
+        "- **motion:** `CODE_BURN_DOWN`\n"
+        "- **goalpost_integrity:** `INTACT`\n"
+        "- **next_distinguishing_case:** run test (a) with (b)\n"
+    )
+    pv_md = parse_agent_verdict(md_reply)
+    assert pv_md["verdict"] == "HOLDS"
+    assert pv_md["motion"] == "CODE_BURN_DOWN"
+    assert pv_md["goalpost_integrity"] == "INTACT"
+    assert pv_md["next_distinguishing_case"] == "run test (a) with (b)"
+
+    assert parse_agent_verdict("1. verdict: FAULT\n")["verdict"] == "FAULT"
+    assert parse_agent_verdict("verdict: HOLDS / FAULT\n")["verdict"] == "UNSPECIFIED"
 
     # run_spl_agent_loop MUST fail closed when goalpost_integrity is UNVERIFIED or UNSPECIFIED (require INTACT!)
     repo = _make_sample_repo(tmp_path)
