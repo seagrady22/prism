@@ -2575,8 +2575,12 @@ def _render_collapsed_body(
     for ce in compressed.events:
         by_path.setdefault(ce.event.path, []).append(ce)
 
-    # What stays a visible entry: everything, unless gaps collapse -- then `addr` entries are elided
+    # What stays a visible entry: everything, unless gaps collapse without a separate
+    # `all_events_by_path` universe -- in that legacy mode contiguous `addr` runs are elided
     # (a lone `addr` between visible entries is cheaper than its marker and stays as it is).
+    # When `all_events_by_path` IS supplied (e.g. budgeted packets/skeletons), every event in
+    # `compressed.events` (including kept `addr` entries) stays visible and ONLY truly dropped
+    # events from `all_events_by_path` collapse into gap markers.
     visible: set[str] = {ce.event.event_id for ce in compressed.events}
     lead: dict[str, list[str]] = {}            # path -> markers before its first rendered entry
     trail: dict[str, list[str]] = {}           # event_id -> markers right after that entry
@@ -2585,15 +2589,19 @@ def _render_collapsed_body(
         universe: dict[str, list[SkeletonEvent | CompressedEvent]] = {p: list(v) for p, v in by_path.items()}
         for p, evs in (all_events_by_path or {}).items():
             universe.setdefault(p, []).extend(evs)
-        present_addr = {ce.event.event_id: ce for ce in compressed.events if ce.mode == "addr"}
-        kept = [ce for ce in compressed.events if ce.mode != "addr"]
+        if all_events_by_path:
+            present_addr: dict[str, CompressedEvent] = {}
+            kept = list(compressed.events)
+        else:
+            present_addr = {ce.event.event_id: ce for ce in compressed.events if ce.mode == "addr"}
+            kept = [ce for ce in compressed.events if ce.mode != "addr"]
         runs = collapse_elided_gap_runs(kept, universe)
         for p, p_runs in runs.items():
             plain = {(e.event if isinstance(e, CompressedEvent) else e).event_id: (e.event if isinstance(e, CompressedEvent) else e) for e in universe[p]}
             kept_p = sorted((ce.event for ce in kept if ce.event.path == p), key=lambda e: (e.start_line, e.end_line))
             markers: list[tuple[int, str]] = []
             for run in p_runs:
-                if run[2] == 1:
+                if run[2] == 1 and present_addr:
                     lone = next(
                         (e for e in plain.values() if e.event_id in present_addr and (e.start_line, e.end_line) == run[:2]),
                         None,
@@ -2606,7 +2614,7 @@ def _render_collapsed_body(
                     if run[0] <= e.start_line and e.end_line <= run[1]:
                         if e.event_id in present_addr:
                             visible.discard(e.event_id)
-                        if radiation_badges and p in sources_by_path:
+                        if radiation_badges and p in sources_by_path and e.event_id not in visible:
                             pre_l = lines_by_path.get(p) if lines_by_path is not None else None
                             rad_e = measure_event_radiation(e, sources_by_path[p], lines=pre_l)
                             for b in rad_e.badges:
@@ -2706,9 +2714,11 @@ def render_skeleton(
     their volatile `(Lstart-Lend)`, so inserting lines near the top of a file leaves the rendered line
     of every untouched symbol below byte-identical. `full` entries keep their line range.
 
-    `collapse_gaps` (opt-in, off by default): each contiguous run of elided entries (two or more
-    `addr` entries, plus any entry of `all_events_by_path` that was gated out of `compressed`)
-    becomes one marker `# [-{n_lines}L: L{s}-L{e}, {count} elided]`.
+    `collapse_gaps` (opt-in, off by default): when `all_events_by_path` is provided, every entry
+    retained in `compressed` (including compact `[BAND:addr]` entries) stays visible and each
+    contiguous run of truly dropped/omitted entries becomes one marker
+    `# [-{n_lines}L: L{s}-L{e}, {count} elided]`. Without `all_events_by_path`, contiguous runs of
+    two or more `addr` entries collapse into markers.
     """
     if blind:
         from prism.blind_prime import render_blind_skeleton

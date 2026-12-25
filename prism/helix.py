@@ -165,7 +165,7 @@ __all__ = [
 ]
 
 HELIX_MODES: tuple[str, ...] = ("helix", "double-helix", "quad-helix")
-SINGLE_PARTNERS: tuple[str, ...] = ("claude", "codex", "gemini")
+SINGLE_PARTNERS: tuple[str, ...] = ("claude", "codex", "gemini", "agy")
 DEFAULT_DOUBLE_PARTNERS: tuple[str, str] = ("claude", "codex")
 DEFAULT_QUAD_PARTNERS: tuple[str, str, str, str] = ("claude", "codex", "claude", "codex")
 
@@ -2118,7 +2118,7 @@ def _download_https_capped(url: str, *, max_bytes: int = 5_000_000, timeout: int
         from importlib.metadata import version as _pkg_version
         _prism_ver = _pkg_version("prism-tokens")
     except Exception:
-        _prism_ver = "0.22.0"
+        _prism_ver = "0.23.0"
 
     _validate_public_https_url(url)
     opener = urllib.request.build_opener(_SafeHTTPSRedirectHandler())
@@ -2895,6 +2895,7 @@ def _dispatch_pool_or_staggered_tag_team(
                 "angle_deg": sl.get("azimuth_deg"),
                 "hindsight_blind": bool(sl.get("hindsight_blind", False)),
                 "vbap_files": sl.get("vbap_files") or [],
+                "brief_task": str(sl.get("brief") or ""),
                 "snapshot_root": u.get("snapshot_root"),
                 "virtio_proxy": u.get("virtio_proxy"),
                 "spl_status": u.get("status", (u.get("spl") or {}).get("status")),
@@ -2995,6 +2996,7 @@ def _dispatch_pool_or_staggered_tag_team(
             "angle_deg": sl.get("azimuth_deg"),
             "hindsight_blind": bool(sl.get("hindsight_blind", False)),
             "vbap_files": sl.get("vbap_files") or [],
+            "brief_task": str(sl.get("brief") or ""),
             "snapshot_root": str(slot_root),
             "sliding_window_cache_key": sl.get("sliding_window_cache_key"),
             "result": res_k,
@@ -3314,7 +3316,7 @@ def run_helix(
                 }
             ]
         prov_map = (
-            {{"claude": "anthropic", "codex": "openai", "gemini": "gemini"}[partner_runner]: model}
+            {{"claude": "anthropic", "codex": "openai", "gemini": "gemini", "agy": "gemini"}[partner_runner]: model}
             if model
             else None
         )
@@ -3450,6 +3452,7 @@ def run_helix(
             "partner_count": 1,
             "partner_angle_deg": partner_angle,
             "run_id": tt_res.get("run_id"),
+            "brief_task": helix_task,
             "result": tt_res,
         }
     else:
@@ -4059,7 +4062,7 @@ def main(argv: Sequence[str] | None = None, *, default_subcmd: str = "orbit") ->
 
     p_orbit = sub.add_parser("orbit", aliases=["run"], help="Single Helix: git-branch AC 0.20 support + SPL + 1 Tag-Team partner.")
     _add_orbit_args(p_orbit)
-    p_orbit.add_argument("--partner", default="claude", help="Single additional Tag-Team partner model: claude, codex, or gemini (default: claude).")
+    p_orbit.add_argument("--partner", default="claude", help="Single additional Tag-Team partner model: claude, codex, gemini, or agy (default: claude).")
     p_orbit.add_argument("--model", default=None, help="Optional model override for the single partner runner.")
 
     for sub_name, def_models, help_s in (

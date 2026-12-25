@@ -309,4 +309,3 @@ def test_watchdog_accepts_paginated_read_receipts_but_trips_on_repeated_mcp_erro
             'Read({"file_path": "/repo/prism/cli.py", "offset": 1}) -> ERROR: Permission denied outside workspace',
         )
     assert v_re.stuck_tool_loops >= 2 and v_re.status == "trip"
-

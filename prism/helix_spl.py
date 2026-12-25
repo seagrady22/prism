@@ -772,7 +772,7 @@ def run_per_agent_spl_pool(
     """Execute 1 isolated SPL instance per agent in parallel, then verify the host forensic ledger."""
     units = list(pool_spec.get("units") or [])
     if not units:
-        return {**pool_spec, "ok": True, "status": "EMPTY_POOL", "units": []}
+        return {**pool_spec, "ok": False, "status": "EMPTY_POOL", "units": []}
 
     host = units[0]["spl"].get("spl_host")
     if not host or not Path(host).is_file():

@@ -1041,4 +1041,3 @@ def test_render_skeleton_call_edges_and_private_def_stub_priority() -> None:
     # Blind mode ignores call_edges (zero identifier leakage)
     blind_out = render_skeleton(comp_stub, sources, blind=True, call_edges=edges)
     assert "_low_level_helper" not in blind_out
-

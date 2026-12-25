@@ -931,11 +931,12 @@ def test_build_agy_argv_and_parse_agy_jsonl_detects_denied_actions_fail_closed(
     ok_stream = "\n".join([
         json.dumps({"event": "init", "conversation_id": "c-ok", "init": {"model": "gemini-4-neon-medium"}}),
         json.dumps({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "call_mcp_tool", "tool_info": {"parameters": {"ServerName": "prism", "ToolName": "prism_skeleton"}}}}),
+        json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "mcp_prism_prism_spectrum", "tool_info": {"parameters": {"paths": ["a.py"]}}}}),
         json.dumps({"event": "result", "result": {"conversation_id": "c-ok", "status": "SUCCESS", "response": "verdict: HOLDS", "num_turns": 2, "usage": {"input_tokens": 1000, "cache_read_tokens": 3000, "output_tokens": 100}, "denied_actions": []}}),
     ])
     t_ok = parse_agy_jsonl_output(ok_stream)
     assert t_ok is not None and t_ok["is_error"] is False
-    assert t_ok["prism_mcp_calls"] == 1 and t_ok["cache_hit_pct"] == 75.0
+    assert t_ok["prism_mcp_calls"] == 2 and t_ok["cache_hit_pct"] == 75.0
 
     denied_stream = "\n".join([
         json.dumps({"event": "init", "conversation_id": "c-deny", "init": {"model": "claude-sonnet-5-5-medium"}}),
@@ -993,7 +994,3 @@ def test_build_agy_argv_and_parse_agy_jsonl_detects_denied_actions_fail_closed(
     assert deny_run["ok"] is False
     assert deny_run["results"][0]["ok"] is False
     assert deny_run["results"][0]["agy_telemetry"]["is_error"] is True
-
-
-
-

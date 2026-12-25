@@ -1105,4 +1105,25 @@ def test_replay_schema_validation_codex_ndjson_and_native_agy_stream_ingestion(t
     assert sp_trips[0].summary_metrics["mcp_spill_reads"] == 0
     assert [m.verb for m in sp_trips[0].maneuvers] == ["SKL", "SH", "RD"]
 
-
+    # 6. Direct-bound `agy` MCP tool names (`mcp_prism_<tool>` & `mcp__prism__<tool>`) count as Prism calls + spill tracking
+    direct_dir = tmp_path / "agy_direct_mcp"
+    direct_dir.mkdir()
+    direct_lines = [
+        {"event": "init", "conversation_id": "conv-dm1", "init": {"model": "gemini-4-neon-medium", "cwd": "/repo"}},
+        {"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "agent_response", "duration_seconds": 0.4}},
+        {"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "read_file", "duration_seconds": 0.1, "tool_info": {"name": "read_file", "parameters": {"Path": "/repo/a.py"}}}},
+        {"event": "step_update", "step_update": {"step_index": 3, "state": "ERROR", "step_type": "tool", "tool_name": "mcp_prism_prism_spectrum", "duration_seconds": 0.2, "tool_info": {"name": "mcp_prism_prism_spectrum", "parameters": {"paths": ["/repo/a.py"]}, "error": {"message": "Access denied"}}}},
+        {"event": "step_update", "step_update": {"step_index": 4, "state": "DONE", "step_type": "tool", "tool_name": "mcp__prism__prism_hydrate", "duration_seconds": 0.2, "tool_info": {"name": "mcp__prism__prism_hydrate", "parameters": {"path": "/repo/a.py", "lines": ["1-5"]}}}},
+        {"event": "step_update", "step_update": {"step_index": 5, "state": "DONE", "step_type": "tool", "tool_name": "read_file", "duration_seconds": 0.1, "tool_info": {"name": "read_file", "parameters": {"Path": "/home/u/.gemini/antigravity-cli/brain/xyz/.system_generated/steps/4/output.txt"}}}},
+        {"event": "result", "result": {"conversation_id": "conv-dm1", "status": "SUCCESS", "response": "done", "duration_seconds": 1.2}},
+    ]
+    (direct_dir / "stream.jsonl").write_text("\n".join(json.dumps(x) for x in direct_lines) + "\n", encoding="utf-8")
+    dm_trips = ingest_agy_stream(direct_dir / "stream.jsonl")
+    assert len(dm_trips) == 1
+    assert dm_trips[0].summary_metrics["prism_available"] is True
+    assert dm_trips[0].summary_metrics["mcp_spill_reads"] == 1
+    assert [m.verb for m in dm_trips[0].maneuvers] == ["RD", "SPC", "HYD", "OTH"]
+    dm_fp = build_fingerprint("gemini-4-neon-medium", dm_trips)
+    assert dm_fp.prism_maneuvers == 2
+    assert dm_fp.prism_verb_counts == {"SPC": 1, "HYD": 1}
+    assert dm_fp.axes["prism_adoption"] > 0.0

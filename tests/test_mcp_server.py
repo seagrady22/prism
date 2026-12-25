@@ -1934,4 +1934,157 @@ def test_budgeted_skeleton_preserves_private_defs_and_call_edges_on_wave1_t4_cor
             assert f"::{sym} (" in pkt_txt, f"Expected private def {sym} in 4k packet for task {pkt_task!r}"
         assert "-> " in pkt_txt
 
+    # Wave 2 regression: exact 4-file corpus @ 4k has 0 swallowed addr events AND 0 bogus lexical call-edge collisions!
+    w2_task = (
+        "Trace how native C++20 acceleration dispatches across run_repo_xray "
+        "(_init_xray_fused -> skeleton -> eidophone) and where fallback happens"
+    )
+    w2_res = srv.tool_prism_packet({"paths": paths, "task": w2_task, "budget_tokens": 4000})
+    assert w2_res["ok"] is True
+    assert w2_res["packet_tokens"] <= 4000
+    w2_pkt = w2_res["packet"]
+    assert "[clipped to budget]" not in w2_pkt
+    vis_full = len(re.findall(r"^\[[A-Z_]+:full\] ", w2_pkt, re.M))
+    vis_stub = len(re.findall(r"^\[[A-Z_]+:stub\] ", w2_pkt, re.M))
+    vis_addr = len(re.findall(r"^\[[A-Z_]+:addr\] ", w2_pkt, re.M))
+    assert vis_full + vis_stub + vis_addr == w2_res["included_events"]
+    assert vis_addr == w2_res["frame_stats"]["addr_kept"]
+    assert "PackedBytesArena.add" not in w2_pkt
+    assert not re.search(r"->[^\n]*_FilesByName\.module", w2_pkt)
+    assert not re.search(r"->[^\n]*_FilesByName\.header", w2_pkt)
 
+
+def test_prism_packet_ast_call_edges_eliminate_lexical_collisions_and_keep_nonpy_fallback(tmp_path: Path) -> None:
+    """Wave 2 Fix 2: Python files use AST-scoped edges (no set.add / f-string collisions); non-Python keeps lexical fallback."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    filler_fn = "\n".join(f"    acc += {i}" for i in range(60))
+    filler_m = "\n".join(f"        acc += {i}" for i in range(60))
+    (repo / "arena.py").write_text(
+        "class PackedBytesArena:\n"
+        "    def add(self, data: bytes) -> int:\n"
+        "        acc = len(data)\n"
+        f"{filler_m}\n"
+        "        return acc\n\n"
+        "class FilesByName:\n"
+        "    def module(self, name: str) -> str:\n"
+        "        acc = len(name)\n"
+        f"{filler_m}\n"
+        "        return f'{name}:{acc}'\n",
+        encoding="utf-8",
+    )
+    (repo / "worker.py").write_text(
+        "from arena import PackedBytesArena\n\n"
+        "def real_dispatch(buf: bytes) -> int:\n"
+        "    a = PackedBytesArena()\n"
+        "    acc = len(buf) if a else 0\n"
+        f"{filler_fn}\n"
+        "    return acc\n\n"
+        "def unrelated_set_user(items: list[str]) -> str:\n"
+        "    seen: set[str] = set()\n"
+        "    acc = 0\n"
+        f"{filler_fn}\n"
+        "    for it in items:\n"
+        "        seen.add(it)\n"
+        "    return f'found {len(seen)} module(s) {acc}'\n",
+        encoding="utf-8",
+    )
+    filler_js = "\n".join(f"    acc += {i};" for i in range(60))
+    (repo / "app.js").write_text(
+        "function helperCalc(x) {\n"
+        "    let acc = x * 2;\n"
+        f"{filler_js}\n"
+        "    return acc;\n"
+        "}\n\n"
+        "function runApp(v) {\n"
+        "    let acc = helperCalc(v) + 1;\n"
+        f"{filler_js}\n"
+        "    return acc;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    py_pkt = srv.tool_prism_packet(
+        {
+            "paths": ["arena.py", "worker.py"],
+            "task": "Trace real_dispatch and unrelated_set_user",
+            "budget_tokens": 450,
+            "passthrough_below_tokens": 0,
+        }
+    )
+    assert py_pkt["ok"] is True
+    txt = py_pkt["packet"]
+    assert "-> PackedBytesArena" in txt
+    assert not re.search(r"->[^\n]*PackedBytesArena\.add", txt)
+    assert not re.search(r"->[^\n]*FilesByName\.module", txt)
+
+    js_pkt = srv.tool_prism_packet(
+        {
+            "paths": ["app.js"],
+            "task": "Trace runApp calling helperCalc",
+            "budget_tokens": 350,
+            "passthrough_below_tokens": 0,
+        }
+    )
+    assert js_pkt["ok"] is True
+    assert "-> helperCalc" in js_pkt["packet"]
+
+
+def test_prism_hydrate_optional_line_numbers_preserves_lossless_default(tmp_path: Path) -> None:
+    """Wave 2 Fix 4c: line_numbers defaults to False (lossless verbatim); True emits compact L<n>: prefixes."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    src = (
+        "RATE = 42\n"
+        "\n"
+        "def compute(x: int) -> int:\n"
+        "    y = x * RATE\n"
+        "    return y\n"
+        "\n"
+        "def helper() -> str:\n"
+        "    return 'ok'\n"
+    )
+    (repo / "calc.py").write_text(src, encoding="utf-8")
+    (repo / "notes.txt").write_text("alpha\r\nbeta\r\n", encoding="utf-8")
+    (repo / "empty.txt").write_text("", encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+
+    # Default (line_numbers=False): byte-exact lossless source, no line_numbers flag
+    raw_ev = srv.tool_prism_hydrate({"path": "calc.py", "event_ids": ["calc.py::compute"]})
+    assert raw_ev["ok"] is True
+    assert "line_numbers" not in raw_ev
+    assert raw_ev["spans"][0]["source"] == "def compute(x: int) -> int:\n    y = x * RATE\n    return y"
+
+    # line_numbers=True on event_ids
+    num_ev = srv.tool_prism_hydrate({"path": "calc.py", "event_ids": ["calc.py::compute"], "line_numbers": True})
+    assert num_ev["ok"] is True
+    assert num_ev["line_numbers"] is True
+    assert num_ev["spans"][0]["source"] == "L3: def compute(x: int) -> int:\nL4:     y = x * RATE\nL5:     return y"
+    assert num_ev["total_tokens"] == num_ev["spans"][0]["tokens"]
+
+    # line_numbers=True on lines=[] (including blank line L6 and CRLF file)
+    num_ln = srv.tool_prism_hydrate({"path": "calc.py", "lines": ["5-7"], "line_numbers": True})
+    assert num_ln["ok"] is True
+    assert num_ln["spans"][0]["source"] == "L5:     return y\nL6: \nL7: def helper() -> str:"
+
+    num_crlf = srv.tool_prism_hydrate({"path": "notes.txt", "lines": ["1-2"], "line_numbers": True})
+    assert num_crlf["ok"] is True
+    assert num_crlf["spans"][0]["source"] == "L1: alpha\nL2: beta"
+
+    # line_numbers=True on packed_ids fallback (non-empty and empty)
+    sk_txt = srv.tool_prism_skeleton({"paths": ["notes.txt"], "pack": "lossless"})
+    packed_tok = sk_txt["packed_ids"]
+    num_packed = srv.tool_prism_hydrate({"path": "notes.txt", "packed_ids": packed_tok, "line_numbers": True})
+    assert num_packed["ok"] is True
+    assert num_packed["line_numbers"] is True
+    assert num_packed["spans"][0]["source"] == "L1: alpha\nL2: beta"
+
+    sk_empty = srv.tool_prism_skeleton({"paths": ["empty.txt"], "pack": "lossless"})
+    num_empty = srv.tool_prism_hydrate({"path": "empty.txt", "packed_ids": sk_empty["packed_ids"], "line_numbers": True})
+    assert num_empty["ok"] is True
+    assert num_empty["spans"][0]["source"] == ""
+
+    # Non-boolean line_numbers fails closed
+    with pytest.raises(ValueError, match="line_numbers"):
+        srv.tool_prism_hydrate({"path": "calc.py", "lines": ["1-2"], "line_numbers": "yes"})

@@ -309,6 +309,23 @@ def test_collapse_gaps_reports_gated_events_and_keeps_lone_addr() -> None:
     tail = (funcs[-1].end_line - funcs[3].start_line + 1, funcs[3].start_line, funcs[-1].end_line, len(funcs) - 3)
     assert tail in [tuple(map(int, m.groups())) for m in GAP_RX.finditer(text)]
 
+    # Contiguous kept `addr` entries MUST all stay visible (never swallowed into gap markers) when all_events_by_path is supplied!
+    multi_addr_shown = [funcs[0], funcs[1], funcs[2], funcs[3], funcs[5]]
+    multi_addr_comp = _comp(multi_addr_shown, ["stub", "addr", "addr", "addr", "stub"])
+    multi_text = render_skeleton(
+        multi_addr_comp,
+        {"app/handlers.py": src},
+        collapse_gaps=True,
+        all_events_by_path={"app/handlers.py": events},
+    )
+    assert multi_text.count(":addr]") == 3
+    for fn in (funcs[1], funcs[2], funcs[3]):
+        assert f"::{fn.event_id.split('::', 1)[1]} (L" in multi_text
+    # Truly dropped funcs[4] and funcs[6:] still collapse cleanly
+    multi_markers = [tuple(map(int, m.groups())) for m in GAP_RX.finditer(multi_text)]
+    assert (funcs[4].end_line - funcs[4].start_line + 1, funcs[4].start_line, funcs[4].end_line, 1) in multi_markers
+    assert (funcs[-1].end_line - funcs[6].start_line + 1, funcs[6].start_line, funcs[-1].end_line, len(funcs) - 6) in multi_markers
+
 
 def test_suppress_repeat_headers_emits_one_path_header_per_file_run() -> None:
     py_src, c_src = _py_fixture(), _c_fixture()

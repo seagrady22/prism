@@ -494,6 +494,15 @@ def _agy_settings_allows_prism(run_dir: Path) -> bool:
     return any("mcp(prism" in str(a) for a in allow)
 
 
+def _extract_agy_direct_prism_tool(tool_name: str) -> str | None:
+    """Return bare Prism tool name when `agy` emits direct-bound `mcp_prism_<tool>` or `mcp__prism__<tool>`."""
+    if tool_name.startswith("mcp__prism__") and len(tool_name) > len("mcp__prism__"):
+        return tool_name[len("mcp__prism__") :]
+    if tool_name.startswith("mcp_prism_") and len(tool_name) > len("mcp_prism_"):
+        return tool_name[len("mcp_prism_") :]
+    return None
+
+
 def _map_agy_tool_call(
     tool_name: str,
     params: Mapping[str, Any],
@@ -509,6 +518,9 @@ def _map_agy_tool_call(
         if srv == "prism" and tn:
             return f"mcp__prism__{tn}", args, "prism"
         return f"mcp__{srv}__{tn}", args, "other"
+    direct_prism_tool = _extract_agy_direct_prism_tool(tool_name)
+    if direct_prism_tool is not None:
+        return f"mcp__prism__{direct_prism_tool}", dict(params), "prism"
     if tool_name in ("read_file", "view_file", "Read"):
         raw_p = str(params.get("Path") or params.get("AbsolutePath") or params.get("file_path") or "")
         norm_p = raw_p.replace("\\", "/")
@@ -664,8 +676,8 @@ def ingest_agy_stream(path: str | Path) -> list[DriverTrip]:
 
     # Determine whether Prism MCP was available to this run
     saw_prism_in_stream = any(
-        t["raw_tname"] == "call_mcp_tool"
-        and str(t["raw_params"].get("ServerName") or "") == "prism"
+        (t["raw_tname"] == "call_mcp_tool" and str(t["raw_params"].get("ServerName") or "") == "prism")
+        or (_extract_agy_direct_prism_tool(t["raw_tname"]) is not None)
         for b in batches
         for t in b["tools"]
     )
@@ -696,7 +708,10 @@ def ingest_agy_stream(path: str | Path) -> list[DriverTrip]:
             idx = t["step_index"]
             raw_tname = t["raw_tname"]
             raw_params = t["raw_params"]
-            if raw_tname == "call_mcp_tool" and str(raw_params.get("ServerName") or "") == "prism":
+            if (
+                (raw_tname == "call_mcp_tool" and str(raw_params.get("ServerName") or "") == "prism")
+                or (_extract_agy_direct_prism_tool(raw_tname) is not None)
+            ):
                 saw_mcp_call = True
                 if isinstance(idx, int):
                     mcp_step_indices.add(idx)

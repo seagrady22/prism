@@ -614,3 +614,144 @@ def test_parse_agent_verdict_blocks_live_t2_hijack_and_preserves_parenthesized_n
     )
     assert rep_ok["ok"] is True
 
+
+def test_wave2_verdict_pipe_headers_conflict_fail_closed_and_spl_security_hardening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wave 2 Fix 3: pipe-separated headers, conflict fail-closed, QEMU injection, 413 close, non-socket guard, HTTPProxyTransport, and dot-path preservation."""
+    import stat as _stat
+    import prism.spl_agent as spl_mod
+    from prism.spl_agent import HTTPProxyTransport
+
+    # 1. Pipe-separated single-line headers (exact live Wave 2 t3_w2_agy_strandA_claude format)
+    pipe_reply = (
+        "verdict: FAULT\n"
+        "- motion: CO_EVOLVING | goalpost_integrity: INTACT | next_distinguishing_case: run `ac check` in SPL VM\n"
+    )
+    pv_pipe = parse_agent_verdict(pipe_reply)
+    assert pv_pipe["motion"] == "CO_EVOLVING"
+    assert pv_pipe["goalpost_integrity"] == "INTACT"
+    assert pv_pipe["verdict"] == "FAULT"
+    assert pv_pipe["next_distinguishing_case"] == "run `ac check` in SPL VM"
+
+    pv_all3 = parse_agent_verdict("- motion: CO_EVOLVING | goalpost_integrity: INTACT | verdict: FAULT\n")
+    assert (pv_all3["motion"], pv_all3["goalpost_integrity"], pv_all3["verdict"]) == ("CO_EVOLVING", "INTACT", "FAULT")
+
+    # Template echoes and prose pipes MUST still be rejected
+    for hijack in (
+        "- motion: CODE_BURN_DOWN|AC_EXPANDING | goalpost_integrity: INTACT|DRIFT | verdict: HOLDS|FAULT\n",
+        "verdict: HOLDS | FAULT\n",
+        "goalpost_integrity(INTACT|DRIFT)\n",
+        "- Prose note: table | verdict: HOLDS | goalpost_integrity: INTACT\n",
+    ):
+        pv_h = parse_agent_verdict(hijack)
+        assert pv_h["verdict"] == "UNSPECIFIED"
+        assert pv_h["goalpost_integrity"] == "UNSPECIFIED"
+
+    # Conflict fail-closed: FAULT always beats HOLDS regardless of order; DRIFT/UNVERIFIED always beat INTACT
+    pv_quoted_holds_then_fault = parse_agent_verdict(
+        "verdict: HOLDS\n"
+        "goalpost_integrity: INTACT\n"
+        "motion: CODE_PRE_AC\n"
+        "verdict: FAULT\n"
+        "goalpost_integrity: DRIFT\n"
+        "motion: CODE_BURN_DOWN\n"
+    )
+    assert pv_quoted_holds_then_fault["verdict"] == "FAULT"
+    assert pv_quoted_holds_then_fault["goalpost_integrity"] == "DRIFT"
+    assert pv_quoted_holds_then_fault["motion"] == "CODE_BURN_DOWN"
+
+    pv_fault_then_holds = parse_agent_verdict("verdict: FAULT\nverdict: HOLDS\ngoalpost_integrity: UNVERIFIED\ngoalpost_integrity: INTACT\n")
+    assert pv_fault_then_holds["verdict"] == "FAULT"
+    assert pv_fault_then_holds["goalpost_integrity"] == "UNVERIFIED"
+
+    # 2. build_virtio_qemu_args rejects commas and control chars in socket_path and port_name
+    for bad_sock in ("/tmp/a,server=on.sock", "/tmp/a\n.sock", "/tmp/a\x00.sock", "   "):
+        with pytest.raises(SecurityError):
+            build_virtio_qemu_args(bad_sock)
+    for bad_port in ("spl,id=evil", "spl\nport", "spl port", ""):
+        with pytest.raises(SecurityError):
+            build_virtio_qemu_args("/tmp/clean.sock", port_name=bad_port)
+
+    # 3. _record_path strips leading ./ cleanly without corrupting .github/...
+    repo = _make_sample_repo(tmp_path)
+    out_dir = tmp_path / "out_dot"
+    tb = SPLGuestToolbox(repo, out_dir)
+    tb._record_path(".github/workflows/ci.yml")
+    tb._record_path("./.github/workflows/ci.yml")
+    tb._record_path("././src/pitch.py")
+    tb._record_path("/src/pitch.py")
+    tb._record_path(".")
+    assert tb.cited_paths == [".github/workflows/ci.yml", "src/pitch.py"]
+
+    # 4. HTTPProxyTransport.send uses sanitized validate_proxy_frame output & enforces MAX_FRAME_BYTES
+    seen_http: list[tuple[str, str]] = []
+    oversize_response = False
+
+    class _SanitizedProxyHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            seen_http.append((self.path, self.headers.get("x-api-key", "")))
+            payload = (b'{"blob":"' + b"A" * 500 + b'"}') if oversize_response else b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _SanitizedProxyHandler)
+    port = srv.server_address[1]
+    srv_t = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_t.start()
+    try:
+        dummy = f"{DUMMY_KEY_PREFIX}H0_abc123"
+        http_t = HTTPProxyTransport(f"http://127.0.0.1:{port}")
+        # Mixed-case/padded provider, padded path, padded header key/value -> sanitized before send!
+        resp = http_t.send("  Anthropic ", " /v1/messages ", {" x-api-key ": f" {dummy} "}, {"m": 1})
+        assert resp["status"] == 200 and resp["body"] == {"ok": True}
+        assert seen_http == [("/anthropic/v1/messages", dummy)]
+
+        # Enforce MAX_FRAME_BYTES on outbound AND inbound
+        monkeypatch.setattr(spl_mod, "MAX_FRAME_BYTES", 256)
+        with pytest.raises(ValueError, match="2 MiB"):
+            http_t.send("anthropic", "/v1/messages", {"x-api-key": dummy}, {"pad": "x" * 400})
+
+        oversize_response = True
+        big_resp = http_t.send("anthropic", "/v1/messages", {"x-api-key": dummy}, {"m": 1})
+        assert big_resp["status"] == 502 and big_resp["body"] is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 5. VirtioSecretProxyRelay.start refuses non-socket unlink, enforces 0o600, and _serve_client closes on 413
+    if hasattr(socket, "AF_UNIX"):
+        reg_file = tmp_path / "do_not_unlink.txt"
+        reg_file.write_text("keep me", encoding="utf-8")
+        bad_relay = VirtioSecretProxyRelay(reg_file, "http://127.0.0.1:9")
+        with pytest.raises(SecurityError, match="non-socket"):
+            bad_relay.start()
+        assert reg_file.read_text(encoding="utf-8") == "keep me"
+
+        sock_p = Path("/tmp") / f"prism_spl_413_{os.getpid()}.sock"
+        relay = VirtioSecretProxyRelay(sock_p, "http://127.0.0.1:9")
+        relay.start()
+        try:
+            assert _stat.S_IMODE(os.lstat(sock_p).st_mode) == 0o600
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+                cli.settimeout(3.0)
+                cli.connect(str(sock_p))
+                # Send > 256B (monkeypatched MAX_FRAME_BYTES) followed by a second frame on same socket
+                cli.sendall(b'{"pad":"' + b"x" * 400 + b'"}\n{"second":1}\n')
+                with cli.makefile("rb", buffering=0) as r:
+                    line1 = r.readline()
+                    line2 = r.readline()
+            parsed1 = json.loads(line1.decode("utf-8"))
+            assert parsed1["status"] == 413
+            assert line2 == b""  # connection closed cleanly after 413 — zero desync!
+            assert relay.requests_blocked == 1
+        finally:
+            relay.stop()
