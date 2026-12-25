@@ -265,3 +265,45 @@ def test_watchdog_folder_rx_is_linear_and_rejects_foreign_and_escape_paths(tmp_p
     wd_plain = TrajectoryWatchdog()
     wd_plain.observe("tool", r"Edited ././src/pay.py and .\.\pkg\mod.py and src/pay.pyé")
     assert wd_plain.verdict().touched_files == ("src/pay.py", "pkg/mod.py")
+
+
+def test_watchdog_accepts_paginated_read_receipts_but_trips_on_repeated_mcp_errors() -> None:
+    """Fix 5: paginated Read({...}) -> N lines, M bytes receipts don't false-trip, while Carbon-style errors do."""
+    wd_ok = TrajectoryWatchdog(WatchdogConfig(max_stuck_tool_loops=2))
+    wd_ok.observe("user", "Audit prism/eidophone.py and prism/skeleton.py")
+    pages = [
+        'Read({"file_path": "/repo/prism/eidophone.py", "limit": 800, "offset": 1}) -> 3133 lines, 125235 bytes',
+        'Read({"file_path": "/repo/prism/eidophone.py", "limit": 800, "offset": 801}) -> 3133 lines, 125235 bytes',
+        'Read({"file_path": "/repo/prism/eidophone.py", "limit": 800, "offset": 1601}) -> 3133 lines, 125235 bytes',
+        'Read({"file_path": "/repo/prism/eidophone.py", "limit": 800, "offset": 2401}) -> 3133 lines, 125235 bytes',
+        'Read({"file_path": "/repo/prism/skeleton.py", "limit": 800, "offset": 1}) -> 3072 lines',
+    ]
+    for i, receipt in enumerate(pages):
+        wd_ok.observe("assistant", f"Inspecting unique_chunk_{i} dispatch_path_{i} symbol_table_{i}")
+        v = wd_ok.observe("tool", receipt)
+        assert v.stuck_tool_loops == 0
+        assert v.status == "ok"
+
+    # Genuine repeated identical MCP errors (like Carbon's 0/11 loop) MUST still trip stuck_tool_loops!
+    wd_err = TrajectoryWatchdog(WatchdogConfig(max_stuck_tool_loops=2))
+    wd_err.observe("user", "Inspect files with prism_skeleton")
+    for i in range(4):
+        wd_err.observe("assistant", f"Attempt_{i} querying_module_{i} skeleton_call_{i}")
+        v_err = wd_err.observe(
+            "tool",
+            'mcp__prism__prism_skeleton({"path": "/repo/prism/cli.py"}) -> ERROR: \'paths\' must be a non-empty list of file path strings.',
+        )
+    assert v_err.stuck_tool_loops >= 2
+    assert v_err.status == "trip"
+    assert any("stuck_tool_loops" in r for r in v_err.reasons)
+
+    # Read({...}) -> ERROR: must NOT match progress receipt and MUST trip when repeated!
+    wd_read_err = TrajectoryWatchdog(WatchdogConfig(max_stuck_tool_loops=2))
+    for i in range(4):
+        wd_read_err.observe("assistant", f"Retrying_read_{i} module_{i} section_{i}")
+        v_re = wd_read_err.observe(
+            "tool",
+            'Read({"file_path": "/repo/prism/cli.py", "offset": 1}) -> ERROR: Permission denied outside workspace',
+        )
+    assert v_re.stuck_tool_loops >= 2 and v_re.status == "trip"
+

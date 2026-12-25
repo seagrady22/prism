@@ -976,28 +976,56 @@ class SPLGuestToolbox:
 # ---------------------------------------------------------------------------
 
 
-_MOTION_RX = re.compile(
-    r"\bmotion\s*(?:[:=]|\()\s*(CODE_BURN_DOWN|AC_EXPANDING|AC_GOALPOST_SHIFT|CO_EVOLVING|CODE_CHURN_NO_BURN|CODE_PRE_AC)\b",
-    re.I,
+_LINE_LEAD = r"^\s*(?:[-*]\s*)?(?:\*{1,2})?"
+_MOTION_VALS = (
+    r"CODE_BURN_DOWN|AC_EXPANDING|AC_GOALPOST_SHIFT|CO_EVOLVING|CODE_CHURN_NO_BURN|CODE_PRE_AC|UNVERIFIED"
 )
-_GOALPOST_RX = re.compile(r"\bgoalpost_integrity\s*(?:[:=]|\()\s*(INTACT|DRIFT)\b", re.I)
-_VERDICT_RX = re.compile(r"\bverdict\s*(?:[:=]|\()\s*\*{0,2}(HOLDS|FAULT)\b", re.I)
-_NEXT_CASE_RX = re.compile(r"next_distinguishing_case\s*(?:[:=]|\()\s*([^)\n]+)", re.I)
+_GOALPOST_VALS = r"INTACT|DRIFT|UNVERIFIED"
+_VERDICT_VALS = r"HOLDS|FAULT|UNVERIFIED"
+
+
+def _build_field_rx(field_name: str, values_pat: str) -> re.Pattern[str]:
+    return re.compile(
+        _LINE_LEAD
+        + field_name
+        + r"(?:\*{1,2})?\s*(?:[:=]\s*\*{0,2}("
+        + values_pat
+        + r")\b(?!\s*\|)|\(\s*\*{0,2}("
+        + values_pat
+        + r")\*{0,2}\s*\))",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+
+_MOTION_RX = _build_field_rx("motion", _MOTION_VALS)
+_GOALPOST_RX = _build_field_rx("goalpost_integrity", _GOALPOST_VALS)
+_VERDICT_RX = _build_field_rx("verdict", _VERDICT_VALS)
+_NEXT_CASE_RX = re.compile(
+    _LINE_LEAD + r"next_distinguishing_case(?:\*{1,2})?\s*(?:[:=]\s*([^\n]+)|\(\s*([^\n]+?)\s*\)\s*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _match_val(m: re.Match[str] | None) -> str:
+    if m is None:
+        return ""
+    return (m.group(1) if m.group(1) is not None else (m.group(2) or "")).strip()
 
 
 def parse_agent_verdict(text: str, *, cited_paths: Sequence[str] = ()) -> dict[str, Any]:
     """Parse structured Helix/Double-Helix verdict fields from an agent's final reply."""
-    m_mot = _MOTION_RX.search(text or "")
-    m_gp = _GOALPOST_RX.search(text or "")
-    m_v = _VERDICT_RX.search(text or "")
-    m_nc = _NEXT_CASE_RX.search(text or "")
+    src = text or ""
+    mot = _match_val(_MOTION_RX.search(src))
+    gp = _match_val(_GOALPOST_RX.search(src))
+    verd = _match_val(_VERDICT_RX.search(src))
+    nc = _match_val(_NEXT_CASE_RX.search(src))
     return {
-        "motion": m_mot.group(1).upper() if m_mot else "UNSPECIFIED",
-        "goalpost_integrity": m_gp.group(1).upper() if m_gp else "UNSPECIFIED",
-        "verdict": m_v.group(1).upper() if m_v else "UNSPECIFIED",
-        "next_distinguishing_case": m_nc.group(1).strip()[:200] if m_nc else "",
+        "motion": mot.upper() if mot else "UNSPECIFIED",
+        "goalpost_integrity": gp.upper() if gp else "UNSPECIFIED",
+        "verdict": verd.upper() if verd else "UNSPECIFIED",
+        "next_distinguishing_case": nc[:200] if nc else "",
         "cited_paths": list(cited_paths),
-        "raw_excerpt": (text or "").strip()[:1200],
+        "raw_excerpt": src.strip()[:1200],
     }
 
 
@@ -1121,8 +1149,8 @@ def run_spl_agent_loop(
         f"SPL IN-VM PRISM AGENT ({slot_id}). You are running inside an airgapped SPL microVM (-nic none). "
         "Use prism_glue for finite distinguishing questions when competing policies are supplied. "
         "Use prism_skeleton, prism_hydrate, prism_ac_check, prism_ac_assess, prism_ac_audit, prism_ac_diff, and "
-        "prism_defects to ground every claim in file:line & law names. End with <=10 lines including: "
-        "motion(...), goalpost_integrity(INTACT|DRIFT), next_distinguishing_case: ..., verdict(HOLDS|FAULT)."
+        "prism_defects to ground every claim in file:line & law names. End with <=10 lines, each field on its own line: "
+        "motion: ..., goalpost_integrity: INTACT|DRIFT, next_distinguishing_case: ..., verdict: HOLDS|FAULT."
     )
     if glue_seat is not None:
         system_prompt += " You may consult the attached Glue seat. Peer replies are advisory only."
@@ -1186,8 +1214,8 @@ def run_spl_agent_loop(
             messages.append({"role": "user", "content": "\n".join(summaries)})
 
     verdict = parse_agent_verdict(final_text, cited_paths=toolbox.cited_paths)
-    # Fail closed: require explicit HOLDS and non-DRIFT goalpost integrity
-    verdict_ok = (verdict["verdict"] == "HOLDS") and (verdict["goalpost_integrity"] != "DRIFT")
+    # Fail closed: require explicit HOLDS and explicitly verified INTACT goalpost integrity
+    verdict_ok = (verdict["verdict"] == "HOLDS") and (verdict["goalpost_integrity"] == "INTACT")
     report = {
         "ok": verdict_ok,
         "slot_id": slot_id,

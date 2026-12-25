@@ -1782,3 +1782,131 @@ def test_security_gate_facade_split_and_compatibility() -> None:
         assert sg.matches_deny_list(bad) is True, f"Expected security_gate to deny {bad!r}"
     assert sg.matches_deny_list("src/app.py.bak") is False
 
+
+def test_mcp_guess_proof_params_none_normalization_and_allowed_roots_hint(tmp_path: Path) -> None:
+    """Fix 2: crisp tool descriptions <1k tok, None-arg normalization, natural lines/aliases, allowed_roots hint."""
+    repo = tmp_path / "repo"
+    outside = tmp_path / "elsewhere"
+    repo.mkdir()
+    outside.mkdir()
+    sample = repo / "app.py"
+    sample.write_text(
+        "CONST_A = 1\n\ndef alpha(x: int) -> int:\n    return x + CONST_A\n\ndef beta(y: int) -> int:\n    return alpha(y) * 2\n",
+        encoding="utf-8",
+    )
+    (outside / "other.py").write_text("SECRET = 'DO_NOT_LEAK_OTHER'\n", encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+
+    # 1. Plain-English tool descriptions and < 1,000-token tools/list budget
+    tlist = srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert tlist is not None
+    raw_schema = json.dumps(tlist, separators=(",", ":"), ensure_ascii=False)
+    assert len(raw_schema) / 4.0 < 1000.0
+    desc_by_name = {t["name"]: t["description"] for t in tlist["result"]["tools"]}
+    assert "Skeleton or packed_ids." not in desc_by_name.values()
+    assert "Task packet (5 modes); blind." not in desc_by_name.values()
+    assert "paths" in desc_by_name["prism_skeleton"]
+    assert "lines" in desc_by_name["prism_hydrate"]
+
+    # 2. Explicit None optional args normalize as omitted across tools (while required None still fails closed)
+    sk_none = srv.tool_prism_skeleton(
+        {
+            "paths": ["app.py"],
+            "pack": None,
+            "task": None,
+            "sidechain_key_ids": None,
+            "band_gains": None,
+            "max_tokens": None,
+            "passthrough_below_tokens": None,
+            "blind": None,
+        }
+    )
+    assert sk_none["ok"] is True
+
+    hy_none = srv.tool_prism_hydrate(
+        {
+            "path": "app.py",
+            "lines": ["3-4"],
+            "event_ids": None,
+            "packed_ids": None,
+            "include_constants": None,
+            "allow_large": None,
+        }
+    )
+    assert hy_none["ok"] is True and "def alpha" in hy_none["spans"][0]["source"]
+
+    with pytest.raises(ValueError):
+        srv.tool_prism_skeleton({"paths": None})
+
+    # 3. Natural prism_hydrate line-range shapes: [[s, e]], [n], {start, end}, start_line/end_line
+    for args_variant, expected_fragment in (
+        ({"path": "app.py", "lines": [[3, 4]]}, "def alpha"),
+        ({"path": "app.py", "lines": [1]}, "CONST_A = 1"),
+        ({"path": "app.py", "lines": [{"start": 6, "end": 7}]}, "def beta"),
+        ({"path": "app.py", "start_line": 6, "end_line": 7}, "def beta"),
+    ):
+        res_h = srv.tool_prism_hydrate(args_variant)
+        assert res_h["ok"] is True, args_variant
+        assert expected_fragment in res_h["spans"][0]["source"]
+
+    # Bool line values must NEVER silently coerce to line 1
+    with pytest.raises(ValueError, match="lines"):
+        srv.tool_prism_hydrate({"path": "app.py", "lines": [True]})
+    with pytest.raises(ValueError, match="lines"):
+        srv.tool_prism_hydrate({"path": "app.py", "start_line": True})
+
+    # 4. Carbon-style guessed aliases coerce cleanly; bare string `paths` fails with actionable 1-line hint
+    assert srv.tool_prism_skeleton({"path": "app.py"})["ok"] is True
+    assert srv.tool_prism_packet({"paths": ["app.py"], "query": "trace alpha beta"})["ok"] is True
+    r_str_paths = srv.handle_message(
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "prism_skeleton", "arguments": {"paths": "app.py"}}}
+    )
+    assert r_str_paths is not None
+    p_str, err_str = _tool_payload(r_str_paths)
+    assert err_str is True and "'paths'" in p_str["error"] and "['app.py']" in p_str["error"]
+
+    # 5. Outside-root SecurityError includes configured allowed_roots hint without leaking rejected path/secrets
+    r_out = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "prism_skeleton", "arguments": {"paths": [str(outside / "other.py")]}},
+        }
+    )
+    assert r_out is not None
+    p_out, err_out = _tool_payload(r_out)
+    assert err_out is True
+    assert "Access denied" in p_out["error"]
+    assert "escapes allowed roots" in p_out["error"]
+    assert "allowed_roots=" in p_out["error"]
+    assert str(repo.resolve()) in p_out["error"]
+    assert str(outside) not in p_out["error"]
+    assert "DO_NOT_LEAK_OTHER" not in p_out["error"]
+
+
+def test_budgeted_skeleton_preserves_private_defs_and_call_edges_on_wave1_t4_corpus() -> None:
+    """Fix 3: Wave 1 4-file 4k-tok skeleton retains private top-level defs and dispatch call edges <= 4,000 tok."""
+    repo_root = Path(__file__).resolve().parents[1]
+    srv = PrismMCPServer(allowed_roots=[str(repo_root)])
+    paths = ["prism/cli.py", "prism/eidophone.py", "prism/skeleton.py", "prism/_native_loader.py"]
+    task = (
+        "Trace native C++20 dispatch across run_repo_xray "
+        "(_init_xray_fused -> skeleton -> eidophone) and every Python fallback trigger"
+    )
+    res = srv.tool_prism_skeleton({"paths": paths, "task": task, "max_tokens": 4000})
+    assert res["ok"] is True
+    assert res["skeleton_tokens"] <= 4000
+    skel = res["skeleton"]
+    for sym in (
+        "_materialize_skel_batch",
+        "_extract_python_skeletons_from_fused",
+        "_extract_ast_seam_edges_stage4_native",
+    ):
+        assert f"::{sym} (" in skel, f"Expected private def {sym} in 4k skeleton"
+    # Call-edge context connects native dispatch chain
+    assert "-> " in skel
+    assert "get_stage4_lib" in skel
+
+

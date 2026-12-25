@@ -2367,11 +2367,13 @@ def compress_skeleton(
     remaining = dict(multiband_compress_bands(raw_by_band, rack=rack).per_band_compressed)
 
     tier_pri = {"high": 0, "mid": 1, "low": 2}
+    decl_kinds = frozenset({"func", "async_func", "method", "class", "heading"})
     order = sorted(
         range(len(ranked)),
         key=lambda i: (
             0 if is_key[i] else 1 if is_focus[i] else 2 if is_neighbor[i] else 3,
             -relevance[i],
+            0 if ranked[i].kind in decl_kinds else 1,
             tier_pri.get(ranked[i].relative_tier, 1),
             -ranked[i].novelty_crest,
         ),
@@ -2441,12 +2443,59 @@ def compress_skeleton(
 # ------------------------------------------------------------------ rendering, hydration & KV-cache prefix
 
 
+_CALL_EDGE_SOURCE_KINDS: frozenset[str] = frozenset({"func", "async_func", "method", "class"})
+
+
+def _format_call_edge_suffix(
+    ev: SkeletonEvent,
+    call_edges: Mapping[str, Sequence[str]] | None,
+    kind_by_id: Mapping[str, str] | None = None,
+    *,
+    max_targets: int = 3,
+) -> str:
+    """Format compact outgoing call-edge targets (` -> a, b, c`) for callable declarations."""
+    if not call_edges or ev.kind not in _CALL_EDGE_SOURCE_KINDS:
+        return ""
+    raw_targets = call_edges.get(ev.event_id)
+    if not raw_targets:
+        return ""
+    filtered: list[tuple[int, int, str]] = []
+    seen_short: set[str] = set()
+    for tgt in raw_targets:
+        if tgt == ev.event_id:
+            continue
+        if kind_by_id is not None and tgt in kind_by_id:
+            if kind_by_id[tgt] not in _CALL_EDGE_SOURCE_KINDS:
+                continue
+        tgt_path, _, short = tgt.partition("::")
+        if not short:
+            continue
+        leaf = short.rsplit(".", 1)[-1]
+        # Skip uppercase enum/constant symbols when kind metadata is unavailable
+        if (kind_by_id is None or tgt not in kind_by_id) and (leaf.isupper() or leaf.startswith("__")):
+            continue
+        if short in seen_short:
+            continue
+        seen_short.add(short)
+        is_cross = 0 if (tgt_path and tgt_path != ev.path) else 1
+        is_func = 0 if (kind_by_id is not None and kind_by_id.get(tgt) in ("func", "async_func", "method")) else 1
+        is_priv = 0 if leaf.startswith("_") else 1
+        filtered.append((is_cross, is_func, is_priv, short))
+    if not filtered:
+        return ""
+    filtered.sort()
+    shown = [short for _, _, _, short in filtered[:max_targets]]
+    return " -> " + ", ".join(shown)
+
+
 def _render_entry(
     ce: CompressedEvent,
     sources_by_path: Mapping[str, str],
     position_independent: bool = False,
     radiation_badges: bool = False,
     lines_by_path: Mapping[str, Sequence[str]] | None = None,
+    call_edges: Mapping[str, Sequence[str]] | None = None,
+    kind_by_id: Mapping[str, str] | None = None,
 ) -> str:
     ev = ce.event
     if ce.mode == "full" and ev.path in sources_by_path:
@@ -2454,6 +2503,8 @@ def _render_entry(
         body = "\n".join(src_lines[ev.start_line - 1 : ev.end_line])
         return f"\n{_render_head(ev, 'full')}\n{body}"
     entry = _render_head(ev, ce.mode, position_independent)
+    if call_edges and ce.mode in ("stub", "addr"):
+        entry += _format_call_edge_suffix(ev, call_edges, kind_by_id)
     if radiation_badges and ce.mode in ("stub", "addr") and ev.path in sources_by_path:
         pre_lines = lines_by_path.get(ev.path) if lines_by_path is not None else None
         rad = measure_event_radiation(ev, sources_by_path[ev.path], lines=pre_lines)
@@ -2516,6 +2567,8 @@ def _render_collapsed_body(
     position_independent: bool = False,
     radiation_badges: bool = False,
     lines_by_path: Mapping[str, Sequence[str]] | None = None,
+    call_edges: Mapping[str, Sequence[str]] | None = None,
+    kind_by_id: Mapping[str, str] | None = None,
 ) -> str:
     """Body lines for the opt-in compact rendering (gap markers and/or one path header per file run)."""
     by_path: dict[str, list[CompressedEvent]] = {}
@@ -2596,7 +2649,15 @@ def _render_collapsed_body(
         if ev.path not in led:
             led.add(ev.path)
             out.extend(tag(m, ev.path) for m in lead.get(ev.path, ()))
-        entry = _render_entry(ce, sources_by_path, position_independent, radiation_badges, lines_by_path)
+        entry = _render_entry(
+            ce,
+            sources_by_path,
+            position_independent,
+            radiation_badges,
+            lines_by_path,
+            call_edges,
+            kind_by_id,
+        )
         if suppress_repeat_headers and ev.event_id.startswith(ev.path) and len(ev.event_id) > len(ev.path):
             if position_independent and ce.mode in ("stub", "addr"):
                 entry = entry.replace(f"] {ev.event_id}", f"] {ev.event_id[len(ev.path):]}", 1)
@@ -2621,11 +2682,15 @@ def render_skeleton(
     blind: bool = False,
     blind_path_order: Sequence[str] | None = None,
     radiation_badges: bool = False,
+    call_edges: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
     """The skeleton as text. Its header gives the files' tokens and the tokens of this text.
 
     `radiation_badges` appends boundary radiation badges to visible stub and addr lines
     when source is available. Blind rendering ignores this option.
+
+    `call_edges` (optional, off by default): appends compact outgoing callable targets
+    (` -> callee1, callee2`) to visible stub/addr declarations. Ignored in blind mode.
 
     `suppress_repeat_headers` (on by default): a `## path` line opens each contiguous run of
     entries of one file and the entries under it drop the repeated path (`::Class.method`
@@ -2659,6 +2724,14 @@ def render_skeleton(
         if (radiation_badges or any(ce.mode == "full" for ce in compressed.events))
         else {}
     )
+    kind_by_id: dict[str, str] | None = None
+    if call_edges:
+        kind_by_id = {ce.event.event_id: ce.event.kind for ce in compressed.events}
+        if all_events_by_path:
+            for evs in all_events_by_path.values():
+                for e in evs:
+                    ev_obj = e.event if isinstance(e, CompressedEvent) else e
+                    kind_by_id.setdefault(ev_obj.event_id, ev_obj.kind)
     if collapse_gaps or suppress_repeat_headers:
         body = _render_collapsed_body(
             compressed,
@@ -2669,10 +2742,20 @@ def render_skeleton(
             position_independent=position_independent,
             radiation_badges=radiation_badges,
             lines_by_path=lines_by_path,
+            call_edges=call_edges,
+            kind_by_id=kind_by_id,
         )
     else:
         body = "\n".join(
-            _render_entry(ce, sources_by_path, position_independent, radiation_badges, lines_by_path)
+            _render_entry(
+                ce,
+                sources_by_path,
+                position_independent,
+                radiation_badges,
+                lines_by_path,
+                call_edges,
+                kind_by_id,
+            )
             for ce in compressed.events
         )
     paths = dict.fromkeys(ce.event.path for ce in compressed.events)

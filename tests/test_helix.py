@@ -778,3 +778,109 @@ def test_reconcile_helix_verdicts_and_signal_prompt_card() -> None:
     assert r_div["consensus"] == "STRAND_DIVERGENCE"
 
 
+def test_spl_helix_reserves_code_paths_ro_compile_and_fails_closed_on_empty_workload(tmp_path: Path) -> None:
+    """Fix 1: reserve code_paths before ac_paths under 32-file cap, use RO-safe compile(), fail closed on py_files=0."""
+    from prism.helix_spl import run_spl_gate
+
+    repo = tmp_path / "spl_repo"
+    repo.mkdir()
+    (repo / "prism").mkdir()
+    (repo / "prism" / "helix_spl.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    (repo / "prism" / "spl_agent.py").write_text("def ok2():\n    return 2\n", encoding="utf-8")
+
+    many_ac = [f"laws/law_{i:02d}.ac" for i in range(40)]
+    spec = build_spl_helix_spec(
+        repo,
+        ac_paths=many_ac,
+        code_paths=["prism/helix_spl.py", "prism/spl_agent.py"],
+    )
+    assert len(spec["mount_paths"]) == 32
+    # Target code_paths MUST be reserved before ac_paths so 40 .ac files never evict them!
+    assert spec["mount_paths"][:2] == ["prism/helix_spl.py", "prism/spl_agent.py"]
+    assert spec["mounted_code_paths"] == ["prism/helix_spl.py", "prism/spl_agent.py"]
+    assert spec["requested_code_count"] == 2
+    # Default stdlib Python check must use RO-safe in-memory compile(), never py_compile!
+    assert "py_compile" not in spec["guest_cmd"]
+    assert "compile(" in spec["guest_cmd"]
+    assert "SPL_EMPTY_WORKLOAD" in spec["guest_cmd"]
+
+    # Execute the generated RO-safe compile snippet on an actual read-only directory (no __pycache__ written)
+    ro_dir = tmp_path / "ro_mount"
+    ro_dir.mkdir()
+    (ro_dir / "sample.py").write_text("def f(x):\n    return x + 1\n", encoding="utf-8")
+    ro_dir.chmod(0o555)
+    try:
+        ro_cmd = spec["guest_cmd"].replace("/workspace/repo", str(ro_dir))
+        p_ok = subprocess.run(ro_cmd, shell=True, capture_output=True, text=True)
+        assert p_ok.returncode == 0, p_ok.stderr
+        assert "SPL_OK py_files=1" in p_ok.stdout
+        assert not (ro_dir / "__pycache__").exists()
+    finally:
+        ro_dir.chmod(0o755)
+
+    # Empty mounted workspace fails non-zero with SPL_EMPTY_WORKLOAD
+    empty_dir = tmp_path / "empty_mount"
+    empty_dir.mkdir()
+    empty_cmd = spec["guest_cmd"].replace("/workspace/repo", str(empty_dir))
+    p_empty = subprocess.run(empty_cmd, shell=True, capture_output=True, text=True)
+    assert p_empty.returncode != 0
+    assert "SPL_EMPTY_WORKLOAD" in (p_empty.stdout + p_empty.stderr)
+
+    # Explicitly specified code_paths that all get filtered out must fail closed at spec-build time
+    with pytest.raises(ValueError, match="SPL_EMPTY_WORKLOAD"):
+        build_spl_helix_spec(repo, ac_paths=["laws/a.ac"], code_paths=[".env", "../outside.py"])
+
+    # run_spl_gate MUST fail closed on false-green `SPL_OK py_files=0` even when child exits 0
+    fake_zero_spl = tmp_path / "fake_zero_spl.py"
+    fake_zero_spl.write_text(
+        "import json, sys\n"
+        "if 'verify-ledger' in sys.argv:\n"
+        "    print(json.dumps({'ok': True}))\n"
+        "else:\n"
+        "    print('SPL_OK py_files=0')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    gate_spec = build_spl_helix_spec(
+        repo,
+        ac_paths=[],
+        code_paths=["prism/helix_spl.py"],
+        spl_host=fake_zero_spl,
+    )
+    gate_res = run_spl_gate(gate_spec)
+    assert gate_res["ok"] is False
+    assert gate_res["status"] == "SPL_EMPTY_WORKLOAD"
+
+    # Manually crafted spec with requested_code_count>0 and empty mounted_code_paths fails closed pre-exec
+    bad_spec = {**gate_spec, "mounted_code_paths": [], "requested_code_count": 2}
+    bad_res = run_spl_gate(bad_spec)
+    assert bad_res["ok"] is False and bad_res["status"] == "SPL_EMPTY_WORKLOAD"
+
+
+def test_double_helix_triad_preserves_distinct_per_strand_briefs(tmp_path: Path) -> None:
+    """Fix 4: Double-Helix claude+codex must NEVER concatenate Strand A (0°) and Strand B (180°) into one brief."""
+    repo = _make_demo_git_repo(tmp_path)
+    res = run_double_helix(
+        repo,
+        partners="claude,codex",
+        prompt_text="Verify `pitch.py` and `pitch.ac`; done when tests pass; preserve laws; <=6 lines.",
+        include_working_tree=False,
+    )
+    assert res["ok"] is True
+    tt = res["tag_team"]
+    assert tt["runner"] == "triad"
+    assert tt["spacing_deg"] == 180.0
+    assert set(tt["strands"]) == {"strand_a", "strand_b"}
+
+    sa = tt["strands"]["strand_a"]
+    sb = tt["strands"]["strand_b"]
+    assert sa["partner"] == "claude" and sb["partner"] == "codex"
+    assert "STRAND A" in sa["brief_task"] and "STRAND B" not in sa["brief_task"]
+    assert "STRAND B" in sb["brief_task"] and "STRAND A" not in sb["brief_task"]
+    # Exact 180° antipodal separation preserved between distinct per-strand briefs
+    sep = abs((sb["angle_deg"] - sa["angle_deg"]) % 360.0)
+    assert abs(sep - 180.0) < 1e-3
+    assert "result" in sa and "result" in sb
+
+
+

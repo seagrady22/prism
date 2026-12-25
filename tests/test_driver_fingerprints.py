@@ -937,3 +937,131 @@ def test_blind_eidophone_fiedler_clusters_models_and_flags_hidden_split(tmp_path
     cli_out = json.loads(capsys.readouterr().out)
     assert cli_out["bipartition_purity_pct"] == 100.0
 
+
+def test_replay_schema_validation_codex_ndjson_and_native_agy_stream_ingestion(tmp_path: Path) -> None:
+    """Fix 5: reject non-replay JSON lists, parse Codex NDJSON raw.log, and ingest native agy streams accurately."""
+    from prism.fingerprints import ingest_agy_stream
+
+    # 1. Arbitrary JSON list (like t4_turns.json) MUST NOT fabricate fake 'unknown' trips!
+    turns_p = tmp_path / "t4_turns.json"
+    turns_p.write_text(
+        json.dumps([
+            {"role": "assistant", "content": ""},
+            {"role": "tool", "content": "Read prism/cli.py: 2036 lines"},
+            {"role": "assistant", "content": "verdict: HOLDS"},
+        ]),
+        encoding="utf-8",
+    )
+    assert ingest_replay_results(turns_p) == []
+
+    # Tag-team summary JSON with `results` list (no arm_name/driver_trace/agent_usage) also returns []
+    tt_json = tmp_path / "t1_regular_triad.json"
+    tt_json.write_text(
+        json.dumps({"ok": True, "mode": "executed", "results": [{"worker_id": "w1", "runner": "claude", "model": "sonnet"}]}),
+        encoding="utf-8",
+    )
+    assert ingest_replay_results(tt_json) == []
+
+    # 2. Multi-line NDJSON Codex `.raw.log` inside a tag-team run dir parses cleanly (both ok & error runs)
+    codex_dir = tmp_path / "t1b_regular_codex"
+    codex_dir.mkdir()
+    (codex_dir / "w1-ffi.codex.mcp.toml").write_text(
+        '[mcp_servers.prism]\nenv = { PRISM_AUDIT_MODEL = "gpt-6.3-astra" }\n',
+        encoding="utf-8",
+    )
+    (codex_dir / "w1-ffi.raw.log").write_text(
+        "\n".join([
+            json.dumps({"type": "thread.started", "thread_id": "thr-01"}),
+            json.dumps({"type": "turn.started"}),
+            json.dumps({
+                "type": "item.completed",
+                "item": {
+                    "type": "mcp_tool_call",
+                    "server": "prism",
+                    "tool": "prism_skeleton",
+                    "status": "completed",
+                    "arguments": {"paths": ["prism/cli.py", "prism/skeleton.py"], "task": "trace"},
+                },
+            }),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10000, "cached_input_tokens": 8000, "output_tokens": 200}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    cx_trips = ingest_tag_team_dir(codex_dir)
+    assert len(cx_trips) == 1
+    assert cx_trips[0].model == "gpt-6.3-astra"
+    assert cx_trips[0].agent == "codex"
+    assert cx_trips[0].summary_metrics["cache_hit_pct"] == 80.0
+    assert len(cx_trips[0].maneuvers) == 1 and cx_trips[0].maneuvers[0].verb == "SKL"
+
+    # Failed quota-limit Codex multi-line NDJSON log still ingests cleanly as tag_team_summary (not dropped!)
+    codex_fail = tmp_path / "t2b_codex_fail"
+    codex_fail.mkdir()
+    (codex_fail / "w1.codex.mcp.toml").write_text('env = { PRISM_AUDIT_MODEL = "gpt-6.3-astra" }\n', encoding="utf-8")
+    (codex_fail / "w1.raw.log").write_text(
+        json.dumps({"type": "thread.started", "thread_id": "thr-02"}) + "\n"
+        + json.dumps({"type": "turn.started"}) + "\n"
+        + json.dumps({"type": "error", "message": "usage limit reached"}) + "\n"
+        + json.dumps({"type": "turn.failed", "error": {"message": "usage limit reached"}}) + "\n",
+        encoding="utf-8",
+    )
+    cx_fail_trips = ingest_tag_team_dir(codex_fail)
+    assert len(cx_fail_trips) == 1
+    assert cx_fail_trips[0].model == "gpt-6.3-astra"
+    assert cx_fail_trips[0].summary_metrics["is_error"] is True
+
+    # 3. Native agy (`event: init|step_update|result`) JSONL stream ingestion
+    agy_dir = tmp_path / "t4_agy_neon_run"
+    agy_dir.mkdir()
+    (agy_dir / "settings.json").write_text('{"permissions":{"allow":["mcp(prism/*)"]}}', encoding="utf-8")
+    agy_lines = [
+        {"event": "init", "conversation_id": "conv-12345678", "init": {"model": "gemini-4-neon-medium", "cwd": "/repo"}},
+        {"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "agent_response", "duration_seconds": 1.2, "usage": {"input_tokens": 1000, "cache_read_tokens": 500, "output_tokens": 50}}},
+        # Parallel batch of 2: lazy MCP schema read (must classify as DSC!) + raw repo Read (RD)
+        {"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "read_file", "duration_seconds": 0.1, "tool_info": {"name": "read_file", "parameters": {"Path": "/home/u/.gemini/antigravity-cli/mcp/prism/prism_skeleton.json"}, "output": "1 lines, 500 bytes"}}},
+        {"event": "step_update", "step_update": {"step_index": 3, "state": "DONE", "step_type": "tool", "tool_name": "read_file", "duration_seconds": 0.2, "tool_info": {"name": "read_file", "parameters": {"Path": "/repo/prism/cli.py", "StartLine": 1, "EndLine": 100}, "output": "2000 lines, 80000 bytes"}}},
+        {"event": "step_update", "step_update": {"step_index": 4, "state": "DONE", "step_type": "agent_response", "duration_seconds": 2.0, "usage": {"input_tokens": 2000, "cache_read_tokens": 1500, "output_tokens": 100}}},
+        # MCP prism_skeleton call at step 5 whose output spills to steps/5/output.txt
+        {"event": "step_update", "step_update": {"step_index": 5, "state": "DONE", "step_type": "tool", "tool_name": "call_mcp_tool", "duration_seconds": 0.5, "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "prism", "ToolName": "prism_skeleton", "Arguments": {"paths": ["prism/cli.py", "prism/skeleton.py"], "task": "trace"}}, "output": None}}},
+        {"event": "step_update", "step_update": {"step_index": 6, "state": "DONE", "step_type": "agent_response", "duration_seconds": 1.0}},
+        # Reading spilled MCP output MUST classify as OTH (MCP follow-up), NEVER raw repo RD!
+        {"event": "step_update", "step_update": {"step_index": 7, "state": "DONE", "step_type": "tool", "tool_name": "read_file", "duration_seconds": 0.1, "tool_info": {"name": "read_file", "parameters": {"Path": "/home/u/.gemini/antigravity-cli/brain/abc/.system_generated/steps/5/output.txt"}, "output": "1 lines, 9000 bytes"}}},
+        {"event": "result", "result": {"conversation_id": "conv-12345678", "status": "SUCCESS", "response": "verdict: HOLDS", "duration_seconds": 8.0, "num_turns": 3, "usage": {"input_tokens": 3000, "cache_read_tokens": 2000, "output_tokens": 150}}},
+    ]
+    agy_stream = agy_dir / "stream.jsonl"
+    agy_stream.write_text("\n".join(json.dumps(x) for x in agy_lines) + "\n", encoding="utf-8")
+
+    agy_trips = ingest_agy_stream(agy_stream)
+    assert len(agy_trips) == 1
+    at = agy_trips[0]
+    assert at.model == "gemini-4-neon-medium"
+    assert at.agent == "agy"
+    assert at.visibility == "transcript_jsonl"
+    assert [m.verb for m in at.maneuvers] == ["DSC", "RD", "SKL", "OTH"]
+    assert at.summary_metrics["parallel_batches"] == 1
+    assert at.summary_metrics["mcp_spill_reads"] == 1
+    assert at.summary_metrics["assistant_turns"] == 3
+    assert at.started_at and at.ended_at and at.started_at < at.ended_at
+    # Parallel batch tools share the turn's chronological timestamp and timestamps stay monotonic
+    m_ts = [m.ts for m in at.maneuvers]
+    assert m_ts[0] == m_ts[1]
+    assert m_ts == sorted(m_ts)
+
+    fp = build_fingerprint(at.model, agy_trips)
+    assert fp.idiom_counts.get("DISCOVERY_RITUAL", 0) >= 1
+    assert fp.host_verb_counts.get("DSC") == 1
+    assert fp.host_verb_counts.get("OTH") == 1
+    assert fp.host_verb_counts.get("RD") == 1  # spill read NOT counted as RD!
+
+    # Empty stream.jsonl produces 0 trips (no fake unknown)
+    empty_dir = tmp_path / "empty_probe"
+    empty_dir.mkdir()
+    (empty_dir / "stream.jsonl").write_text("", encoding="utf-8")
+    assert ingest_agy_stream(empty_dir / "stream.jsonl") == []
+
+    # Directory scan of tmp_path ingests codex + agy cleanly with ZERO unknown trips!
+    all_dir_trips = ingest_path(tmp_path)
+    assert len(all_dir_trips) == 3
+    assert all(t.model != "unknown" for t in all_dir_trips)
+
+

@@ -134,6 +134,7 @@ from prism.skeleton import (
     render_skeleton,
     score_task_relevance,
 )
+from prism.skeleton_types import _render_head, _terms
 
 __all__ = [
     "SERVER_NAME",
@@ -687,8 +688,14 @@ def _apply_synergy_bus(
                 anchor_path = top_p
 
     synergy = analyze_batch_synergy(skel_sources, events_by_p, anchor_path)
+    task_terms_set = _terms(task) if task.strip() else set()
     fused_files = {r["file"] for r in synergy["fused_primes"]}
-    ducked_files = {r["file"] for r in synergy["ducked_orthogonal"]}
+    # Never synergy-duck a file whose filename stem is explicitly named in the user's task!
+    ducked_files = {
+        r["file"]
+        for r in synergy["ducked_orthogonal"]
+        if not (task_terms_set and (_terms(Path(r["file"]).stem.replace("-", " ")) & task_terms_set))
+    }
     if not fused_files and not ducked_files:
         return comp, synergy
 
@@ -763,19 +770,28 @@ def _demote_compressed_to_budget(
     preserve_per_file: bool = False,
     blind: bool = False,
     blind_path_order: Sequence[str] | None = None,
+    call_edges: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[CompressedSkeleton, list[str], bool]:
     """Progressively demote full->stub->addr, then drop lowest-priority entries to fit ``max_tokens``.
 
-    Preserves immutable task-relevance + reason priorities across all passes so task-matched
-    symbols are NEVER dropped ahead of irrelevant constants, and (when ``preserve_per_file=True``)
-    keeps at least one top-ranked entry per file while lower-relevance entries remain droppable.
+    Preserves immutable task-relevance + declaration priorities across all passes so callables
+    (including private top-level `def _foo(...)` stubs) and task-matched symbols are NEVER
+    dropped ahead of irrelevant constants/blocks, degrades oversized `[full]` bodies to compact
+    1-line `[stub]`s before dropping declarations into blind gaps, and measures true rendered
+    tokens accurately under `suppress_repeat_headers=True`.
     Returns ``(compressed, omitted_event_ids, truncated)``.
     """
     items: list[CompressedEvent] = list(comp.events)
     if (
         not items
         or estimate_tokens(
-            render_skeleton(comp, sources_by_path, blind=blind, blind_path_order=blind_path_order)
+            render_skeleton(
+                comp,
+                sources_by_path,
+                blind=blind,
+                blind_path_order=blind_path_order,
+                call_edges=call_edges,
+            )
         ) <= max_tokens
     ):
         return comp, [], False
@@ -802,17 +818,25 @@ def _demote_compressed_to_budget(
     }
     kind_rank = {"func": 2, "async_func": 2, "method": 2, "class": 2, "heading": 2, "block": 1, "doc": 1, "const": 0, "imports": 0}
 
-    relevance = score_task_relevance([ce.event for ce in items], task, include_path_terms=True) if task.strip() else [0.0 for _ in items]
+    evs_only = [ce.event for ce in items]
+    rel_path = score_task_relevance(evs_only, task, include_path_terms=True) if task.strip() else [0.0 for _ in items]
+    rel_sym = score_task_relevance(evs_only, task, include_path_terms=False) if task.strip() else [0.0 for _ in items]
     # Immutable priority per original index: NEVER overwritten when Pass 1/2 demotes mode!
+    # Substantive declarations (func/async_func/method/class/heading — including private `def _foo`)
+    # and direct symbol/body task hits ALWAYS outrank path-only constants/blocks.
     orig_reason = [ce.reason for ce in items]
+    is_substantive = [1 if items[i].event.kind in _BUS_SUBSTANTIVE_KINDS else 0 for i in range(len(items))]
+    has_direct_rel = [1 if (orig_reason[i] != "synergy_duck" and rel_sym[i] > 0.0) else 0 for i in range(len(items))]
     orig_pri = [
         (
             1 if orig_reason[i] == "sidechain_key" else 0,
-            1 if orig_reason[i] in ("focus", "synergy_fuse") else 0,
-            0 if orig_reason[i] == "synergy_duck" else (1 if relevance[i] > 0.0 else 0),
-            0.0 if orig_reason[i] == "synergy_duck" else round(relevance[i], 4),
-            reason_rank.get(orig_reason[i], 0),
+            1 if orig_reason[i] in ("focus", "fm_modulator", "synergy_fuse") else 0,
+            1 if (is_substantive[i] or has_direct_rel[i]) else 0,
+            has_direct_rel[i],
+            round(rel_sym[i], 4) if has_direct_rel[i] else 0.0,
             kind_rank.get(items[i].event.kind, 1),
+            0.0 if orig_reason[i] == "synergy_duck" else round(rel_path[i], 4),
+            reason_rank.get(orig_reason[i], 0),
             tier_rank.get(items[i].event.relative_tier, 1),
             items[i].event.novelty_crest,
         )
@@ -823,8 +847,35 @@ def _demote_compressed_to_budget(
     # even if their band limiter pushed them down to `addr`, so irrelevant constants demote/drop first.
     if task.strip() and preserve_per_file:
         for i, ce in enumerate(items):
-            if ce.mode == "addr" and relevance[i] > 0.0 and orig_reason[i] != "synergy_duck":
+            if ce.mode == "addr" and (rel_sym[i] > 0.0 or (is_substantive[i] and rel_path[i] > 0.0)) and orig_reason[i] != "synergy_duck":
                 items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, ce.reason)
+
+    # Pre-estimate compact rendered tokens per entry (matching suppress_repeat_headers=True) in O(N)
+    # so we skip full render_skeleton calls while clearly over budget without the ~40% path-prefix overcount.
+    def _compact_entry_tokens(ev: SkeletonEvent, mode: str) -> int:
+        if mode == "full":
+            return ev.full_tokens
+        head = _render_head(ev, mode)
+        if ev.event_id.startswith(ev.path) and len(ev.event_id) > len(ev.path):
+            head = head.replace(f"] {ev.event_id} (L", f"] {ev.event_id[len(ev.path):]} (L", 1)
+        return estimate_tokens(head)
+
+    est_tokens = [_compact_entry_tokens(ce.event, ce.mode) for ce in items]
+    est_total = sum(est_tokens) + 32
+
+    def _set_mode(idx: int, mode: str) -> None:
+        nonlocal est_total
+        ev = items[idx].event
+        tok_used = ev.full_tokens if mode == "full" else (ev.stub_tokens if mode == "stub" else ev.addr_tokens)
+        items[idx] = CompressedEvent(ev, mode, tok_used, orig_reason[idx])
+        new_est = _compact_entry_tokens(ev, mode)
+        est_total += new_est - est_tokens[idx]
+        est_tokens[idx] = new_est
+
+    def _drop_idx(idx: int) -> None:
+        nonlocal est_total
+        keep_flags[idx] = False
+        est_total -= est_tokens[idx]
 
     def _drop_order(indices: Sequence[int]) -> list[int]:
         return sorted(
@@ -833,17 +884,26 @@ def _demote_compressed_to_budget(
         )
 
     def _fits(curr: Sequence[CompressedEvent]) -> CompressedSkeleton | None:
-        cand = _rebuild_compressed(comp, curr)
-        if not blind and cand.compressed_total_tokens > max_tokens:
+        if not blind and est_total > int(max_tokens * 1.15) + 96:
             return None
-        if estimate_tokens(render_skeleton(cand, sources_by_path, blind=blind, blind_path_order=blind_path_order)) <= max_tokens:
+        cand = _rebuild_compressed(comp, curr)
+        if (
+            estimate_tokens(
+                render_skeleton(
+                    cand,
+                    sources_by_path,
+                    blind=blind,
+                    blind_path_order=blind_path_order,
+                    call_edges=call_edges,
+                )
+            ) <= max_tokens
+        ):
             return cand
         return None
 
     keep_flags = [True] * len(items)
     file_counts = Counter(ce.event.path for ce in items)
     _protected_reasons = frozenset({"sidechain_key", "fm_modulator", "focus", "anti_alias", "synergy_fuse", "parallel_upward"})
-    rel_sym = score_task_relevance([ce.event for ce in items], task, include_path_terms=False) if task.strip() else [0.0 for _ in items]
     peak_rel = max(rel_sym, default=0.0)
     gate_thresh = min(0.18, 0.25 * peak_rel) if peak_rel > 0.0 else 0.0
 
@@ -853,36 +913,57 @@ def _demote_compressed_to_budget(
         if ce.mode == "full" and orig_reason[i] not in _protected_reasons and rel_sym[i] <= gate_thresh
     ]
     for idx in _drop_order(low_full):
-        ev = items[idx].event
-        items[idx] = CompressedEvent(ev, "stub", ev.stub_tokens, orig_reason[idx])
+        _set_mode(idx, "stub")
         fitted = _fits(items)
         if fitted is not None:
             return fitted, [], False
 
-    # Pass 2A: Demote below-gate unpinned stub -> addr (fits with 0 omissions when possible)
+    # Pass 1A2: Degrade oversized unpinned full bodies (>30% of budget) to 1-line stubs BEFORE
+    # dropping sibling-file symbols into blind contiguous gaps!
+    oversize_cap = max(320, int(max_tokens * 0.30))
+    if len(file_counts) > 1:
+        oversized_full = sorted(
+            [
+                i for i, ce in enumerate(items)
+                if ce.mode == "full"
+                and orig_reason[i] != "sidechain_key"
+                and ce.event.full_tokens > oversize_cap
+            ],
+            key=lambda i: (-items[i].event.full_tokens, orig_pri[i]),
+        )
+        for idx in oversized_full:
+            _set_mode(idx, "stub")
+            fitted = _fits(items)
+            if fitted is not None:
+                return fitted, [], False
+
+    # Pass 2A: Demote below-gate unpinned stub -> addr (non-substantive first, preserving callable stubs longer)
     unmatched_stubs = [
         i for i, ce in enumerate(items)
         if ce.mode == "stub" and orig_reason[i] not in _protected_reasons and rel_sym[i] <= gate_thresh
     ]
     for idx in _drop_order(unmatched_stubs):
-        ev = items[idx].event
-        items[idx] = CompressedEvent(ev, "addr", ev.addr_tokens, orig_reason[idx])
+        _set_mode(idx, "addr")
         fitted = _fits(items)
         if fitted is not None:
             return fitted, [], False
 
-    # Pass 2B (Ch. 12 Fig. 12.10 Noise Gate): before crushing high-signal/pinned full or stub entries,
-    # gate below-threshold unpinned addr room hiss (keeping >= 1 entry per file) so wanted signal survives!
+    # Pass 2B (Ch. 12 Fig. 12.10 Noise Gate): gate below-threshold non-substantive addr room hiss
+    # (constants/imports/blocks — NEVER dropping callable defs while full bodies can still degrade to stubs!)
     if preserve_per_file and task.strip():
         noise_addrs = _drop_order([
             i for i, ce in enumerate(items)
-            if keep_flags[i] and ce.mode == "addr" and orig_reason[i] not in _protected_reasons and rel_sym[i] <= gate_thresh
+            if keep_flags[i]
+            and ce.mode == "addr"
+            and not is_substantive[i]
+            and orig_reason[i] not in _protected_reasons
+            and rel_sym[i] <= gate_thresh
         ])
         for idx in noise_addrs:
             p = items[idx].event.path
             if file_counts[p] <= 1:
                 continue
-            keep_flags[idx] = False
+            _drop_idx(idx)
             file_counts[p] -= 1
             kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
             fitted = _fits(kept)
@@ -896,22 +977,42 @@ def _demote_compressed_to_budget(
         if keep_flags[i] and ce.mode == "full" and orig_reason[i] != "sidechain_key"
     ]
     for idx in _drop_order(rem_full):
-        ev = items[idx].event
-        items[idx] = CompressedEvent(ev, "stub", ev.stub_tokens, orig_reason[idx])
+        _set_mode(idx, "stub")
         kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
         fitted = _fits(kept)
         if fitted is not None:
             omitted_ids = [items[k].event.event_id for k in range(len(items)) if not keep_flags[k]]
             return fitted, omitted_ids, bool(omitted_ids)
 
-    # Pass 2C: Demote remaining non-key stub -> addr (lowest priority first)
+    # Pass 2C: Drop non-substantive unmatched addr noise (trivial constants/imports/blocks) BEFORE
+    # stripping signatures off substantive callable stubs (`def _foo(...)`)!
+    non_sub_addrs = _drop_order([
+        i for i, ce in enumerate(items)
+        if keep_flags[i]
+        and ce.mode == "addr"
+        and not is_substantive[i]
+        and not has_direct_rel[i]
+        and orig_reason[i] not in _protected_reasons
+    ])
+    for idx in non_sub_addrs:
+        p = items[idx].event.path
+        if preserve_per_file and file_counts[p] <= 1:
+            continue
+        _drop_idx(idx)
+        file_counts[p] -= 1
+        kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
+        fitted = _fits(kept)
+        if fitted is not None:
+            omitted_ids = [items[k].event.event_id for k in range(len(items)) if not keep_flags[k]]
+            return fitted, omitted_ids, True
+
+    # Pass 2D: Demote remaining non-key stub -> addr (keep fm_modulator at stub so collapse_gaps never hides primary anchors)
     rem_stubs = [
         i for i, ce in enumerate(items)
-        if keep_flags[i] and ce.mode == "stub" and orig_reason[i] != "sidechain_key"
+        if keep_flags[i] and ce.mode == "stub" and orig_reason[i] not in ("sidechain_key", "fm_modulator")
     ]
     for idx in _drop_order(rem_stubs):
-        ev = items[idx].event
-        items[idx] = CompressedEvent(ev, "addr", ev.addr_tokens, orig_reason[idx])
+        _set_mode(idx, "addr")
         kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
         fitted = _fits(kept)
         if fitted is not None:
@@ -919,7 +1020,10 @@ def _demote_compressed_to_budget(
             return fitted, omitted_ids, bool(omitted_ids)
 
     # Pass 3: Drop lowest-priority remaining non-key entries (preserve >= 1 top entry per file before final pass)
-    droppable = _drop_order([i for i in range(len(items)) if keep_flags[i] and orig_reason[i] != "sidechain_key"])
+    droppable = _drop_order([
+        i for i in range(len(items))
+        if keep_flags[i] and orig_reason[i] not in ("sidechain_key", "fm_modulator")
+    ])
 
     if preserve_per_file:
         deferred: list[int] = []
@@ -928,7 +1032,7 @@ def _demote_compressed_to_budget(
             if file_counts[p] <= 1:
                 deferred.append(idx)
                 continue
-            keep_flags[idx] = False
+            _drop_idx(idx)
             file_counts[p] -= 1
             kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
             fitted = _fits(kept)
@@ -940,7 +1044,7 @@ def _demote_compressed_to_budget(
         remaining_droppable = droppable
 
     for idx in remaining_droppable:
-        keep_flags[idx] = False
+        _drop_idx(idx)
         kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
         fitted = _fits(kept)
         if fitted is not None:
@@ -1171,6 +1275,97 @@ def _own_files() -> set[tuple[str, int, int]] | None:
         return None
 
 
+def _strip_none_args(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize explicit `None` optional arguments as omitted (required args still validate fail-closed)."""
+    return {k: v for k, v in arguments.items() if v is not None}
+
+
+def _coerce_paths_arg(arguments: Mapping[str, Any]) -> Any:
+    """Coerce missing `paths` when an agent guesses singular `path`/`file`/`file_path`; keep bare string `paths` rejected with a hint."""
+    raw = arguments.get("paths")
+    if raw is None:
+        for alias in ("path", "file", "file_path"):
+            cand = arguments.get(alias)
+            if isinstance(cand, str) and cand.strip():
+                return [cand.strip()]
+        return None
+    if isinstance(raw, str):
+        example = raw.strip() or "src/app.py"
+        raise ValueError(f"'paths' must be a list of file path strings (got str); pass {{\"paths\": [{example!r}]}}.")
+    return raw
+
+
+def _coerce_single_path_arg(arguments: Mapping[str, Any]) -> Any:
+    """Coerce common single-file aliases (`file_path`, `file`) when `path` is omitted."""
+    raw = arguments.get("path")
+    if raw is not None:
+        return raw
+    for alias in ("file_path", "file"):
+        cand = arguments.get(alias)
+        if isinstance(cand, str) and cand.strip():
+            return cand.strip()
+    return None
+
+
+def _coerce_hydrate_lines(arguments: Mapping[str, Any], *, packed: bool) -> list[str]:
+    """Accept canonical `'10-45'` strings plus natural `[[10, 45]]`, `[10]`, `start_line`/`end_line` shapes."""
+    raw_lines = arguments.get("lines")
+    if raw_lines is None:
+        if not packed and ("start_line" in arguments or "end_line" in arguments):
+            s_val = arguments.get("start_line")
+            e_val = arguments.get("end_line", s_val)
+            if (
+                isinstance(s_val, bool)
+                or not isinstance(s_val, int)
+                or s_val < 1
+                or isinstance(e_val, bool)
+                or not isinstance(e_val, int)
+                or e_val < 1
+            ):
+                raise ValueError("Invalid 'start_line'/'end_line'; use 'lines': ['10-45'] (1-based integers).")
+            return [f"{s_val}-{e_val}" if e_val != s_val else str(s_val)]
+        return []
+
+    if isinstance(raw_lines, str) and raw_lines.strip():
+        raw_seq: list[Any] = [raw_lines.strip()]
+    elif isinstance(raw_lines, list):
+        raw_seq = raw_lines
+    else:
+        raise ValueError("'lines' must be a list of line ranges like ['10-45'] (or pairs like [[10, 45]]).")
+
+    if len(raw_seq) > 32:
+        raise ValueError("Too many line ranges (max 32 per call).")
+
+    out: list[str] = []
+    for item in raw_seq:
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip())
+        elif isinstance(item, int) and not isinstance(item, bool) and item >= 1:
+            out.append(str(item))
+        elif isinstance(item, (list, tuple)) and len(item) in (1, 2):
+            if all(isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in item):
+                out.append(f"{item[0]}-{item[1]}" if len(item) == 2 else str(item[0]))
+            else:
+                raise ValueError("'lines' pairs must be 1-based positive integers, e.g. lines=[[10, 45]] or ['10-45'].")
+        elif isinstance(item, Mapping):
+            s_v = item.get("start_line", item.get("start"))
+            e_v = item.get("end_line", item.get("end", s_v))
+            if (
+                isinstance(s_v, int)
+                and not isinstance(s_v, bool)
+                and s_v >= 1
+                and isinstance(e_v, int)
+                and not isinstance(e_v, bool)
+                and e_v >= 1
+            ):
+                out.append(f"{s_v}-{e_v}" if e_v != s_v else str(s_v))
+            else:
+                raise ValueError("'lines' range objects need positive int start/end, e.g. lines=['10-45'].")
+        else:
+            raise ValueError("'lines' must be line range strings like ['10-45'] (or pairs like [[10, 45]]).")
+    return out
+
+
 class PrismMCPServer:
     """Blue-Team-hardened MCP server holding root confinement and LRU-bounded sessions."""
 
@@ -1307,6 +1502,13 @@ class PrismMCPServer:
             cur = parent
         return Path(os.path.relpath(real_path, matched_root)).as_posix()
 
+    def _outside_roots_error(self) -> SecurityError:
+        """Return a fail-closed outside-root SecurityError naming configured allowed_roots (zero secret/outside leakage)."""
+        roots_hint = ", ".join(repr(r) for r in self.allowed_roots)
+        return SecurityError(
+            f"Access denied: path escapes allowed roots (allowed_roots=[{roots_hint}])."
+        )
+
     def _resolve_allowed_file_with_root(self, raw_path: str) -> tuple[str, str, str]:
         """Resolve ``raw_path`` into ``(canonical_label, real_abs_path, matched_root)``.
 
@@ -1329,7 +1531,7 @@ class PrismMCPServer:
         if expanded != cleaned and _matches_deny_list(expanded):
             raise SecurityError("Access denied: path matches security deny-list.")
         if _on_another_host(expanded, self.allowed_roots):
-            raise SecurityError("Access denied: path escapes allowed roots.")
+            raise self._outside_roots_error()
 
         if os.path.isabs(expanded):
             real = os.path.realpath(expanded)
@@ -1339,7 +1541,7 @@ class PrismMCPServer:
                     matched_root = root
                     break
             if matched_root is None:
-                raise SecurityError("Access denied: path escapes allowed roots.")
+                raise self._outside_roots_error()
             if _matches_deny_list(real):
                 raise SecurityError("Access denied: path matches security deny-list.")
             if not os.path.exists(real):
@@ -1363,7 +1565,7 @@ class PrismMCPServer:
                 if not _is_within_root(real, root):
                     # Immediate refusal if an actual symlink in this root escapes confinement
                     if os.path.lexists(cand):
-                        raise SecurityError("Access denied: path escapes allowed roots.")
+                        raise self._outside_roots_error()
                     saw_escape = True
                     continue
                 if _matches_deny_list(real):
@@ -1375,10 +1577,10 @@ class PrismMCPServer:
                     first_valid_missing = (label, real)
 
         if saw_escape:
-            raise SecurityError("Access denied: path escapes allowed roots.")
+            raise self._outside_roots_error()
         if first_valid_missing is not None:
             raise FileNotFoundError(f"File not found within allowed roots: {first_valid_missing[0]}")
-        raise SecurityError("Access denied: path escapes allowed roots.")
+        raise self._outside_roots_error()
 
     def _resolve_allowed_file(self, raw_path: str) -> tuple[str, str]:
         label, real, _ = self._resolve_allowed_file_with_root(raw_path)
@@ -1739,7 +1941,7 @@ class PrismMCPServer:
     ]:
         """Validate, bound, read, and extract skeletons with collision-free compact event labels."""
         if not isinstance(raw_paths, list) or not raw_paths:
-            raise ValueError("'paths' must be a non-empty list of file path strings.")
+            raise ValueError("'paths' must be a non-empty list of file path strings, e.g. {\"paths\": [\"src/app.py\"]}.")
         if len(raw_paths) > MAX_FILES_PER_CALL:
             raise ValueError(f"Too many files ({len(raw_paths)} > {MAX_FILES_PER_CALL}).")
 
@@ -1853,16 +2055,15 @@ class PrismMCPServer:
 
     @_says_what_it_left_out
     def tool_prism_skeleton(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
-        raw_paths = arguments.get("paths")
+        arguments = _strip_none_args(arguments)
+        raw_paths = _coerce_paths_arg(arguments)
         task = arguments.get("task", "")
-        if task is None:
-            task = ""
         if not isinstance(task, str):
             raise ValueError("'task' must be a string.")
 
         raw_keys = arguments.get("sidechain_key_ids", [])
-        if raw_keys is None:
-            raw_keys = []
+        if isinstance(raw_keys, str) and raw_keys.strip():
+            raw_keys = [raw_keys.strip()]
         if not isinstance(raw_keys, list) or not all(isinstance(k, str) for k in raw_keys):
             raise ValueError("'sidechain_key_ids' must be a list of strings.")
 
@@ -2132,6 +2333,9 @@ class PrismMCPServer:
 
         resolved_keys, _, _ = _resolve_event_ids(raw_keys, skel_events) if raw_keys else ([], [], {})
         multi_file_bus_duck = (band_gains is None) and (len(skeleton_files) > 1) and (len({ev.path for ev in skel_events}) > 1)
+        skel_directed_edges: dict[str, tuple[str, ...]] | None = None
+        if not blind_mode and skel_events:
+            skel_directed_edges = extract_call_edges(skel_events, skel_sources, directed=True)
         comp = _compress_with_shared_bus(
             skel_events,
             skel_sources,
@@ -2180,6 +2384,7 @@ class PrismMCPServer:
             task=task,
             blind=blind_mode,
             blind_path_order=blind_order_skel,
+            call_edges=skel_directed_edges,
         )
 
         rendered_skel = render_skeleton(
@@ -2188,6 +2393,7 @@ class PrismMCPServer:
             position_independent=position_independent,
             blind=blind_mode,
             blind_path_order=blind_order_skel,
+            call_edges=skel_directed_edges,
         )
         rendered = f"{rendered_skel.rstrip()}\n\n{pt_text}\n" if pt_text else rendered_skel
         skel_tokens = estimate_tokens(rendered)
@@ -2248,33 +2454,30 @@ class PrismMCPServer:
     # -----------------------------------------------------------------------
 
     def tool_prism_hydrate(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        raw_path = arguments.get("path")
+        arguments = _strip_none_args(arguments)
+        raw_path = _coerce_single_path_arg(arguments)
         raw_ids = arguments.get("event_ids")
-        raw_lines = arguments.get("lines")
         include_constants = arguments.get("include_constants", False)
 
         if raw_ids is not None:
+            if isinstance(raw_ids, str) and raw_ids.strip():
+                raw_ids = [raw_ids.strip()]
             if not isinstance(raw_ids, list) or not all(isinstance(x, str) and x.strip() for x in raw_ids):
-                raise ValueError("'event_ids' must be a list of non-empty strings.")
+                raise ValueError("'event_ids' must be a list of non-empty strings, e.g. ['file.py::func'].")
         else:
             raw_ids = []
-
-        if raw_lines is not None:
-            if not isinstance(raw_lines, list) or not all(isinstance(x, str) and x.strip() for x in raw_lines):
-                raise ValueError("'lines' must be a list of line range strings like '10-45'.")
-            if len(raw_lines) > 32:
-                raise ValueError("Too many line ranges (max 32 per call).")
-        else:
-            raw_lines = []
 
         if not isinstance(include_constants, bool):
             raise ValueError("'include_constants' must be a boolean.")
 
         packed = "packed_ids" in arguments
+        raw_lines = _coerce_hydrate_lines(arguments, packed=packed)
         if packed and ((raw_ids and raw_lines) or include_constants):
             raise ValueError("Use packed_ids with exact event_ids or fallback lines")
         if not packed and not raw_ids and not raw_lines and not include_constants:
-            raise ValueError("Provide at least one of 'event_ids', 'lines', or 'include_constants=true'.")
+            raise ValueError(
+                "Provide at least one of 'event_ids': ['file.py::func'], 'lines': ['10-45'], or 'include_constants': true."
+            )
 
         allow_large = arguments.get("allow_large", False)
         if not isinstance(allow_large, bool):
@@ -2513,6 +2716,7 @@ class PrismMCPServer:
 
     @_says_what_it_left_out
     def tool_prism_session(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
+        arguments = _strip_none_args(arguments)
         op = arguments.get("op")
         if op not in ("start", "delta", "status", "close"):
             raise ValueError("'op' must be one of: start, delta, status, close.")
@@ -2523,7 +2727,7 @@ class PrismMCPServer:
                 raise ValueError("'session_id' must be 1-64 alphanumeric, '-', or '_' characters.")
 
         if op == "start":
-            raw_paths = arguments.get("paths")
+            raw_paths = _coerce_paths_arg(arguments)
             task = arguments.get("task", "")
             if task is None:
                 task = ""
@@ -2763,7 +2967,8 @@ class PrismMCPServer:
 
     @_says_what_it_left_out
     def tool_prism_spectrum(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
-        raw_paths = arguments.get("paths")
+        arguments = _strip_none_args(arguments)
+        raw_paths = _coerce_paths_arg(arguments)
         depth = arguments.get("depth", 1)
         if isinstance(depth, bool) or not isinstance(depth, int) or depth not in (1, 2):
             raise ValueError("'depth' must be 1 or 2.")
@@ -2936,10 +3141,19 @@ class PrismMCPServer:
 
     @_says_what_it_left_out
     def tool_prism_packet(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
-        raw_paths = arguments.get("paths")
+        arguments = _strip_none_args(arguments)
+        raw_paths = _coerce_paths_arg(arguments)
         task = arguments.get("task")
+        if task is None:
+            for alias in ("query", "prompt", "goal"):
+                cand = arguments.get(alias)
+                if isinstance(cand, str) and cand.strip():
+                    task = cand
+                    break
         if not isinstance(task, str) or not task.strip():
-            raise ValueError("'task' must be a non-empty string.")
+            raise ValueError(
+                "'task' must be a non-empty string, e.g. {\"paths\": [\"src/app.py\"], \"task\": \"trace dispatch\"}."
+            )
         task = task.strip()
 
         raw_budget = arguments.get("budget_tokens", DEFAULT_PACKET_BUDGET)
@@ -3387,6 +3601,22 @@ class PrismMCPServer:
                 enable_bus_task_ducking=multi_file_bus_duck,
                 call_edges=shared_call_edges,
             )
+            # Distinguish auto-extracted FM modulators from explicit user-pinned sidechain_key_ids:
+            # FM modulators keep top priority (reason="fm_modulator") but can degrade full->stub if
+            # giant multi-hundred-line bodies would otherwise starve sibling files into blind gaps.
+            if fm_ids:
+                explicit_user_set = set(resolved_keys)
+                fm_only_set = set(fm_ids) - explicit_user_set
+                if fm_only_set:
+                    comp = _rebuild_compressed(
+                        comp,
+                        [
+                            CompressedEvent(ce.event, ce.mode, ce.tokens_used, "fm_modulator")
+                            if ce.reason == "sidechain_key" and ce.event.event_id in fm_only_set
+                            else ce
+                            for ce in comp.events
+                        ],
+                    )
             if multi_file_bus_duck:
                 comp, synergy_summary_pkt = _apply_synergy_bus(
                     comp,
@@ -3453,6 +3683,7 @@ class PrismMCPServer:
             shared_bus_active = comp.sidechain_active and multi_file_bus_duck
 
             # [6] Final Budget Ceiling Limiter — hold back S/M/L reverb reserve so Halo isn't starved to 0!
+            pkt_call_edges = directed_call_edges if not blind_mode else None
             reverb_reserve = int(skel_body_budget * float(preset_cfg["reverb_reserve_ratio"])) if skel_body_budget >= 400 else 0
             limiter_budget = max(64, skel_body_budget - reverb_reserve)
             comp, demote_omitted, demote_trunc = _demote_compressed_to_budget(
@@ -3463,6 +3694,7 @@ class PrismMCPServer:
                 preserve_per_file=True,
                 blind=blind_mode,
                 blind_path_order=display_files if blind_mode else None,
+                call_edges=pkt_call_edges,
             )
             omitted_ids = [*gated_ids, *demote_omitted]
             truncated = bool(gated_ids) or demote_trunc
@@ -3756,6 +3988,7 @@ class PrismMCPServer:
                 position_independent=position_independent,
                 blind=blind_mode,
                 blind_path_order=display_files if blind_mode else None,
+                call_edges=pkt_call_edges,
             ).rstrip("\n")
             body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
             included_ids = [ce.event.event_id for ce in comp.events]
@@ -4053,8 +4286,9 @@ class PrismMCPServer:
     # -----------------------------------------------------------------------
 
     def tool_prism_log(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        arguments = _strip_none_args(arguments)
         raw_text = arguments.get("text")
-        raw_path = arguments.get("path")
+        raw_path = _coerce_single_path_arg(arguments)
         if raw_text is not None and raw_path is not None:
             raise ValueError("Provide either 'text' or 'path', not both.")
         if raw_text is None and raw_path is None:
@@ -4089,7 +4323,8 @@ class PrismMCPServer:
     # -----------------------------------------------------------------------
 
     def tool_prism_binary(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        raw_path = arguments.get("path")
+        arguments = _strip_none_args(arguments)
+        raw_path = _coerce_single_path_arg(arguments)
         k = arguments.get("k", 6)
         top_n = arguments.get("top_n", 5)
 
@@ -4305,7 +4540,7 @@ _SESSION_ANNOTATIONS: dict[str, Any] = {
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "prism_skeleton",
-        "description": "Skeleton or packed_ids.",
+        "description": "Map files to symbol outlines (paths=[...]).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4314,8 +4549,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "task": {"type": "string"},
                 "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
                 "band_gains": {"type": "object", "additionalProperties": {"type": "number"}},
-                "max_tokens": {"type": "integer", "minimum": MIN_MAX_TOKENS, "default": DEFAULT_SKELETON_MAX_TOKENS},
-                "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
+                "max_tokens": {"type": "integer", "minimum": MIN_MAX_TOKENS},
+                "passthrough_below_tokens": {"type": "integer"},
                 "blind": {"type": "boolean"},
             },
             "required": ["paths"],
@@ -4325,7 +4560,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_hydrate",
-        "description": "Exact spans or list packed_ids.",
+        "description": "Read source by event_ids or lines=['10-45'].",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4343,7 +4578,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_session",
-        "description": "Frozen-prefix session.",
+        "description": "Manage frozen KV-cache prefix sessions.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4363,12 +4598,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_spectrum",
-        "description": "Tokens, risk R, depth=2, audit=xray|llm|phase_delta.",
+        "description": "Measure tokens, risk R, or xray/llm audit.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
-                "depth": {"type": "integer", "minimum": 1, "maximum": 2, "default": 1},
+                "depth": {"type": "integer", "minimum": 1, "maximum": 2},
                 "closure": {"type": "boolean"},
                 "audit": {"type": "string", "enum": ["xray", "llm", "phase_delta"]},
             },
@@ -4379,18 +4614,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_packet",
-        "description": "Task packet (5 modes); blind.",
+        "description": "Build a budgeted task packet (paths, task).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "task": {"type": "string"},
-                "budget_tokens": {"type": "integer", "minimum": MIN_BUDGET_TOKENS, "default": DEFAULT_PACKET_BUDGET},
+                "budget_tokens": {"type": "integer", "minimum": MIN_BUDGET_TOKENS},
                 "mode": {"type": "string", "enum": ["skeleton", "granular", "mid_side", "vocoder", "ambisonic"]},
                 "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
-                "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
+                "passthrough_below_tokens": {"type": "integer"},
                 "position_independent": {"type": "boolean"},
-                "focus_top_k": {"type": "integer", "minimum": 0},
+                "focus_top_k": {"type": "integer"},
                 "blind": {"type": "boolean"},
             },
             "required": ["paths", "task"],
@@ -4400,14 +4635,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_log",
-        "description": "Compress build and test logs.",
+        "description": "Compress build/test logs keeping errors.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
                 "path": {"type": "string"},
                 "kind": {"type": "string", "enum": ["auto", "pytest", "compiler", "diff", "bash"]},
-                "max_tokens": {"type": "integer", "minimum": 64, "default": 1200},
+                "max_tokens": {"type": "integer", "minimum": 64},
             },
             "additionalProperties": False,
         },
@@ -4415,13 +4650,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_binary",
-        "description": "Binary X-Ray (.wasm/.dylib/.so/.o): SSA DAG.",
+        "description": "Inspect .wasm/.dylib/.so/.o binaries (SSA DAG).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "k": {"type": "integer", "minimum": 2, "maximum": 24, "default": 6},
-                "top_n": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
+                "k": {"type": "integer", "minimum": 2, "maximum": 24},
+                "top_n": {"type": "integer", "minimum": 1, "maximum": 20},
             },
             "required": ["path"],
             "additionalProperties": False,

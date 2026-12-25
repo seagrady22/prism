@@ -503,3 +503,96 @@ def test_spl_guest_toolbox_prism_ac_diff_and_learn_loop(tmp_path: Path) -> None:
     df_b = tb.execute("prism_defects", {"paths": ["bad_boundary.py"]})
     assert df_b["ok"] is True
     assert any(f["scar_type"] == "shadowed_bool_after_int" for f in df_b["boundary_findings"])
+
+
+def test_parse_agent_verdict_blocks_live_t2_hijack_and_preserves_parenthesized_next_case(tmp_path: Path) -> None:
+    """Fix 4: reproduce exact Wave 1 t2_live_agy_claude hijack, require INTACT goalpost, and keep parens in next_case."""
+    live_t2_reply = (
+        "I'll start with a read-only pass over the cited ranges in both files. I won't use the shell.\n"
+        "verdict: FAULT\n"
+        "- motion: UNVERIFIED. I didn't query prism-mcp, so the AC 0->7658 burn-down claim is unchecked. "
+        "goalpost_integrity: UNVERIFIED.\n"
+        "- `spl_agent.py::parse_agent_verdict` (L988-L1001): the regexes are unanchored and take the first match. "
+        "They accept the `(` form, so an echoed template such as `verdict(HOLDS|FAULT)` parses as `HOLDS`. "
+        "The same happens for `motion(...)` and `goalpost_integrity(INTACT|DRIFT)` (`INTACT`).\n"
+        "- next_distinguishing_case: run `run_spl_gate(mount_paths)` with `compile(f.read_text(), str(f), 'exec')` "
+        "(py_files=0) and assert status != PASS\n"
+    )
+    pv = parse_agent_verdict(live_t2_reply)
+    assert pv["verdict"] == "FAULT"
+    assert pv["motion"] == "UNVERIFIED"
+    # MUST NOT be hijacked to INTACT by prose `goalpost_integrity(INTACT|DRIFT)`!
+    assert pv["goalpost_integrity"] != "INTACT"
+    assert pv["goalpost_integrity"] in ("UNSPECIFIED", "UNVERIFIED")
+    # Parentheses inside next_distinguishing_case must NEVER truncate prematurely
+    assert "compile(f.read_text(), str(f), 'exec')" in pv["next_distinguishing_case"]
+    assert "(py_files=0) and assert status != PASS" in pv["next_distinguishing_case"]
+
+    # Line-anchored goalpost_integrity: UNVERIFIED is preserved even if prose mentions goalpost_integrity(INTACT|DRIFT)
+    anchored_unverified = (
+        "verdict: HOLDS\n"
+        "- **goalpost_integrity**: UNVERIFIED\n"
+        "* motion: CODE_BURN_DOWN\n"
+        "- Prose note: prompt asked for goalpost_integrity(INTACT|DRIFT) and verdict(HOLDS|FAULT).\n"
+    )
+    pv2 = parse_agent_verdict(anchored_unverified)
+    assert pv2["verdict"] == "HOLDS"
+    assert pv2["goalpost_integrity"] == "UNVERIFIED"
+    assert pv2["motion"] == "CODE_BURN_DOWN"
+
+    # Echoed template lines at line start with pipe alternatives must NEVER parse as HOLDS / INTACT
+    echoed_template = (
+        "verdict(HOLDS|FAULT)\n"
+        "goalpost_integrity(INTACT|DRIFT)\n"
+        "motion(CODE_BURN_DOWN|AC_EXPANDING)\n"
+        "verdict: HOLDS|FAULT\n"
+    )
+    pv_tpl = parse_agent_verdict(echoed_template)
+    assert pv_tpl["verdict"] == "UNSPECIFIED"
+    assert pv_tpl["goalpost_integrity"] == "UNSPECIFIED"
+    assert pv_tpl["motion"] == "UNSPECIFIED"
+
+    # Parenthesized next_distinguishing_case with inner parens stays intact
+    pv_nc_paren = parse_agent_verdict("next_distinguishing_case(check foo(1, 2) == 3)\n")
+    assert pv_nc_paren["next_distinguishing_case"] == "check foo(1, 2) == 3"
+
+    # run_spl_agent_loop MUST fail closed when goalpost_integrity is UNVERIFIED or UNSPECIFIED (require INTACT!)
+    repo = _make_sample_repo(tmp_path)
+    out_dir = tmp_path / "out"
+
+    class _StubTransport:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+
+        def send(self, provider, path, headers, body):
+            return {"status": 200, "body": {"content": [{"type": "text", "text": self.reply}]}}
+
+    for bad_reply in (
+        "motion: CODE_BURN_DOWN\ngoalpost_integrity: UNVERIFIED\nverdict: HOLDS\n",
+        "motion: CODE_BURN_DOWN\nverdict: HOLDS\n",
+        "motion: CODE_BURN_DOWN\ngoalpost_integrity: DRIFT\nverdict: HOLDS\n",
+    ):
+        rep_fail = run_spl_agent_loop(
+            provider="anthropic",
+            model="anthropic-default",
+            dummy_key=f"{DUMMY_KEY_PREFIX}S0_test123",
+            brief="Verify",
+            repo_root=repo,
+            out_dir=out_dir,
+            transport=_StubTransport(bad_reply),
+            check_guest_env=False,
+        )
+        assert rep_fail["ok"] is False, f"Expected fail-closed for reply: {bad_reply!r}"
+
+    rep_ok = run_spl_agent_loop(
+        provider="anthropic",
+        model="anthropic-default",
+        dummy_key=f"{DUMMY_KEY_PREFIX}S0_test123",
+        brief="Verify",
+        repo_root=repo,
+        out_dir=out_dir,
+        transport=_StubTransport("motion: CODE_BURN_DOWN\ngoalpost_integrity: INTACT\nverdict: HOLDS\n"),
+        check_guest_env=False,
+    )
+    assert rep_ok["ok"] is True
+

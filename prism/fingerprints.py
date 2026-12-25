@@ -19,10 +19,12 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
 from pathlib import Path
+import re
 from typing import Any, Mapping, Sequence
 
 from prism.audit_ledger import (
@@ -61,6 +63,7 @@ __all__ = [
     "format_cluster_report",
     "ingest_audit_ledger",
     "ingest_worker_transcript",
+    "ingest_agy_stream",
     "ingest_tag_team_dir",
     "ingest_knobs_ledger",
     "ingest_replay_results",
@@ -438,19 +441,484 @@ def ingest_worker_transcript(path: str | Path) -> list[DriverTrip]:
         summary["cache_hit_pct"] = cache_hit_pct
 
     agent = "claude" if "claude" in primary_model.lower() else "worker"
+    run_label = p.parent.name if p.stem == "stream" else p.stem
     return [
         DriverTrip(
-            trip_id=f"{p.stem}:{session_id[:8]}",
+            trip_id=f"{run_label}:{session_id[:8]}",
             model=primary_model,
             agent=agent,
             visibility="transcript_jsonl",
-            source=p.name,
+            source=f"{p.parent.name}/{p.name}" if p.stem == "stream" else p.name,
             started_at=min(ts_list) if ts_list else "",
             ended_at=max(ts_list) if ts_list else "",
             maneuvers=tuple(maneuvers),
             summary_metrics=summary,
         )
     ]
+
+
+_AGY_SPILL_OUTPUT_RX = re.compile(r"/\.system_generated/steps/(\d+)/output\.txt$")
+_CODEX_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        "thread.started",
+        "turn.started",
+        "turn.completed",
+        "turn.failed",
+        "item.started",
+        "item.updated",
+        "item.completed",
+        "error",
+    }
+)
+_TOML_AUDIT_MODEL_RX = re.compile(r'PRISM_AUDIT_MODEL\s*=\s*"([^"]+)"')
+
+
+def _format_iso_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _agy_settings_allows_prism(run_dir: Path) -> bool:
+    sf = run_dir / "settings.json"
+    if not sf.is_file():
+        return False
+    try:
+        cfg = json.loads(read_text_file(sf))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(cfg, dict):
+        return False
+    perms = cfg.get("permissions")
+    allow = perms.get("allow") if isinstance(perms, dict) else []
+    if not isinstance(allow, list):
+        return False
+    return any("mcp(prism" in str(a) for a in allow)
+
+
+def _map_agy_tool_call(
+    tool_name: str,
+    params: Mapping[str, Any],
+    *,
+    mcp_step_indices: set[int],
+    saw_mcp_call: bool,
+) -> tuple[str, dict[str, Any], str]:
+    """Map an `agy` tool step to `(canonical_tool_name, canonical_input, category)`."""
+    if tool_name == "call_mcp_tool":
+        srv = str(params.get("ServerName") or "")
+        tn = str(params.get("ToolName") or "")
+        args = dict(params["Arguments"]) if isinstance(params.get("Arguments"), Mapping) else {}
+        if srv == "prism" and tn:
+            return f"mcp__prism__{tn}", args, "prism"
+        return f"mcp__{srv}__{tn}", args, "other"
+    if tool_name in ("read_file", "view_file", "Read"):
+        raw_p = str(params.get("Path") or params.get("AbsolutePath") or params.get("file_path") or "")
+        norm_p = raw_p.replace("\\", "/")
+        # Classify lazy MCP schema reads as DSC (DISCOVERY_RITUAL), never raw repo RD!
+        if "/mcp/prism/" in norm_p:
+            return "ToolSearch", {"query": f"prism:{Path(norm_p).name}", "schema_path": norm_p}, "mcp_discovery"
+        # Classify spilled MCP tool outputs as MCP follow-up (OTH), never raw repo RD!
+        m_spill = _AGY_SPILL_OUTPUT_RX.search(norm_p)
+        if m_spill and (int(m_spill.group(1)) in mcp_step_indices or saw_mcp_call):
+            return "mcp_output_read", {"step": int(m_spill.group(1)), "file_path": norm_p}, "mcp_spill_read"
+        out: dict[str, Any] = {"file_path": raw_p}
+        sline = params.get("StartLine", params.get("offset"))
+        eline = params.get("EndLine")
+        if sline is not None:
+            out["offset"] = sline
+        if eline is not None:
+            if sline is not None:
+                try:
+                    out["limit"] = max(1, int(eline) - int(sline) + 1)
+                except (TypeError, ValueError):
+                    out["limit"] = eline
+            else:
+                out["limit"] = eline
+        elif params.get("limit") is not None:
+            out["limit"] = params.get("limit")
+        return "Read", out, "host_read_repo"
+    if tool_name == "grep_search":
+        return "Grep", {"pattern": params.get("Query", ""), "path": params.get("SearchPath", "")}, "host_read_repo"
+    if tool_name in ("find_by_name", "list_dir"):
+        return "Glob", {"path": params.get("SearchDirectory") or params.get("DirectoryPath") or ""}, "host_read_repo"
+    if tool_name == "run_command":
+        return "Bash", {"command": params.get("CommandLine", "")}, "bash"
+    if tool_name in ("replace_file_content", "multi_replace_file_content", "edit_file", "sed_file"):
+        return "Edit", dict(params), "edit"
+    if tool_name in ("write_to_file", "write_file"):
+        return "Write", dict(params), "write"
+    return tool_name, dict(params), "other"
+
+
+def ingest_agy_stream(path: str | Path) -> list[DriverTrip]:
+    """Ingest native Antigravity (`agy --output-format stream-json`) NDJSON streams.
+
+    - Classifies lazy MCP schema reads (`.../mcp/prism/*.json`) as `DSC` (`DISCOVERY_RITUAL`).
+    - Classifies spilled MCP tool outputs (`.../.system_generated/steps/*/output.txt`) as
+      non-bypass MCP follow-up (`OTH`) instead of raw repo `RD`.
+    - Preserves real chronological timestamps and groups parallel tool calls dispatched by the
+      same `agent_response` into logical turn batches.
+    """
+    p = _assert_safe_ingest_path(path)
+    if not p.is_file():
+        return []
+
+    events: list[dict[str, Any]] = []
+    with open_text(p) as fh:
+        for line in fh:
+            s = line.strip()
+            if not s or not s.startswith("{"):
+                continue
+            try:
+                rec = json.loads(s)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(rec, dict) and rec.get("event") in ("init", "step_update", "result"):
+                events.append(rec)
+    if not events:
+        return []
+
+    init_ev = next((e for e in events if e.get("event") == "init"), {})
+    init_d = init_ev.get("init") if isinstance(init_ev.get("init"), dict) else {}
+    res_ev = next((e for e in reversed(events) if e.get("event") == "result"), {})
+    res_d = res_ev.get("result") if isinstance(res_ev.get("result"), dict) else {}
+
+    model = str(init_d.get("model") or "").strip()
+    if not model:
+        # Avoid emitting fake unknown trips from truncated/non-init streams
+        return []
+
+    run_label = p.parent.name if p.stem == "stream" else p.stem
+    conv_id = str(init_ev.get("conversation_id") or res_d.get("conversation_id") or run_label)
+    prism_in_settings = _agy_settings_allows_prism(p.parent)
+
+    # Derive real chronological UTC anchor from file mtime and total/step durations
+    try:
+        end_dt = datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc)
+    except OSError:
+        end_dt = datetime.now(timezone.utc)
+    dur_total = float(res_d.get("duration_seconds") or 0.0)
+
+    # Group parallel tool steps dispatched after each completed agent_response into turn batches
+    batches: list[dict[str, Any]] = []
+    cur_batch: dict[str, Any] = {"agent_dur": 0.0, "agent_ts": "", "tools": []}
+    step_usage = {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0, "thinking_tokens": 0}
+    assistant_turns = 0
+    saw_any_explicit_ts = False
+
+    for ev in events:
+        if ev.get("event") != "step_update":
+            continue
+        su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
+        st = su.get("step_type")
+        state = su.get("state")
+        step_dur = float(su.get("duration_seconds") or 0.0)
+        ev_ts = str(ev.get("timestamp") or su.get("timestamp") or "")
+        if ev_ts:
+            saw_any_explicit_ts = True
+
+        if st == "agent_response" and state == "DONE":
+            if cur_batch["tools"] or cur_batch["agent_dur"] > 0.0:
+                batches.append(cur_batch)
+            assistant_turns += 1
+            u = su.get("usage") if isinstance(su.get("usage"), dict) else {}
+            step_usage["input_tokens"] += int(u.get("input_tokens") or 0)
+            step_usage["cache_read_tokens"] += int(u.get("cache_read_tokens") or 0)
+            step_usage["output_tokens"] += int(u.get("output_tokens") or 0)
+            step_usage["thinking_tokens"] += int(u.get("thinking_tokens") or 0)
+            cur_batch = {"agent_dur": max(0.0, step_dur), "agent_ts": ev_ts, "tools": []}
+        elif st in ("tool", "subagent") and state in ("DONE", "ERROR"):
+            ti = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+            raw_tname = str(su.get("tool_name") or ti.get("name") or st)
+            raw_params = ti.get("parameters") if isinstance(ti.get("parameters"), dict) else {}
+            err_obj = ti.get("error")
+            out_raw = ti.get("output")
+            err_str = (
+                str(err_obj.get("message") or "")
+                if isinstance(err_obj, dict)
+                else str(err_obj or "")
+            )
+            out_str = str(out_raw or "")
+            cur_batch["tools"].append(
+                {
+                    "step_index": su.get("step_index"),
+                    "dur": max(0.0, step_dur),
+                    "ts": ev_ts,
+                    "raw_tname": raw_tname,
+                    "raw_params": raw_params,
+                    "is_err": state == "ERROR",
+                    "err_str": err_str,
+                    "out_str": out_str,
+                }
+            )
+    if cur_batch["tools"] or cur_batch["agent_dur"] > 0.0:
+        batches.append(cur_batch)
+
+    # Estimate total timeline span across turns (parallel tool calls overlap -> use max duration per batch)
+    batch_span_s = sum(
+        b["agent_dur"] + (max((t["dur"] for t in b["tools"]), default=0.0))
+        for b in batches
+    )
+    timeline_s = max(dur_total, batch_span_s, 0.1)
+    start_dt = end_dt - timedelta(seconds=timeline_s)
+    cur_dt = start_dt
+
+    # Determine whether Prism MCP was available to this run
+    saw_prism_in_stream = any(
+        t["raw_tname"] == "call_mcp_tool"
+        and str(t["raw_params"].get("ServerName") or "") == "prism"
+        for b in batches
+        for t in b["tools"]
+    )
+    saw_prism_schema = any(
+        t["raw_tname"] in ("read_file", "view_file", "Read")
+        and "/mcp/prism/" in str(t["raw_params"].get("Path") or t["raw_params"].get("AbsolutePath") or "").replace("\\", "/")
+        for b in batches
+        for t in b["tools"]
+    )
+    prism_available = prism_in_settings or saw_prism_in_stream or saw_prism_schema
+
+    maneuvers: list[DriverManeuver] = []
+    mcp_step_indices: set[int] = set()
+    saw_mcp_call = False
+    seen_map = False
+    mcp_spill_reads = 0
+    parallel_batches = 0
+    ts_list: list[str] = [_format_iso_utc(start_dt)]
+    seq = 0
+
+    for b in batches:
+        cur_dt = min(end_dt, cur_dt + timedelta(seconds=b["agent_dur"]))
+        turn_ts = b["agent_ts"] or _format_iso_utc(cur_dt)
+        if len(b["tools"]) >= 2:
+            parallel_batches += 1
+        max_tool_dur = 0.0
+        for t in b["tools"]:
+            idx = t["step_index"]
+            raw_tname = t["raw_tname"]
+            raw_params = t["raw_params"]
+            if raw_tname == "call_mcp_tool" and str(raw_params.get("ServerName") or "") == "prism":
+                saw_mcp_call = True
+                if isinstance(idx, int):
+                    mcp_step_indices.add(idx)
+
+            mapped_name, mapped_inp, cat = _map_agy_tool_call(
+                raw_tname,
+                raw_params,
+                mcp_step_indices=mcp_step_indices,
+                saw_mcp_call=saw_mcp_call,
+            )
+            if cat == "mcp_spill_read":
+                mcp_spill_reads += 1
+
+            is_err = bool(t["is_err"])
+            out_str = t["out_str"]
+            err_str = t["err_str"]
+            parsed_resp: Mapping[str, Any] | None = None
+            if out_str.strip().startswith("{"):
+                try:
+                    obj = json.loads(out_str)
+                    if isinstance(obj, dict):
+                        parsed_resp = obj
+                except json.JSONDecodeError:
+                    parsed_resp = None
+            elif not is_err:
+                parsed_resp = {"ok": True}
+
+            step_ts = t["ts"] or turn_ts
+            ts_list.append(step_ts)
+            seq += 1
+            elapsed_ms = int(round(t["dur"] * 1000)) if t["dur"] > 0 else None
+            mv = maneuver_from_tool_call(
+                mapped_name,
+                mapped_inp,
+                parsed_resp,
+                is_error=is_err,
+                error_text=(err_str or out_str)[:200] if is_err else "",
+                elapsed_ms=elapsed_ms,
+                prior_mapped=seen_map,
+                prism_available=prism_available,
+                ts=step_ts,
+                seq=seq,
+            )
+            if mv.verb in MAP_VERBS and not mv.is_error:
+                seen_map = True
+            maneuvers.append(mv)
+            if t["dur"] > max_tool_dur:
+                max_tool_dur = t["dur"]
+        cur_dt = min(end_dt, cur_dt + timedelta(seconds=max_tool_dur))
+
+    if not saw_any_explicit_ts:
+        ts_list.append(_format_iso_utc(end_dt))
+
+    res_usage = res_d.get("usage") if isinstance(res_d.get("usage"), dict) else {}
+    in_tok = int(res_usage.get("input_tokens") or step_usage["input_tokens"])
+    cr_tok = int(res_usage.get("cache_read_tokens") or step_usage["cache_read_tokens"])
+    out_tok = int(res_usage.get("output_tokens") or step_usage["output_tokens"])
+    think_tok = int(res_usage.get("thinking_tokens") or step_usage["thinking_tokens"])
+    denom = in_tok + cr_tok
+    cache_hit_pct = round(100.0 * cr_tok / denom, 1) if denom > 0 else None
+    denied_actions = list(res_d.get("denied_actions") or [])
+
+    summary: dict[str, Any] = {
+        "prism_available": prism_available,
+        "assistant_turns": assistant_turns or int(res_d.get("num_turns") or 0),
+        "parallel_batches": parallel_batches,
+        "mcp_spill_reads": mcp_spill_reads,
+        "status": str(res_d.get("status") or ""),
+        "denied_actions": len(denied_actions),
+        "duration_seconds": round(dur_total, 3),
+        "input_tokens": in_tok,
+        "cache_creation_tokens": 0,
+        "cache_read_tokens": cr_tok,
+        "output_tokens": out_tok,
+        "thinking_tokens": think_tok,
+    }
+    if cache_hit_pct is not None:
+        summary["cache_hit_pct"] = cache_hit_pct
+
+    return [
+        DriverTrip(
+            trip_id=f"{run_label}:{conv_id[:8]}",
+            model=model,
+            agent="agy",
+            visibility="transcript_jsonl",
+            source=f"{p.parent.name}/{p.name}" if p.stem == "stream" else p.name,
+            started_at=min(ts_list) if ts_list else "",
+            ended_at=max(ts_list) if ts_list else "",
+            maneuvers=tuple(maneuvers),
+            summary_metrics=summary,
+        )
+    ]
+
+
+def _recover_tag_team_worker_model(rdir: Path, wid: str) -> str:
+    """Recover worker model name from sibling MCP config or baton.json when raw.log omits it."""
+    toml_p = rdir / f"{wid}.codex.mcp.toml"
+    if toml_p.is_file():
+        try:
+            m = _TOML_AUDIT_MODEL_RX.search(read_text_file(toml_p))
+            if m and m.group(1).strip():
+                return m.group(1).strip()
+        except OSError:
+            pass
+    mcp_p = rdir / f"{wid}.mcp.json"
+    if mcp_p.is_file():
+        try:
+            cfg = json.loads(read_text_file(mcp_p))
+            env = ((cfg.get("mcpServers") or {}).get("prism") or {}).get("env") or {}
+            if isinstance(env, dict) and str(env.get("PRISM_AUDIT_MODEL") or "").strip():
+                return str(env["PRISM_AUDIT_MODEL"]).strip()
+        except (OSError, json.JSONDecodeError):
+            pass
+    baton_p = rdir / "baton.json"
+    if baton_p.is_file():
+        try:
+            bat = json.loads(read_text_file(baton_p))
+            for w in (bat.get("workers") or []) if isinstance(bat, dict) else ():
+                if isinstance(w, dict) and w.get("worker_id") == wid:
+                    if str(w.get("model") or "").strip():
+                        return str(w["model"]).strip()
+        except (OSError, json.JSONDecodeError):
+            pass
+    return ""
+
+
+def _parse_codex_raw_log(
+    ndjson_objs: Sequence[dict[str, Any]],
+) -> tuple[dict[str, Any], list[DriverManeuver]]:
+    """Parse multi-line Codex NDJSON `.raw.log` into `(summary_metrics, maneuvers)`."""
+    turns_started = 0
+    turns_completed = 0
+    raw_in_tok = 0
+    cached_in_tok = 0
+    cache_write_tok = 0
+    out_tok = 0
+    saw_error = False
+    errors: list[str] = []
+    maneuvers: list[DriverManeuver] = []
+    seen_map = False
+    seq = 0
+
+    for ev in ndjson_objs:
+        et = str(ev.get("type") or "")
+        if et == "turn.started":
+            turns_started += 1
+        elif et == "turn.completed":
+            turns_completed += 1
+            u = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+            raw_in_tok = max(raw_in_tok, int(u.get("input_tokens") or 0))
+            cached_in_tok = max(cached_in_tok, int(u.get("cached_input_tokens") or 0))
+            cache_write_tok = max(cache_write_tok, int(u.get("cache_write_input_tokens") or 0))
+            out_tok = max(out_tok, int(u.get("output_tokens") or 0))
+        elif et == "item.completed":
+            item = ev.get("item") if isinstance(ev.get("item"), dict) else {}
+            itype = str(item.get("type") or "")
+            if itype == "mcp_tool_call":
+                srv = str(item.get("server") or "")
+                tname = str(item.get("tool") or "")
+                args = item.get("arguments") if isinstance(item.get("arguments"), dict) else {}
+                status_s = str(item.get("status") or "")
+                is_err = status_s not in ("completed", "ok", "")
+                canon = f"mcp__{srv}__{tname}" if srv and tname else (tname or "mcp_tool_call")
+                seq += 1
+                mv = maneuver_from_tool_call(
+                    canon,
+                    args,
+                    {"ok": not is_err},
+                    is_error=is_err,
+                    prior_mapped=seen_map,
+                    prism_available=True,
+                    seq=seq,
+                )
+                if mv.verb in MAP_VERBS and not mv.is_error:
+                    seen_map = True
+                maneuvers.append(mv)
+            elif itype == "command_execution":
+                seq += 1
+                maneuvers.append(
+                    maneuver_from_tool_call(
+                        "command_execution",
+                        {"command": str(item.get("command") or "")},
+                        {"ok": int(item.get("exit_code") or 0) == 0},
+                        is_error=int(item.get("exit_code") or 0) != 0,
+                        prior_mapped=seen_map,
+                        prism_available=True,
+                        seq=seq,
+                    )
+                )
+            elif itype == "file_change":
+                seq += 1
+                maneuvers.append(
+                    maneuver_from_tool_call(
+                        "file_change",
+                        {"changes": item.get("changes") or []},
+                        {"ok": True},
+                        prior_mapped=seen_map,
+                        prism_available=True,
+                        seq=seq,
+                    )
+                )
+        elif et in ("error", "turn.failed"):
+            saw_error = True
+            err = ev.get("error")
+            msg = str(err.get("message") or "") if isinstance(err, dict) else str(ev.get("message") or err or "")
+            if msg and msg not in errors:
+                errors.append(msg)
+
+    cache_read = min(max(0, cached_in_tok), max(0, raw_in_tok))
+    cache_create = min(max(0, cache_write_tok), max(0, raw_in_tok - cache_read))
+    uncached_in = max(0, raw_in_tok - cache_read - cache_create)
+    cache_hit_pct = round(100.0 * cache_read / raw_in_tok, 1) if raw_in_tok > 0 else None
+    meta: dict[str, Any] = {
+        "num_turns": turns_completed or turns_started,
+        "input_tokens": uncached_in,
+        "cache_creation_tokens": cache_create,
+        "cache_read_tokens": cache_read,
+        "output_tokens": out_tok,
+        "cache_hit_pct": cache_hit_pct,
+        "is_error": saw_error or (turns_started > 0 and turns_completed == 0),
+        "error_message": "; ".join(errors)[:240],
+    }
+    return meta, maneuvers
 
 
 def ingest_tag_team_dir(path: str | Path) -> list[DriverTrip]:
@@ -487,10 +955,13 @@ def ingest_tag_team_dir(path: str | Path) -> list[DriverTrip]:
         workers = sorted(set(audit_by_worker.keys()) | set(raw_by_worker.keys()))
         for wid in workers:
             raw_meta: dict[str, Any] = {}
+            raw_maneuvers: list[DriverManeuver] = []
             raw_model = ""
             raw_runner = "claude"
             if wid in raw_by_worker:
                 raw_txt = read_text_file(raw_by_worker[wid]).strip()
+                if "\n--- STDERR ---\n" in raw_txt:
+                    raw_txt = raw_txt.split("\n--- STDERR ---\n", 1)[0].strip()
                 if raw_txt.startswith("{"):
                     try:
                         obj = json.loads(raw_txt)
@@ -499,7 +970,7 @@ def ingest_tag_team_dir(path: str | Path) -> list[DriverTrip]:
                     if isinstance(obj, dict):
                         mu = obj.get("modelUsage") if isinstance(obj.get("modelUsage"), dict) else {}
                         models = sorted(str(k) for k in mu.keys() if isinstance(k, str) and k.strip())
-                        raw_model = models[0] if models else ""
+                        raw_model = models[0] if models else _recover_tag_team_worker_model(rdir, wid)
                         u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
                         in_t = int(u.get("input_tokens") or 0)
                         cc_t = int(u.get("cache_creation_input_tokens") or 0)
@@ -517,6 +988,27 @@ def ingest_tag_team_dir(path: str | Path) -> list[DriverTrip]:
                             "subtype": str(obj.get("subtype") or ""),
                             "permission_denials": len(obj.get("permission_denials") or []),
                         }
+                    else:
+                        # Multi-line NDJSON `.raw.log` (Codex exec --json or agy stream-json)
+                        ndjson_objs: list[dict[str, Any]] = []
+                        for ln in raw_txt.splitlines():
+                            s = ln.strip()
+                            if s.startswith("{") and s.endswith("}"):
+                                try:
+                                    rec = json.loads(s)
+                                except json.JSONDecodeError:
+                                    continue
+                                if isinstance(rec, dict):
+                                    ndjson_objs.append(rec)
+                        if ndjson_objs and any(o.get("type") in _CODEX_EVENT_TYPES for o in ndjson_objs):
+                            raw_runner = "codex"
+                            raw_model = _recover_tag_team_worker_model(rdir, wid) or "codex"
+                            raw_meta, raw_maneuvers = _parse_codex_raw_log(ndjson_objs)
+                        elif ndjson_objs and any(o.get("event") in ("init", "step_update", "result") for o in ndjson_objs):
+                            agy_trips = ingest_agy_stream(raw_by_worker[wid])
+                            if agy_trips and wid not in audit_by_worker:
+                                trips.extend(agy_trips)
+                                continue
 
             if wid in audit_by_worker:
                 at = ingest_audit_ledger(audit_by_worker[wid])
@@ -537,15 +1029,15 @@ def ingest_tag_team_dir(path: str | Path) -> list[DriverTrip]:
                         )
                     )
             elif raw_meta:
-                # Summary-only historical run (honestly tagged; zero fabricated tool calls)
+                # Summary-only historical run (or Codex NDJSON with observed tool calls; zero fabricated calls)
                 trips.append(
                     DriverTrip(
                         trip_id=f"{rdir.name}:{wid}",
-                        model=raw_model or "unknown",
+                        model=raw_model or raw_runner or "unknown",
                         agent=raw_runner,
-                        visibility="tag_team_summary",
+                        visibility="transcript_jsonl" if raw_maneuvers else "tag_team_summary",
                         source=f"{rdir.name}/{wid}.raw.log",
-                        maneuvers=(),
+                        maneuvers=tuple(raw_maneuvers),
                         summary_metrics=raw_meta,
                     )
                 )
@@ -592,8 +1084,24 @@ def ingest_knobs_ledger(path: str | Path) -> list[DriverTrip]:
     return trips
 
 
+def _is_valid_replay_record(rec: Any) -> bool:
+    """Validate that a JSON dict matches `prism.replay` / `lab.evolution_matrix` schema."""
+    if not isinstance(rec, Mapping):
+        return False
+    if isinstance(rec.get("arm_name"), str) and rec["arm_name"].strip():
+        return True
+    dt = rec.get("driver_trace")
+    if isinstance(dt, list) and any(isinstance(x, Mapping) and x.get("pdn") for x in dt):
+        return True
+    if isinstance(rec.get("agent_usage"), Mapping) and any(
+        k in rec for k in ("verify_passed", "assistant_turns", "tool_turns", "elapsed_seconds", "watchdog_status", "backend")
+    ):
+        return True
+    return False
+
+
 def ingest_replay_results(path: str | Path) -> list[DriverTrip]:
-    """Ingest `prism.replay` / `lab.evolution_matrix` JSON result files."""
+    """Ingest `prism.replay` / `lab.evolution_matrix` JSON result files (strict schema validation)."""
     p = _assert_safe_ingest_path(path)
     if not p.is_file():
         return []
@@ -604,13 +1112,13 @@ def ingest_replay_results(path: str | Path) -> list[DriverTrip]:
 
     records: list[dict[str, Any]] = []
     if isinstance(data, list):
-        records = [r for r in data if isinstance(r, dict)]
+        records = [r for r in data if _is_valid_replay_record(r)]
     elif isinstance(data, dict):
         if "results" in data and isinstance(data["results"], list):
-            records = [r for r in data["results"] if isinstance(r, dict)]
+            records = [r for r in data["results"] if _is_valid_replay_record(r)]
         elif "live_matrix" in data and isinstance(data["live_matrix"], list):
-            records = [r for r in data["live_matrix"] if isinstance(r, dict)]
-        elif "arm_name" in data:
+            records = [r for r in data["live_matrix"] if _is_valid_replay_record(r)]
+        elif _is_valid_replay_record(data):
             records = [data]
 
     trips: list[DriverTrip] = []
@@ -692,12 +1200,29 @@ def _peek_jsonl_kind(path: Path) -> str:
                     return "audit_ledger"
                 if "knob" in obj and "session_id" in obj:
                     return "knobs_ledger"
+                if obj.get("event") in ("init", "step_update", "result"):
+                    return "agy_stream"
                 if obj.get("type") in ("system", "assistant", "user", "result"):
                     return "worker_transcript"
                 return "unknown"
     except (OSError, json.JSONDecodeError):
         return "unknown"
     return "unknown"
+
+
+def _dedupe_dir_trips(trips: Sequence[DriverTrip]) -> list[DriverTrip]:
+    """Deduplicate duplicate trip_ids within a directory scan (preferring native agy/blackbox over converted copies)."""
+    vis_rank = {"mcp_blackbox": 3, "transcript_jsonl": 2, "replay_stream": 2, "knobs_ledger": 2, "tag_team_summary": 1, "replay_summary": 0}
+    best_by_id: dict[str, tuple[int, DriverTrip]] = {}
+    order: list[str] = []
+    for t in trips:
+        rank = (vis_rank.get(t.visibility, 0) * 10) + (2 if t.agent == "agy" else 0) + (1 if t.maneuvers else 0)
+        if t.trip_id not in best_by_id:
+            order.append(t.trip_id)
+            best_by_id[t.trip_id] = (rank, t)
+        elif rank > best_by_id[t.trip_id][0]:
+            best_by_id[t.trip_id] = (rank, t)
+    return [best_by_id[k][1] for k in order]
 
 
 def ingest_path(path: str | Path) -> list[DriverTrip]:
@@ -711,6 +1236,8 @@ def ingest_path(path: str | Path) -> list[DriverTrip]:
                 return ingest_audit_ledger(p)
             if kind == "knobs_ledger":
                 return ingest_knobs_ledger(p)
+            if kind == "agy_stream":
+                return ingest_agy_stream(p)
             if kind == "worker_transcript":
                 return ingest_worker_transcript(p)
             return []
@@ -728,9 +1255,17 @@ def ingest_path(path: str | Path) -> list[DriverTrip]:
                 continue
             if child.is_file() and child.suffix.lower() in (".jsonl", ".json"):
                 trips.extend(ingest_path(child))
-            elif child.is_dir() and child.name in (".prism_tag_team", "telemetry", "workers"):
-                trips.extend(ingest_path(child))
-        return trips
+            elif child.is_dir():
+                if child.name in (".prism_tag_team", "telemetry", "workers"):
+                    trips.extend(ingest_path(child))
+                elif (
+                    (child / "stream.jsonl").is_file()
+                    or (child / "board.jsonl").is_file()
+                    or any(child.glob("*.raw.log"))
+                    or any(child.glob("*.prism_audit.jsonl"))
+                ):
+                    trips.extend(ingest_path(child))
+        return _dedupe_dir_trips(trips)
     return []
 
 

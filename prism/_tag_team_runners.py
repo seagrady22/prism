@@ -36,6 +36,7 @@ __all__ = [
     "build_agy_argv",
     "parse_claude_json_output",
     "parse_codex_jsonl_output",
+    "parse_agy_jsonl_output",
     "validate_worktree_base",
     "_resolve_runner_argv",
     "_resolve_triad_models",
@@ -773,26 +774,207 @@ def build_agy_argv(
     effort: str | None = None,
     readonly: bool = True,
     timeout_seconds: int = 300,
+    settings: str | Path | Mapping[str, Any] | None = None,
+    allow_prism_mcp: bool = True,
+    add_dirs: Sequence[str | Path] = (),
+    disable_slash_commands: bool | None = None,
 ) -> list[str]:
-    """Build argv for invoking the Antigravity (`agy`) CLI runner (Neon/Carbon/Helium)."""
-    argv = [
+    """Build argv for invoking the Antigravity (`agy`) CLI runner (Neon/Carbon/Helium).
+
+    Verified against `agy --help`:
+      - `-p <prompt>` takes a non-empty prompt value (never pass `""`).
+      - `--mode plan` requires slash-command expansion; combining it with
+        `--disable-slash-commands` self-cancels, so `--disable-slash-commands` is
+        never emitted alongside `--mode plan`.
+      - `--settings` accepts `settings.json` keys such as `permissions` (never
+        `mcpServers`, which `agy` rejects as an unknown setting).
+    """
+    mode = "plan" if readonly else "auto"
+    eff_disable_slash = (not readonly) if disable_slash_commands is None else bool(disable_slash_commands)
+    if mode == "plan":
+        eff_disable_slash = False
+
+    prompt_val = str(prompt) if (prompt is not None and str(prompt).strip()) else "Do the task provided on stdin."
+    argv: list[str] = [
         "agy",
         "-p",
-        str(prompt) if prompt is not None else "",
+        prompt_val,
         "--output-format",
         "stream-json",
         "--mode",
-        "plan" if readonly else "auto",
+        mode,
         "--sandbox",
-        "--disable-slash-commands",
         "--print-timeout",
         f"{max(30, int(timeout_seconds))}s",
     ]
+    if eff_disable_slash:
+        argv.append("--disable-slash-commands")
     if model:
         argv.extend(["--model", str(model)])
     if effort:
         argv.extend(["--effort", str(effort)])
+    for d in add_dirs:
+        ds = str(d).strip()
+        if ds:
+            argv.extend(["--add-dir", ds])
+    if settings is not None:
+        if isinstance(settings, Mapping):
+            clean_cfg = {k: v for k, v in settings.items() if k != "mcpServers"}
+            if clean_cfg:
+                argv.extend(["--settings", json.dumps(clean_cfg, separators=(",", ":"))])
+        else:
+            s_val = str(settings).strip()
+            if s_val:
+                argv.extend(["--settings", s_val])
+    elif allow_prism_mcp:
+        argv.extend(["--settings", '{"permissions":{"allow":["mcp(prism/*)"]}}'])
     return argv
+
+
+def parse_agy_jsonl_output(
+    raw_stdout: str,
+    *,
+    model: str | None = None,
+) -> dict[str, Any] | None:
+    """Parse `agy --output-format stream-json` NDJSON into normalized Prism Tag-Team telemetry.
+
+    Fails closed (`is_error=True`) whenever:
+      1. `result.denied_actions` is non-empty (agy returns exit 0 + status=SUCCESS on auto-denials!).
+      2. `result.error` is present or `result.status != "SUCCESS"`.
+      3. Stream emitted `init`/`step_update` events without a terminal `result` event.
+    """
+    text = (raw_stdout or "").strip()
+    if not text:
+        return None
+    if "\n--- STDERR ---\n" in text:
+        text = text.split("\n--- STDERR ---\n", 1)[0].strip()
+
+    events: list[dict[str, Any]] = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not (s.startswith("{") and s.endswith("}")):
+            continue
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("event") in ("init", "step_update", "result"):
+            events.append(obj)
+    if not events:
+        return None
+
+    conv_id = ""
+    detected_model = ""
+    res_obj: dict[str, Any] | None = None
+    step_in_tok = 0
+    step_cache_read = 0
+    step_out_tok = 0
+    step_think_tok = 0
+    step_turns = 0
+    prism_mcp_calls = 0
+    tool_errors = 0
+
+    for ev in events:
+        kind = ev.get("event")
+        if kind == "init":
+            if ev.get("conversation_id"):
+                conv_id = str(ev["conversation_id"])
+            init_d = ev.get("init") if isinstance(ev.get("init"), dict) else {}
+            if init_d.get("model"):
+                detected_model = str(init_d["model"])
+        elif kind == "step_update":
+            su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
+            if not conv_id and su.get("conversation_id"):
+                conv_id = str(su["conversation_id"])
+            st = su.get("step_type")
+            state = su.get("state")
+            if st == "agent_response" and state == "DONE":
+                step_turns += 1
+                u = su.get("usage") if isinstance(su.get("usage"), dict) else {}
+                step_in_tok += int(u.get("input_tokens") or 0)
+                step_cache_read += int(u.get("cache_read_tokens") or 0)
+                step_out_tok += int(u.get("output_tokens") or 0)
+                step_think_tok += int(u.get("thinking_tokens") or 0)
+            elif st in ("tool", "subagent") and state in ("DONE", "ERROR"):
+                if state == "ERROR":
+                    tool_errors += 1
+                ti = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                tname = str(su.get("tool_name") or ti.get("name") or "")
+                params = ti.get("parameters") if isinstance(ti.get("parameters"), dict) else {}
+                if tname == "call_mcp_tool" and str(params.get("ServerName") or "") == "prism" and state == "DONE":
+                    prism_mcp_calls += 1
+        elif kind == "result":
+            r = ev.get("result")
+            if isinstance(r, dict):
+                res_obj = r
+                if not conv_id and r.get("conversation_id"):
+                    conv_id = str(r["conversation_id"])
+
+    if res_obj is not None:
+        status = str(res_obj.get("status") or "")
+        response_text = str(res_obj.get("response") or "")
+        denied_actions = list(res_obj.get("denied_actions") or [])
+        res_err = res_obj.get("error")
+        dur_s = round(float(res_obj.get("duration_seconds") or 0.0), 3)
+        num_turns = int(res_obj.get("num_turns") or step_turns)
+        u_res = res_obj.get("usage") if isinstance(res_obj.get("usage"), dict) else {}
+        in_tok = int(u_res.get("input_tokens") or step_in_tok)
+        cache_read = int(u_res.get("cache_read_tokens") or step_cache_read)
+        out_tok = int(u_res.get("output_tokens") or step_out_tok)
+        think_tok = int(u_res.get("thinking_tokens") or step_think_tok)
+    else:
+        status = "INCOMPLETE"
+        response_text = ""
+        denied_actions = []
+        res_err = "agy stream ended before result event"
+        dur_s = 0.0
+        num_turns = step_turns
+        in_tok = step_in_tok
+        cache_read = step_cache_read
+        out_tok = step_out_tok
+        think_tok = step_think_tok
+
+    err_parts: list[str] = []
+    if res_err:
+        err_parts.append(str(res_err))
+    if denied_actions:
+        labels = [
+            str(d.get("action") or d.get("display_name") or d)
+            if isinstance(d, dict)
+            else str(d)
+            for d in denied_actions
+        ]
+        err_parts.append(f"denied_actions: {', '.join(labels)}")
+    if status and status != "SUCCESS":
+        err_parts.append(f"status={status}")
+
+    is_error = bool(err_parts) or (res_obj is None)
+    denom = in_tok + cache_read
+    cache_hit_pct = round(100.0 * cache_read / denom, 1) if denom > 0 else 0.0
+    resolved_model = detected_model or (str(model) if model else "")
+
+    return {
+        "runner": "agy",
+        "provider": "agy",
+        "model": resolved_model,
+        "session_id": conv_id,
+        "status": status,
+        "is_error": is_error,
+        "error_message": "; ".join(err_parts),
+        "denied_actions": denied_actions,
+        "num_turns": num_turns,
+        "prism_mcp_calls": prism_mcp_calls,
+        "tool_errors": tool_errors,
+        "input_tokens": in_tok,
+        "cache_read_tokens": cache_read,
+        "cache_creation_tokens": 0,
+        "output_tokens": out_tok,
+        "thinking_tokens": think_tok,
+        "cache_hit_pct": cache_hit_pct,
+        "duration_seconds": dur_s,
+        "total_cost_usd": 0.0,
+        "result_text": response_text or "; ".join(err_parts),
+    }
 
 
 def _resolve_runner_argv(
@@ -813,6 +995,8 @@ def _resolve_runner_argv(
     output_schema_path: str | Path | None = None,
     skip_git_repo_check: bool = False,
     audit_log: str | Path | None = None,
+    prompt: str | None = None,
+    timeout_seconds: int = 300,
 ) -> list[str]:
     if runner == "claude":
         return build_claude_argv(
@@ -826,9 +1010,16 @@ def _resolve_runner_argv(
             max_budget_usd=max_budget_usd,
         )
     if runner == "gemini":
-        return build_gemini_argv()
+        return build_gemini_argv(prompt=prompt)
     if runner == "agy":
-        return build_agy_argv(model=model, effort=effort, readonly=readonly)
+        return build_agy_argv(
+            prompt=prompt,
+            model=model,
+            effort=effort,
+            readonly=readonly,
+            timeout_seconds=timeout_seconds,
+            add_dirs=allowed_roots or (),
+        )
     if runner == "codex":
         return build_codex_argv(
             allowed_roots=allowed_roots,
@@ -852,12 +1043,12 @@ def _resolve_runner_argv(
         if not argv:
             raise ValueError("--cmd-template parsed to empty command.")
         return argv
-    raise ValueError(f"Unsupported runner {runner!r}; choose from: claude, gemini, codex, cmd.")
+    raise ValueError(f"Unsupported runner {runner!r}; choose from: claude, gemini, codex, agy, cmd.")
 
 
 def _extract_worker_telemetry(ev: Mapping[str, Any]) -> dict[str, Any]:
-    """Return normalized per-worker telemetry dict across Claude, Codex, and legacy boards."""
-    for key in ("runner_telemetry", "claude_telemetry", "codex_telemetry"):
+    """Return normalized per-worker telemetry dict across Claude, Codex, Agy, and legacy boards."""
+    for key in ("runner_telemetry", "claude_telemetry", "codex_telemetry", "agy_telemetry"):
         val = ev.get(key)
         if isinstance(val, dict) and val:
             return val

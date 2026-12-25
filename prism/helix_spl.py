@@ -90,6 +90,56 @@ def _validate_pkg_lock_outside_root(pkg_lock: Path, repo_dir: Path) -> None:
         )
 
 
+def _normalize_mount_relpath(raw: str) -> str | None:
+    """Normalize a repo-relative SPL mount path and reject traversal, absolute, or denied paths."""
+    norm = str(raw or "").strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if (
+        not norm
+        or "\x00" in norm
+        or norm.startswith("/")
+        or Path(norm).is_absolute()
+        or (len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha())
+        or ".." in Path(norm).parts
+        or _matches_deny_list(norm)
+    ):
+        return None
+    return norm
+
+
+def _build_ro_python_compile_cmd(*, require_py_files: bool = True) -> str:
+    """Build a Landlock / read-only-mount-safe stdlib Python compile check (never writes `__pycache__`)."""
+    if require_py_files:
+        script = (
+            "import pathlib, sys; "
+            'fs=sorted(pathlib.Path("/workspace/repo").rglob("*.py")); '
+            'fs or sys.exit("SPL_EMPTY_WORKLOAD: 0 .py files mounted in /workspace/repo"); '
+            '[compile(f.read_text(encoding="utf-8"), str(f), "exec") for f in fs]; '
+            'print(f"SPL_OK py_files={len(fs)}")'
+        )
+    else:
+        script = (
+            "import pathlib; "
+            'fs=sorted(pathlib.Path("/workspace/repo").rglob("*.py")); '
+            '[compile(f.read_text(encoding="utf-8"), str(f), "exec") for f in fs]; '
+            'print(f"SPL_OK py_files={len(fs)}")'
+        )
+    return f"python3 -c {shlex.quote(script)}"
+
+
+_SPL_EMPTY_PY_OK_RX = re.compile(r"\bSPL_OK\s+py_files=0\b")
+
+
+def _is_empty_spl_workload_output(stdout: str, stderr: str) -> bool:
+    """Return True if SPL guest output signals an empty workload or false-green `SPL_OK py_files=0`."""
+    return (
+        "SPL_EMPTY_WORKLOAD" in (stdout or "")
+        or "SPL_EMPTY_WORKLOAD" in (stderr or "")
+        or bool(_SPL_EMPTY_PY_OK_RX.search(stdout or ""))
+    )
+
+
 def build_spl_helix_spec(
     root: str | Path,
     *,
@@ -125,30 +175,68 @@ def build_spl_helix_spec(
         lock_path = Path(pkg_lock).expanduser().resolve()
         _validate_pkg_lock_outside_root(lock_path, repo_dir)
 
-    mount_paths: list[str] = []
-    for p in [*ac_paths, *code_paths]:
-        norm = str(p).replace("\\", "/")
-        while norm.startswith("./"):
-            norm = norm[2:]
-        if norm and norm not in mount_paths and not _matches_deny_list(norm):
-            mount_paths.append(norm)
-    mount_paths = mount_paths[:32]
+    # Reserve requested code_paths BEFORE ac_paths so large .ac suites can never evict target code under the 32-file cap.
+    requested_code = [str(p).strip() for p in code_paths if str(p).strip()]
+    mounted_code: list[str] = []
+    for p in code_paths:
+        norm = _normalize_mount_relpath(str(p))
+        if norm and norm not in mounted_code:
+            mounted_code.append(norm)
+
+    mounted_ac: list[str] = []
+    mounted_code_set = set(mounted_code)
+    for p in ac_paths:
+        norm = _normalize_mount_relpath(str(p))
+        if norm and norm not in mounted_ac and norm not in mounted_code_set:
+            mounted_ac.append(norm)
+
+    mount_paths = [*mounted_code, *mounted_ac][:32]
+    mounted_set = set(mount_paths)
+    effective_code_paths = [p for p in mounted_code if p in mounted_set]
+    effective_ac_paths = [p for p in mounted_ac if p in mounted_set]
+
+    if requested_code and not effective_code_paths:
+        raise ValueError(
+            "SPL_EMPTY_WORKLOAD: code_paths were explicitly specified, but 0 target code files "
+            "ended up in the mounted SPL workspace."
+        )
+
+    has_py_code = any(p.lower().endswith(".py") for p in effective_code_paths)
+    py_prefix = "PYTHONPATH=/opt/prism-pkg " if lock_path is not None else ""
 
     if spl_cmd:
         guest_cmd = spl_cmd
-    elif ac_paths:
-        py_prefix = "PYTHONPATH=/opt/prism-pkg " if lock_path is not None else ""
+    elif effective_ac_paths and lock_path is not None:
         checks = " && ".join(
             f"{py_prefix}python3 -m prism ac check {shlex.quote('/workspace/repo/' + p)}"
-            for p in ac_paths[:8]
+            for p in effective_ac_paths[:8]
         )
         matrices = " && ".join(
             f"{py_prefix}python3 -m prism ac matrix {shlex.quote('/workspace/repo/' + p)}"
-            for p in ac_paths[:4]
+            for p in effective_ac_paths[:4]
+        )
+        guest_cmd = f"{checks} && {matrices}"
+        if has_py_code:
+            guest_cmd = f"{guest_cmd} && {_build_ro_python_compile_cmd(require_py_files=True)}"
+    elif has_py_code:
+        # Read-only / Landlock-safe stdlib in-memory compile check (never writes __pycache__ on RO mount)
+        ro_py_cmd = _build_ro_python_compile_cmd(require_py_files=True)
+        guest_cmd = (
+            f"{ro_py_cmd} && {py_prefix}python3 -m prism xray /workspace/repo --json"
+            if lock_path is not None
+            else ro_py_cmd
+        )
+    elif effective_ac_paths:
+        checks = " && ".join(
+            f"{py_prefix}python3 -m prism ac check {shlex.quote('/workspace/repo/' + p)}"
+            for p in effective_ac_paths[:8]
+        )
+        matrices = " && ".join(
+            f"{py_prefix}python3 -m prism ac matrix {shlex.quote('/workspace/repo/' + p)}"
+            for p in effective_ac_paths[:4]
         )
         guest_cmd = f"{checks} && {matrices}"
     else:
-        py_prefix = "PYTHONPATH=/opt/prism-pkg " if lock_path is not None else ""
         guest_cmd = f"{py_prefix}python3 -m prism xray /workspace/repo --json"
 
     if spl_mode == "dispatch":
@@ -198,6 +286,9 @@ def build_spl_helix_spec(
         "spl_host_exists": bool(host_path is not None and host_path.is_file()),
         "pkg_lock": str(lock_path) if lock_path is not None else None,
         "mount_paths": mount_paths,
+        "mounted_code_paths": effective_code_paths,
+        "mounted_ac_paths": effective_ac_paths,
+        "requested_code_count": len(requested_code),
         "guest_cmd": guest_cmd,
         "argv": argv,
         "verify_ledger_argv": verify_argv,
@@ -208,7 +299,17 @@ def build_spl_helix_spec(
 
 
 def run_spl_gate(spl_spec: dict[str, Any], *, timeout: int = 180) -> dict[str, Any]:
-    """Execute the planned SPL command + `verify-ledger`, failing closed on any non-zero exit."""
+    """Execute the planned SPL command + `verify-ledger`, failing closed on any non-zero exit or empty workload."""
+    if int(spl_spec.get("requested_code_count") or 0) > 0 and not (spl_spec.get("mounted_code_paths") or []):
+        out_empty = dict(spl_spec)
+        out_empty["wall_s"] = 0.0
+        out_empty["exit_code"] = 2
+        out_empty["stdout_tail"] = ""
+        out_empty["stderr_tail"] = "SPL_EMPTY_WORKLOAD: code_paths requested but 0 target code files mounted."
+        out_empty["status"] = "SPL_EMPTY_WORKLOAD"
+        out_empty["ok"] = False
+        return out_empty
+
     host = spl_spec.get("spl_host")
     if not host or not Path(host).is_file():
         raise FileNotFoundError(
@@ -222,6 +323,10 @@ def run_spl_gate(spl_spec: dict[str, Any], *, timeout: int = 180) -> dict[str, A
     out["exit_code"] = proc.returncode
     out["stdout_tail"] = "\n".join(proc.stdout.splitlines()[-25:])
     out["stderr_tail"] = "\n".join(proc.stderr.splitlines()[-15:])
+    if _is_empty_spl_workload_output(proc.stdout, proc.stderr):
+        out["status"] = "SPL_EMPTY_WORKLOAD"
+        out["ok"] = False
+        return out
     if proc.returncode != 0:
         out["status"] = "SECURITY_BLOCK" if proc.returncode == 1 else "WORKLOAD_FAIL"
         out["ok"] = False
@@ -693,7 +798,10 @@ def run_per_agent_spl_pool(
         verdict_line = next((ln for ln in reversed(proc.stdout.splitlines()) if ln.startswith("PRISM_SPL_VERDICT_JSON:")), None)
         if verdict_line:
             updated_spl["verdict_marker"] = verdict_line
-        if proc.returncode == 0:
+        if _is_empty_spl_workload_output(proc.stdout, proc.stderr):
+            updated_spl["status"] = "SPL_EMPTY_WORKLOAD"
+            updated_spl["ok"] = False
+        elif proc.returncode == 0:
             updated_spl["status"] = "PASS"
             updated_spl["ok"] = True
         else:
@@ -758,8 +866,9 @@ def reconcile_helix_verdicts(
     after_slots = [v for v in slot_verdicts if v.get("snapshot_role") == "after"]
 
     has_drift = "DRIFT" in goalposts
+    has_unverified_goalpost = "UNVERIFIED" in goalposts
     has_fault = "FAULT" in verdicts
-    has_unspecified = any(v == "UNSPECIFIED" for v in verdicts)
+    has_unspecified = any(v in ("UNSPECIFIED", "UNVERIFIED") for v in verdicts)
     # Match before->after per partner when partner is recorded; otherwise require unanimous before HOLDS + after FAULT
     if before_slots and after_slots and all(v.get("partner") for v in (*before_slots, *after_slots)):
         before_by_p = {str(v["partner"]): str(v.get("verdict", "UNSPECIFIED")).upper() for v in before_slots}
@@ -769,7 +878,7 @@ def reconcile_helix_verdicts(
         before_v = [str(v.get("verdict", "UNSPECIFIED")).upper() for v in before_slots]
         after_v = [str(v.get("verdict", "UNSPECIFIED")).upper() for v in after_slots]
         temporal_regression = bool(before_v) and all(v == "HOLDS" for v in before_v) and ("FAULT" in after_v)
-    known_v = {v for v in verdicts if v != "UNSPECIFIED"}
+    known_v = {v for v in verdicts if v not in ("UNSPECIFIED", "UNVERIFIED")}
     divergent = len(known_v) > 1
 
     # Check observed shot-angle collapse (if slots provide `observed_angle_deg`)
@@ -801,7 +910,7 @@ def reconcile_helix_verdicts(
         consensus = "STRAND_DIVERGENCE"
     elif has_fault:
         consensus = "UNANIMOUS_FAULT"
-    elif slot_verdicts and not has_unspecified and known_v == {"HOLDS"}:
+    elif slot_verdicts and not has_unspecified and not has_unverified_goalpost and known_v == {"HOLDS"}:
         consensus = "UNANIMOUS_HOLDS"
     else:
         consensus = "INCOMPLETE"

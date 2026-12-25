@@ -126,6 +126,7 @@ from prism._tag_team_runners import (
     build_gemini_argv,
     build_prism_codex_mcp_toml,
     build_prism_mcp_config,
+    parse_agy_jsonl_output,
     parse_claude_json_output,
     parse_codex_jsonl_output,
     resolve_codex_model,
@@ -153,6 +154,7 @@ __all__ = [
     "build_prism_codex_mcp_toml",
     "build_claude_argv",
     "build_codex_argv",
+    "parse_agy_jsonl_output",
     "parse_claude_json_output",
     "parse_codex_jsonl_output",
     "validate_worktree_base",
@@ -626,7 +628,7 @@ def run_tag_team(
             w_runner,
             cmd_template=cmd_template,
             mcp_config_path=mcp_cfg_path if w_runner == "claude" else None,
-            allowed_roots=[cwd] if w_runner == "codex" else None,
+            allowed_roots=[cwd] if w_runner in ("codex", "agy") else None,
             strict_mcp=strict_mcp,
             disable_mcp_servers=codex_disable_mcps,
             session_name=worker_session_label,
@@ -639,6 +641,8 @@ def run_tag_team(
             output_schema_path=output_schema_path,
             skip_git_repo_check=eff_skip_git,
             audit_log=audit_log_path if w_runner == "codex" else None,
+            prompt=w.brief_text if (w_runner == "agy" and len(w.brief_text) <= 60_000) else None,
+            timeout_seconds=timeout_seconds,
         )
 
         (base_state / f"{w.worker_id}.brief.md").write_text(w.brief_text, encoding="utf-8")
@@ -681,6 +685,8 @@ def run_tag_team(
                     worker_tel = parse_claude_json_output(part_out)
                 elif w_runner == "codex" and part_out:
                     worker_tel = parse_codex_jsonl_output(part_out, model=eff_codex_model)
+                elif w_runner == "agy" and part_out:
+                    worker_tel = parse_agy_jsonl_output(part_out, model=w_model)
                 summary_excerpt = f"Timed out after {timeout_seconds}s"
                 timeout_res: dict[str, Any] = {
                     "worker_id": w.worker_id,
@@ -702,12 +708,16 @@ def run_tag_team(
                         timeout_res["claude_telemetry"] = tel_clean
                     elif w_runner == "codex":
                         timeout_res["codex_telemetry"] = tel_clean
+                    elif w_runner == "agy":
+                        timeout_res["agy_telemetry"] = tel_clean
                 return _finish(timeout_res)
 
             if w_runner == "claude":
                 worker_tel = parse_claude_json_output(stdout_txt or "")
             elif w_runner == "codex":
                 worker_tel = parse_codex_jsonl_output(stdout_txt or "", model=eff_codex_model)
+            elif w_runner == "agy":
+                worker_tel = parse_agy_jsonl_output(stdout_txt or "", model=w_model)
             raw_out = (
                 worker_tel["result_text"]
                 if (worker_tel and worker_tel.get("result_text"))
@@ -719,7 +729,7 @@ def run_tag_team(
             )
             comp_log = compress_log(raw_out, kind="auto", max_tokens=600)
             summary_excerpt = " ".join(comp_log["output"].splitlines()[:3])[:260]
-            missing_structured = w_runner in ("claude", "codex") and worker_tel is None
+            missing_structured = w_runner in ("claude", "codex", "agy") and worker_tel is None
             declared_fault = bool(_WORKER_FAULT_RE.search(raw_out or ""))
             worker_ok = (
                 proc.returncode == 0
@@ -752,6 +762,8 @@ def run_tag_team(
                     res["claude_telemetry"] = tel_clean
                 elif w_runner == "codex":
                     res["codex_telemetry"] = tel_clean
+                elif w_runner == "agy":
+                    res["agy_telemetry"] = tel_clean
             return _finish(res)
         except FileNotFoundError:
             summary_excerpt = f"Runner executable not found: {worker_argv[0]!r}"
@@ -892,7 +904,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p_run = sub.add_parser("run", help="Dispatch Triad (Claude + Codex/GPT-6.3 Astra) or single-runner Tag-Team via prism-mcp (dry-run unless --exec).")
     _add_common(p_run)
-    p_run.add_argument("--runner", choices=("triad", "claude", "gemini", "codex", "cmd"), default="triad")
+    p_run.add_argument("--runner", choices=("triad", "claude", "gemini", "codex", "agy", "cmd"), default="triad")
     p_run.add_argument("--cmd-template", default=None, help="Custom runner argv (required when --runner=cmd).")
     p_run.add_argument("--model", default=None, help="Model alias/name (Claude: sonnet/opus; Codex: astra/gpt-6.3-astra; Triad: 'opus,astra').")
     p_run.add_argument("--claude-model", default=None, help="Triad/Claude model override (e.g. opus, sonnet).")
