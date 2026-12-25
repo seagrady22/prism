@@ -1005,3 +1005,39 @@ def test_calls_below_700_branches_are_still_linked() -> None:
     out, _ = extract_ast_seam_edges([e for p, s in sources.items() for e in extract_skeleton(s, p)], sources)
     assert {callee for callee, _ in out["pick.py::pick"]} == {"pay.py::rate", "pick.py::last"}
     assert dict(out["pick.py::last"]) == {"pay.py::rate": "mod_call:pay.rate"}
+
+
+def test_render_skeleton_call_edges_and_private_def_stub_priority() -> None:
+    """Fix 3: optional call_edges appends compact callable edges (filtering constants) and prioritizes defs over constants."""
+    from prism.skeleton import extract_call_edges
+
+    consts_src = "\n".join(f"FLAG_{i} = {i}" for i in range(60)) + "\n\ndef _low_level_helper(x: int) -> int:\n    return x + 1\n"
+    caller_src = (
+        "from mod_consts import FLAG_1, _low_level_helper\n\n"
+        "def _dispatch_native(n: int) -> int:\n"
+        "    return _low_level_helper(n + FLAG_1)\n"
+    )
+    sources = {"mod_consts.py": consts_src, "mod_caller.py": caller_src}
+    evs = extract_skeleton(consts_src, "mod_consts.py") + extract_skeleton(caller_src, "mod_caller.py")
+    edges = extract_call_edges(evs, sources, directed=True)
+
+    # compress_skeleton keeps private callable stubs ahead of noisy constants
+    comp = compress_skeleton(evs)
+    by_id = {ce.event.event_id: ce for ce in comp.events}
+    assert by_id["mod_consts.py::_low_level_helper"].mode in ("stub", "full")
+    assert by_id["mod_caller.py::_dispatch_native"].mode in ("stub", "full")
+
+    # render_skeleton(call_edges=None) omits call-edge suffixes; with call_edges it appends callable targets only (no FLAG_1!)
+    comp_stub = compress_skeleton(evs, sidechain_key_ids=("mod_consts.py::_low_level_helper",))
+    plain = render_skeleton(comp_stub, sources)
+    plain_caller = next(ln for ln in plain.splitlines() if "::_dispatch_native" in ln)
+    assert "-> _low_level_helper" not in plain_caller
+
+    with_edges = render_skeleton(comp_stub, sources, call_edges=edges)
+    caller_line = next(ln for ln in with_edges.splitlines() if "::_dispatch_native" in ln)
+    assert "-> _low_level_helper" in caller_line
+    assert "FLAG_1" not in caller_line
+
+    # Blind mode ignores call_edges (zero identifier leakage)
+    blind_out = render_skeleton(comp_stub, sources, blind=True, call_edges=edges)
+    assert "_low_level_helper" not in blind_out

@@ -1782,3 +1782,321 @@ def test_security_gate_facade_split_and_compatibility() -> None:
         assert sg.matches_deny_list(bad) is True, f"Expected security_gate to deny {bad!r}"
     assert sg.matches_deny_list("src/app.py.bak") is False
 
+
+def test_mcp_guess_proof_params_none_normalization_and_allowed_roots_hint(tmp_path: Path) -> None:
+    """Fix 2: crisp tool descriptions <1k tok, None-arg normalization, natural lines/aliases, allowed_roots hint."""
+    repo = tmp_path / "repo"
+    outside = tmp_path / "elsewhere"
+    repo.mkdir()
+    outside.mkdir()
+    sample = repo / "app.py"
+    sample.write_text(
+        "CONST_A = 1\n\ndef alpha(x: int) -> int:\n    return x + CONST_A\n\ndef beta(y: int) -> int:\n    return alpha(y) * 2\n",
+        encoding="utf-8",
+    )
+    (outside / "other.py").write_text("SECRET = 'DO_NOT_LEAK_OTHER'\n", encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+
+    # 1. Plain-English tool descriptions and < 1,000-token tools/list budget
+    tlist = srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert tlist is not None
+    raw_schema = json.dumps(tlist, separators=(",", ":"), ensure_ascii=False)
+    assert len(raw_schema) / 4.0 < 1000.0
+    desc_by_name = {t["name"]: t["description"] for t in tlist["result"]["tools"]}
+    assert "Skeleton or packed_ids." not in desc_by_name.values()
+    assert "Task packet (5 modes); blind." not in desc_by_name.values()
+    assert "paths" in desc_by_name["prism_skeleton"]
+    assert "lines" in desc_by_name["prism_hydrate"]
+
+    # 2. Explicit None optional args normalize as omitted across tools (while required None still fails closed)
+    sk_none = srv.tool_prism_skeleton(
+        {
+            "paths": ["app.py"],
+            "pack": None,
+            "task": None,
+            "sidechain_key_ids": None,
+            "band_gains": None,
+            "max_tokens": None,
+            "passthrough_below_tokens": None,
+            "blind": None,
+        }
+    )
+    assert sk_none["ok"] is True
+
+    hy_none = srv.tool_prism_hydrate(
+        {
+            "path": "app.py",
+            "lines": ["3-4"],
+            "event_ids": None,
+            "packed_ids": None,
+            "include_constants": None,
+            "allow_large": None,
+        }
+    )
+    assert hy_none["ok"] is True and "def alpha" in hy_none["spans"][0]["source"]
+
+    with pytest.raises(ValueError):
+        srv.tool_prism_skeleton({"paths": None})
+
+    # 3. Natural prism_hydrate line-range shapes: [[s, e]], [n], {start, end}, start_line/end_line
+    for args_variant, expected_fragment in (
+        ({"path": "app.py", "lines": [[3, 4]]}, "def alpha"),
+        ({"path": "app.py", "lines": [1]}, "CONST_A = 1"),
+        ({"path": "app.py", "lines": [{"start": 6, "end": 7}]}, "def beta"),
+        ({"path": "app.py", "start_line": 6, "end_line": 7}, "def beta"),
+    ):
+        res_h = srv.tool_prism_hydrate(args_variant)
+        assert res_h["ok"] is True, args_variant
+        assert expected_fragment in res_h["spans"][0]["source"]
+
+    # Bool line values must NEVER silently coerce to line 1
+    with pytest.raises(ValueError, match="lines"):
+        srv.tool_prism_hydrate({"path": "app.py", "lines": [True]})
+    with pytest.raises(ValueError, match="lines"):
+        srv.tool_prism_hydrate({"path": "app.py", "start_line": True})
+
+    # 4. Carbon-style guessed aliases coerce cleanly; bare string `paths` fails with actionable 1-line hint
+    assert srv.tool_prism_skeleton({"path": "app.py"})["ok"] is True
+    assert srv.tool_prism_skeleton({"files": ["app.py"]})["ok"] is True
+    assert srv.tool_prism_skeleton({"file_paths": ["app.py"]})["ok"] is True
+    assert srv.tool_prism_skeleton({"path": ["app.py"]})["ok"] is True
+    assert srv.tool_prism_packet({"paths": ["app.py"], "query": "trace alpha beta", "sidechain_key_ids": "app.py::alpha"})["ok"] is True
+    assert srv.tool_prism_hydrate({"paths": ["app.py"], "lines": ["3-4"]})["ok"] is True
+    assert srv.tool_prism_hydrate({"path": "app.py", "lines": [], "start_line": 3, "end_line": 4})["ok"] is True
+    with pytest.raises(ValueError, match="single 'path' string"):
+        srv.tool_prism_hydrate({"paths": ["app.py", "other.py"], "lines": ["1-2"]})
+    r_str_paths = srv.handle_message(
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "prism_skeleton", "arguments": {"paths": "app.py"}}}
+    )
+    assert r_str_paths is not None
+    p_str, err_str = _tool_payload(r_str_paths)
+    assert err_str is True and "'paths'" in p_str["error"] and "['app.py']" in p_str["error"]
+
+    # 5. Outside-root SecurityError includes configured allowed_roots hint without leaking rejected path/secrets
+    r_out = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "prism_skeleton", "arguments": {"paths": [str(outside / "other.py")]}},
+        }
+    )
+    assert r_out is not None
+    p_out, err_out = _tool_payload(r_out)
+    assert err_out is True
+    assert "Access denied" in p_out["error"]
+    assert "escapes allowed roots" in p_out["error"]
+    assert "allowed_roots=" in p_out["error"]
+    assert str(repo.resolve()) in p_out["error"]
+    assert str(outside) not in p_out["error"]
+    assert "DO_NOT_LEAK_OTHER" not in p_out["error"]
+
+
+def test_budgeted_skeleton_preserves_private_defs_and_call_edges_on_wave1_t4_corpus() -> None:
+    """Fix 3: Wave 1 4-file 4k-tok skeleton retains private top-level defs and dispatch call edges <= 4,000 tok."""
+    repo_root = Path(__file__).resolve().parents[1]
+    srv = PrismMCPServer(allowed_roots=[str(repo_root)])
+    paths = ["prism/cli.py", "prism/eidophone.py", "prism/skeleton.py", "prism/_native_loader.py"]
+    task = (
+        "Trace native C++20 dispatch across run_repo_xray "
+        "(_init_xray_fused -> skeleton -> eidophone) and every Python fallback trigger"
+    )
+    res = srv.tool_prism_skeleton({"paths": paths, "task": task, "max_tokens": 4000})
+    assert res["ok"] is True
+    assert res["skeleton_tokens"] <= 4000
+    skel = res["skeleton"]
+    for sym in (
+        "_materialize_skel_batch",
+        "_extract_python_skeletons_from_fused",
+        "_extract_ast_seam_edges_stage4_native",
+    ):
+        assert f"::{sym} (" in skel, f"Expected private def {sym} in 4k skeleton"
+    # Call-edge context connects native dispatch chain
+    assert "-> " in skel
+    assert "get_stage4_lib" in skel
+
+    # prism_packet at budget_tokens=4000 ALSO retains all 3 private defs WITHOUT tail-clipping prism/skeleton.py!
+    for pkt_task in (
+        "Trace how native C++20 acceleration dispatches across run_repo_xray (_init_xray_fused -> skeleton -> eidophone) and identify every exact location where Python fallback happens.",
+        "run_repo_xray _init_xray_fused native fallback stage4 stage3 kernel",
+    ):
+        pkt_res = srv.tool_prism_packet({"paths": paths, "task": pkt_task, "budget_tokens": 4000})
+        assert pkt_res["ok"] is True
+        assert pkt_res["packet_tokens"] <= 4000
+        pkt_txt = pkt_res["packet"]
+        assert "[clipped to budget]" not in pkt_txt
+        for sym in (
+            "_materialize_skel_batch",
+            "_extract_python_skeletons_from_fused",
+            "_extract_ast_seam_edges_stage4_native",
+        ):
+            assert f"::{sym} (" in pkt_txt, f"Expected private def {sym} in 4k packet for task {pkt_task!r}"
+        assert "-> " in pkt_txt
+
+    # Wave 2 regression: exact 4-file corpus @ 4k has 0 swallowed addr events AND 0 bogus lexical call-edge collisions!
+    w2_task = (
+        "Trace how native C++20 acceleration dispatches across run_repo_xray "
+        "(_init_xray_fused -> skeleton -> eidophone) and where fallback happens"
+    )
+    w2_res = srv.tool_prism_packet({"paths": paths, "task": w2_task, "budget_tokens": 4000})
+    assert w2_res["ok"] is True
+    assert w2_res["packet_tokens"] <= 4000
+    w2_pkt = w2_res["packet"]
+    assert "[clipped to budget]" not in w2_pkt
+    vis_full = len(re.findall(r"^\[[A-Z_]+:full\] ", w2_pkt, re.M))
+    vis_stub = len(re.findall(r"^\[[A-Z_]+:stub\] ", w2_pkt, re.M))
+    vis_addr = len(re.findall(r"^\[[A-Z_]+:addr\] ", w2_pkt, re.M))
+    assert vis_full + vis_stub + vis_addr == w2_res["included_events"]
+    assert vis_addr == w2_res["frame_stats"]["addr_kept"]
+    assert "PackedBytesArena.add" not in w2_pkt
+    assert not re.search(r"->[^\n]*_FilesByName\.module", w2_pkt)
+    assert not re.search(r"->[^\n]*_FilesByName\.header", w2_pkt)
+
+
+def test_prism_packet_ast_call_edges_eliminate_lexical_collisions_and_keep_nonpy_fallback(tmp_path: Path) -> None:
+    """Wave 2 Fix 2: Python files use AST-scoped edges (no set.add / f-string collisions); non-Python keeps lexical fallback."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    filler_fn = "\n".join(f"    acc += {i}" for i in range(60))
+    filler_m = "\n".join(f"        acc += {i}" for i in range(60))
+    (repo / "arena.py").write_text(
+        "class PackedBytesArena:\n"
+        "    def add(self, data: bytes) -> int:\n"
+        "        acc = len(data)\n"
+        f"{filler_m}\n"
+        "        return acc\n\n"
+        "class FilesByName:\n"
+        "    def module(self, name: str) -> str:\n"
+        "        acc = len(name)\n"
+        f"{filler_m}\n"
+        "        return f'{name}:{acc}'\n",
+        encoding="utf-8",
+    )
+    (repo / "worker.py").write_text(
+        "from arena import PackedBytesArena\n\n"
+        "def real_dispatch(buf: bytes) -> int:\n"
+        "    a = PackedBytesArena()\n"
+        "    acc = len(buf) if a else 0\n"
+        f"{filler_fn}\n"
+        "    return acc\n\n"
+        "def unrelated_set_user(items: list[str]) -> str:\n"
+        "    seen: set[str] = set()\n"
+        "    acc = 0\n"
+        f"{filler_fn}\n"
+        "    for it in items:\n"
+        "        seen.add(it)\n"
+        "    return f'found {len(seen)} module(s) {acc}'\n",
+        encoding="utf-8",
+    )
+    filler_js = "\n".join(f"    acc += {i};" for i in range(60))
+    (repo / "app.js").write_text(
+        "function helperCalc(x) {\n"
+        "    let acc = x * 2;\n"
+        f"{filler_js}\n"
+        "    return acc;\n"
+        "}\n\n"
+        "function runApp(v) {\n"
+        "    let acc = helperCalc(v) + 1;\n"
+        f"{filler_js}\n"
+        "    return acc;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    py_pkt = srv.tool_prism_packet(
+        {
+            "paths": ["arena.py", "worker.py"],
+            "task": "Trace real_dispatch and unrelated_set_user",
+            "budget_tokens": 450,
+            "passthrough_below_tokens": 0,
+        }
+    )
+    assert py_pkt["ok"] is True
+    txt = py_pkt["packet"]
+    assert "-> PackedBytesArena" in txt
+    assert not re.search(r"->[^\n]*PackedBytesArena\.add", txt)
+    assert not re.search(r"->[^\n]*FilesByName\.module", txt)
+
+    js_pkt = srv.tool_prism_packet(
+        {
+            "paths": ["app.js"],
+            "task": "Trace runApp calling helperCalc",
+            "budget_tokens": 350,
+            "passthrough_below_tokens": 0,
+        }
+    )
+    assert js_pkt["ok"] is True
+    assert "-> helperCalc" in js_pkt["packet"]
+
+
+def test_prism_hydrate_optional_line_numbers_preserves_lossless_default(tmp_path: Path) -> None:
+    """Wave 2 Fix 4c: line_numbers defaults to False (lossless verbatim); True emits compact L<n>: prefixes."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    src = (
+        "RATE = 42\n"
+        "\n"
+        "def compute(x: int) -> int:\n"
+        "    y = x * RATE\n"
+        "    return y\n"
+        "\n"
+        "def helper() -> str:\n"
+        "    return 'ok'\n"
+    )
+    (repo / "calc.py").write_text(src, encoding="utf-8")
+    (repo / "notes.txt").write_bytes(b"alpha\r\nbeta\r\n")
+    (repo / "cr_only.txt").write_bytes(b"first\rsecond\rthird")
+    (repo / "latin1.py").write_bytes(b"# -*- coding: latin-1 -*-\nLABEL = 'caf\xe9'\n\ndef greet():\n    return LABEL\n")
+    (repo / "empty.txt").write_text("", encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+
+    # Default (line_numbers=False): byte-exact lossless source, no line_numbers flag
+    raw_ev = srv.tool_prism_hydrate({"path": "calc.py", "event_ids": ["calc.py::compute"]})
+    assert raw_ev["ok"] is True
+    assert "line_numbers" not in raw_ev
+    assert raw_ev["spans"][0]["source"] == "def compute(x: int) -> int:\n    y = x * RATE\n    return y"
+
+    # line_numbers=True on event_ids
+    num_ev = srv.tool_prism_hydrate({"path": "calc.py", "event_ids": ["calc.py::compute"], "line_numbers": True})
+    assert num_ev["ok"] is True
+    assert num_ev["line_numbers"] is True
+    assert num_ev["spans"][0]["source"] == "L3: def compute(x: int) -> int:\nL4:     y = x * RATE\nL5:     return y"
+    assert num_ev["total_tokens"] == num_ev["spans"][0]["tokens"]
+
+    # line_numbers=True on lines=[] (including blank line L6 and CRLF file)
+    num_ln = srv.tool_prism_hydrate({"path": "calc.py", "lines": ["5-7"], "line_numbers": True})
+    assert num_ln["ok"] is True
+    assert num_ln["spans"][0]["source"] == "L5:     return y\nL6: \nL7: def helper() -> str:"
+
+    num_crlf = srv.tool_prism_hydrate({"path": "notes.txt", "lines": ["1-2"], "line_numbers": True})
+    assert num_crlf["ok"] is True
+    assert num_crlf["spans"][0]["source"] == "L1: alpha\nL2: beta"
+
+    num_cr = srv.tool_prism_hydrate({"path": "cr_only.txt", "lines": ["1-3"], "line_numbers": True})
+    assert num_cr["ok"] is True
+    assert num_cr["spans"][0]["source"] == "L1: first\nL2: second\nL3: third"
+
+    num_lat = srv.tool_prism_hydrate({"path": "latin1.py", "include_constants": True, "line_numbers": True})
+    assert num_lat["ok"] is True
+    assert num_lat["line_numbers"] is True
+    assert num_lat["spans"][0]["source"] == "L1: # -*- coding: latin-1 -*-\nL2: LABEL = 'café'"
+    assert "iso8859-1" in num_lat.get("note", "")
+
+    # line_numbers=True on packed_ids fallback (non-empty and empty)
+    sk_txt = srv.tool_prism_skeleton({"paths": ["notes.txt"], "pack": "lossless"})
+    packed_tok = sk_txt["packed_ids"]
+    num_packed = srv.tool_prism_hydrate({"path": "notes.txt", "packed_ids": packed_tok, "line_numbers": True})
+    assert num_packed["ok"] is True
+    assert num_packed["line_numbers"] is True
+    assert num_packed["spans"][0]["source"] == "L1: alpha\nL2: beta"
+
+    sk_empty = srv.tool_prism_skeleton({"paths": ["empty.txt"], "pack": "lossless"})
+    num_empty = srv.tool_prism_hydrate({"path": "empty.txt", "packed_ids": sk_empty["packed_ids"], "line_numbers": True})
+    assert num_empty["ok"] is True
+    assert num_empty["spans"][0]["source"] == ""
+
+    # Non-boolean line_numbers fails closed
+    with pytest.raises(ValueError, match="line_numbers"):
+        srv.tool_prism_hydrate({"path": "calc.py", "lines": ["1-2"], "line_numbers": "yes"})

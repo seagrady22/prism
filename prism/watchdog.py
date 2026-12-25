@@ -41,7 +41,8 @@ __all__ = [
 _WORD_RX = re.compile(r"[a-z_][a-z0-9_]{3,}")
 _PROGRESS_TOOL_RECEIPT_RX = re.compile(
     r"^(?:the file .+ has been updated successfully|file created successfully|"
-    r"successfully wrote|edited |updated |read .+:\s*\d+\s+lines)",
+    r"successfully wrote|edited |updated |read .+:\s*\d+\s+lines?|"
+    r"(?:read|read_file|view_file)\s*\(\{[^\n]*\)\s*->\s*\d+\s+lines?(?:\s*,\s*\d+\s+bytes?)?\s*$)",
     re.IGNORECASE,
 )
 _EDIT_RECEIPT_RX = re.compile(
@@ -222,8 +223,8 @@ class TrajectoryWatchdog:
         elif norm_role in ("tool", "tool_result", "observation"):
             self._tool_turns += 1
             stripped = (text or "").strip()
-            # Short Edit/Write success receipts are forward progress, never stuck error loops
-            is_progress_receipt = len(stripped) < 280 and bool(_PROGRESS_TOOL_RECEIPT_RX.match(stripped))
+            # Short Edit/Write/Read success receipts are forward progress, never stuck error loops
+            is_progress_receipt = len(stripped) < 512 and bool(_PROGRESS_TOOL_RECEIPT_RX.match(stripped))
             if _EDIT_RECEIPT_RX.match(stripped):
                 for efp in self._files_in(stripped):
                     if efp not in self._edited_set and len(self._edited_files) < 24:

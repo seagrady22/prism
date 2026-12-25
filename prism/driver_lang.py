@@ -268,6 +268,10 @@ def normalize_tool_verb(tool_name: str) -> str:
         tail = low.rsplit("__", 1)[-1]
         if tail in _TOOL_NAME_ALIASES:
             return _TOOL_NAME_ALIASES[tail]
+    if low.startswith("mcp_prism_") and len(low) > len("mcp_prism_"):
+        tail = low[len("mcp_prism_") :]
+        if tail in _TOOL_NAME_ALIASES:
+            return _TOOL_NAME_ALIASES[tail]
     if "." in low:
         tail = low.rsplit(".", 1)[-1]
         if tail in _TOOL_NAME_ALIASES:

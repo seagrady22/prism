@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -778,3 +779,180 @@ def test_reconcile_helix_verdicts_and_signal_prompt_card() -> None:
     assert r_div["consensus"] == "STRAND_DIVERGENCE"
 
 
+def test_spl_helix_reserves_code_paths_ro_compile_and_fails_closed_on_empty_workload(tmp_path: Path) -> None:
+    """Fix 1: reserve code_paths before ac_paths under 32-file cap, use RO-safe compile(), fail closed on py_files=0."""
+    from prism.helix_spl import run_spl_gate
+
+    repo = tmp_path / "spl_repo"
+    repo.mkdir()
+    (repo / "prism").mkdir()
+    (repo / "prism" / "helix_spl.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    (repo / "prism" / "spl_agent.py").write_text("def ok2():\n    return 2\n", encoding="utf-8")
+
+    many_ac = [f"laws/law_{i:02d}.ac" for i in range(40)]
+    spec = build_spl_helix_spec(
+        repo,
+        ac_paths=many_ac,
+        code_paths=["prism/helix_spl.py", "prism/spl_agent.py"],
+    )
+    assert len(spec["mount_paths"]) == 32
+    # Target code_paths MUST be reserved before ac_paths so 40 .ac files never evict them!
+    assert spec["mount_paths"][:2] == ["prism/helix_spl.py", "prism/spl_agent.py"]
+    assert spec["mounted_code_paths"] == ["prism/helix_spl.py", "prism/spl_agent.py"]
+    assert spec["requested_code_count"] == 2
+    # Default stdlib Python check must use RO-safe in-memory compile(), never py_compile!
+    assert "py_compile" not in spec["guest_cmd"]
+    assert "compile(" in spec["guest_cmd"]
+    assert "SPL_EMPTY_WORKLOAD" in spec["guest_cmd"]
+
+    def _run_guest_py_compile(guest_cmd: str, target_dir: Path) -> subprocess.CompletedProcess[str]:
+        argv = shlex.split(guest_cmd, posix=True)
+        assert len(argv) == 3 and argv[1] == "-c"
+        code = argv[2].replace("/workspace/repo", target_dir.as_posix())
+        return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
+    # Execute the generated RO-safe compile snippet on an actual read-only directory (no __pycache__ written)
+    ro_dir = tmp_path / "ro_mount"
+    ro_dir.mkdir()
+    (ro_dir / "sample.py").write_text("def f(x):\n    return x + 1\n", encoding="utf-8")
+    ro_dir.chmod(0o555)
+    try:
+        p_ok = _run_guest_py_compile(spec["guest_cmd"], ro_dir)
+        assert p_ok.returncode == 0, p_ok.stderr
+        assert "SPL_OK py_files=1" in p_ok.stdout
+        assert not (ro_dir / "__pycache__").exists()
+    finally:
+        ro_dir.chmod(0o755)
+
+    # Empty mounted workspace fails non-zero with SPL_EMPTY_WORKLOAD
+    empty_dir = tmp_path / "empty_mount"
+    empty_dir.mkdir()
+    p_empty = _run_guest_py_compile(spec["guest_cmd"], empty_dir)
+    assert p_empty.returncode != 0
+    assert "SPL_EMPTY_WORKLOAD" in (p_empty.stdout + p_empty.stderr)
+
+    # Explicitly specified code_paths that all get filtered out must fail closed at spec-build time
+    with pytest.raises(ValueError, match="SPL_EMPTY_WORKLOAD"):
+        build_spl_helix_spec(repo, ac_paths=["laws/a.ac"], code_paths=[".env", "../outside.py"])
+
+    # run_spl_gate MUST fail closed on false-green `SPL_OK py_files=0` even when child exits 0
+    fake_zero_spl = tmp_path / "fake_zero_spl.py"
+    fake_zero_spl.write_text(
+        "import json, sys\n"
+        "if 'verify-ledger' in sys.argv:\n"
+        "    print(json.dumps({'ok': True}))\n"
+        "else:\n"
+        "    print('SPL_OK py_files=0')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    gate_spec = build_spl_helix_spec(
+        repo,
+        ac_paths=[],
+        code_paths=["prism/helix_spl.py"],
+        spl_host=fake_zero_spl,
+    )
+    gate_res = run_spl_gate(gate_spec)
+    assert gate_res["ok"] is False
+    assert gate_res["status"] == "SPL_EMPTY_WORKLOAD"
+
+    # Manually crafted spec with requested_code_count>0 and empty mounted_code_paths fails closed pre-exec
+    bad_spec = {**gate_spec, "mounted_code_paths": [], "requested_code_count": 2}
+    bad_res = run_spl_gate(bad_spec)
+    assert bad_res["ok"] is False and bad_res["status"] == "SPL_EMPTY_WORKLOAD"
+
+    # RO-safe compile(f.read_bytes(), ...) handles UTF-8 BOM & PEP 263 encoding cookies without writing __pycache__
+    ro_enc = tmp_path / "ro_enc"
+    ro_enc.mkdir()
+    (ro_enc / "bom.py").write_bytes(b"\xef\xbb\xbfdef bom_ok():\n    return 1\n")
+    (ro_enc / "pep263.py").write_bytes(b"# -*- coding: latin-1 -*-\nLABEL = 'caf\xe9'\n")
+    ro_enc.chmod(0o555)
+    try:
+        p_enc = _run_guest_py_compile(spec["guest_cmd"], ro_enc)
+        assert p_enc.returncode == 0, p_enc.stderr
+        assert "SPL_OK py_files=2" in p_enc.stdout
+        assert not (ro_enc / "__pycache__").exists()
+    finally:
+        ro_enc.chmod(0o755)
+
+    # "." is rejected and inner "./" path segments deduplicate cleanly
+    with pytest.raises(ValueError, match="SPL_EMPTY_WORKLOAD"):
+        build_spl_helix_spec(repo, ac_paths=[], code_paths=["."])
+    dedup_spec = build_spl_helix_spec(repo, ac_paths=[], code_paths=["prism/./helix_spl.py", "prism/helix_spl.py"])
+    assert dedup_spec["mounted_code_paths"] == ["prism/helix_spl.py"]
+
+    # run_per_agent_spl_pool also fails closed pre-exec when a unit has requested_code_count>0 & 0 mounted code
+    from prism.helix_spl import reconcile_helix_verdicts, run_per_agent_spl_pool
+
+    pool_res = run_per_agent_spl_pool(
+        {"units": [{"slot": 0, "slot_id": "S0", "spl": bad_spec}]},
+        cpu_slots=1,
+    )
+    assert pool_res["ok"] is False
+    assert pool_res["units"][0]["status"] == "SPL_EMPTY_WORKLOAD"
+
+    # reconcile_helix_verdicts MUST NOT return UNANIMOUS_HOLDS when goalpost_integrity is UNSPECIFIED
+    r_unspec = reconcile_helix_verdicts([{"slot_id": "S0", "verdict": "HOLDS", "goalpost_integrity": "UNSPECIFIED"}])
+    assert r_unspec["ok"] is False and r_unspec["consensus"] == "INCOMPLETE"
+
+    # Wave 2 Fix 3: run_per_agent_spl_pool fails closed (ok=False) on empty units!
+    empty_pool = run_per_agent_spl_pool({"units": []})
+    assert empty_pool["ok"] is False and empty_pool["status"] == "EMPTY_POOL"
+
+
+def test_run_helix_supports_agy_partner_and_echoes_brief_task(tmp_path: Path) -> None:
+    """Wave 2 Fix 4b: SINGLE_PARTNERS includes 'agy' and run_helix dry-run echoes brief_task."""
+    from prism.helix import SINGLE_PARTNERS, run_helix
+
+    assert "agy" in SINGLE_PARTNERS
+    repo = _make_demo_git_repo(tmp_path)
+    res = run_helix(
+        repo,
+        partner="agy",
+        task="Audit pitch.py against pitch.ac",
+        include_working_tree=False,
+    )
+    assert res["ok"] is True
+    tt = res["tag_team"]
+    assert tt["partners"] == ["agy"]
+    assert isinstance(tt.get("brief_task"), str) and "Audit pitch.py against pitch.ac" in tt["brief_task"]
+
+    # Also verify spl_per_agent=True with partner="agy" + explicit model doesn't KeyError
+    res_pool = run_helix(
+        repo,
+        partner="agy",
+        model="gemini-4-neon-medium",
+        task="Audit pitch.py",
+        spl_per_agent=True,
+        include_working_tree=False,
+    )
+    assert res_pool["ok"] is True
+    assert res_pool["spl_pool"]["units"][0]["partner"] == "agy"
+    assert res_pool["spl_pool"]["units"][0]["model"] == "gemini-4-neon-medium"
+    assert isinstance(res_pool["tag_team"].get("brief_task"), str) and "Audit pitch.py" in res_pool["tag_team"]["brief_task"]
+
+
+def test_double_helix_triad_preserves_distinct_per_strand_briefs(tmp_path: Path) -> None:
+    """Fix 4: Double-Helix claude+codex must NEVER concatenate Strand A (0°) and Strand B (180°) into one brief."""
+    repo = _make_demo_git_repo(tmp_path)
+    res = run_double_helix(
+        repo,
+        partners="claude,codex",
+        prompt_text="Verify `pitch.py` and `pitch.ac`; done when tests pass; preserve laws; <=6 lines.",
+        include_working_tree=False,
+    )
+    assert res["ok"] is True
+    tt = res["tag_team"]
+    assert tt["runner"] == "triad"
+    assert tt["spacing_deg"] == 180.0
+    assert set(tt["strands"]) == {"strand_a", "strand_b"}
+
+    sa = tt["strands"]["strand_a"]
+    sb = tt["strands"]["strand_b"]
+    assert sa["partner"] == "claude" and sb["partner"] == "codex"
+    assert "STRAND A" in sa["brief_task"] and "STRAND B" not in sa["brief_task"]
+    assert "STRAND B" in sb["brief_task"] and "STRAND A" not in sb["brief_task"]
+    # Exact 180° antipodal separation preserved between distinct per-strand briefs
+    sep = abs((sb["angle_deg"] - sa["angle_deg"]) % 360.0)
+    assert abs(sep - 180.0) < 1e-3
+    assert "result" in sa and "result" in sb

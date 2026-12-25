@@ -32,9 +32,11 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, Callable, Mapping, Sequence
 import urllib.error
 import urllib.request
@@ -100,6 +102,8 @@ _FORBIDDEN_HEADERS: frozenset[str] = frozenset(
     }
 )
 _MODEL_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_VIRTIO_PORT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_UMASK_LOCK = threading.Lock()
 _GEMINI_MODEL_ALIASES: Mapping[str, str] = {
     "neon": "gemini-2.5-pro",
     "gemini neon (high)": "gemini-2.5-pro",
@@ -174,7 +178,14 @@ def validate_proxy_frame(frame: Mapping[str, Any]) -> tuple[str, str, str, dict[
 
 def build_virtio_qemu_args(socket_path: str | Path, *, port_name: str = VIRTIO_PORT_NAME) -> list[str]:
     """Return QEMU arguments wiring a `-nic none` guest to a host-side listening `VirtioSecretProxyRelay`."""
+    raw_sock = str(socket_path)
+    if not raw_sock.strip() or "," in raw_sock or any(ord(c) < 32 or ord(c) == 127 for c in raw_sock):
+        raise SecurityError(f"Unsafe virtio socket path rejected (possible QEMU option injection): {raw_sock!r}")
     sock = str(Path(socket_path).expanduser().resolve())
+    if not sock or "," in sock or any(ord(c) < 32 or ord(c) == 127 for c in sock):
+        raise SecurityError(f"Unsafe resolved virtio socket path rejected: {sock!r}")
+    if not isinstance(port_name, str) or not _VIRTIO_PORT_NAME_RE.fullmatch(port_name):
+        raise SecurityError(f"Unsafe virtio port_name rejected: {port_name!r}")
     return [
         "-chardev",
         f"socket,id=splproxy,path={sock},server=off",
@@ -201,7 +212,10 @@ class VirtioSecretProxyRelay:
         expected_dummy_key: str | None = None,
         timeout_s: float = 30.0,
     ) -> None:
-        self.socket_path = Path(socket_path).expanduser().resolve()
+        raw_sock = Path(socket_path).expanduser()
+        if raw_sock.name in ("", ".", ".."):
+            raise SecurityError(f"Unsafe virtio socket path: {socket_path!r}")
+        self.socket_path = raw_sock.parent.resolve() / raw_sock.name
         self.proxy_base_url = proxy_base_url.rstrip("/")
         self.expected_dummy_key = expected_dummy_key
         self.timeout_s = float(timeout_s)
@@ -256,10 +270,14 @@ class VirtioSecretProxyRelay:
         conn.settimeout(self.timeout_s)
         with conn, conn.makefile("rwb", buffering=0) as rw:
             while not self._stop.is_set():
-                raw_line = rw.readline(MAX_FRAME_BYTES + 1)
+                try:
+                    raw_line = rw.readline(MAX_FRAME_BYTES + 1)
+                except OSError:
+                    break
                 if not raw_line:
                     break
-                if len(raw_line) > MAX_FRAME_BYTES:
+                oversized = len(raw_line) > MAX_FRAME_BYTES
+                if oversized:
                     self.requests_blocked += 1
                     resp = {"v": PROXY_FRAME_VERSION, "id": "", "status": 413, "body": None, "error": "Frame exceeds 2 MiB cap"}
                 else:
@@ -269,19 +287,64 @@ class VirtioSecretProxyRelay:
                     except Exception as exc:
                         self.requests_blocked += 1
                         resp = {"v": PROXY_FRAME_VERSION, "id": "", "status": 400, "body": None, "error": f"Malformed frame: {exc}"}
-                rw.write((json.dumps(resp, separators=(",", ":")) + "\n").encode("utf-8"))
+                try:
+                    rw.write((json.dumps(resp, separators=(",", ":")) + "\n").encode("utf-8"))
+                except OSError:
+                    break
+                if oversized:
+                    # Shut down write half after 413, then drain unread inbound bytes (bounded by
+                    # time & size) before closing `conn` so Linux AF_UNIX never raises ECONNRESET
+                    # on the peer and unread tail bytes can never desync subsequent frames.
+                    try:
+                        conn.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    drain_cap = max(MAX_FRAME_BYTES, 65536)
+                    drained = 0
+                    deadline = time.monotonic() + 0.5
+                    try:
+                        conn.settimeout(0.15)
+                        while drained < drain_cap and time.monotonic() < deadline:
+                            chunk = conn.recv(min(65536, drain_cap - drained))
+                            if not chunk:
+                                break
+                            drained += len(chunk)
+                    except OSError:
+                        pass
+                    break
 
     def start(self) -> None:
         if not hasattr(socket, "AF_UNIX"):
             raise RuntimeError("VirtioSecretProxyRelay requires POSIX Unix domain sockets (socket.AF_UNIX).")
-        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
-        if self.socket_path.exists():
+        self.socket_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            st = os.lstat(self.socket_path)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if not stat.S_ISSOCK(st.st_mode):
+                raise SecurityError(f"Refusing to unlink non-socket path at {self.socket_path}")
             self.socket_path.unlink()
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        srv.bind(str(self.socket_path))
-        os.chmod(self.socket_path, 0o600)
-        srv.listen(4)
-        srv.settimeout(0.2)
+        try:
+            if hasattr(os, "umask"):
+                with _UMASK_LOCK:
+                    old_umask = os.umask(0o177)
+                    try:
+                        srv.bind(str(self.socket_path))
+                    finally:
+                        os.umask(old_umask)
+            else:
+                srv.bind(str(self.socket_path))
+            os.chmod(self.socket_path, 0o600)
+            srv.listen(4)
+            srv.settimeout(0.2)
+        except Exception:
+            try:
+                srv.close()
+            except OSError:
+                pass
+            raise
         self._sock = srv
 
         def _loop() -> None:
@@ -306,7 +369,11 @@ class VirtioSecretProxyRelay:
                 pass
         if self._thread is not None:
             self._thread.join(timeout=2.0)
-        if self.socket_path.exists():
+        try:
+            st = os.lstat(self.socket_path)
+        except OSError:
+            st = None
+        if st is not None and stat.S_ISSOCK(st.st_mode):
             try:
                 self.socket_path.unlink()
             except OSError:
@@ -351,6 +418,8 @@ class StreamProxyTransport:
                 raw = dev.readline(MAX_FRAME_BYTES + 1)
         if not raw:
             raise OSError("Empty response from SPL secret proxy transport.")
+        if len(raw) > MAX_FRAME_BYTES:
+            raise ValueError("Inbound proxy frame exceeds 2 MiB cap.")
         return json.loads(raw.decode("utf-8"))
 
 
@@ -362,15 +431,53 @@ class HTTPProxyTransport:
         self.timeout_s = float(timeout_s)
 
     def send(self, provider: str, path: str, headers: Mapping[str, str], body: Mapping[str, Any]) -> dict[str, Any]:
-        validate_proxy_frame({"v": 1, "provider": provider, "method": "POST", "path": path, "headers": headers, "body": body})
-        url = f"{self.proxy_base_url}/{provider}{path}"
-        hdrs = dict(headers)
-        hdrs.setdefault("Content-Type", "application/json")
-        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=hdrs, method="POST")
+        v_provider, v_method, v_path, v_headers, v_body = validate_proxy_frame(
+            {
+                "v": PROXY_FRAME_VERSION,
+                "provider": provider,
+                "method": "POST",
+                "path": path,
+                "headers": headers,
+                "body": body,
+            }
+        )
+        data = json.dumps(v_body).encode("utf-8") if v_body is not None else None
+        frame_bytes = len(
+            json.dumps(
+                {
+                    "v": PROXY_FRAME_VERSION,
+                    "provider": v_provider,
+                    "method": v_method,
+                    "path": v_path,
+                    "headers": v_headers,
+                    "body": v_body,
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        if frame_bytes > MAX_FRAME_BYTES:
+            raise ValueError("Outbound proxy frame exceeds 2 MiB cap.")
+        url = f"{self.proxy_base_url}/{v_provider}{v_path}"
+        hdrs = dict(v_headers)
+        if data is not None and not any(k.lower() == "content-type" for k in hdrs):
+            hdrs["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=hdrs, method=v_method)
         opener = urllib.request.build_opener(_NoRedirect())
         with opener.open(req, timeout=self.timeout_s) as resp:
             raw = resp.read(MAX_FRAME_BYTES + 1)
-            return {"v": 1, "status": int(resp.status), "body": json.loads(raw.decode("utf-8")), "error": None}
+            if len(raw) > MAX_FRAME_BYTES:
+                return {
+                    "v": PROXY_FRAME_VERSION,
+                    "status": 502,
+                    "body": None,
+                    "error": "Response exceeds 2 MiB cap",
+                }
+            return {
+                "v": PROXY_FRAME_VERSION,
+                "status": int(resp.status),
+                "body": json.loads(raw.decode("utf-8")),
+                "error": None,
+            }
 
 
 # ---------------------------------------------------------------------------
@@ -419,7 +526,11 @@ class SPLGuestToolbox:
         return cand
 
     def _record_path(self, rel: str) -> None:
-        norm = rel.replace("\\", "/").lstrip("./")
+        norm = rel.replace("\\", "/")
+        while norm.startswith("./") or norm.startswith("/"):
+            norm = norm[2:] if norm.startswith("./") else norm[1:]
+        if norm == ".":
+            norm = ""
         if norm and norm not in self.cited_paths:
             self.cited_paths.append(norm)
 
@@ -976,28 +1087,188 @@ class SPLGuestToolbox:
 # ---------------------------------------------------------------------------
 
 
-_MOTION_RX = re.compile(
-    r"\bmotion\s*(?:[:=]|\()\s*(CODE_BURN_DOWN|AC_EXPANDING|AC_GOALPOST_SHIFT|CO_EVOLVING|CODE_CHURN_NO_BURN|CODE_PRE_AC)\b",
-    re.I,
+_LINE_LEAD = r"^\s*(?:(?:[-*]|\d+[.)])\s*)?(?:\*{1,2}|`)?"
+_MOTION_VALS = (
+    r"CODE_BURN_DOWN|AC_EXPANDING|AC_GOALPOST_SHIFT|CO_EVOLVING|CODE_CHURN_NO_BURN|CODE_PRE_AC|UNVERIFIED"
 )
-_GOALPOST_RX = re.compile(r"\bgoalpost_integrity\s*(?:[:=]|\()\s*(INTACT|DRIFT)\b", re.I)
-_VERDICT_RX = re.compile(r"\bverdict\s*(?:[:=]|\()\s*\*{0,2}(HOLDS|FAULT)\b", re.I)
-_NEXT_CASE_RX = re.compile(r"next_distinguishing_case\s*(?:[:=]|\()\s*([^)\n]+)", re.I)
+_GOALPOST_VALS = r"INTACT|DRIFT|UNVERIFIED"
+_VERDICT_VALS = r"HOLDS|FAULT|UNVERIFIED"
+
+
+def _build_field_rx(field_name: str, values_pat: str) -> re.Pattern[str]:
+    return re.compile(
+        _LINE_LEAD
+        + field_name
+        + r"(?:\*{1,2}|`)?\s*(?:[:=](?:\*{1,2}|`)?\s*(?:\*{1,2}|`)?("
+        + values_pat
+        + r")\b(?:\*{1,2}|`)?(?!\s*[|/])|\(\s*(?:\*{1,2}|`)?("
+        + values_pat
+        + r")(?:\*{1,2}|`)?\s*\))",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+
+_STRUCTURED_FIELD_NAMES = r"(?:motion|goalpost_integrity|verdict|next_distinguishing_case)"
+_STRUCTURED_LINE_START_RX = re.compile(
+    _LINE_LEAD + _STRUCTURED_FIELD_NAMES + r"(?:\*{1,2}|`)?\s*[:=(]",
+    re.IGNORECASE,
+)
+_PIPE_FIELD_SPLIT_AT_RX = re.compile(
+    r"\s*\|\s*(?=(?:\*{1,2}|`)?" + _STRUCTURED_FIELD_NAMES + r"(?:\*{1,2}|`)?\s*[:=(])",
+    re.IGNORECASE,
+)
+_TEMPLATE_ECHO_SEG_RX = re.compile(
+    _LINE_LEAD
+    + r"(?:motion|goalpost_integrity|verdict)(?:\*{1,2}|`)?\s*[:=(](?:\*{1,2}|`)?\s*(?:\*{1,2}|`)?(?:"
+    + _MOTION_VALS
+    + "|"
+    + _GOALPOST_VALS
+    + "|"
+    + _VERDICT_VALS
+    + r")\b(?:\*{1,2}|`)?\s*[|/]",
+    re.IGNORECASE,
+)
+_FENCE_OPEN_RX = re.compile(r"^\s*(`{3,}|~{3,})")
+_MOTION_RX = _build_field_rx("motion", _MOTION_VALS)
+_GOALPOST_RX = _build_field_rx("goalpost_integrity", _GOALPOST_VALS)
+_VERDICT_RX = _build_field_rx("verdict", _VERDICT_VALS)
+_NEXT_CASE_RX = re.compile(
+    _LINE_LEAD
+    + r"next_distinguishing_case(?:\*{1,2}|`)?\s*(?:[:=](?:\*{1,2}|`)?\s*([^\n]+)|\(\s*([^\n]+?)\s*\)\.?\s*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _match_val(m: re.Match[str] | None) -> str:
+    if m is None:
+        return ""
+    return (m.group(1) if m.group(1) is not None else (m.group(2) or "")).strip()
+
+
+def _split_unquoted_field_pipes(line: str) -> list[str]:
+    """Split a structured verdict line on `| <field>:` outside backticks and quoted spans."""
+    parts: list[str] = []
+    start = 0
+    in_quote: str | None = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_quote is not None:
+            if ch == "\\" and in_quote in ("'", '"') and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ("`", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == "'" and (i == 0 or not line[i - 1].isalnum()):
+            in_quote = "'"
+            i += 1
+            continue
+        if ch == "|":
+            m = _PIPE_FIELD_SPLIT_AT_RX.match(line, i)
+            if m is not None:
+                parts.append(line[start:i].rstrip())
+                start = m.end()
+                i = start
+                continue
+        i += 1
+    parts.append(line[start:].strip())
+    return parts
 
 
 def parse_agent_verdict(text: str, *, cited_paths: Sequence[str] = ()) -> dict[str, Any]:
-    """Parse structured Helix/Double-Helix verdict fields from an agent's final reply."""
-    m_mot = _MOTION_RX.search(text or "")
-    m_gp = _GOALPOST_RX.search(text or "")
-    m_v = _VERDICT_RX.search(text or "")
-    m_nc = _NEXT_CASE_RX.search(text or "")
+    """Parse structured Helix/Double-Helix verdict fields from an agent's final reply.
+
+    Supports both one-field-per-line and pipe-separated single-line headers
+    (e.g. ``- motion: CO_EVOLVING | goalpost_integrity: INTACT | verdict: FAULT``)
+    while ignoring Markdown fenced code blocks, preserving quoted/backticked pipes inside
+    ``next_distinguishing_case``, rejecting template echoes (``HOLDS|FAULT``, ``INTACT|DRIFT``),
+    and failing closed on conflicts (``FAULT`` beats ``HOLDS``; ``DRIFT``/``UNVERIFIED`` beat ``INTACT``).
+    """
+    src = text or ""
+    motions: list[str] = []
+    goalposts: list[str] = []
+    verdicts: list[str] = []
+    next_cases: list[str] = []
+
+    fence_char = ""
+    fence_len = 0
+    for line in src.splitlines():
+        if fence_char:
+            stripped = line.strip()
+            if stripped and set(stripped) == {fence_char} and len(stripped) >= fence_len:
+                fence_char = ""
+                fence_len = 0
+            continue
+        m_fence = _FENCE_OPEN_RX.match(line)
+        if m_fence is not None:
+            tok = m_fence.group(1)
+            # Backtick info strings cannot contain backticks (CommonMark)
+            if tok[0] != "`" or "`" not in line[m_fence.end() :]:
+                fence_char = tok[0]
+                fence_len = len(tok)
+                continue
+        if not _STRUCTURED_LINE_START_RX.match(line):
+            continue
+        segs = _split_unquoted_field_pipes(line)
+        if any(_TEMPLATE_ECHO_SEG_RX.match(seg) for seg in segs):
+            continue
+        for seg in segs:
+            val = _match_val(_MOTION_RX.match(seg))
+            if val:
+                motions.append(val.upper())
+                continue
+            val = _match_val(_GOALPOST_RX.match(seg))
+            if val:
+                goalposts.append(val.upper())
+                continue
+            val = _match_val(_VERDICT_RX.match(seg))
+            if val:
+                verdicts.append(val.upper())
+                continue
+            val = _match_val(_NEXT_CASE_RX.match(seg))
+            if val:
+                next_cases.append(val)
+
+    if "AC_GOALPOST_SHIFT" in motions:
+        mot = "AC_GOALPOST_SHIFT"
+    elif motions:
+        mot = motions[-1]
+    else:
+        mot = "UNSPECIFIED"
+
+    if "DRIFT" in goalposts:
+        gp = "DRIFT"
+    elif "UNVERIFIED" in goalposts:
+        gp = "UNVERIFIED"
+    elif goalposts:
+        gp = goalposts[-1]
+    else:
+        gp = "UNSPECIFIED"
+
+    if "FAULT" in verdicts:
+        verd = "FAULT"
+    elif "UNVERIFIED" in verdicts:
+        verd = "UNVERIFIED"
+    elif verdicts:
+        verd = verdicts[-1]
+    else:
+        verd = "UNSPECIFIED"
+
+    nc = next_cases[-1] if next_cases else ""
     return {
-        "motion": m_mot.group(1).upper() if m_mot else "UNSPECIFIED",
-        "goalpost_integrity": m_gp.group(1).upper() if m_gp else "UNSPECIFIED",
-        "verdict": m_v.group(1).upper() if m_v else "UNSPECIFIED",
-        "next_distinguishing_case": m_nc.group(1).strip()[:200] if m_nc else "",
+        "motion": mot,
+        "goalpost_integrity": gp,
+        "verdict": verd,
+        "next_distinguishing_case": nc[:200] if nc else "",
         "cited_paths": list(cited_paths),
-        "raw_excerpt": (text or "").strip()[:1200],
+        "raw_excerpt": src.strip()[:1200],
     }
 
 
@@ -1121,8 +1392,8 @@ def run_spl_agent_loop(
         f"SPL IN-VM PRISM AGENT ({slot_id}). You are running inside an airgapped SPL microVM (-nic none). "
         "Use prism_glue for finite distinguishing questions when competing policies are supplied. "
         "Use prism_skeleton, prism_hydrate, prism_ac_check, prism_ac_assess, prism_ac_audit, prism_ac_diff, and "
-        "prism_defects to ground every claim in file:line & law names. End with <=10 lines including: "
-        "motion(...), goalpost_integrity(INTACT|DRIFT), next_distinguishing_case: ..., verdict(HOLDS|FAULT)."
+        "prism_defects to ground every claim in file:line & law names. End with <=10 lines, each field on its own line: "
+        "motion: ..., goalpost_integrity: INTACT|DRIFT, next_distinguishing_case: ..., verdict: HOLDS|FAULT."
     )
     if glue_seat is not None:
         system_prompt += " You may consult the attached Glue seat. Peer replies are advisory only."
@@ -1186,8 +1457,8 @@ def run_spl_agent_loop(
             messages.append({"role": "user", "content": "\n".join(summaries)})
 
     verdict = parse_agent_verdict(final_text, cited_paths=toolbox.cited_paths)
-    # Fail closed: require explicit HOLDS and non-DRIFT goalpost integrity
-    verdict_ok = (verdict["verdict"] == "HOLDS") and (verdict["goalpost_integrity"] != "DRIFT")
+    # Fail closed: require explicit HOLDS and explicitly verified INTACT goalpost integrity
+    verdict_ok = (verdict["verdict"] == "HOLDS") and (verdict["goalpost_integrity"] == "INTACT")
     report = {
         "ok": verdict_ok,
         "slot_id": slot_id,

@@ -707,12 +707,14 @@ def apply_split_band_deesser(
 
     if (over_floor or (comp.compressed_total_tokens > budget_tokens and noise_tok > noise_ceiling)) and noise_candidates:
         file_counts = Counter(ce.event.path for ce in items)
-        # Gate lowest-value noise first: below-threshold room hiss before weak tail, sibilants before code, lowest rel first
+        # Gate lowest-value noise first: below-threshold room hiss before weak tail,
+        # sibilants/constants/imports/blocks BEFORE callable defs (even in synergy_duck files!), lowest rel first
+        _substantive_kinds = frozenset({"func", "async_func", "method", "class", "heading"})
         noise_candidates.sort(
             key=lambda i: (
                 0 if rel_sym[i] <= gate_thresh else 1,
+                0 if items[i].event.kind in _SIBILANT_KINDS else (1 if items[i].event.kind not in _substantive_kinds else 2),
                 0 if items[i].reason in ("synergy_duck", "deess_notch", "unmask_notch") else 1,
-                0 if items[i].event.kind in _SIBILANT_KINDS else 1,
                 round(rel_sym[i], 3),
                 0 if items[i].mode == "addr" else 1,
                 items[i].event.novelty_crest,

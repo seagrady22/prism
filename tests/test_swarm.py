@@ -891,4 +891,106 @@ def test_build_relay_baton_live_worktree_fallback_without_changed_files(tmp_path
     assert baton["workers"][0]["worker_id"] == "w1"
 
 
+def test_build_agy_argv_and_parse_agy_jsonl_detects_denied_actions_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fix 5: build_agy_argv avoids self-canceling flags and parse_agy_jsonl_output fails closed on denied_actions."""
+    from prism._tag_team_runners import build_agy_argv, parse_agy_jsonl_output
 
+    # 1. Readonly mode uses --mode plan WITHOUT self-canceling --disable-slash-commands, non-empty -p, and Prism MCP allow rule
+    argv_ro = build_agy_argv(
+        prompt="Audit prism/cli.py",
+        model="gemini-4-neon-medium",
+        effort="medium",
+        readonly=True,
+        add_dirs=[tmp_path],
+    )
+    assert argv_ro[0] == "agy"
+    assert argv_ro[argv_ro.index("-p") + 1] == "Audit prism/cli.py"
+    assert argv_ro[argv_ro.index("--output-format") + 1] == "stream-json"
+    assert argv_ro[argv_ro.index("--mode") + 1] == "plan"
+    assert "--sandbox" in argv_ro
+    assert "--disable-slash-commands" not in argv_ro
+    assert argv_ro[argv_ro.index("--model") + 1] == "gemini-4-neon-medium"
+    assert argv_ro[argv_ro.index("--add-dir") + 1] == str(tmp_path)
+    settings_json = json.loads(argv_ro[argv_ro.index("--settings") + 1])
+    assert "mcp(prism/*)" in settings_json["permissions"]["allow"]
+
+    # 2. Writable mode uses --mode auto + --disable-slash-commands; empty prompt falls back to stdin note; mcpServers stripped
+    argv_rw = build_agy_argv(
+        prompt=None,
+        readonly=False,
+        settings={"permissions": {"allow": ["mcp(prism/*)"]}, "mcpServers": {"prism": {}}},
+    )
+    assert argv_rw[argv_rw.index("--mode") + 1] == "auto"
+    assert "--disable-slash-commands" in argv_rw
+    assert argv_rw[argv_rw.index("-p") + 1].strip() != ""
+    assert "mcpServers" not in json.loads(argv_rw[argv_rw.index("--settings") + 1])
+
+    # 3. parse_agy_jsonl_output: clean SUCCESS vs exit-0 denied_actions vs incomplete stream
+    ok_stream = "\n".join([
+        json.dumps({"event": "init", "conversation_id": "c-ok", "init": {"model": "gemini-4-neon-medium"}}),
+        json.dumps({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "call_mcp_tool", "tool_info": {"parameters": {"ServerName": "prism", "ToolName": "prism_skeleton"}}}}),
+        json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "mcp_prism_prism_spectrum", "tool_info": {"parameters": {"paths": ["a.py"]}}}}),
+        json.dumps({"event": "result", "result": {"conversation_id": "c-ok", "status": "SUCCESS", "response": "verdict: HOLDS", "num_turns": 2, "usage": {"input_tokens": 1000, "cache_read_tokens": 3000, "output_tokens": 100}, "denied_actions": []}}),
+    ])
+    t_ok = parse_agy_jsonl_output(ok_stream)
+    assert t_ok is not None and t_ok["is_error"] is False
+    assert t_ok["prism_mcp_calls"] == 2 and t_ok["cache_hit_pct"] == 75.0
+
+    denied_stream = "\n".join([
+        json.dumps({"event": "init", "conversation_id": "c-deny", "init": {"model": "claude-sonnet-5-5-medium"}}),
+        json.dumps({"event": "result", "result": {"conversation_id": "c-deny", "status": "SUCCESS", "response": "", "denied_actions": [{"action": "mcp", "display_name": "McpTool"}]}}),
+    ])
+    t_deny = parse_agy_jsonl_output(denied_stream)
+    assert t_deny is not None and t_deny["is_error"] is True
+    assert "denied_actions" in t_deny["error_message"]
+
+    trunc_stream = json.dumps({"event": "init", "conversation_id": "c-tr", "init": {"model": "gemini-helium-medium"}})
+    t_tr = parse_agy_jsonl_output(trunc_stream)
+    assert t_tr is not None and t_tr["is_error"] is True
+
+    # Missing/empty result.status MUST fail closed (never treated as clean SUCCESS!)
+    missing_status_stream = "\n".join([
+        json.dumps({"event": "init", "conversation_id": "c-ms", "init": {"model": "gemini-4-neon-medium"}}),
+        json.dumps({"event": "result", "result": {"conversation_id": "c-ms", "status": "", "response": ""}}),
+    ])
+    t_ms = parse_agy_jsonl_output(missing_status_stream)
+    assert t_ms is not None and t_ms["is_error"] is True
+    assert "status=MISSING" in t_ms["error_message"]
+
+    # 4. End-to-end run_swarm(runner="agy") treats exit-0 denied_actions stream as ok=False!
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text(CORE_A, encoding="utf-8")
+    plan = plan_swarm(root=repo, targets=["a.py"], task="Audit billing rate", workers=1, budget_per_worker=1000)
+
+    fake_bin = tmp_path / "fake_agy_bin"
+    fake_bin.mkdir()
+    fake_agy = fake_bin / "agy"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "assert '--disable-slash-commands' not in sys.argv\n"
+        "# Brief already passed via -p <prompt>; stdin MUST NOT duplicate the brief!\n"
+        "assert sys.stdin.read() == ''\n"
+        "if os.environ.get('FAKE_AGY_DENY') == '1':\n"
+        "    print(json.dumps({'event': 'init', 'conversation_id': 'c-1', 'init': {'model': 'claude-sonnet-5-5-medium'}}))\n"
+        "    print(json.dumps({'event': 'result', 'result': {'conversation_id': 'c-1', 'status': 'SUCCESS', 'response': '', 'denied_actions': [{'action': 'mcp'}]}}))\n"
+        "    sys.exit(0)\n"
+        "print(json.dumps({'event': 'init', 'conversation_id': 'c-2', 'init': {'model': 'gemini-4-neon-medium'}}))\n"
+        "print(json.dumps({'event': 'result', 'result': {'conversation_id': 'c-2', 'status': 'SUCCESS', 'response': 'verdict: HOLDS', 'denied_actions': []}}))\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o755)
+    _use_tools(monkeypatch, fake_bin)
+
+    ok_run = run_swarm(plan, runner="agy", readonly=True, execute=True, state_dir=tmp_path / "agy_ok")
+    assert ok_run["ok"] is True
+    assert ok_run["results"][0]["agy_telemetry"]["is_error"] is False
+
+    monkeypatch.setenv("FAKE_AGY_DENY", "1")
+    deny_run = run_swarm(plan, runner="agy", readonly=True, execute=True, state_dir=tmp_path / "agy_deny")
+    assert deny_run["ok"] is False
+    assert deny_run["results"][0]["ok"] is False
+    assert deny_run["results"][0]["agy_telemetry"]["is_error"] is True

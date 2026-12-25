@@ -165,7 +165,7 @@ __all__ = [
 ]
 
 HELIX_MODES: tuple[str, ...] = ("helix", "double-helix", "quad-helix")
-SINGLE_PARTNERS: tuple[str, ...] = ("claude", "codex", "gemini")
+SINGLE_PARTNERS: tuple[str, ...] = ("claude", "codex", "gemini", "agy")
 DEFAULT_DOUBLE_PARTNERS: tuple[str, str] = ("claude", "codex")
 DEFAULT_QUAD_PARTNERS: tuple[str, str, str, str] = ("claude", "codex", "claude", "codex")
 
@@ -2118,7 +2118,7 @@ def _download_https_capped(url: str, *, max_bytes: int = 5_000_000, timeout: int
         from importlib.metadata import version as _pkg_version
         _prism_ver = _pkg_version("prism-tokens")
     except Exception:
-        _prism_ver = "0.22.0"
+        _prism_ver = "0.23.0"
 
     _validate_public_https_url(url)
     opener = urllib.request.build_opener(_SafeHTTPSRedirectHandler())
@@ -2895,6 +2895,7 @@ def _dispatch_pool_or_staggered_tag_team(
                 "angle_deg": sl.get("azimuth_deg"),
                 "hindsight_blind": bool(sl.get("hindsight_blind", False)),
                 "vbap_files": sl.get("vbap_files") or [],
+                "brief_task": str(sl.get("brief") or ""),
                 "snapshot_root": u.get("snapshot_root"),
                 "virtio_proxy": u.get("virtio_proxy"),
                 "spl_status": u.get("status", (u.get("spl") or {}).get("status")),
@@ -2995,6 +2996,7 @@ def _dispatch_pool_or_staggered_tag_team(
             "angle_deg": sl.get("azimuth_deg"),
             "hindsight_blind": bool(sl.get("hindsight_blind", False)),
             "vbap_files": sl.get("vbap_files") or [],
+            "brief_task": str(sl.get("brief") or ""),
             "snapshot_root": str(slot_root),
             "sliding_window_cache_key": sl.get("sliding_window_cache_key"),
             "result": res_k,
@@ -3314,7 +3316,7 @@ def run_helix(
                 }
             ]
         prov_map = (
-            {{"claude": "anthropic", "codex": "openai", "gemini": "gemini"}[partner_runner]: model}
+            {{"claude": "anthropic", "codex": "openai", "gemini": "gemini", "agy": "gemini"}[partner_runner]: model}
             if model
             else None
         )
@@ -3450,6 +3452,7 @@ def run_helix(
             "partner_count": 1,
             "partner_angle_deg": partner_angle,
             "run_id": tt_res.get("run_id"),
+            "brief_task": helix_task,
             "result": tt_res,
         }
     else:
@@ -3877,112 +3880,79 @@ def run_double_helix(
             spacing_deg=float(staggered_cell["spacing_deg"]) if staggered_cell else (360.0 / float(models)),
         )
     elif target_paths:
-        if models == 2 and set(partner_tuple) == {"claude", "codex"} and readonly:
-            strand_tasks = [
-                _compose_helix_task_prompt(
-                    orbit,
-                    mode=mode_name,
-                    user_task=task,
-                    spl_spec=spl_spec,
-                    prompt_audit=prompt_audit,
-                    dataset_summary=ds_verify,
-                    strand_focus=strand_focus_2[i],
-                    slot_angle_deg=final_angles[i],
-                    shot_angle_deg=shot_az,
-                    steered_vbap=slot_evals[i]["active_files"],
-                )
-                for i in range(2)
-            ]
-            plan = plan_tag_team(
-                root=repo_dir,
-                targets=target_paths,
-                task=strand_tasks[0] + "\n---\n" + strand_tasks[1],
-                workers=1,
-                budget_per_worker=budget,
+        is_triad_pair = (models == 2 and set(partner_tuple) == {"claude", "codex"} and readonly)
+        focus_labels = strand_focus_4 if models == 4 else strand_focus_2
+        base_sd = Path(state_dir).expanduser().resolve() if state_dir else None
+        strand_surfaces_2 = (["code", "ac", "spl"], ["prompt", "datasets", "ac"])
+
+        def _run_strand(idx: int) -> tuple[str, dict[str, Any], bool, str]:
+            p_runner = partner_tuple[idx]
+            s_task = _compose_helix_task_prompt(
+                orbit,
+                mode=mode_name,
+                user_task=task,
+                spl_spec=spl_spec,
+                prompt_audit=prompt_audit,
+                dataset_summary=ds_verify,
+                strand_focus=focus_labels[idx],
+                slot_angle_deg=final_angles[idx],
+                shot_angle_deg=shot_az,
+                steered_vbap=slot_evals[idx]["active_files"],
             )
-            tt_res = run_tag_team(
-                plan,
-                runner="triad",
+            # Focus each strand on its steered VBAP cone + AC files (never merging opposing 180° strands)
+            cone_paths = slot_evals[idx]["active_files"]
+            strand_targets = list(dict.fromkeys([*cone_paths, *orbit.ac_paths, *target_paths]))[:20]
+            plan_k = plan_tag_team(root=repo_dir, targets=strand_targets, task=s_task, workers=1, budget_per_worker=budget)
+            res_k = run_tag_team(
+                plan_k,
+                runner=p_runner,
                 execute=execute,
-                concurrency=2,
+                concurrency=1,
                 timeout_seconds=timeout,
                 worktree_base=worktree_base,
-                state_dir=state_dir,
-                claude_model=claude_model,
-                codex_model=codex_model,
+                state_dir=(base_sd / f"strand_{idx}") if base_sd else None,
+                model=claude_model if p_runner == "claude" else (codex_model if p_runner == "codex" else None),
                 effort=effort,
-                readonly=True,
+                readonly=readonly,
                 strict_mcp=True,
             )
-            tag_team_payload = {
-                "ok": bool(tt_res.get("ok", True)),
-                "mode": tt_res.get("mode", "dry_run"),
-                "runner": "triad",
-                "partners": list(partner_tuple),
-                "partner_count": 2,
-                "spacing_deg": 180.0,
-                "strands": {
-                    "strand_a": {"partner": partner_tuple[0], "angle_deg": final_angles[0], "vbap_files": slot_evals[0]["active_files"], "surfaces": ["code", "ac", "spl"]},
-                    "strand_b": {"partner": partner_tuple[1], "angle_deg": final_angles[1], "vbap_files": slot_evals[1]["active_files"], "surfaces": ["prompt", "datasets", "ac"]},
-                },
-                "result": tt_res,
+            key_name = f"strand_{chr(ord('a') + idx)}"
+            entry: dict[str, Any] = {
+                "partner": p_runner,
+                "angle_deg": final_angles[idx],
+                "corner_label": ring["slots"][idx]["corner_label"],
+                "vbap_files": cone_paths,
+                "brief_task": s_task,
+                "result": res_k,
             }
+            if models == 2:
+                entry["surfaces"] = strand_surfaces_2[idx]
+            return key_name, entry, bool(res_k.get("ok", True)), str(res_k.get("mode", "dry_run"))
+
+        strands_out: dict[str, Any] = {}
+        all_ok_strands = True
+        last_mode = "dry_run"
+        if execute and models >= 2:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=min(models, 4)) as strand_pool:
+                strand_results = list(strand_pool.map(_run_strand, range(models)))
         else:
-            focus_labels = strand_focus_4 if models == 4 else strand_focus_2
-            base_sd = Path(state_dir).expanduser().resolve() if state_dir else None
-            strands_out: dict[str, Any] = {}
-            all_ok_strands = True
-            last_mode = "dry_run"
-            for idx in range(models):
-                p_runner = partner_tuple[idx]
-                s_task = _compose_helix_task_prompt(
-                    orbit,
-                    mode=mode_name,
-                    user_task=task,
-                    spl_spec=spl_spec,
-                    prompt_audit=prompt_audit,
-                    dataset_summary=ds_verify,
-                    strand_focus=focus_labels[idx],
-                    slot_angle_deg=final_angles[idx],
-                    shot_angle_deg=shot_az,
-                    steered_vbap=slot_evals[idx]["active_files"],
-                )
-                # Focus each strand on its steered VBAP cone + AC files when >3 targets exist
-                cone_paths = slot_evals[idx]["active_files"]
-                strand_targets = list(dict.fromkeys([*cone_paths, *orbit.ac_paths, *target_paths]))[:20]
-                plan_k = plan_tag_team(root=repo_dir, targets=strand_targets, task=s_task, workers=1, budget_per_worker=budget)
-                res_k = run_tag_team(
-                    plan_k,
-                    runner=p_runner,
-                    execute=execute,
-                    concurrency=1,
-                    timeout_seconds=timeout,
-                    worktree_base=worktree_base,
-                    state_dir=(base_sd / f"strand_{idx}") if base_sd else None,
-                    model=claude_model if p_runner == "claude" else (codex_model if p_runner == "codex" else None),
-                    effort=effort,
-                    readonly=readonly,
-                    strict_mcp=True,
-                )
-                all_ok_strands = all_ok_strands and bool(res_k.get("ok", True))
-                last_mode = res_k.get("mode", "dry_run")
-                key_name = f"strand_{chr(ord('a') + idx)}"
-                strands_out[key_name] = {
-                    "partner": p_runner,
-                    "angle_deg": final_angles[idx],
-                    "corner_label": ring["slots"][idx]["corner_label"],
-                    "vbap_files": cone_paths,
-                    "result": res_k,
-                }
-            tag_team_payload = {
-                "ok": all_ok_strands,
-                "mode": last_mode,
-                "runner": "+".join(partner_tuple),
-                "partners": list(partner_tuple),
-                "partner_count": models,
-                "spacing_deg": 360.0 / float(models),
-                "strands": strands_out,
-            }
+            strand_results = [_run_strand(idx) for idx in range(models)]
+        for key_name, entry, ok_k, mode_k in strand_results:
+            strands_out[key_name] = entry
+            all_ok_strands = all_ok_strands and ok_k
+            last_mode = mode_k
+
+        tag_team_payload = {
+            "ok": all_ok_strands,
+            "mode": last_mode,
+            "runner": "triad" if is_triad_pair else "+".join(partner_tuple),
+            "partners": list(partner_tuple),
+            "partner_count": models,
+            "spacing_deg": 360.0 / float(models),
+            "strands": strands_out,
+        }
     else:
         tag_team_payload = {
             "ok": True,
@@ -4092,7 +4062,7 @@ def main(argv: Sequence[str] | None = None, *, default_subcmd: str = "orbit") ->
 
     p_orbit = sub.add_parser("orbit", aliases=["run"], help="Single Helix: git-branch AC 0.20 support + SPL + 1 Tag-Team partner.")
     _add_orbit_args(p_orbit)
-    p_orbit.add_argument("--partner", default="claude", help="Single additional Tag-Team partner model: claude, codex, or gemini (default: claude).")
+    p_orbit.add_argument("--partner", default="claude", help="Single additional Tag-Team partner model: claude, codex, gemini, or agy (default: claude).")
     p_orbit.add_argument("--model", default=None, help="Optional model override for the single partner runner.")
 
     for sub_name, def_models, help_s in (
