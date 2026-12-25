@@ -78,10 +78,28 @@ ALLOWED_PROVIDERS: Mapping[str, tuple[str, ...]] = {
 }
 
 _REAL_KEY_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{16,}"),
-    re.compile(r"(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}"),
-    re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}"),
+    re.compile(r"sk-ant-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"sk-(?:proj|svcacct)-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
 )
+_DUMMY_SMUGGLE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    *_REAL_KEY_PATTERNS,
+    re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
+)
+
+
+def _contains_real_key_pattern(value: str) -> bool:
+    """Return True if `value` contains a real LLM API key pattern, even behind an alphanumeric prefix."""
+    if any(rx.search(value) for rx in _REAL_KEY_PATTERNS):
+        return True
+    if DUMMY_KEY_PREFIX in value:
+        tail = value.split(DUMMY_KEY_PREFIX, 1)[1]
+        if any(rx.search(tail) for rx in _DUMMY_SMUGGLE_PATTERNS):
+            return True
+    return False
+
+
 _FORBIDDEN_PATH_TOKENS: tuple[str, ...] = ("..", "%2e", "%2f", "%5c", "%00", "%25", "\\", "\x00", "\r", "\n")
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
 _FORBIDDEN_HEADERS: frozenset[str] = frozenset(
@@ -123,11 +141,10 @@ def assert_zero_real_keys_in_env(env: Mapping[str, str] | None = None) -> None:
         if not isinstance(v, str) or not v:
             continue
         # Always scan even DUMMY_KEY_PREFIX* values so a real key cannot be smuggled behind the prefix.
-        for rx in _REAL_KEY_PATTERNS:
-            if rx.search(v):
-                raise SecurityError(
-                    f"SPL zero-key invariant violated: real API key pattern detected in guest env {k!r}."
-                )
+        if _contains_real_key_pattern(v):
+            raise SecurityError(
+                f"SPL zero-key invariant violated: real API key pattern detected in guest env {k!r}."
+            )
 
 
 def validate_proxy_frame(frame: Mapping[str, Any]) -> tuple[str, str, str, dict[str, str], Any]:
@@ -170,7 +187,7 @@ def validate_proxy_frame(frame: Mapping[str, Any]) -> tuple[str, str, str, dict[
             token_val = sv[7:].strip() if (lk == "authorization" and sv.lower().startswith("bearer ")) else sv
             if not token_val.startswith(DUMMY_KEY_PREFIX):
                 raise SecurityError("Guest proxy requests must carry a revocable SPL dummy capability token.")
-            if any(rx.search(token_val) for rx in _REAL_KEY_PATTERNS):
+            if _contains_real_key_pattern(token_val):
                 raise SecurityError("Real API key pattern smuggled inside SPL dummy capability token.")
             has_dummy = True
         headers[raw_k] = sv
@@ -1544,7 +1561,7 @@ def run_spl_agent_loop(
         assert_zero_real_keys_in_env()
     if not dummy_key.startswith(DUMMY_KEY_PREFIX):
         raise SecurityError(f"SPL agent requires a revocable {DUMMY_KEY_PREFIX}* capability token.")
-    if any(rx.search(dummy_key) for rx in _REAL_KEY_PATTERNS):
+    if _contains_real_key_pattern(dummy_key):
         raise SecurityError("Real API key pattern smuggled inside SPL dummy capability token.")
 
     toolbox = SPLGuestToolbox(repo_root, out_dir, glue_seat=glue_seat)
@@ -1635,8 +1652,14 @@ def run_spl_agent_loop(
             exhausted_reason = "max_turns"
 
     verdict = parse_agent_verdict(final_text, cited_paths=toolbox.cited_paths)
-    # Fail closed: require loop completion, explicit HOLDS, and explicitly verified INTACT goalpost integrity
-    verdict_ok = completed and (verdict["verdict"] == "HOLDS") and (verdict["goalpost_integrity"] == "INTACT")
+    # Fail closed: require loop completion, explicit HOLDS, explicitly verified INTACT goalpost integrity,
+    # and no AC_GOALPOST_SHIFT motion.
+    verdict_ok = (
+        completed
+        and (verdict["verdict"] == "HOLDS")
+        and (verdict["goalpost_integrity"] == "INTACT")
+        and (verdict["motion"] != "AC_GOALPOST_SHIFT")
+    )
     report: dict[str, Any] = {
         "ok": verdict_ok,
         "slot_id": slot_id,

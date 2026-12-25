@@ -1019,3 +1019,92 @@ def test_v024_wave3_spl_verdict_parser_security_loop_and_transport_fixes(
         finally:
             os.close(m_fd)
             os.close(s_fd)
+
+
+def test_v024_wave4_alnum_prefix_key_smuggling_and_goalpost_shift_fail_closed(tmp_path: Path) -> None:
+    """Wave 4 fixes 1 & 2: block alphanumeric-prefix key smuggling and fail closed on AC_GOALPOST_SHIFT motion."""
+    # 1. Alphanumeric-prefix real key smuggling MUST raise SecurityError across env, frame, and agent loop
+    smuggled_cases = (
+        ("anthropic", "/v1/messages", "x-api-key", f"{DUMMY_KEY_PREFIX}A0sk-ant-1234567890abcdef"),
+        ("openai", "/v1/chat/completions", "Authorization", f"Bearer {DUMMY_KEY_PREFIX}A0sk-proj-1234567890abcdefghijklmnop"),
+        ("openai", "/v1/chat/completions", "Authorization", f"Bearer {DUMMY_KEY_PREFIX}A0sk-svcacct-1234567890abcdefghijklmnop"),
+        ("openai", "/v1/chat/completions", "Authorization", f"Bearer {DUMMY_KEY_PREFIX}A0sk-1234567890abcdefghij"),
+        ("gemini", "/v1beta/models/gemini-2.5-pro:generateContent", "x-goog-api-key", f"{DUMMY_KEY_PREFIX}A0AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123"),
+    )
+    repo = _make_sample_repo(tmp_path)
+    for idx, (prov, path, hdr_k, hdr_v) in enumerate(smuggled_cases):
+        raw_tok = hdr_v[7:] if hdr_v.startswith("Bearer ") else hdr_v
+        with pytest.raises(SecurityError, match="zero-key invariant"):
+            assert_zero_real_keys_in_env({"SPL_UNIT_DUMMY_KEY": raw_tok})
+        with pytest.raises(SecurityError, match="smuggled"):
+            validate_proxy_frame(
+                {"v": 1, "provider": prov, "path": path, "headers": {hdr_k: hdr_v}, "body": {}}
+            )
+        with pytest.raises(SecurityError, match="smuggled"):
+            run_spl_agent_loop(
+                provider=prov,
+                model="anthropic-default",
+                dummy_key=raw_tok,
+                brief="Verify",
+                repo_root=repo,
+                out_dir=tmp_path / f"out_smug_w4_{idx}",
+                transport=object(),
+                check_guest_env=False,
+            )
+
+    # Distinctive provider prefixes smuggled behind arbitrary alphanumeric prefixes in env vars also fail closed
+    for leaked in (
+        "prefix0sk-ant-1234567890abcdef",
+        "prefix0sk-proj-1234567890abcdefghijklmnop",
+        "prefix0AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123",
+    ):
+        with pytest.raises(SecurityError, match="zero-key invariant"):
+            assert_zero_real_keys_in_env({"CUSTOM_ENV": leaked})
+
+    # Zero false positives on benign env vars containing 'sk-' inside words and normal SPL dummy keys
+    assert_zero_real_keys_in_env(
+        {
+            "PATH": "/opt/flask-authentication-service/bin:/usr/bin",
+            "DISK_CFG": "disk-encryption-configuration-path",
+            "SPL_UNIT_DUMMY_KEY": f"{DUMMY_KEY_PREFIX}A0_deadbeef1234567890abcdef",
+        }
+    )
+
+    # 2. run_spl_agent_loop MUST fail closed when motion == AC_GOALPOST_SHIFT even if verdict=HOLDS & goalpost=INTACT
+    class _StubTransport:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+
+        def send(self, provider, path, headers, body):
+            return {"status": 200, "body": {"content": [{"type": "text", "text": self.reply}]}}
+
+    for shift_reply in (
+        "motion: AC_GOALPOST_SHIFT\ngoalpost_integrity: INTACT\nverdict: HOLDS\n",
+        "motion: AC_GOALPOST_SHIFT\nmotion: CODE_BURN_DOWN\ngoalpost_integrity: INTACT\nverdict: HOLDS\n",
+    ):
+        rep_shift = run_spl_agent_loop(
+            provider="anthropic",
+            model="anthropic-default",
+            dummy_key=f"{DUMMY_KEY_PREFIX}A0_clean1234",
+            brief="Verify",
+            repo_root=repo,
+            out_dir=tmp_path / "out_shift",
+            transport=_StubTransport(shift_reply),
+            check_guest_env=False,
+        )
+        assert rep_shift["ok"] is False
+        assert rep_shift["verdict"]["motion"] == "AC_GOALPOST_SHIFT"
+        assert rep_shift["verdict"]["verdict"] == "HOLDS"
+        assert rep_shift["verdict"]["goalpost_integrity"] == "INTACT"
+
+    rep_clean = run_spl_agent_loop(
+        provider="anthropic",
+        model="anthropic-default",
+        dummy_key=f"{DUMMY_KEY_PREFIX}A0_clean1234",
+        brief="Verify",
+        repo_root=repo,
+        out_dir=tmp_path / "out_clean",
+        transport=_StubTransport("motion: CODE_BURN_DOWN\ngoalpost_integrity: INTACT\nverdict: HOLDS\n"),
+        check_guest_env=False,
+    )
+    assert rep_clean["ok"] is True
