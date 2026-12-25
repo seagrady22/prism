@@ -195,6 +195,7 @@ def render_worker_brief(
         f"# TASK: {task}\n"
         f"# PRISM-MCP: use mcp__prism__prism_hydrate / prism_packet / prism_log before raw reads | max_rounds={max_rounds}\n"
         f"# MEMORY TIER (CL_MEM_HOST_NO_ACCESS): keep verbose test/compiler logs worker-local; return compact handoff only\n"
+        f"# SCOPE RULE: edit only OWNED FILES; report verified out-of-scope bugs as standalone issue bullets (file:line + repro); omit unverified speculation\n"
         f"{repo_ir_prompt}\n\n"
         f"# WORKER KERNEL ARGS | id={worker_id} | role={role} | stage={stage}{dep_line}\n"
         f"# OWNED FILES (exclusive write scope): {owned_s}{imd_line}\n\n"
