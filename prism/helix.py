@@ -2965,6 +2965,8 @@ def _dispatch_pool_or_staggered_tag_team(
                 task=str(sl.get("brief") or ""),
                 workers=1,
                 budget_per_worker=budget,
+                readonly=readonly,
+                runner=p_runner,
             )
             chosen_model = (
                 claude_model
@@ -3431,6 +3433,8 @@ def run_helix(
             task=helix_task,
             workers=1,
             budget_per_worker=budget,
+            readonly=readonly,
+            runner=partner_runner,
         )
         tt_res = run_tag_team(
             plan,
@@ -3902,7 +3906,15 @@ def run_double_helix(
             # Focus each strand on its steered VBAP cone + AC files (never merging opposing 180° strands)
             cone_paths = slot_evals[idx]["active_files"]
             strand_targets = list(dict.fromkeys([*cone_paths, *orbit.ac_paths, *target_paths]))[:20]
-            plan_k = plan_tag_team(root=repo_dir, targets=strand_targets, task=s_task, workers=1, budget_per_worker=budget)
+            plan_k = plan_tag_team(
+                root=repo_dir,
+                targets=strand_targets,
+                task=s_task,
+                workers=1,
+                budget_per_worker=budget,
+                readonly=readonly,
+                runner=p_runner,
+            )
             res_k = run_tag_team(
                 plan_k,
                 runner=p_runner,

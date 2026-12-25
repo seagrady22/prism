@@ -956,3 +956,367 @@ def test_double_helix_triad_preserves_distinct_per_strand_briefs(tmp_path: Path)
     sep = abs((sb["angle_deg"] - sa["angle_deg"]) % 360.0)
     assert abs(sep - 180.0) < 1e-3
     assert "result" in sa and "result" in sb
+
+
+def test_v024_helix_agy_readonly_brief_guard_and_no_imd_split_on_small_explicit_paths(tmp_path: Path) -> None:
+    """v0.24.0 Deliverable 4: helix --partner agy readonly embeds branch/head_sha + sandbox rule and keeps <=4 explicit files in Stage 1."""
+    from prism.helix import run_helix
+    from prism.tag_team import plan_tag_team
+
+    repo = _make_demo_git_repo(tmp_path)
+    res = run_helix(
+        repo,
+        partner="agy",
+        paths=["pitch.py", "pitch.ac"],
+        task="Audit pitch.py and pitch.ac",
+        include_working_tree=False,
+    )
+    assert res["ok"] is True
+    tt = res["tag_team"]["result"]
+    assert len(tt["workers"]) == 1
+    assert tt["workers"][0]["stage"] == 1
+    assert set(tt["workers"][0]["owned_paths"]) == {"pitch.py", "pitch.ac"}
+
+    # Verify plan_tag_team with runner="agy", readonly=True embeds resolved branch + head_sha + sandbox rule
+    plan = plan_tag_team(
+        root=repo,
+        targets=["pitch.py", "pitch.ac"],
+        task="Audit pitch.py and pitch.ac",
+        workers=1,
+        budget_per_worker=1200,
+        readonly=True,
+        runner="agy",
+    )
+    assert plan.imd_splits_applied == 0
+    assert len(plan.workers) == 1
+    brief = plan.workers[0].brief_text
+    assert "# AGY READ-ONLY SANDBOX:" in brief
+    assert "do NOT call Bash/shell or write plan files" in brief
+    assert "# GIT CONTEXT (pre-resolved; do NOT run git/shell): branch=" in brief
+    assert "head_sha=" in brief
+    assert "head_sha=unknown" not in brief
+
+    # Real-repo check: prism/spl_agent.py + prism/helix_spl.py with workers=1, readonly=True stay in ONE Stage-1 worker!
+    repo_root = Path(__file__).resolve().parents[1]
+    real_plan = plan_tag_team(
+        root=repo_root,
+        targets=["prism/spl_agent.py", "prism/helix_spl.py"],
+        task="Audit SPL agent and helix SPL gate",
+        workers=1,
+        budget_per_worker=1800,
+        readonly=True,
+        runner="agy",
+    )
+    assert real_plan.imd_splits_applied == 0
+    assert len(real_plan.workers) == 1
+    assert real_plan.workers[0].stage == 1
+    assert set(real_plan.workers[0].owned_paths) == {"prism/spl_agent.py", "prism/helix_spl.py"}
+    assert "# AGY READ-ONLY SANDBOX:" in real_plan.workers[0].brief_text
+
+
+def test_v024_wave4_helix_spl_hardening_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wave 4 fixes 2, 3, 4, 5: AC_GOALPOST_SHIFT reconciler fail-closed, case-insensitive pkg-lock guard, extra_copy_dirs deny+caps, and duplicate-partner regression preservation."""
+    import prism.helix_spl as helix_spl_mod
+    from prism.helix_spl import build_per_agent_spl_specs, reconcile_helix_verdicts
+    from prism.prompt_lint import lint_decision_card
+
+    # 1. Finding 2: reconcile_helix_verdicts MUST fail closed on motion == AC_GOALPOST_SHIFT even with HOLDS + INTACT
+    r_shift = reconcile_helix_verdicts(
+        [
+            {
+                "slot_id": "A0",
+                "partner": "claude",
+                "snapshot_role": "before",
+                "motion": "CODE_BURN_DOWN",
+                "verdict": "HOLDS",
+                "goalpost_integrity": "INTACT",
+            },
+            {
+                "slot_id": "A1",
+                "partner": "claude",
+                "snapshot_role": "after",
+                "motion": "AC_GOALPOST_SHIFT",
+                "verdict": "HOLDS",
+                "goalpost_integrity": "INTACT",
+            },
+        ],
+        expected_spacing_deg=180.0,
+    )
+    assert r_shift["ok"] is False
+    assert r_shift["has_drift"] is True
+    assert r_shift["consensus"] == "GOALPOST_DRIFT_DETECTED"
+    assert r_shift["escalation_card"] is not None
+    assert "(A1)" in r_shift["escalation_card"]
+    assert lint_decision_card(r_shift["escalation_card"], max_tokens=55)["ok"] is True
+
+    r_shift_lower = reconcile_helix_verdicts(
+        [{"slot_id": "S0", "motion": "ac_goalpost_shift", "verdict": "HOLDS", "goalpost_integrity": "INTACT"}]
+    )
+    assert r_shift_lower["ok"] is False
+    assert r_shift_lower["consensus"] == "GOALPOST_DRIFT_DETECTED"
+
+    # 2. Finding 3: _validate_pkg_lock_outside_root blocks case-insensitive non-existent paths inside root
+    repo = _make_demo_git_repo(tmp_path)
+    with pytest.raises(SecurityError, match="strictly outside --root"):
+        build_spl_helix_spec(repo, ac_paths=["pitch.ac"], code_paths=["pitch.py"], pkg_lock=repo / "nonexistent_lock.json")
+
+    upper_nonexistent_lock = repo.parent / repo.name.upper() / "nonexistent_lock.json"
+    upper_nested_lock = repo.parent / repo.name.upper() / "nested" / "nonexistent_lock.json"
+    if sys.platform in ("darwin", "win32"):
+        for bad_lock in (upper_nonexistent_lock, upper_nested_lock):
+            with pytest.raises(SecurityError, match="strictly outside --root"):
+                build_spl_helix_spec(repo, ac_paths=["pitch.ac"], code_paths=["pitch.py"], pkg_lock=bad_lock)
+
+    # Also verify darwin normcase/lower + APFS NFC/NFD enforcement cross-platform (including Linux/Windows CI)
+    with monkeypatch.context() as mp:
+        mp.setattr(helix_spl_mod.sys, "platform", "darwin")
+        with pytest.raises(SecurityError, match="strictly outside --root"):
+            build_spl_helix_spec(
+                repo,
+                ac_paths=["pitch.ac"],
+                code_paths=["pitch.py"],
+                pkg_lock=upper_nested_lock,
+            )
+        with pytest.raises(SecurityError, match="strictly outside --root"):
+            helix_spl_mod._validate_pkg_lock_outside_root(
+                tmp_path / "cafe\u0301_future" / "nonexistent.json",
+                tmp_path / "caf\u00e9_future",
+            )
+
+    # Legitimate sibling directory with shared prefix remains allowed
+    ok_lock = repo.parent / f"{repo.name}_outside" / "prism.lock.json"
+    ok_spec = build_spl_helix_spec(repo, ac_paths=["pitch.ac"], code_paths=["pitch.py"], pkg_lock=ok_lock)
+    assert ok_spec["pkg_lock"] is not None
+
+    # Symlink outside root pointing to a non-existent lock inside root is blocked
+    sym_lock = tmp_path / "ext_lock_link.json"
+    try:
+        sym_lock.symlink_to(repo / "nonexistent_target.json")
+    except OSError:
+        sym_lock = None
+    if sym_lock is not None:
+        with pytest.raises(SecurityError, match="strictly outside --root"):
+            build_spl_helix_spec(repo, ac_paths=["pitch.ac"], code_paths=["pitch.py"], pkg_lock=sym_lock)
+
+    # 3. Finding 4: extra_copy_dirs checks full relpath + components + source path, skips symlinks, and enforces caps
+    extra_ok = tmp_path / "extra_ok"
+    extra_ok.mkdir()
+    (extra_ok / "ok.diff").write_bytes(b"+ok\n")
+    (extra_ok / "secret.env").write_bytes(b"TOKEN=nope\n")
+    outside_secret = tmp_path / "outside_secret.txt"
+    outside_secret.write_bytes(b"SECRET_TARGET\n")
+    try:
+        (extra_ok / "sym.txt").symlink_to(outside_secret)
+    except OSError:
+        pass
+
+    extra_pair = tmp_path / "extra_pair"
+    extra_pair.mkdir()
+    (extra_pair / "config").write_bytes(b"[core]\n")
+    (extra_pair / "settings.local.json").write_bytes(b"{}\n")
+
+    extra_aws_src = tmp_path / ".aws"
+    extra_aws_src.mkdir()
+    (extra_aws_src / "credentials").write_bytes(b"[default]\n")
+    (extra_aws_src / "plain.txt").write_bytes(b"from aws dir\n")
+
+    slot = [
+        {
+            "slot": 0,
+            "slot_id": "S0",
+            "partner": "claude",
+            "snapshot_role": "after",
+            "rev": "HEAD",
+            "short_sha": "head",
+            "ac_paths": ["pitch.ac"],
+            "vbap_files": ["pitch.py"],
+        }
+    ]
+    pool = build_per_agent_spl_specs(
+        repo,
+        slot,
+        state_dir=tmp_path / "st_extra_deny",
+        materialize_snapshots=True,
+        extra_copy_dirs={
+            ".helix_future": extra_ok,
+            ".aws": extra_ok,
+            ".git": extra_pair,
+            ".claude": extra_pair,
+            "secrets.json/sub": extra_ok,
+            "safe_from_aws": extra_aws_src,
+            "../escape": extra_ok,
+        },
+    )
+    snap_root = Path(pool["units"][0]["snapshot_root"])
+    mounted_code = pool["units"][0]["spl"]["mounted_code_paths"]
+    assert (snap_root / ".helix_future" / "ok.diff").is_file()
+    assert ".helix_future/ok.diff" in mounted_code
+    assert not (snap_root / ".helix_future" / "secret.env").exists()
+    assert not (snap_root / ".helix_future" / "sym.txt").exists()
+    assert not (snap_root / ".aws").exists()
+    assert not (snap_root / ".git" / "config").exists()
+    assert not (snap_root / ".claude" / "settings.local.json").exists()
+    assert not (snap_root / "secrets.json").exists()
+    assert not (snap_root / "safe_from_aws" / "credentials").exists()
+    assert not (snap_root / "safe_from_aws" / "plain.txt").exists()
+    assert not (snap_root.parent / "escape").exists()
+
+    # _path_or_component_denied directly denies credential dirs without caller-side /_probe hacks
+    assert helix_spl_mod._path_or_component_denied(".aws") is True
+    assert helix_spl_mod._path_or_component_denied("nested/.ssh") is True
+    assert helix_spl_mod._path_or_component_denied(".helix_future/ok.diff") is False
+
+    # POSIX FIFO must not hang _read_regular_file_bounded (O_NONBLOCK returns None immediately)
+    if hasattr(os, "mkfifo"):
+        fifo_p = tmp_path / "nonblock_test.fifo"
+        os.mkfifo(fifo_p)
+        assert helix_spl_mod._read_regular_file_bounded(fifo_p, 1024) is None
+
+    # Destination symlink inside slot_root (both file symlink -> sibling & dir symlink -> .aws) MUST NOT be followed
+    sym_src = tmp_path / "extra_sym_dst"
+    sym_src.mkdir()
+    (sym_src / "payload.txt").write_bytes(b"OVERWRITE_ATTEMPT")
+    orig_materialize = helix_spl_mod.materialize_git_snapshot
+    planted_syms = False
+
+    def _materialize_with_dst_symlinks(repo_dir, rev, dest_dir, *, overwrite=False):
+        nonlocal planted_syms
+        res = orig_materialize(repo_dir, rev, dest_dir, overwrite=overwrite)
+        d_root = Path(res["dest"])
+        hf = d_root / ".helix_future"
+        hf.mkdir(parents=True, exist_ok=True)
+        victim = hf / "victim.txt"
+        victim.write_bytes(b"ORIGINAL_VICTIM")
+        aws_dir = d_root / ".aws"
+        aws_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            (hf / "payload.txt").symlink_to(victim)
+            (d_root / "innocent_link").symlink_to(aws_dir, target_is_directory=True)
+            planted_syms = True
+        except OSError:
+            planted_syms = False
+        return res
+
+    with monkeypatch.context() as mp:
+        mp.setattr(helix_spl_mod, "materialize_git_snapshot", _materialize_with_dst_symlinks)
+        pool_sym = build_per_agent_spl_specs(
+            repo,
+            slot,
+            state_dir=tmp_path / "st_dst_sym",
+            materialize_snapshots=True,
+            extra_copy_dirs={".helix_future": sym_src, "innocent_link": sym_src},
+        )
+    if planted_syms:
+        sym_snap = Path(pool_sym["units"][0]["snapshot_root"])
+        assert (sym_snap / ".helix_future" / "victim.txt").read_bytes() == b"ORIGINAL_VICTIM"
+        assert not (sym_snap / ".aws" / "payload.txt").exists()
+        assert ".helix_future/payload.txt" not in pool_sym["units"][0]["spl"]["mounted_code_paths"]
+        assert "innocent_link/payload.txt" not in pool_sym["units"][0]["spl"]["mounted_code_paths"]
+
+    # Cap checks: max files, per-file bytes, and total bytes all fail closed with SecurityError
+    many_dir = tmp_path / "extra_many"
+    many_dir.mkdir()
+    for i in range(3):
+        (many_dir / f"f{i}.txt").write_bytes(b"hello")
+    with monkeypatch.context() as mp:
+        mp.setattr(helix_spl_mod, "_MAX_EXTRA_COPY_FILES", 2)
+        with pytest.raises(SecurityError, match="max file limit"):
+            build_per_agent_spl_specs(
+                repo,
+                slot,
+                state_dir=tmp_path / "st_cap_files",
+                materialize_snapshots=True,
+                extra_copy_dirs={".helix_future": many_dir},
+            )
+
+    big_file_dir = tmp_path / "extra_big"
+    big_file_dir.mkdir()
+    (big_file_dir / "big.txt").write_bytes(b"A" * 32)
+    with monkeypatch.context() as mp:
+        mp.setattr(helix_spl_mod, "_MAX_EXTRA_COPY_FILE_BYTES", 16)
+        with pytest.raises(SecurityError, match="per-file limit"):
+            build_per_agent_spl_specs(
+                repo,
+                slot,
+                state_dir=tmp_path / "st_cap_file_bytes",
+                materialize_snapshots=True,
+                extra_copy_dirs={".helix_future": big_file_dir},
+            )
+
+    tot_dir = tmp_path / "extra_tot"
+    tot_dir.mkdir()
+    (tot_dir / "a.txt").write_bytes(b"A" * 24)
+    (tot_dir / "b.txt").write_bytes(b"B" * 24)
+    with monkeypatch.context() as mp:
+        mp.setattr(helix_spl_mod, "_MAX_EXTRA_COPY_FILE_BYTES", 64)
+        mp.setattr(helix_spl_mod, "_MAX_EXTRA_COPY_TOTAL_BYTES", 40)
+        with pytest.raises(SecurityError, match="total byte limit"):
+            build_per_agent_spl_specs(
+                repo,
+                slot,
+                state_dir=tmp_path / "st_cap_total_bytes",
+                materialize_snapshots=True,
+                extra_copy_dirs={".helix_future": tot_dir},
+            )
+
+    # 4. Finding 5: duplicate partner slots in after MUST preserve FAULT / regression instead of overwriting
+    for after_order in (
+        [
+            {"slot_id": "A1a", "partner": "claude", "snapshot_role": "after", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1b", "partner": "claude", "snapshot_role": "after", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+        ],
+        [
+            {"slot_id": "A1a", "partner": "claude", "snapshot_role": "after", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1b", "partner": "claude", "snapshot_role": "after", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+        ],
+        [
+            {"slot_id": "A1a", "partner": "claude", "snapshot_role": "after", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1b", "partner": "claude", "snapshot_role": "after", "verdict": "UNSPECIFIED", "goalpost_integrity": "INTACT"},
+        ],
+    ):
+        r_dup = reconcile_helix_verdicts(
+            [
+                {"slot_id": "A0", "partner": "claude", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+                *after_order,
+            ]
+        )
+        assert r_dup["ok"] is False
+        assert r_dup["temporal_regression"] is True
+        assert r_dup["consensus"] == "TEMPORAL_REGRESSION"
+        assert r_dup["escalation_card"] is not None
+        assert lint_decision_card(r_dup["escalation_card"], max_tokens=55)["ok"] is True
+
+    # Symmetric before duplicate guard: earlier before:FAULT must NOT be masked by later before:HOLDS
+    r_pre_fault = reconcile_helix_verdicts(
+        [
+            {"slot_id": "A0a", "partner": "claude", "snapshot_role": "before", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A0b", "partner": "claude", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1", "partner": "claude", "snapshot_role": "after", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+        ]
+    )
+    assert r_pre_fault["ok"] is False
+    assert r_pre_fault["temporal_regression"] is False
+    assert r_pre_fault["consensus"] == "STRAND_DIVERGENCE"
+
+    # Case/whitespace-normalized snapshot_role preserves temporal regression; whitespace-only partner falls back safely
+    r_case_role = reconcile_helix_verdicts(
+        [
+            {"slot_id": "A0", "partner": "Claude", "snapshot_role": " BEFORE ", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1a", "partner": "claude", "snapshot_role": "AFTER", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1b", "partner": "claude", "snapshot_role": " after ", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+        ]
+    )
+    assert r_case_role["ok"] is False
+    assert r_case_role["temporal_regression"] is True
+    assert r_case_role["consensus"] == "TEMPORAL_REGRESSION"
+
+    r_ws_partner = reconcile_helix_verdicts(
+        [
+            {"slot_id": "A0", "partner": "   ", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+            {"slot_id": "B0", "partner": "   ", "snapshot_role": "before", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1", "partner": "   ", "snapshot_role": "after", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+        ]
+    )
+    assert r_ws_partner["ok"] is False
+    assert r_ws_partner["temporal_regression"] is False
+    assert r_ws_partner["consensus"] == "STRAND_DIVERGENCE"

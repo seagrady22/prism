@@ -1035,9 +1035,89 @@ def test_render_skeleton_call_edges_and_private_def_stub_priority() -> None:
 
     with_edges = render_skeleton(comp_stub, sources, call_edges=edges)
     caller_line = next(ln for ln in with_edges.splitlines() if "::_dispatch_native" in ln)
-    assert "-> _low_level_helper" in caller_line
+    assert "-> mod_consts.py::_low_level_helper@L62" in caller_line
     assert "FLAG_1" not in caller_line
 
     # Blind mode ignores call_edges (zero identifier leakage)
     blind_out = render_skeleton(comp_stub, sources, blind=True, call_edges=edges)
     assert "_low_level_helper" not in blind_out
+
+
+def test_cross_file_call_edge_qualification_disambiguates_basenames_and_respects_bcj() -> None:
+    """v0.24.0 Deliverable 1: cross-file edges qualify as file::sym@Lstart (disambiguating duplicate basenames); same-file stays compact; BCJ omits @Lstart."""
+    from prism.skeleton import _build_short_path_labels
+
+    src_cli = (
+        "from skel import main as skel_main\n\n"
+        "def _local_helper() -> int:\n"
+        "    return 1\n\n"
+        "def main() -> int:\n"
+        "    return skel_main() + _local_helper()\n"
+    )
+    src_skel = (
+        "def helper() -> int:\n"
+        "    return 7\n\n"
+        "def main() -> int:\n"
+        "    return helper()\n"
+    )
+    sources = {"prism/cli.py": src_cli, "prism/skel.py": src_skel}
+    evs = extract_skeleton(src_cli, "prism/cli.py") + extract_skeleton(src_skel, "prism/skel.py")
+    edges = {
+        "prism/cli.py::main": ("prism/skel.py::main", "prism/cli.py::_local_helper"),
+        "prism/skel.py::main": ("prism/skel.py::helper",),
+    }
+    comp = compress_skeleton(evs)
+    # Force stub/addr rendering by requesting stub modes via CompressedEvent
+    from prism.skeleton import CompressedEvent, CompressedSkeleton
+
+    stub_comp = CompressedSkeleton(
+        events=tuple(CompressedEvent(e, "stub", e.stub_tokens, "test") for e in evs),
+        raw_total_tokens=comp.raw_total_tokens,
+        compressed_total_tokens=sum(e.stub_tokens for e in evs),
+        compression_ratio=1.0,
+        per_band_raw={},
+        per_band_compressed={},
+        sidechain_active=False,
+    )
+    rendered = render_skeleton(stub_comp, sources, call_edges=edges)
+    cli_main_line = next(ln for ln in rendered.splitlines() if "::main (L6-L7)" in ln)
+    skel_main_line = next(ln for ln in rendered.splitlines() if "::main (L4-L5)" in ln)
+    # Cross-file main -> skel.py::main@L4 (eliminates confusing `main -> main` self-loop!), same-file stays compact `_local_helper`
+    assert "-> skel.py::main@L4, _local_helper" in cli_main_line
+    assert "-> helper" in skel_main_line
+
+    # position_independent=True (BCJ) omits volatile @Lstart while keeping cross-file qualification
+    bcj = render_skeleton(stub_comp, sources, call_edges=edges, position_independent=True)
+    bcj_cli = next(ln for ln in bcj.splitlines() if "::main:" in ln and "skel.py::main" in ln)
+    assert "-> skel.py::main, _local_helper" in bcj_cli
+    assert "@L4" not in bcj_cli
+
+    # Colliding basenames (`pkg_a/utils.py` vs `pkg_b/utils.py`) disambiguate with shortest unique relative suffix
+    src_a = "def calc() -> int:\n    return 1\n"
+    src_b = "\n\ndef calc() -> int:\n    return 2\n"
+    src_c = "def run() -> int:\n    return calc()\n"
+    ev_a = extract_skeleton(src_a, "src/pkg_a/utils.py")
+    ev_b = extract_skeleton(src_b, "src/pkg_b/utils.py")
+    ev_c = extract_skeleton(src_c, "src/app/runner.py")
+    all_c = ev_a + ev_b + ev_c
+    comp_c = CompressedSkeleton(
+        events=tuple(CompressedEvent(e, "stub", e.stub_tokens, "test") for e in all_c),
+        raw_total_tokens=100,
+        compressed_total_tokens=50,
+        compression_ratio=2.0,
+        per_band_raw={},
+        per_band_compressed={},
+        sidechain_active=False,
+    )
+    dup_edges = {"src/app/runner.py::run": ("src/pkg_a/utils.py::calc", "src/pkg_b/utils.py::calc")}
+    dup_out = render_skeleton(
+        comp_c,
+        {"src/pkg_a/utils.py": src_a, "src/pkg_b/utils.py": src_b, "src/app/runner.py": src_c},
+        call_edges=dup_edges,
+    )
+    run_line = next(ln for ln in dup_out.splitlines() if "::run (L1-L2)" in ln)
+    assert "pkg_a/utils.py::calc@L1" in run_line
+    assert "pkg_b/utils.py::calc@L3" in run_line
+    # Windows backslash paths normalize cleanly during basename disambiguation
+    win_lbls = _build_short_path_labels(["src\\pkg_a\\utils.py", "src\\pkg_b\\utils.py"])
+    assert win_lbls == {"src\\pkg_a\\utils.py": "pkg_a/utils.py", "src\\pkg_b\\utils.py": "pkg_b/utils.py"}

@@ -41,6 +41,7 @@ import sys
 import tarfile
 import time
 from typing import Any, Mapping, Sequence
+import unicodedata
 
 from prism.security_gate import SecurityError, _matches_deny_list
 from prism.spl_agent import DUMMY_KEY_PREFIX, VIRTIO_PORT_NAME, build_virtio_qemu_args
@@ -63,6 +64,9 @@ SPL_BACKENDS: tuple[str, ...] = ("auto", "native-hvf", "native-kvm", "native-tcg
 _MAX_ARCHIVE_FILE_BYTES = 8 * 1024 * 1024  # 8 MiB per extracted file
 _MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024  # 64 MiB total snapshot cap
 _MAX_ARCHIVE_FILES = 4096
+_MAX_EXTRA_COPY_FILES = 64
+_MAX_EXTRA_COPY_FILE_BYTES = _MAX_ARCHIVE_FILE_BYTES  # 8 MiB per extra-copied file
+_MAX_EXTRA_COPY_TOTAL_BYTES = 16 * 1024 * 1024  # 16 MiB total extra-copy cap per slot
 
 
 # ---------------------------------------------------------------------------
@@ -78,16 +82,81 @@ def _resolve_spl_host(spl_host: str | Path | None) -> Path | None:
 
 
 def _validate_pkg_lock_outside_root(pkg_lock: Path, repo_dir: Path) -> None:
-    real_lock = Path(os.path.realpath(str(pkg_lock)))
-    real_root = Path(os.path.realpath(str(repo_dir)))
-    try:
-        common = os.path.commonpath([str(real_lock), str(real_root)])
-    except ValueError:
-        return
-    if common == str(real_root):
+    real_lock = Path(os.path.realpath(str(Path(pkg_lock).expanduser())))
+    real_root = Path(os.path.realpath(str(Path(repo_dir).expanduser())))
+    if _paths_overlap_or_enclose(real_lock, real_root):
         raise SecurityError(
             f"SPL invariant violated: --pkg-lock ({real_lock}) must live strictly outside --root ({real_root})."
         )
+
+
+def _path_or_component_denied(rel_path: str) -> bool:
+    """Return True if `rel_path` or any individual path component violates the security deny-list."""
+    if _matches_deny_list(rel_path) or _matches_deny_list(f"{rel_path}/_probe"):
+        return True
+    return any(
+        _matches_deny_list(part) or _matches_deny_list(f"{part}/_probe")
+        for part in Path(rel_path).parts
+    )
+
+
+def _read_regular_file_bounded(fp: Path, max_bytes: int) -> bytes | None:
+    """Read a regular non-symlink file up to `max_bytes + 1` bytes, returning None if not a regular file."""
+    if hasattr(os, "O_NOFOLLOW"):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(str(fp), flags)
+        except OSError:
+            return None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            with os.fdopen(fd, "rb") as fh:
+                fd = -1
+                return fh.read(max_bytes + 1)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    try:
+        st = os.lstat(fp)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None
+    with fp.open("rb") as fh:
+        return fh.read(max_bytes + 1)
+
+
+def _write_regular_file_nofollow(dst: Path, data: bytes) -> bool:
+    """Write `data` to `dst` without following symlinks, returning False if `dst` is a symlink or non-regular file."""
+    try:
+        st = os.lstat(dst)
+    except FileNotFoundError:
+        st = None
+    except OSError:
+        return False
+    if st is not None and (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)):
+        return False
+    if hasattr(os, "O_NOFOLLOW"):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(str(dst), flags, 0o644)
+        except OSError:
+            return False
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode):
+                return False
+            with os.fdopen(fd, "wb") as fh:
+                fd = -1
+                fh.write(data)
+            return True
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    dst.write_bytes(data)
+    return True
 
 
 def _normalize_mount_relpath(raw: str) -> str | None:
@@ -437,6 +506,13 @@ def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str
     return {"ok": True, "dest": str(dest), "files": extracted_files, "bytes": extracted_bytes, "skipped": skipped}
 
 
+def _norm_platform_path(path: Path) -> str:
+    norm = os.path.normcase(str(path))
+    if sys.platform == "darwin":
+        norm = unicodedata.normalize("NFC", norm).casefold()
+    return norm
+
+
 def _paths_overlap_or_enclose(src_root: Path, out_root: Path) -> bool:
     """Case- and APFS/Windows-aware check: True if `out_root` equals or is an ancestor of `src_root`."""
     try:
@@ -451,11 +527,8 @@ def _paths_overlap_or_enclose(src_root: Path, out_root: Path) -> bool:
                     return True
             except OSError:
                 continue
-    norm_src = os.path.normcase(str(src_root))
-    norm_out = os.path.normcase(str(out_root))
-    if sys.platform == "darwin":
-        norm_src = norm_src.lower()
-        norm_out = norm_out.lower()
+    norm_src = _norm_platform_path(src_root)
+    norm_out = _norm_platform_path(out_root)
     try:
         return os.path.commonpath([norm_src, norm_out]) == norm_out
     except ValueError:
@@ -468,10 +541,7 @@ def _same_dir_case_safe(a: Path, b: Path) -> bool:
             return True
     except OSError:
         pass
-    na, nb = os.path.normcase(str(a)), os.path.normcase(str(b))
-    if sys.platform == "darwin":
-        na, nb = na.lower(), nb.lower()
-    return na == nb
+    return _norm_platform_path(a) == _norm_platform_path(b)
 
 
 def _validate_safe_path_token(raw: str, label: str) -> str:
@@ -669,20 +739,106 @@ def build_per_agent_spl_specs(
 
         extra_mounted: list[str] = []
         if extra_copy_dirs and materialize_snapshots and slot_root.is_dir():
+            real_slot_root = Path(os.path.realpath(str(slot_root)))
+            extra_files = 0
+            extra_bytes = 0
             for dst_rel, src_dir_raw in extra_copy_dirs.items():
-                clean_dst = _strip_curdir_prefix(str(dst_rel)).strip("/")
-                if not clean_dst or ".." in Path(clean_dst).parts:
+                clean_dst = _normalize_mount_relpath(str(dst_rel))
+                if not clean_dst or _path_or_component_denied(clean_dst):
                     continue
-                src_d = Path(src_dir_raw).expanduser().resolve()
-                if src_d.is_dir():
-                    target_d = (slot_root / clean_dst).resolve()
-                    if os.path.commonpath([str(target_d), str(slot_root)]) != str(slot_root):
+                raw_src = Path(src_dir_raw).expanduser()
+                try:
+                    src_st = os.lstat(raw_src)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(src_st.st_mode) or not stat.S_ISDIR(src_st.st_mode):
+                    continue
+                src_d = Path(os.path.realpath(str(raw_src)))
+                walk_d = real_slot_root
+                dst_component_unsafe = False
+                for part in Path(clean_dst).parts:
+                    walk_d = walk_d / part
+                    try:
+                        wst = os.lstat(walk_d)
+                    except FileNotFoundError:
+                        break
+                    except OSError:
+                        dst_component_unsafe = True
+                        break
+                    if stat.S_ISLNK(wst.st_mode) or not stat.S_ISDIR(wst.st_mode):
+                        dst_component_unsafe = True
+                        break
+                if dst_component_unsafe:
+                    continue
+                target_d = Path(os.path.realpath(str(real_slot_root / clean_dst)))
+                if _same_dir_case_safe(target_d, real_slot_root) or not _paths_overlap_or_enclose(target_d, real_slot_root):
+                    continue
+                try:
+                    resolved_dst_rel = target_d.relative_to(real_slot_root).as_posix()
+                except ValueError:
+                    continue
+                if _path_or_component_denied(resolved_dst_rel):
+                    continue
+                for fp in sorted(src_d.iterdir()):
+                    try:
+                        st = os.lstat(fp)
+                    except OSError:
                         continue
+                    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                        continue
+                    rel_dst = f"{clean_dst}/{fp.name}"
+                    if (
+                        _path_or_component_denied(rel_dst)
+                        or _path_or_component_denied(f"{src_d.name}/{fp.name}")
+                        or _matches_deny_list(str(fp))
+                    ):
+                        continue
+                    raw_dst = target_d / fp.name
+                    try:
+                        dst_lstat = os.lstat(raw_dst)
+                    except FileNotFoundError:
+                        dst_lstat = None
+                    except OSError:
+                        continue
+                    if dst_lstat is not None and (stat.S_ISLNK(dst_lstat.st_mode) or not stat.S_ISREG(dst_lstat.st_mode)):
+                        continue
+                    dst_file = Path(os.path.realpath(str(raw_dst)))
+                    if (
+                        not _same_dir_case_safe(dst_file, raw_dst)
+                        or not _same_dir_case_safe(dst_file.parent, target_d)
+                        or not _paths_overlap_or_enclose(dst_file, real_slot_root)
+                    ):
+                        continue
+                    if extra_files >= _MAX_EXTRA_COPY_FILES:
+                        raise SecurityError(
+                            f"extra_copy_dirs exceeds max file limit ({_MAX_EXTRA_COPY_FILES})."
+                        )
+                    if st.st_size > _MAX_EXTRA_COPY_FILE_BYTES:
+                        raise SecurityError(
+                            f"extra_copy_dirs file {rel_dst!r} exceeds per-file limit ({_MAX_EXTRA_COPY_FILE_BYTES} bytes)."
+                        )
+                    if extra_bytes + st.st_size > _MAX_EXTRA_COPY_TOTAL_BYTES:
+                        raise SecurityError(
+                            f"extra_copy_dirs exceeds total byte limit ({_MAX_EXTRA_COPY_TOTAL_BYTES} bytes)."
+                        )
+                    rem_cap = min(_MAX_EXTRA_COPY_FILE_BYTES, _MAX_EXTRA_COPY_TOTAL_BYTES - extra_bytes)
+                    data = _read_regular_file_bounded(fp, rem_cap)
+                    if data is None:
+                        continue
+                    if len(data) > _MAX_EXTRA_COPY_FILE_BYTES:
+                        raise SecurityError(
+                            f"extra_copy_dirs file {rel_dst!r} exceeds per-file limit ({_MAX_EXTRA_COPY_FILE_BYTES} bytes)."
+                        )
+                    if extra_bytes + len(data) > _MAX_EXTRA_COPY_TOTAL_BYTES:
+                        raise SecurityError(
+                            f"extra_copy_dirs exceeds total byte limit ({_MAX_EXTRA_COPY_TOTAL_BYTES} bytes)."
+                        )
                     target_d.mkdir(parents=True, exist_ok=True)
-                    for fp in sorted(src_d.iterdir()):
-                        if fp.is_file() and not fp.is_symlink() and not _matches_deny_list(fp.name):
-                            shutil.copyfile(fp, target_d / fp.name)
-                            extra_mounted.append(f"{clean_dst}/{fp.name}")
+                    if not _write_regular_file_nofollow(raw_dst, data):
+                        continue
+                    extra_files += 1
+                    extra_bytes += len(data)
+                    extra_mounted.append(rel_dst)
 
         provider = partner_to_provider.get(str(slot.get("partner", "claude")), "anthropic")
         model_id = str(slot.get("model_id") or default_models.get(provider, "openai-default"))
@@ -872,23 +1028,37 @@ def reconcile_helix_verdicts(
     expected_spacing_deg: float = 90.0,
 ) -> dict[str, Any]:
     """Mechanically reconcile verdicts across 2 or 4 Helix slots and emit a <=55-token escalation card on divergence."""
-    verdicts = [str(v.get("verdict", "UNSPECIFIED")).upper() for v in slot_verdicts]
-    goalposts = [str(v.get("goalpost_integrity", "UNSPECIFIED")).upper() for v in slot_verdicts]
-    before_slots = [v for v in slot_verdicts if v.get("snapshot_role") == "before"]
-    after_slots = [v for v in slot_verdicts if v.get("snapshot_role") == "after"]
+    verdicts = [str(v.get("verdict") or "UNSPECIFIED").strip().upper() for v in slot_verdicts]
+    goalposts = [str(v.get("goalpost_integrity") or "UNSPECIFIED").strip().upper() for v in slot_verdicts]
+    motions = [str(v.get("motion") or "UNSPECIFIED").strip().upper() for v in slot_verdicts]
+    before_slots = [v for v in slot_verdicts if str(v.get("snapshot_role") or "").strip().lower() == "before"]
+    after_slots = [v for v in slot_verdicts if str(v.get("snapshot_role") or "").strip().lower() == "after"]
 
-    has_drift = "DRIFT" in goalposts
+    has_drift = ("DRIFT" in goalposts) or ("AC_GOALPOST_SHIFT" in motions)
     has_unverified_goalpost = any(g != "INTACT" for g in goalposts)
     has_fault = "FAULT" in verdicts
     has_unspecified = any(v in ("UNSPECIFIED", "UNVERIFIED") for v in verdicts)
-    # Match before->after per partner when partner is recorded; otherwise require unanimous before HOLDS + after FAULT
-    if before_slots and after_slots and all(v.get("partner") for v in (*before_slots, *after_slots)):
-        before_by_p = {str(v["partner"]): str(v.get("verdict", "UNSPECIFIED")).upper() for v in before_slots}
-        after_by_p = {str(v["partner"]): str(v.get("verdict", "UNSPECIFIED")).upper() for v in after_slots}
-        temporal_regression = any(before_by_p.get(p) == "HOLDS" and after_by_p.get(p) == "FAULT" for p in after_by_p)
+    # Match before->after per partner when partner is recorded; preserve all verdicts per partner so duplicates never mask a FAULT
+    if before_slots and after_slots and all(str(v.get("partner") or "").strip() for v in (*before_slots, *after_slots)):
+        before_by_p: dict[str, list[str]] = {}
+        for v in before_slots:
+            before_by_p.setdefault(str(v["partner"]).strip().lower(), []).append(
+                str(v.get("verdict") or "UNSPECIFIED").strip().upper()
+            )
+        after_by_p: dict[str, list[str]] = {}
+        for v in after_slots:
+            after_by_p.setdefault(str(v["partner"]).strip().lower(), []).append(
+                str(v.get("verdict") or "UNSPECIFIED").strip().upper()
+            )
+        temporal_regression = any(
+            bool(before_by_p.get(p))
+            and all(bv == "HOLDS" for bv in before_by_p[p])
+            and ("FAULT" in after_vs)
+            for p, after_vs in after_by_p.items()
+        )
     else:
-        before_v = [str(v.get("verdict", "UNSPECIFIED")).upper() for v in before_slots]
-        after_v = [str(v.get("verdict", "UNSPECIFIED")).upper() for v in after_slots]
+        before_v = [str(v.get("verdict") or "UNSPECIFIED").strip().upper() for v in before_slots]
+        after_v = [str(v.get("verdict") or "UNSPECIFIED").strip().upper() for v in after_slots]
         temporal_regression = bool(before_v) and all(v == "HOLDS" for v in before_v) and ("FAULT" in after_v)
     known_v = {v for v in verdicts if v not in ("UNSPECIFIED", "UNVERIFIED")}
     divergent = len(known_v) > 1
@@ -932,8 +1102,9 @@ def reconcile_helix_verdicts(
         fault_ids = [
             str(v.get("slot_id", "?"))
             for v in slot_verdicts
-            if str(v.get("verdict", "")).upper() == "FAULT"
-            or str(v.get("goalpost_integrity", "")).upper() == "DRIFT"
+            if str(v.get("verdict") or "").strip().upper() == "FAULT"
+            or str(v.get("goalpost_integrity") or "").strip().upper() == "DRIFT"
+            or str(v.get("motion") or "").strip().upper() == "AC_GOALPOST_SHIFT"
         ]
         pick = "Reject" if (has_drift or temporal_regression) else "Refine"
         slot_tag = ",".join(fault_ids[:4]) or "all"

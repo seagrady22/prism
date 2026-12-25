@@ -257,25 +257,42 @@ def hash_target_paths(paths: Sequence[str], *, limit: int = 16) -> tuple[str, ..
     return tuple(out)
 
 
+_PRISM_SHORT_SUBNAMES: Mapping[str, str] = {
+    "skeleton": "SKL",
+    "hydrate": "HYD",
+    "session": "SES",
+    "spectrum": "SPC",
+    "packet": "PKT",
+    "log": "LOG",
+    "binary": "BIN",
+}
+
+
 def normalize_tool_verb(tool_name: str) -> str:
     """Map any MCP/CLI/host tool name (Claude, Codex, Antigravity) to a canonical PDN verb."""
     raw = str(tool_name or "").strip()
     if not raw:
         return "OTH"
-    # Strip MCP prefixes like `mcp__prism__prism_skeleton` or `prism.prism_skeleton`
+    # Strip MCP prefixes like `mcp__prism__prism_skeleton`, `mcp_prism_skeleton`, or `prism.prism_skeleton`
     low = raw.lower()
     if "__" in low:
         tail = low.rsplit("__", 1)[-1]
         if tail in _TOOL_NAME_ALIASES:
             return _TOOL_NAME_ALIASES[tail]
+        if low.startswith("mcp__prism__") and tail in _PRISM_SHORT_SUBNAMES:
+            return _PRISM_SHORT_SUBNAMES[tail]
     if low.startswith("mcp_prism_") and len(low) > len("mcp_prism_"):
         tail = low[len("mcp_prism_") :]
         if tail in _TOOL_NAME_ALIASES:
             return _TOOL_NAME_ALIASES[tail]
+        if tail in _PRISM_SHORT_SUBNAMES:
+            return _PRISM_SHORT_SUBNAMES[tail]
     if "." in low:
         tail = low.rsplit(".", 1)[-1]
         if tail in _TOOL_NAME_ALIASES:
             return _TOOL_NAME_ALIASES[tail]
+        if low.startswith("prism.") and tail in _PRISM_SHORT_SUBNAMES:
+            return _PRISM_SHORT_SUBNAMES[tail]
     if low in _TOOL_NAME_ALIASES:
         return _TOOL_NAME_ALIASES[low]
     up = raw.upper()

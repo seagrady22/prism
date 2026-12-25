@@ -2446,21 +2446,58 @@ def compress_skeleton(
 _CALL_EDGE_SOURCE_KINDS: frozenset[str] = frozenset({"func", "async_func", "method", "class"})
 
 
-def _format_call_edge_suffix(
+def _build_short_path_labels(paths: Sequence[str] | set[str]) -> dict[str, str]:
+    """Assign concise basename labels to paths, disambiguating collisions with shortest trailing segments."""
+    norm_map: dict[str, str] = {}
+    by_base: dict[str, list[str]] = {}
+    for raw in paths:
+        if not raw:
+            continue
+        norm = raw.replace("\\", "/")
+        norm_map[raw] = norm
+        base = norm.rsplit("/", 1)[-1] or norm
+        by_base.setdefault(base, []).append(raw)
+    out: dict[str, str] = {}
+    for base, group in by_base.items():
+        unique_raws = list(dict.fromkeys(group))
+        if len(unique_raws) == 1:
+            out[unique_raws[0]] = base
+            continue
+        parts_by_raw = {r: [seg for seg in norm_map[r].split("/") if seg] for r in unique_raws}
+        max_depth = max((len(p) for p in parts_by_raw.values()), default=1)
+        unresolved = set(unique_raws)
+        for depth in range(2, max_depth + 1):
+            if not unresolved:
+                break
+            cand_counts: dict[str, list[str]] = {}
+            for r in unresolved:
+                segs = parts_by_raw[r]
+                cand = "/".join(segs[-depth:]) if segs else norm_map[r]
+                cand_counts.setdefault(cand, []).append(r)
+            for cand, owners in cand_counts.items():
+                if len(owners) == 1:
+                    out[owners[0]] = cand
+                    unresolved.discard(owners[0])
+        for r in unresolved:
+            out[r] = norm_map[r]
+    return out
+
+
+def _select_call_edge_targets(
     ev: SkeletonEvent,
     call_edges: Mapping[str, Sequence[str]] | None,
     kind_by_id: Mapping[str, str] | None = None,
     *,
     max_targets: int = 3,
-) -> str:
-    """Format compact outgoing call-edge targets (` -> a, b, c`) for callable declarations."""
+) -> list[str]:
+    """Select up to `max_targets` canonical outgoing callable target event_ids for `ev`."""
     if not call_edges or ev.kind not in _CALL_EDGE_SOURCE_KINDS:
-        return ""
+        return []
     raw_targets = call_edges.get(ev.event_id)
     if not raw_targets:
-        return ""
-    filtered: list[tuple[int, int, int, str]] = []
-    seen_short: set[str] = set()
+        return []
+    filtered: list[tuple[int, int, int, str, str, str]] = []
+    seen_keys: set[tuple[str, str]] = set()
     for tgt in raw_targets:
         if tgt == ev.event_id:
             continue
@@ -2474,17 +2511,62 @@ def _format_call_edge_suffix(
         # Skip uppercase enum/constant symbols when kind metadata is unavailable
         if (kind_by_id is None or tgt not in kind_by_id) and (leaf.isupper() or leaf.startswith("__")):
             continue
-        if short in seen_short:
+        dedup_key = (tgt_path, short)
+        if dedup_key in seen_keys:
             continue
-        seen_short.add(short)
-        is_cross = 0 if (tgt_path and tgt_path != ev.path) else 1
+        seen_keys.add(dedup_key)
+        norm_ev_path = ev.path.replace("\\", "/")
+        norm_tgt_path = tgt_path.replace("\\", "/")
+        is_cross = 0 if (norm_tgt_path and norm_tgt_path != norm_ev_path) else 1
         is_func = 0 if (kind_by_id is not None and kind_by_id.get(tgt) in ("func", "async_func", "method")) else 1
         is_priv = 0 if leaf.startswith("_") else 1
-        filtered.append((is_cross, is_func, is_priv, short))
+        filtered.append((is_cross, is_func, is_priv, short, tgt_path, tgt))
     if not filtered:
-        return ""
+        return []
     filtered.sort()
-    shown = [short for _, _, _, short in filtered[:max_targets]]
+    return [tgt for _, _, _, _, _, tgt in filtered[:max_targets]]
+
+
+def _format_call_edge_suffix(
+    ev: SkeletonEvent,
+    call_edges: Mapping[str, Sequence[str]] | None,
+    kind_by_id: Mapping[str, str] | None = None,
+    *,
+    max_targets: int = 3,
+    line_by_id: Mapping[str, int] | None = None,
+    short_path_by_path: Mapping[str, str] | None = None,
+    include_line: bool = True,
+) -> str:
+    """Format compact outgoing call-edge targets (` -> a, file.py::b@L10`) for callable declarations.
+
+    Cross-file edges (`callee_file != caller_file`) are qualified as `<file>::<sym>@L<start>`
+    (disambiguating colliding basenames with the shortest unique relative suffix) while
+    same-file edges stay compact (`<sym>`).
+    """
+    selected = _select_call_edge_targets(ev, call_edges, kind_by_id, max_targets=max_targets)
+    if not selected:
+        return ""
+    shown: list[str] = []
+    norm_ev_path = ev.path.replace("\\", "/")
+    for tgt in selected:
+        tgt_path, _, short = tgt.partition("::")
+        norm_tgt_path = tgt_path.replace("\\", "/")
+        if norm_tgt_path and norm_tgt_path != norm_ev_path:
+            file_lbl = (
+                short_path_by_path.get(tgt_path)
+                if short_path_by_path is not None
+                else None
+            )
+            if not file_lbl:
+                norm_p = tgt_path.replace("\\", "/")
+                file_lbl = norm_p.rsplit("/", 1)[-1] or norm_p
+            start_ln = line_by_id.get(tgt) if (include_line and line_by_id is not None) else None
+            if start_ln is not None and start_ln > 0:
+                shown.append(f"{file_lbl}::{short}@L{start_ln}")
+            else:
+                shown.append(f"{file_lbl}::{short}")
+        else:
+            shown.append(short)
     return " -> " + ", ".join(shown)
 
 
@@ -2496,6 +2578,8 @@ def _render_entry(
     lines_by_path: Mapping[str, Sequence[str]] | None = None,
     call_edges: Mapping[str, Sequence[str]] | None = None,
     kind_by_id: Mapping[str, str] | None = None,
+    line_by_id: Mapping[str, int] | None = None,
+    short_path_by_path: Mapping[str, str] | None = None,
 ) -> str:
     ev = ce.event
     if ce.mode == "full" and ev.path in sources_by_path:
@@ -2504,7 +2588,14 @@ def _render_entry(
         return f"\n{_render_head(ev, 'full')}\n{body}"
     entry = _render_head(ev, ce.mode, position_independent)
     if call_edges and ce.mode in ("stub", "addr"):
-        entry += _format_call_edge_suffix(ev, call_edges, kind_by_id)
+        entry += _format_call_edge_suffix(
+            ev,
+            call_edges,
+            kind_by_id,
+            line_by_id=line_by_id,
+            short_path_by_path=short_path_by_path,
+            include_line=not position_independent,
+        )
     if radiation_badges and ce.mode in ("stub", "addr") and ev.path in sources_by_path:
         pre_lines = lines_by_path.get(ev.path) if lines_by_path is not None else None
         rad = measure_event_radiation(ev, sources_by_path[ev.path], lines=pre_lines)
@@ -2569,6 +2660,8 @@ def _render_collapsed_body(
     lines_by_path: Mapping[str, Sequence[str]] | None = None,
     call_edges: Mapping[str, Sequence[str]] | None = None,
     kind_by_id: Mapping[str, str] | None = None,
+    line_by_id: Mapping[str, int] | None = None,
+    short_path_by_path: Mapping[str, str] | None = None,
 ) -> str:
     """Body lines for the opt-in compact rendering (gap markers and/or one path header per file run)."""
     by_path: dict[str, list[CompressedEvent]] = {}
@@ -2665,6 +2758,8 @@ def _render_collapsed_body(
             lines_by_path,
             call_edges,
             kind_by_id,
+            line_by_id,
+            short_path_by_path,
         )
         if suppress_repeat_headers and ev.event_id.startswith(ev.path) and len(ev.event_id) > len(ev.path):
             if position_independent and ce.mode in ("stub", "addr"):
@@ -2735,13 +2830,27 @@ def render_skeleton(
         else {}
     )
     kind_by_id: dict[str, str] | None = None
+    line_by_id: dict[str, int] | None = None
+    short_path_by_path: dict[str, str] | None = None
     if call_edges:
         kind_by_id = {ce.event.event_id: ce.event.kind for ce in compressed.events}
+        line_by_id = {ce.event.event_id: ce.event.start_line for ce in compressed.events}
+        known_paths: set[str] = {ce.event.path for ce in compressed.events}
+        known_paths.update(sources_by_path.keys())
         if all_events_by_path:
-            for evs in all_events_by_path.values():
+            for p_key, evs in all_events_by_path.items():
+                known_paths.add(p_key)
                 for e in evs:
                     ev_obj = e.event if isinstance(e, CompressedEvent) else e
                     kind_by_id.setdefault(ev_obj.event_id, ev_obj.kind)
+                    line_by_id.setdefault(ev_obj.event_id, ev_obj.start_line)
+                    known_paths.add(ev_obj.path)
+        for targets in call_edges.values():
+            for tgt in targets:
+                tp, sep, _ = tgt.partition("::")
+                if sep and tp:
+                    known_paths.add(tp)
+        short_path_by_path = _build_short_path_labels(known_paths)
     if collapse_gaps or suppress_repeat_headers:
         body = _render_collapsed_body(
             compressed,
@@ -2754,6 +2863,8 @@ def render_skeleton(
             lines_by_path=lines_by_path,
             call_edges=call_edges,
             kind_by_id=kind_by_id,
+            line_by_id=line_by_id,
+            short_path_by_path=short_path_by_path,
         )
     else:
         body = "\n".join(
@@ -2765,6 +2876,8 @@ def render_skeleton(
                 lines_by_path,
                 call_edges,
                 kind_by_id,
+                line_by_id,
+                short_path_by_path,
             )
             for ce in compressed.events
         )

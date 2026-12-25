@@ -1127,3 +1127,71 @@ def test_replay_schema_validation_codex_ndjson_and_native_agy_stream_ingestion(t
     assert dm_fp.prism_maneuvers == 2
     assert dm_fp.prism_verb_counts == {"SPC": 1, "HYD": 1}
     assert dm_fp.axes["prism_adoption"] > 0.0
+
+    # 7. v0.24.0: Short-alias `mcp_prism_<tool>` AND full `mcp_prism_prism_<tool>` both map to canonical Prism PDN verbs
+    from prism.driver_lang import normalize_tool_verb
+
+    expected_short = {
+        "hydrate": "HYD",
+        "skeleton": "SKL",
+        "packet": "PKT",
+        "spectrum": "SPC",
+        "session": "SES",
+        "log": "LOG",
+        "binary": "BIN",
+    }
+    for short_name, verb in expected_short.items():
+        assert normalize_tool_verb(f"mcp_prism_{short_name}") == verb
+        assert normalize_tool_verb(f"mcp_prism_prism_{short_name}") == verb
+        assert normalize_tool_verb(f"mcp__prism__{short_name}") == verb
+        assert normalize_tool_verb(f"mcp__prism__prism_{short_name}") == verb
+    # Non-Prism bare/other-server tool names MUST NOT be misclassified as Prism verbs
+    for non_prism in ("session", "binary", "hydrate", "skeleton", "packet", "spectrum", "mcp_other_log", "mcp_other_hydrate"):
+        assert normalize_tool_verb(non_prism) == "OTH"
+
+    # Mixed-case direct-bound `MCP_PRISM_<tool>` maps consistently across fingerprints & agy telemetry parser
+    from prism.fingerprints import _extract_agy_direct_prism_tool
+    from prism._tag_team_runners import parse_agy_jsonl_output
+
+    assert _extract_agy_direct_prism_tool("MCP_PRISM_HYDRATE") == "prism_hydrate"
+    assert _extract_agy_direct_prism_tool("MCP_PRISM_PRISM_PACKET") == "prism_packet"
+    mixed_tel = parse_agy_jsonl_output(
+        "\n".join(
+            json.dumps(x)
+            for x in (
+                {"event": "init", "conversation_id": "c-mc", "init": {"model": "gemini-4-carbon-high"}},
+                {"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "MCP_PRISM_HYDRATE"}},
+                {"event": "result", "result": {"conversation_id": "c-mc", "status": "SUCCESS", "response": "ok"}},
+            )
+        )
+    )
+    assert mixed_tel is not None and mixed_tel["prism_mcp_calls"] == 1
+
+    short_dir = tmp_path / "agy_short_alias"
+    short_dir.mkdir()
+    short_lines = [
+        {"event": "init", "conversation_id": "conv-sa1", "init": {"model": "gemini-4-carbon-high", "cwd": "/repo"}},
+        {"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "agent_response", "duration_seconds": 0.2}},
+        *[
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": idx,
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "tool_name": f"mcp_prism_{sname}",
+                    "duration_seconds": 0.1,
+                    "tool_info": {"name": f"mcp_prism_{sname}", "parameters": {"path": "/repo/a.py"}},
+                },
+            }
+            for idx, sname in enumerate(expected_short.keys(), start=2)
+        ],
+        {"event": "result", "result": {"conversation_id": "conv-sa1", "status": "SUCCESS", "response": "ok", "duration_seconds": 1.0}},
+    ]
+    (short_dir / "stream.jsonl").write_text("\n".join(json.dumps(x) for x in short_lines) + "\n", encoding="utf-8")
+    sa_trips = ingest_agy_stream(short_dir / "stream.jsonl")
+    assert len(sa_trips) == 1
+    assert [m.verb for m in sa_trips[0].maneuvers] == list(expected_short.values())
+    sa_fp = build_fingerprint("gemini-4-carbon-high", sa_trips)
+    assert sa_fp.prism_maneuvers == 7
+    assert sa_fp.prism_verb_counts == {v: 1 for v in expected_short.values()}
