@@ -9,14 +9,10 @@ permissions:
   contents: read
 
 jobs:
-  build-and-publish:
-    name: Build zero-dep wheel & publish to PyPI
+  build-pure:
+    name: Build sdist & pure-Python py3-none-any wheel
     runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/prism-tokens
-    permissions:
-      id-token: write
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
@@ -30,12 +26,375 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-          pytest -q tests/test_zero_deps.py tests/test_cli_and_release.py tests/test_llm_anatomy.py tests/test_mcp_server.py tests/test_blind_prime.py
+          pytest -q tests/test_zero_deps.py tests/test_cli_and_release.py tests/test_llm_anatomy.py tests/test_mcp_server.py tests/test_blind_prime.py tests/test_helix.py::test_skill_bundles_include_helix_and_double_helix
 
-      - name: Build sdist and wheel
+      - name: Build sdist and py3-none-any wheel
         run: |
           pip install build
-          python -m build
+          python -m build --outdir dist_pure
+
+      - name: Audit sdist & pure-Python wheel contents
+        run: |
+          python - dist_pure <<'PY'
+          import pathlib
+          import sys
+          import tarfile
+          import zipfile
+
+          dist = pathlib.Path(sys.argv[1])
+          sdists = list(dist.glob("prism[-_]tokens-*.tar.gz"))
+          whls = list(dist.glob("prism_tokens-*-py3-none-any.whl"))
+          assert len(sdists) == 1, f"Expected 1 sdist, got {sdists}"
+          assert len(whls) == 1, f"Expected 1 py3-none-any wheel, got {whls}"
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              members = tf.getnames()
+          for req in (
+              "native/CMakeLists.txt",
+              "native/build.sh",
+              "native/retag_wheel.py",
+              "native/src/prism_abi.cpp",
+              "native/src/prism_kernels.cpp",
+              "native/src/prism_ast.cpp",
+              "native/tests/fixtures/kernels_p.json",
+          ):
+              assert any(m.endswith("/" + req) for m in members), f"sdist missing {req}"
+          bad_sdist = [
+              m for m in members
+              if "/native/build/" in m
+              or "/__pycache__/" in m
+              or m.endswith(("/native/build", "/__pycache__", ".pyc", ".pyo", ".DS_Store", ".so", ".dylib", ".dll", ".wasm", ".o", ".a"))
+          ]
+          assert not bad_sdist, f"sdist contains build artifacts/caches/binaries: {bad_sdist}"
+
+          print("Verified sdist:", sdists[0].name, f"({len(members)} entries)")
+          PY
+          python native/retag_wheel.py --verify-only --platform-tag any dist_pure/prism_tokens-*-py3-none-any.whl
+
+      - name: Smoke-test py3-none-any wheel in isolated venv
+        run: |
+          WORKDIR="$(mktemp -d)"
+          trap 'rm -rf "$WORKDIR"' EXIT
+          python -m venv "$WORKDIR/venv_pure"
+          "$WORKDIR/venv_pure/bin/pip" install --no-deps --no-index dist_pure/*-py3-none-any.whl
+          REPO_DIR="$PWD"
+          cd "$WORKDIR"
+          PYTHONSAFEPATH=1 "$WORKDIR/venv_pure/bin/python" - "$WORKDIR/venv_pure" "$REPO_DIR/prism" <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import prism
+          from prism import _native_loader
+
+          venv_root = pathlib.Path(sys.argv[1]).resolve()
+          pkg_dir = pathlib.Path(prism.__file__).resolve().parent
+          assert str(pkg_dir).startswith(str(venv_root)), prism.__file__
+          assert not list(pkg_dir.glob("*.so")) and not list(pkg_dir.glob("*.dylib"))
+          assert _native_loader.get_stage4_lib() is None
+          out = subprocess.check_output(
+              [str(venv_root / "bin" / "prism"), "xray", sys.argv[2], "--max-files", "30", "--json"],
+              env={**os.environ, "PYTHONSAFEPATH": "1"},
+              text=True,
+          )
+          rep = json.loads(out)
+          assert rep["files_scanned"] > 0
+          print("Pure wheel isolated xray OK:", rep["files_scanned"], "files")
+          PY
+
+      - name: Upload pure artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-pure
+          path: dist_pure/*
+
+  build-native-wheels:
+    name: Build native wheel (${{ matrix.platform_tag }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            kind: macos
+            arch: arm64
+            lib_name: libprism_native.dylib
+            platform_tag: macosx_11_0_arm64
+            container: ""
+          - os: ubuntu-latest
+            kind: linux
+            arch: x86_64
+            lib_name: libprism_native.so
+            platform_tag: manylinux_2_28_x86_64
+            container: quay.io/pypa/manylinux_2_28_x86_64:latest
+          - os: ubuntu-24.04-arm
+            kind: linux
+            arch: aarch64
+            lib_name: libprism_native.so
+            platform_tag: manylinux_2_28_aarch64
+            container: quay.io/pypa/manylinux_2_28_aarch64:latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 (macOS)
+        if: matrix.kind == 'macos'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build, verify & retag macOS arm64 wheel
+        if: matrix.kind == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install build wheel
+
+          export MACOSX_DEPLOYMENT_TARGET=11.0
+          PRISM_RELEASE_ONLY=1 PRISM_BUILD_KERNELS=1 PRISM_BUILD_STAGE3=1 PRISM_BUILD_STAGE4=1 ./native/build.sh
+
+          python - native/build/release/libprism_native.dylib <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          lib = sys.argv[1]
+          otool_L = subprocess.check_output(["otool", "-L", lib], text=True)
+          print(otool_L)
+          deps = [
+              line.strip().split(" ", 1)[0]
+              for line in otool_L.splitlines()[1:]
+              if line.strip() and not line.strip().startswith("@rpath/libprism_native.dylib")
+          ]
+          assert deps == ["/usr/lib/libSystem.B.dylib"], f"Unexpected macOS deps: {deps}"
+          otool_l = subprocess.check_output(["otool", "-l", lib], text=True)
+          m = re.search(r"LC_BUILD_VERSION[\s\S]*?\bminos\s+(\d+)\.(\d+)", otool_l)
+          assert m, "Missing LC_BUILD_VERSION minos"
+          minos = (int(m.group(1)), int(m.group(2)))
+          print("minos:", minos)
+          assert minos <= (11, 0), f"minos {minos} exceeds 11.0"
+          PY
+
+          WORKDIR="$(mktemp -d)"
+          cleanup() {
+            rm -f prism/libprism_native.dylib
+            rm -rf "$WORKDIR"
+          }
+          trap cleanup EXIT
+
+          mkdir -p dist_native
+          cp native/build/release/libprism_native.dylib prism/libprism_native.dylib
+          python -m build --wheel --outdir dist_native
+          rm -f prism/libprism_native.dylib
+          python -m wheel tags --platform-tag="${{ matrix.platform_tag }}" --remove dist_native/*.whl
+          MAC_WHLS=(dist_native/prism_tokens-*-py3-none-"${{ matrix.platform_tag }}".whl)
+          [ "${#MAC_WHLS[@]}" -eq 1 ]
+          python native/retag_wheel.py --platform-tag "${{ matrix.platform_tag }}" --expect-lib prism/libprism_native.dylib "${MAC_WHLS[0]}"
+
+          python -m venv "$WORKDIR/venv_mac"
+          "$WORKDIR/venv_mac/bin/pip" install --no-deps --no-index dist_native/*.whl
+          REPO_DIR="$PWD"
+          cd "$WORKDIR"
+          PYTHONSAFEPATH=1 PRISM_REQUIRE_NATIVE=1 "$WORKDIR/venv_mac/bin/python" - "$WORKDIR/venv_mac" "$REPO_DIR/prism" <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import prism
+          from prism import _native_loader
+
+          venv_root = pathlib.Path(sys.argv[1]).resolve()
+          pkg_dir = pathlib.Path(prism.__file__).resolve().parent
+          assert str(pkg_dir).startswith(str(venv_root)), prism.__file__
+          expected = (pkg_dir / "libprism_native.dylib").resolve()
+          for fn in (_native_loader.get_native_lib, _native_loader.get_stage3_lib, _native_loader.get_stage4_lib):
+              lib = fn()
+              assert lib is not None and pathlib.Path(lib._name).resolve() == expected
+
+          prism_bin = str(venv_root / "bin" / "prism")
+          env_on = {**os.environ, "PRISM_REQUIRE_NATIVE": "1", "PYTHONSAFEPATH": "1"}
+          env_on.pop("PRISM_DISABLE_NATIVE", None)
+          env_off = {**os.environ, "PRISM_DISABLE_NATIVE": "1", "PYTHONSAFEPATH": "1"}
+          env_off.pop("PRISM_REQUIRE_NATIVE", None)
+          r_on = json.loads(subprocess.check_output([prism_bin, "xray", sys.argv[2], "--max-files", "30", "--json"], env=env_on, text=True))
+          r_off = json.loads(subprocess.check_output([prism_bin, "xray", sys.argv[2], "--max-files", "30", "--json"], env=env_off, text=True))
+          r_on.pop("elapsed_ms", None)
+          r_off.pop("elapsed_ms", None)
+          assert r_on == r_off
+          print("macOS wheel isolated native ON/OFF parity OK")
+          PY
+
+      - name: Build, verify & retag manylinux_2_28 wheel
+        if: matrix.kind == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist_native
+          docker run --rm -i \
+            -e PLAT_TAG="${{ matrix.platform_tag }}" \
+            -v "${{ github.workspace }}:/work:ro" \
+            -v "${{ github.workspace }}/dist_native:/out" \
+            "${{ matrix.container }}" \
+            bash -euo pipefail <<'DOCKER_EOF'
+          mkdir -p /tmp/src /tmp/dist
+          tar -C /work --exclude=.git --exclude=native/build --exclude=dist_native -cf - . | tar -C /tmp/src -xf -
+          cd /tmp/src
+
+          PRISM_RELEASE_ONLY=1 PRISM_BUILD_KERNELS=1 PRISM_BUILD_STAGE3=1 PRISM_BUILD_STAGE4=1 ./native/build.sh
+
+          PY=/opt/python/cp312-cp312/bin/python
+          "$PY" - native/build/release/libprism_native.so <<'PYEOF'
+          import re
+          import subprocess
+          import sys
+
+          lib = sys.argv[1]
+          ldd_out = subprocess.check_output(["ldd", lib], text=True)
+          print("=== ldd ===\n" + ldd_out)
+          assert "not found" not in ldd_out, f"Missing dep: {ldd_out}"
+          for forbidden in ("libstdc++", "libgcc_s", "libc++"):
+              assert forbidden not in ldd_out, f"Forbidden dep {forbidden} in ldd"
+
+          readelf_d = subprocess.check_output(["readelf", "-d", lib], text=True)
+          soname = re.findall(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", readelf_d)
+          assert soname == ["libprism_native.so"], f"Unexpected DT_SONAME: {soname}"
+          needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", readelf_d)
+          print("DT_NEEDED:", needed)
+          assert needed, "No DT_NEEDED entries found"
+          for dep in needed:
+              ok = dep in {"libc.so.6", "libm.so.6"} or re.match(r"^ld-linux-[^/]+\.so\.\d+$", dep)
+              assert ok, f"Disallowed DT_NEEDED: {dep!r}"
+
+          objdump_T = subprocess.check_output(["objdump", "-T", lib], text=True)
+          readelf_V = subprocess.check_output(["readelf", "--version-info", lib], text=True)
+          combined = objdump_T + "\n" + readelf_V
+          for bad in ("GLIBCXX_", "CXXABI_", "GCC_", "GLIBC_PRIVATE"):
+              assert bad not in combined, f"Forbidden symbol version tag {bad}"
+
+          glibc_vers = []
+          for m in re.finditer(r"GLIBC_(\d+)\.(\d+)(?:\.(\d+))?", combined):
+              ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+              glibc_vers.append(ver)
+          assert glibc_vers, "Expected at least one GLIBC_* symbol version"
+          max_glibc = max(glibc_vers)
+          print("Max GLIBC symbol version:", max_glibc)
+          assert max_glibc <= (2, 28, 0), f"GLIBC symbol {max_glibc} exceeds manylinux_2_28 floor (2, 28, 0)!"
+          PYEOF
+
+          "$PY" -m venv /tmp/build_venv
+          /tmp/build_venv/bin/pip install --upgrade pip build wheel
+
+          cp native/build/release/libprism_native.so prism/libprism_native.so
+          /tmp/build_venv/bin/python -m build --wheel --outdir /tmp/dist
+          rm -f prism/libprism_native.so
+          /tmp/build_venv/bin/python -m wheel tags --platform-tag="$PLAT_TAG" --remove /tmp/dist/*.whl
+          LIN_WHLS=(/tmp/dist/prism_tokens-*-py3-none-"$PLAT_TAG".whl)
+          [ "${#LIN_WHLS[@]}" -eq 1 ]
+          /tmp/build_venv/bin/python native/retag_wheel.py --platform-tag "$PLAT_TAG" --expect-lib prism/libprism_native.so "${LIN_WHLS[0]}"
+
+          "$PY" -m venv /tmp/venv_test
+          /tmp/venv_test/bin/pip install --no-deps --no-index /tmp/dist/*.whl
+          cd /tmp
+          PYTHONSAFEPATH=1 PRISM_REQUIRE_NATIVE=1 /tmp/venv_test/bin/python - /tmp/venv_test /work/prism <<'PYEOF'
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import prism
+          from prism import _native_loader
+
+          venv_root = pathlib.Path(sys.argv[1]).resolve()
+          pkg_dir = pathlib.Path(prism.__file__).resolve().parent
+          assert str(pkg_dir).startswith(str(venv_root)), prism.__file__
+          expected = (pkg_dir / "libprism_native.so").resolve()
+          for fn in (_native_loader.get_native_lib, _native_loader.get_stage3_lib, _native_loader.get_stage4_lib):
+              lib = fn()
+              assert lib is not None and pathlib.Path(lib._name).resolve() == expected
+
+          prism_bin = str(venv_root / "bin" / "prism")
+          env_on = {**os.environ, "PRISM_REQUIRE_NATIVE": "1", "PYTHONSAFEPATH": "1"}
+          env_on.pop("PRISM_DISABLE_NATIVE", None)
+          env_off = {**os.environ, "PRISM_DISABLE_NATIVE": "1", "PYTHONSAFEPATH": "1"}
+          env_off.pop("PRISM_REQUIRE_NATIVE", None)
+          r_on = json.loads(subprocess.check_output([prism_bin, "xray", sys.argv[2], "--max-files", "30", "--json"], env=env_on, text=True))
+          r_off = json.loads(subprocess.check_output([prism_bin, "xray", sys.argv[2], "--max-files", "30", "--json"], env=env_off, text=True))
+          r_on.pop("elapsed_ms", None)
+          r_off.pop("elapsed_ms", None)
+          assert r_on == r_off
+          print("manylinux_2_28 isolated native ON/OFF parity OK")
+          PYEOF
+
+          cp /tmp/dist/*.whl /out/
+          chmod 644 /out/*.whl
+          DOCKER_EOF
+
+      - name: Upload native wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.platform_tag }}
+          path: dist_native/*.whl
+
+  publish:
+    name: Verify Tier B release set & publish to PyPI
+    needs: [build-pure, build-native-wheels]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/prism-tokens
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+
+      - name: Verify exact Tier B distribution set
+        run: |
+          ls -lh dist/
+          python - <<'PY'
+          import pathlib
+          import tomllib
+
+          ver = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          expected_whls = {
+              f"prism_tokens-{ver}-py3-none-any.whl",
+              f"prism_tokens-{ver}-py3-none-macosx_11_0_arm64.whl",
+              f"prism_tokens-{ver}-py3-none-manylinux_2_28_x86_64.whl",
+              f"prism_tokens-{ver}-py3-none-manylinux_2_28_aarch64.whl",
+          }
+          allowed_sdists = {
+              f"prism_tokens-{ver}.tar.gz",
+              f"prism-tokens-{ver}.tar.gz",
+          }
+          actual = {p.name for p in pathlib.Path("dist").iterdir() if p.is_file()}
+          actual_sdists = actual & allowed_sdists
+          actual_whls = actual - actual_sdists
+          assert len(actual_sdists) == 1, f"Expected 1 sdist in {sorted(allowed_sdists)}, got {sorted(actual)}"
+          assert actual_whls == expected_whls, f"Wheel set mismatch!\nExpected: {sorted(expected_whls)}\nActual:   {sorted(actual_whls)}"
+          print("Exact Tier B release set verified:", sorted(actual))
+          PY
+          VER="$(python -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')"
+          python native/retag_wheel.py --verify-only --platform-tag any "dist/prism_tokens-${VER}-py3-none-any.whl"
+          python native/retag_wheel.py --verify-only --platform-tag macosx_11_0_arm64 --expect-lib prism/libprism_native.dylib "dist/prism_tokens-${VER}-py3-none-macosx_11_0_arm64.whl"
+          python native/retag_wheel.py --verify-only --platform-tag manylinux_2_28_x86_64 --expect-lib prism/libprism_native.so "dist/prism_tokens-${VER}-py3-none-manylinux_2_28_x86_64.whl"
+          python native/retag_wheel.py --verify-only --platform-tag manylinux_2_28_aarch64 --expect-lib prism/libprism_native.so "dist/prism_tokens-${VER}-py3-none-manylinux_2_28_aarch64.whl"
 
       - name: Publish to PyPI via Trusted Publishing (OIDC)
         uses: pypa/gh-action-pypi-publish@release/v1

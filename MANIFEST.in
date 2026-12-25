@@ -66,9 +66,12 @@ include tests/test_glue_adaptive.py
 include tests/test_glue_memory.py
 include tests/test_glue_seat.py
 include tests/test_glue_refine.py
+graft native
+prune native/build
 prune lab/glue
 prune lab/cartography
 prune site
 prune skills
 prune .prism_hub
-global-exclude *.pyc __pycache__
+global-exclude *.py[cod] __pycache__ .DS_Store
+global-exclude *.dylib *.so *.dll *.wasm *.o *.a

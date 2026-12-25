@@ -39,6 +39,7 @@ import shlex
 import shutil
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -736,6 +737,14 @@ class HubServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"  # on Windows a second hub could take the port of one that runs
     token: str = ""
     token_file: Path | None = None
+
+    def server_bind(self) -> None:
+        # Bypass HTTPServer.server_bind()'s socket.getfqdn() reverse-DNS lookup,
+        # which can stall 10-35s on macOS/offline hosts even for loopback 127.0.0.1.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
     def server_close(self) -> None:
         super().server_close()

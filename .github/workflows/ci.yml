@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -62,3 +63,325 @@ jobs:
 
       - name: Run full test suite (core + lab)
         run: pytest -v
+
+  native:
+    name: native engine (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            lib_name: libprism_native.so
+            platform_tag: linux_x86_64
+          - name: macos-arm64
+            os: macos-latest
+            lib_name: libprism_native.dylib
+            platform_tag: macosx_11_0_arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Prism + dev/lab/packaging tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,lab]" build wheel
+
+      - name: Build native engine (build.sh + CMake ctest)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            export MACOSX_DEPLOYMENT_TARGET=11.0
+            CMAKE_EXTRA=(-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
+          else
+            CMAKE_EXTRA=()
+          fi
+          PRISM_BUILD_KERNELS=1 PRISM_BUILD_STAGE3=1 PRISM_BUILD_STAGE4=1 ./native/build.sh
+          cmake -S native -B native/build/cmake \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPRISM_ENABLE_KERNELS=ON \
+            -DPRISM_ENABLE_STAGE3=ON \
+            -DPRISM_ENABLE_STAGE4=ON \
+            ${CMAKE_EXTRA[@]+"${CMAKE_EXTRA[@]}"}
+          cmake --build native/build/cmake --parallel
+          ctest --test-dir native/build/cmake --output-on-failure
+
+      - name: Enforce libc-only linkage & platform floor
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "${{ runner.os }}" "native/build/release/${{ matrix.lib_name }}" "native/build/cmake/${{ matrix.lib_name }}" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          runner_os = sys.argv[1]
+          libs = sys.argv[2:]
+          for lib in libs:
+              print(f"=== Inspecting {lib} ===")
+              if runner_os == "macOS":
+                  otool_L = subprocess.check_output(["otool", "-L", lib], text=True)
+                  print(otool_L)
+                  deps = [
+                      line.strip().split(" ", 1)[0]
+                      for line in otool_L.splitlines()[1:]
+                      if line.strip() and not line.strip().startswith("@rpath/libprism_native.dylib")
+                  ]
+                  assert deps == ["/usr/lib/libSystem.B.dylib"], f"Unexpected macOS deps for {lib}: {deps}"
+                  otool_l = subprocess.check_output(["otool", "-l", lib], text=True)
+                  m = re.search(r"LC_BUILD_VERSION[\s\S]*?\bminos\s+(\d+)\.(\d+)", otool_l)
+                  assert m, f"Missing LC_BUILD_VERSION minos in {lib}"
+                  minos = (int(m.group(1)), int(m.group(2)))
+                  print(f"minos = {minos}")
+                  assert minos <= (11, 0), f"macOS minos {minos} exceeds 11.0 for {lib}"
+              else:
+                  ldd_out = subprocess.check_output(["ldd", lib], text=True)
+                  print(ldd_out)
+                  assert "not found" not in ldd_out, f"Missing shared dep in {lib}: {ldd_out}"
+                  for forbidden in ("libstdc++", "libgcc_s", "libc++"):
+                      assert forbidden not in ldd_out, f"Forbidden dep {forbidden} in ldd({lib})"
+                  readelf_d = subprocess.check_output(["readelf", "-d", lib], text=True)
+                  soname = re.findall(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", readelf_d)
+                  assert soname == ["libprism_native.so"], f"Unexpected DT_SONAME in {lib}: {soname}"
+                  needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", readelf_d)
+                  print("DT_NEEDED:", needed)
+                  assert needed, f"No DT_NEEDED entries found in {lib}"
+                  for dep in needed:
+                      ok = dep in {"libc.so.6", "libm.so.6"} or re.match(r"^ld-linux-[^/]+\.so\.\d+$", dep)
+                      assert ok, f"Disallowed DT_NEEDED {dep!r} in {lib}"
+                  objdump_T = subprocess.check_output(["objdump", "-T", lib], text=True)
+                  readelf_V = subprocess.check_output(["readelf", "--version-info", lib], text=True)
+                  combined = objdump_T + "\n" + readelf_V
+                  for bad_ver in ("GLIBCXX_", "CXXABI_", "GCC_", "GLIBC_PRIVATE"):
+                      assert bad_ver not in combined, f"Forbidden symbol version {bad_ver} in {lib}"
+          PY
+
+      - name: Run full test suite (PRISM_REQUIRE_NATIVE=1)
+        env:
+          PRISM_REQUIRE_NATIVE: "1"
+        run: pytest -v
+
+      - name: Run full test suite (PRISM_DISABLE_NATIVE=1)
+        env:
+          PRISM_DISABLE_NATIVE: "1"
+        run: pytest -v
+
+      - name: Smoke-test pure & platform wheels in isolated venv
+        shell: bash
+        run: |
+          set -euo pipefail
+          LIB_NAME="${{ matrix.lib_name }}"
+          PLAT_TAG="${{ matrix.platform_tag }}"
+          WORKDIR="$(mktemp -d)"
+          cleanup() {
+            rm -f "prism/${LIB_NAME}"
+            rm -rf "$WORKDIR"
+          }
+          trap cleanup EXIT
+
+          # 1) Clean sdist + py3-none-any wheel (zero native binaries, PEP 427 & RECORD verified)
+          python -m build --sdist --wheel --outdir "$WORKDIR/dist_pure"
+          PURE_SDISTS=("$WORKDIR/dist_pure"/prism[-_]tokens-*.tar.gz)
+          [ "${#PURE_SDISTS[@]}" -eq 1 ]
+          python - "${PURE_SDISTS[0]}" <<'PY'
+          import sys
+          import tarfile
+
+          with tarfile.open(sys.argv[1], "r:gz") as tf:
+              members = tf.getnames()
+          for req in (
+              "native/CMakeLists.txt",
+              "native/build.sh",
+              "native/retag_wheel.py",
+              "native/src/prism_abi.cpp",
+              "native/src/prism_kernels.cpp",
+              "native/src/prism_ast.cpp",
+              "native/tests/fixtures/kernels_p.json",
+          ):
+              assert any(m.endswith("/" + req) for m in members), f"sdist missing {req}"
+          bad = [
+              m for m in members
+              if "/native/build/" in m
+              or "/__pycache__/" in m
+              or m.endswith(("/native/build", "/__pycache__", ".pyc", ".pyo", ".DS_Store", ".so", ".dylib", ".dll", ".wasm", ".o", ".a"))
+          ]
+          assert not bad, f"sdist contains build artifacts/caches/binaries: {bad}"
+          print(f"Verified sdist ({len(members)} entries)")
+          PY
+          PURE_WHLS=("$WORKDIR/dist_pure"/*-py3-none-any.whl)
+          [ "${#PURE_WHLS[@]}" -eq 1 ]
+          python native/retag_wheel.py --verify-only --platform-tag any "${PURE_WHLS[0]}"
+
+          # 2) Platform wheel with bundled shared library (Root-Is-Purelib: false + RFC 822 + RECORD verified)
+          cp "native/build/release/${LIB_NAME}" "prism/${LIB_NAME}"
+          python -m build --wheel --outdir "$WORKDIR/dist_plat"
+          rm -f "prism/${LIB_NAME}"
+          python -m wheel tags --platform-tag="${PLAT_TAG}" --remove "$WORKDIR/dist_plat"/*.whl
+          PLAT_WHLS=("$WORKDIR/dist_plat"/*-py3-none-"${PLAT_TAG}".whl)
+          [ "${#PLAT_WHLS[@]}" -eq 1 ]
+          python native/retag_wheel.py --platform-tag "${PLAT_TAG}" --expect-lib "prism/${LIB_NAME}" "${PLAT_WHLS[0]}"
+
+          # 3) Install platform wheel in isolated venv outside repo and verify PRISM_REQUIRE_NATIVE=1
+          python -m venv "$WORKDIR/venv"
+          "$WORKDIR/venv/bin/pip" install --no-deps --no-index "$WORKDIR/dist_plat"/*.whl
+          "$WORKDIR/venv/bin/pip" install pytest
+          REPO_DIR="$PWD"
+          cd "$WORKDIR"
+          PYTHONSAFEPATH=1 PRISM_REQUIRE_NATIVE=1 "$WORKDIR/venv/bin/python" - "$WORKDIR/venv" "$LIB_NAME" "$REPO_DIR/prism" <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import prism
+          from prism import _native_loader
+
+          venv_root = pathlib.Path(sys.argv[1]).resolve()
+          lib_name = sys.argv[2]
+          target_dir = sys.argv[3]
+          pkg_dir = pathlib.Path(prism.__file__).resolve().parent
+          assert str(pkg_dir).startswith(str(venv_root)), f"Imported outside venv: {prism.__file__}"
+          expected_lib = (pkg_dir / lib_name).resolve()
+          for getter in (_native_loader.get_native_lib, _native_loader.get_stage3_lib, _native_loader.get_stage4_lib):
+              lib = getter()
+              assert lib is not None
+              assert pathlib.Path(lib._name).resolve() == expected_lib, f"Loaded {lib._name}, expected {expected_lib}"
+
+          env_on = {**os.environ, "PRISM_REQUIRE_NATIVE": "1", "PYTHONSAFEPATH": "1"}
+          env_on.pop("PRISM_DISABLE_NATIVE", None)
+          env_off = {**os.environ, "PRISM_DISABLE_NATIVE": "1", "PYTHONSAFEPATH": "1"}
+          env_off.pop("PRISM_REQUIRE_NATIVE", None)
+          prism_bin = str(venv_root / "bin" / "prism")
+          r_on = json.loads(subprocess.check_output([prism_bin, "xray", target_dir, "--max-files", "30", "--json"], env=env_on, text=True))
+          r_off = json.loads(subprocess.check_output([prism_bin, "xray", target_dir, "--max-files", "30", "--json"], env=env_off, text=True))
+          r_on.pop("elapsed_ms", None)
+          r_off.pop("elapsed_ms", None)
+          assert r_on == r_off, "Native ON vs OFF xray JSON mismatch in installed wheel!"
+          print("Isolated wheel native ON/OFF parity OK:", expected_lib)
+          PY
+          PYTHONSAFEPATH=1 PRISM_REQUIRE_NATIVE=1 "$WORKDIR/venv/bin/pytest" -c /dev/null -v "$REPO_DIR/tests/test_zero_deps.py"
+
+  manylinux:
+    name: manylinux wheel (${{ matrix.platform_tag }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform_tag: manylinux_2_28_x86_64
+            container: quay.io/pypa/manylinux_2_28_x86_64:latest
+          - os: ubuntu-24.04-arm
+            platform_tag: manylinux_2_28_aarch64
+            container: quay.io/pypa/manylinux_2_28_aarch64:latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build, verify & smoke-test manylinux_2_28 wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -i \
+            -e PLAT_TAG="${{ matrix.platform_tag }}" \
+            -v "${{ github.workspace }}:/work:ro" \
+            "${{ matrix.container }}" \
+            bash -euo pipefail <<'DOCKER_EOF'
+          mkdir -p /tmp/src /tmp/dist
+          tar -C /work --exclude=.git --exclude=native/build --exclude=dist_native -cf - . | tar -C /tmp/src -xf -
+          cd /tmp/src
+
+          PRISM_RELEASE_ONLY=1 PRISM_BUILD_KERNELS=1 PRISM_BUILD_STAGE3=1 PRISM_BUILD_STAGE4=1 ./native/build.sh
+
+          PY=/opt/python/cp312-cp312/bin/python
+          "$PY" - native/build/release/libprism_native.so <<'PYEOF'
+          import re
+          import subprocess
+          import sys
+
+          lib = sys.argv[1]
+          ldd_out = subprocess.check_output(["ldd", lib], text=True)
+          print("=== ldd ===\n" + ldd_out)
+          assert "not found" not in ldd_out, f"Missing dep: {ldd_out}"
+          for forbidden in ("libstdc++", "libgcc_s", "libc++"):
+              assert forbidden not in ldd_out, f"Forbidden dep {forbidden} in ldd"
+
+          readelf_d = subprocess.check_output(["readelf", "-d", lib], text=True)
+          soname = re.findall(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", readelf_d)
+          assert soname == ["libprism_native.so"], f"Unexpected DT_SONAME: {soname}"
+          needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", readelf_d)
+          print("DT_NEEDED:", needed)
+          assert needed, "No DT_NEEDED entries found"
+          for dep in needed:
+              ok = dep in {"libc.so.6", "libm.so.6"} or re.match(r"^ld-linux-[^/]+\.so\.\d+$", dep)
+              assert ok, f"Disallowed DT_NEEDED: {dep!r}"
+
+          objdump_T = subprocess.check_output(["objdump", "-T", lib], text=True)
+          readelf_V = subprocess.check_output(["readelf", "--version-info", lib], text=True)
+          combined = objdump_T + "\n" + readelf_V
+          for bad in ("GLIBCXX_", "CXXABI_", "GCC_", "GLIBC_PRIVATE"):
+              assert bad not in combined, f"Forbidden symbol version tag {bad}"
+
+          glibc_vers = []
+          for m in re.finditer(r"GLIBC_(\d+)\.(\d+)(?:\.(\d+))?", combined):
+              ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+              glibc_vers.append(ver)
+          assert glibc_vers, "Expected at least one GLIBC_* symbol version"
+          max_glibc = max(glibc_vers)
+          print("Max GLIBC symbol version:", max_glibc)
+          assert max_glibc <= (2, 28, 0), f"GLIBC symbol {max_glibc} exceeds manylinux_2_28 floor (2, 28, 0)!"
+          PYEOF
+
+          "$PY" -m venv /tmp/build_venv
+          /tmp/build_venv/bin/pip install --upgrade pip build wheel
+
+          cp native/build/release/libprism_native.so prism/libprism_native.so
+          /tmp/build_venv/bin/python -m build --wheel --outdir /tmp/dist
+          rm -f prism/libprism_native.so
+          /tmp/build_venv/bin/python -m wheel tags --platform-tag="$PLAT_TAG" --remove /tmp/dist/*.whl
+          LIN_WHLS=(/tmp/dist/prism_tokens-*-py3-none-"$PLAT_TAG".whl)
+          [ "${#LIN_WHLS[@]}" -eq 1 ]
+          /tmp/build_venv/bin/python native/retag_wheel.py --platform-tag "$PLAT_TAG" --expect-lib prism/libprism_native.so "${LIN_WHLS[0]}"
+
+          "$PY" -m venv /tmp/venv_test
+          /tmp/venv_test/bin/pip install --no-deps --no-index /tmp/dist/*.whl
+          cd /tmp
+          PYTHONSAFEPATH=1 PRISM_REQUIRE_NATIVE=1 /tmp/venv_test/bin/python - /tmp/venv_test /work/prism <<'PYEOF'
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import prism
+          from prism import _native_loader
+
+          venv_root = pathlib.Path(sys.argv[1]).resolve()
+          pkg_dir = pathlib.Path(prism.__file__).resolve().parent
+          assert str(pkg_dir).startswith(str(venv_root)), prism.__file__
+          expected = (pkg_dir / "libprism_native.so").resolve()
+          for fn in (_native_loader.get_native_lib, _native_loader.get_stage3_lib, _native_loader.get_stage4_lib):
+              lib = fn()
+              assert lib is not None and pathlib.Path(lib._name).resolve() == expected
+
+          prism_bin = str(venv_root / "bin" / "prism")
+          env_on = {**os.environ, "PRISM_REQUIRE_NATIVE": "1", "PYTHONSAFEPATH": "1"}
+          env_on.pop("PRISM_DISABLE_NATIVE", None)
+          env_off = {**os.environ, "PRISM_DISABLE_NATIVE": "1", "PYTHONSAFEPATH": "1"}
+          env_off.pop("PRISM_REQUIRE_NATIVE", None)
+          r_on = json.loads(subprocess.check_output([prism_bin, "xray", sys.argv[2], "--max-files", "30", "--json"], env=env_on, text=True))
+          r_off = json.loads(subprocess.check_output([prism_bin, "xray", sys.argv[2], "--max-files", "30", "--json"], env=env_off, text=True))
+          r_on.pop("elapsed_ms", None)
+          r_off.pop("elapsed_ms", None)
+          assert r_on == r_off
+          print("manylinux_2_28 isolated native ON/OFF parity OK")
+          PYEOF
+          DOCKER_EOF

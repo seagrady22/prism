@@ -23,6 +23,7 @@ from collections import Counter
 import math
 import pathlib
 import re
+import unicodedata
 from typing import Any, Mapping, Sequence
 
 from prism._safe_io import files_below, text_of
@@ -468,32 +469,45 @@ def scan_open_decisions(
     return findings
 
 
-def scan_non_atomic_writes(
-    sources_by_path: Mapping[str, str],
-    events_by_path: Mapping[str, Sequence[SkeletonEvent]],
-    *,
-    max_findings: int = 15,
+_DB_WRITE_NEEDLES: tuple[str, ...] = ("insert", "update", "delete", "upsert")
+_FS_UNLINK_NEEDLES: tuple[str, ...] = ("unlink", "remove", "rmtree")
+_PROOF_ASSISTANT_SUFFIXES: frozenset[str] = frozenset({".lean", ".agda", ".thy", ".idr"})
+_RE_ICASE_NONASCII_TRANS = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s"})
+
+
+def _scan_non_atomic_one_py(
+    path: str,
+    src: str,
+    evs: Sequence[SkeletonEvent],
 ) -> list[dict[str, Any]]:
-    """Stage-1 Semantic Scar Scanner: flag functions issuing >=2 DB/state writes without a transaction boundary."""
-    findings: list[dict[str, Any]] = []
-    for path, evs in sorted(events_by_path.items()):
-        if infer_se_band(path) in ("TEST", "UNIT", "INTEGRATION"):
+    out: list[dict[str, Any]] = []
+    if infer_se_band(path) in ("TEST", "UNIT", "INTEGRATION"):
+        return out
+    if pathlib.Path(path).suffix.lower() in _PROOF_ASSISTANT_SUFFIXES:
+        return out
+    if not src:
+        return out
+    src_low = src.lower() if src.isascii() else src.translate(_RE_ICASE_NONASCII_TRANS).lower()
+    has_write_kw = any(k in src_low for k in _DB_WRITE_NEEDLES)
+    has_unlink_kw = any(k in src_low for k in _FS_UNLINK_NEEDLES)
+    if not has_write_kw and not has_unlink_kw:
+        return out
+    has_commit_kw = "commit" in src_low
+    lines = src.splitlines()
+    for ev in evs:
+        if ev.kind not in ("func", "async_func", "method"):
             continue
-        src = sources_by_path.get(path, "")
-        if not src:
-            continue
-        lines = src.splitlines()
-        for ev in evs:
-            if ev.kind not in ("func", "async_func", "method"):
-                continue
-            # Exclude the declaration header line so `fn insert_offer(...) { INSERT INTO ... }` counts as 1 write, not 2!
-            body = "\n".join(lines[ev.start_line : ev.end_line])
-            writes = _DB_WRITE_CALL_RX.findall(body)
-            non_temp_unlinks = [m.group(0) for m in _FS_UNLINK_RX.finditer(body) if not _TEMP_UNLINK_RX.search(m.group(0))]
-            has_db_commit = bool(_DB_COMMIT_RX.search(body))
-            if non_temp_unlinks and (writes or has_db_commit):
-                # DB transactions/commits cannot roll back a filesystem unlink across stores
-                findings.append(
+        body = "\n".join(lines[ev.start_line : ev.end_line])
+        writes = _DB_WRITE_CALL_RX.findall(body) if has_write_kw else []
+        non_temp_unlinks = (
+            [m.group(0) for m in _FS_UNLINK_RX.finditer(body) if not _TEMP_UNLINK_RX.search(m.group(0))]
+            if has_unlink_kw
+            else []
+        )
+        if non_temp_unlinks:
+            has_db_commit = bool(_DB_COMMIT_RX.search(body)) if has_commit_kw else False
+            if writes or has_db_commit:
+                out.append(
                     {
                         "scar_type": "non_atomic_multi_write",
                         "severity": "high",
@@ -508,7 +522,85 @@ def scan_non_atomic_writes(
                         ),
                     }
                 )
-            elif len(writes) >= 2 and not _TX_GUARD_RX.search(body):
+                continue
+        if len(writes) >= 2 and not _TX_GUARD_RX.search(body):
+            out.append(
+                {
+                    "scar_type": "non_atomic_multi_write",
+                    "severity": "high",
+                    "file": path,
+                    "event_id": ev.event_id,
+                    "lines": f"L{ev.start_line}-L{ev.end_line}",
+                    "write_calls": len(writes),
+                    "detail": (
+                        f"{ev.event_id} performs {len(writes)} write operations without "
+                        "an explicit transaction/FOR UPDATE boundary"
+                    ),
+                }
+            )
+    return out
+
+
+def _scan_non_atomic_native(
+    sorted_items: list[tuple[str, Sequence[SkeletonEvent]]],
+    sources_by_path: Mapping[str, str],
+) -> list[dict[str, Any]] | None:
+    import ctypes
+    from prism._native_loader import (
+        PRISM_OK,
+        PrismNonAtomicBatchOut,
+        PrismNonAtomicEventIn,
+        get_stage4_lib,
+        pack_raw_py_files,
+    )
+
+    lib = get_stage4_lib()
+    if lib is None or not hasattr(lib, "prism_scan_non_atomic_writes_batch"):
+        return None
+    file_pairs: list[tuple[str, str]] = []
+    ev_lists: list[Sequence[SkeletonEvent]] = []
+    for path, evs in sorted_items:
+        src = sources_by_path.get(path, "")
+        if not src or not evs:
+            continue
+        file_pairs.append((path, src))
+        ev_lists.append(evs)
+    if not file_pairs:
+        return []
+    files_arr, keep, ok_idx, fail_idx = pack_raw_py_files(file_pairs, 0)
+    m = len(ok_idx)
+    if m == 0:
+        return None
+    ev_in_list: list[tuple[int, int, int, int]] = []
+    for fi, orig_i in enumerate(ok_idx):
+        for ei, ev in enumerate(ev_lists[orig_i]):
+            if ev.kind in ("func", "async_func", "method"):
+                ev_in_list.append((fi, ei, max(0, int(ev.start_line)), max(0, int(ev.end_line))))
+    if not ev_in_list:
+        findings: list[dict[str, Any]] = []
+        for oi in fail_idx:
+            findings.extend(_scan_non_atomic_one_py(file_pairs[oi][0], file_pairs[oi][1], ev_lists[oi]))
+        return findings
+    ev_arr = (PrismNonAtomicEventIn * len(ev_in_list))()
+    for k, (fi, ei, sl, el) in enumerate(ev_in_list):
+        ev_arr[k] = PrismNonAtomicEventIn(fi, ei, sl, el)
+    status_arr = (ctypes.c_uint8 * m)()
+    out = PrismNonAtomicBatchOut(struct_size=ctypes.sizeof(PrismNonAtomicBatchOut))
+    findings = []
+    try:
+        st = lib.prism_scan_non_atomic_writes_batch(
+            files_arr, m, ev_arr, len(ev_in_list), ctypes.byref(out), status_arr
+        )
+        if st != PRISM_OK:
+            return None
+        for i in range(out.count):
+            it = out.items[i]
+            if status_arr[it.file_index] != 0:
+                continue
+            orig_i = ok_idx[it.file_index]
+            path = file_pairs[orig_i][0]
+            ev = ev_lists[orig_i][it.event_index]
+            if it.is_cross_store:
                 findings.append(
                     {
                         "scar_type": "non_atomic_multi_write",
@@ -516,13 +608,57 @@ def scan_non_atomic_writes(
                         "file": path,
                         "event_id": ev.event_id,
                         "lines": f"L{ev.start_line}-L{ev.end_line}",
-                        "write_calls": len(writes),
+                        "write_calls": int(it.write_calls),
+                        "classification": "cross_store_unlink_db_commit",
                         "detail": (
-                            f"{ev.event_id} performs {len(writes)} write operations without "
+                            f"{ev.event_id} combines filesystem unlink with DB write/commit "
+                            "across separate stores without two-phase compensation"
+                        ),
+                    }
+                )
+            else:
+                wc = int(it.write_calls)
+                findings.append(
+                    {
+                        "scar_type": "non_atomic_multi_write",
+                        "severity": "high",
+                        "file": path,
+                        "event_id": ev.event_id,
+                        "lines": f"L{ev.start_line}-L{ev.end_line}",
+                        "write_calls": wc,
+                        "detail": (
+                            f"{ev.event_id} performs {wc} write operations without "
                             "an explicit transaction/FOR UPDATE boundary"
                         ),
                     }
                 )
+    finally:
+        lib.prism_free_non_atomic_batch(ctypes.byref(out))
+    _ = keep
+    for fi in range(m):
+        if status_arr[fi] != 0:
+            oi = ok_idx[fi]
+            findings.extend(_scan_non_atomic_one_py(file_pairs[oi][0], file_pairs[oi][1], ev_lists[oi]))
+    for oi in fail_idx:
+        findings.extend(_scan_non_atomic_one_py(file_pairs[oi][0], file_pairs[oi][1], ev_lists[oi]))
+    return findings
+
+
+def scan_non_atomic_writes(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[SkeletonEvent]],
+    *,
+    max_findings: int = 15,
+) -> list[dict[str, Any]]:
+    """Stage-1 Semantic Scar Scanner: flag functions issuing >=2 DB/state writes without a transaction boundary."""
+    sorted_items = sorted(events_by_path.items())
+    native_res = _scan_non_atomic_native(sorted_items, sources_by_path)
+    if native_res is not None:
+        native_res.sort(key=lambda r: (-r["write_calls"], r["file"], r["lines"]))
+        return native_res[:max_findings]
+    findings: list[dict[str, Any]] = []
+    for path, evs in sorted_items:
+        findings.extend(_scan_non_atomic_one_py(path, sources_by_path.get(path, ""), evs))
     findings.sort(key=lambda r: (-r["write_calls"], r["file"], r["lines"]))
     return findings[:max_findings]
 
@@ -530,12 +666,29 @@ def scan_non_atomic_writes(
 _JS_TS_SUFFIXES: frozenset[str] = frozenset({".js", ".ts", ".mjs", ".cjs", ".tsx", ".jsx"})
 
 
-def _scan_python_policy_deny_list_ast(src: str) -> tuple[int, str] | None:
+def _has_deny_list_symbol_hint(src: str) -> bool:
+    """Fast sound pre-check (PEP 3131 NFKC-safe for non-ASCII Python identifiers)."""
+    if src.isascii():
+        return bool(_DENY_LIST_DEF_RX.search(src))
+    return bool(_DENY_LIST_DEF_RX.search(unicodedata.normalize("NFKC", src)))
+
+
+_ORIG_AST_PARSE = ast.parse
+
+
+def _scan_python_policy_deny_list_ast(
+    src: str,
+    *,
+    tree: ast.Module | None = None,
+) -> tuple[int, str] | None:
     """AST-verified deny-list detector for Python files (eliminates string/comment/multiline-str FPs)."""
-    try:
-        tree = ast.parse(src)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
+    if not _has_deny_list_symbol_hint(src):
         return None
+    if tree is None:
+        try:
+            tree = ast.parse(src)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return None
     for node in ast.walk(tree):
         # 1) Assignment of a real collection or compiled regex to a DENY/BLOCKED/FORBIDDEN/BLACKLIST symbol
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -564,48 +717,57 @@ def _scan_python_policy_deny_list_ast(src: str) -> tuple[int, str] | None:
     return None
 
 
-def scan_policy_scars(
-    sources_by_path: Mapping[str, str],
-    *,
-    max_findings: int = 15,
+def _scan_policy_one_py(
+    path: str,
+    src: str,
+    _ast_cache: dict[str, ast.Module | None] | None,
 ) -> list[dict[str, Any]]:
-    """Stage-1 Semantic Scar Scanner: hybrid AST (Python) + polyglot regex (JS/TS/Go/Rust/C++) security scars."""
-    findings: list[dict[str, Any]] = []
-    for path, src in sorted(sources_by_path.items()):
-        if infer_se_band(path) in ("TEST", "UNIT", "INTEGRATION"):
-            continue
-        lines = src.splitlines()
-        suffix = pathlib.Path(path).suffix.lower()
-        # 1. Deny-list-only quarantine/policy check without enforced allow-list.
-        # Python uses AST (ignoring scalar/multiline string constants like `BLOCKED_RESPONSE = ("..." "...")`);
-        # non-Python languages use the fast polyglot regex fallback.
-        if not _ALLOW_LIST_ENFORCE_RX.search(src):
-            m_deny_hit: tuple[int, str] | None = None
-            if suffix in (".py", ".pyw"):
-                m_deny_hit = _scan_python_policy_deny_list_ast(src)
-            else:
-                for idx, ln in enumerate(lines, start=1):
-                    m_sym = _DENY_LIST_DEF_RX.search(ln)
-                    if not m_sym:
-                        continue
-                    tail = ln[m_sym.end() :]
-                    if _DENY_COLLECTION_RHS_RX.search(tail) or _DENY_MEMBERSHIP_RX.search(ln):
-                        m_deny_hit = (idx, m_sym.group(0))
-                        break
-            if m_deny_hit is not None:
-                findings.append(
-                    {
-                        "scar_type": "deny_list_without_allow_list",
-                        "severity": "high",
-                        "file": path,
-                        "line": m_deny_hit[0],
-                        "detail": f"Deny-list symbol ({m_deny_hit[1]}) without enforced allow-list check",
-                    }
-                )
-        # 2. Trailing-slash bypass on `$`-anchored git remote pattern (polyglot)
+    out: list[dict[str, Any]] = []
+    if infer_se_band(path) in ("TEST", "UNIT", "INTEGRATION"):
+        return out
+    lines = src.splitlines()
+    suffix = pathlib.Path(path).suffix.lower()
+    if not _ALLOW_LIST_ENFORCE_RX.search(src):
+        m_deny_hit: tuple[int, str] | None = None
+        if suffix in (".py", ".pyw"):
+            if _has_deny_list_symbol_hint(src):
+                cached_tree: ast.Module | None = None
+                if _ast_cache is not None and path in _ast_cache:
+                    cached_tree = _ast_cache[path]
+                    if cached_tree is not None:
+                        m_deny_hit = _scan_python_policy_deny_list_ast(src, tree=cached_tree)
+                else:
+                    try:
+                        parsed = ast.parse(src)
+                    except (SyntaxError, ValueError, RecursionError, MemoryError):
+                        parsed = None
+                    if _ast_cache is not None:
+                        _ast_cache[path] = parsed
+                    if parsed is not None:
+                        m_deny_hit = _scan_python_policy_deny_list_ast(src, tree=parsed)
+        else:
+            for idx, ln in enumerate(lines, start=1):
+                m_sym = _DENY_LIST_DEF_RX.search(ln)
+                if not m_sym:
+                    continue
+                tail = ln[m_sym.end() :]
+                if _DENY_COLLECTION_RHS_RX.search(tail) or _DENY_MEMBERSHIP_RX.search(ln):
+                    m_deny_hit = (idx, m_sym.group(0))
+                    break
+        if m_deny_hit is not None:
+            out.append(
+                {
+                    "scar_type": "deny_list_without_allow_list",
+                    "severity": "high",
+                    "file": path,
+                    "line": m_deny_hit[0],
+                    "detail": f"Deny-list symbol ({m_deny_hit[1]}) without enforced allow-list check",
+                }
+            )
+    if ".git" in src:
         for idx, ln in enumerate(lines, start=1):
             if _ANCHORED_REMOTE_RX.search(ln):
-                findings.append(
+                out.append(
                     {
                         "scar_type": "anchored_remote_trailing_slash",
                         "severity": "medium",
@@ -614,19 +776,130 @@ def scan_policy_scars(
                         "detail": "Anchored git remote regex ending with (\\.git)?$ misses trailing '/' URLs",
                     }
                 )
-        # 3. Node HTTP `req.on('data'` reader rejecting oversize payloads without halting stream (JS/TS only)
-        if suffix in _JS_TS_SUFFIXES and _ON_DATA_RX.search(src) and "too large" in src.lower() and not _STREAM_HALT_RX.search(src):
-            m_d = _ON_DATA_RX.search(src)
-            lineno = src[: m_d.start()].count("\n") + 1 if m_d else 1
-            findings.append(
-                {
+    if suffix in _JS_TS_SUFFIXES and _ON_DATA_RX.search(src) and "too large" in src.lower() and not _STREAM_HALT_RX.search(src):
+        m_d = _ON_DATA_RX.search(src)
+        lineno = src[: m_d.start()].count("\n") + 1 if m_d else 1
+        out.append(
+            {
+                "scar_type": "unhalted_oversize_stream",
+                "severity": "high",
+                "file": path,
+                "line": lineno,
+                "detail": "Stream data handler rejects oversize payload without calling pause()/destroy()",
+            }
+        )
+    return out
+
+
+def _scan_policy_native(
+    sorted_items: list[tuple[str, str]],
+    _ast_cache: dict[str, ast.Module | None] | None,
+    _fused_ctx: tuple[Any, list[str], dict[str, int]] | None,
+) -> list[dict[str, Any]] | None:
+    import ctypes
+    from prism._native_loader import (
+        PRISM_NONE_U32,
+        PRISM_OK,
+        PrismPolicyBatchOut,
+        get_stage4_lib,
+        host_py_parse_flags,
+        pack_raw_py_files,
+    )
+
+    lib = get_stage4_lib()
+    if lib is None or ast.parse is not _ORIG_AST_PARSE or not hasattr(lib, "prism_scan_policy_scars_fused"):
+        return None
+    if not sorted_items:
+        return []
+    files_arr, keep, ok_idx, fail_idx = pack_raw_py_files(sorted_items, host_py_parse_flags())
+    m = len(ok_idx)
+    if m == 0:
+        return None
+    py_batch = None
+    idx_arr = None
+    if _fused_ctx is not None:
+        py_batch, _, py_idx_map = _fused_ctx
+        idx_arr = (ctypes.c_uint32 * m)()
+        for fi, orig_i in enumerate(ok_idx):
+            idx_arr[fi] = py_idx_map.get(sorted_items[orig_i][0], PRISM_NONE_U32)
+    status_arr = (ctypes.c_uint8 * m)()
+    out = PrismPolicyBatchOut(struct_size=ctypes.sizeof(PrismPolicyBatchOut))
+    by_orig: dict[int, list[dict[str, Any]]] = {}
+    try:
+        st = lib.prism_scan_policy_scars_fused(files_arr, m, py_batch, idx_arr, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
+        sbuf = out.str_buf
+        slen = int(out.str_len)
+        raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
+        for i in range(out.count):
+            it = out.items[i]
+            if status_arr[it.file_index] != 0:
+                continue
+            orig_i = ok_idx[it.file_index]
+            path = sorted_items[orig_i][0]
+            if it.kind == 0:
+                sym = raw[it.sym_off : it.sym_off + it.sym_len].decode("utf-8")
+                row = {
+                    "scar_type": "deny_list_without_allow_list",
+                    "severity": "high",
+                    "file": path,
+                    "line": int(it.line),
+                    "detail": f"Deny-list symbol ({sym}) without enforced allow-list check",
+                }
+            elif it.kind == 1:
+                row = {
+                    "scar_type": "anchored_remote_trailing_slash",
+                    "severity": "medium",
+                    "file": path,
+                    "line": int(it.line),
+                    "detail": "Anchored git remote regex ending with (\\.git)?$ misses trailing '/' URLs",
+                }
+            else:
+                row = {
                     "scar_type": "unhalted_oversize_stream",
                     "severity": "high",
                     "file": path,
-                    "line": lineno,
+                    "line": int(it.line),
                     "detail": "Stream data handler rejects oversize payload without calling pause()/destroy()",
                 }
-            )
+            by_orig.setdefault(orig_i, []).append(row)
+    finally:
+        lib.prism_free_policy_batch(ctypes.byref(out))
+    _ = keep
+    for fi in range(m):
+        if status_arr[fi] != 0:
+            orig_i = ok_idx[fi]
+            p, s = sorted_items[orig_i]
+            fb = _scan_policy_one_py(p, s, _ast_cache)
+            if fb:
+                by_orig[orig_i] = fb
+    for orig_i in fail_idx:
+        p, s = sorted_items[orig_i]
+        fb = _scan_policy_one_py(p, s, _ast_cache)
+        if fb:
+            by_orig[orig_i] = fb
+    findings: list[dict[str, Any]] = []
+    for orig_i in sorted(by_orig):
+        findings.extend(by_orig[orig_i])
+    return findings
+
+
+def scan_policy_scars(
+    sources_by_path: Mapping[str, str],
+    *,
+    max_findings: int = 15,
+    _ast_cache: dict[str, ast.Module | None] | None = None,
+    _fused_ctx: tuple[Any, list[str], dict[str, int]] | None = None,
+) -> list[dict[str, Any]]:
+    """Stage-1 Semantic Scar Scanner: hybrid AST (Python) + polyglot regex (JS/TS/Go/Rust/C++) security scars."""
+    sorted_items = sorted(sources_by_path.items())
+    native_res = _scan_policy_native(sorted_items, _ast_cache, _fused_ctx)
+    if native_res is not None:
+        return native_res[:max_findings]
+    findings: list[dict[str, Any]] = []
+    for path, src in sorted_items:
+        findings.extend(_scan_policy_one_py(path, src, _ast_cache))
     return findings[:max_findings]
 
 
@@ -637,13 +910,20 @@ def scan_open_triads(
     min_degree: int = 4,
     max_findings: int = 12,
     graph: CodeGraph | None = None,
+    _sources_cache: Mapping[str, str] | None = None,
+    _ast_cache: Mapping[str, ast.Module | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 Open-Triad Scanner: flag load-bearing production modules (`degree >= min_degree`)
     that have ZERO direct or transitive test coverage (missing the `Test` vertex of their triad).
 
     Pass ``graph`` when the graph of the same files is already there."""
     if graph is None:
-        graph = build_code_graph(root, include_subdirs=include_subdirs)
+        extra: dict[str, Any] = {}
+        if _sources_cache is not None:
+            extra["_sources_cache"] = _sources_cache
+        if _ast_cache is not None:
+            extra["_ast_cache"] = _ast_cache
+        graph = build_code_graph(root, include_subdirs=include_subdirs, **extra)
     if not graph.test_nodes:
         return []
     fwd: dict[int, list[int]] = {}

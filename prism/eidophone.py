@@ -322,15 +322,13 @@ def _py_mod_name(rel_posix: str) -> str:
     return ".".join(parts)
 
 
-def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
-    """Return `(base_mod, (sub_candidates...))` tuples so `from pkg import submod` links
-    directly to `pkg/submod.py` without creating artificial star edges to `pkg/__init__.py`.
+_ORIG_AST_PARSE = ast.parse
+
+
+def _extract_py_imports_from_tree(tree: ast.Module, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Walk only statement blocks of `tree` in BFS order (matching `ast.walk`) for `Import`/`ImportFrom`.
 
     A relative import comes as its whole name from the top folder, with a dot in front: `.pkg.submod`."""
-    try:
-        tree = ast.parse(txt)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return []
     cur_parts = list(pathlib.PurePosixPath(rel_posix).with_suffix("").parts)
     out: list[tuple[str, tuple[str, ...]]] = []
     todo: list[ast.AST] = [tree]
@@ -350,6 +348,647 @@ def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, 
             start = base.rstrip(".")
             out.append((base, tuple(f"{start}.{alias.name}" for alias in node.names if alias.name != "*")))
     return out
+
+
+def _extract_py_imports_ast(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
+    try:
+        tree = ast.parse(txt)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    return _extract_py_imports_from_tree(tree, rel_posix)
+
+
+def _extract_py_imports_batch_stage4_native(
+    py_items: Sequence[tuple[str, str | bytes]],
+) -> dict[str, list[tuple[str, tuple[str, ...]]]] | None:
+    """Batch-extract Python imports via Stage 4 C++20 parser; returns only files with status==0."""
+    if not py_items:
+        return None
+    import ctypes
+    from prism._native_loader import (
+        PRISM_OK,
+        PrismPyImportBatchOut,
+        get_stage4_lib,
+        host_py_parse_flags,
+        pack_raw_py_files,
+    )
+
+    lib = get_stage4_lib()
+    if lib is None or not hasattr(lib, "prism_extract_py_imports_raw_batch"):
+        return None
+    item_list = list(py_items)
+    files_arr, keep, enc_ok_idx, _ = pack_raw_py_files(item_list, host_py_parse_flags())
+    m = len(enc_ok_idx)
+    if m == 0:
+        return None
+    enc_rels = [item_list[i][0] for i in enc_ok_idx]
+    status_arr = (ctypes.c_uint8 * m)()
+    out = PrismPyImportBatchOut(struct_size=ctypes.sizeof(PrismPyImportBatchOut))
+    try:
+        st = lib.prism_extract_py_imports_raw_batch(files_arr, m, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
+        result: dict[str, list[tuple[str, tuple[str, ...]]]] = {
+            enc_rels[k]: [] for k in range(m) if status_arr[k] == 0
+        }
+        sbuf = out.str_buf
+        slen = int(out.str_len)
+        raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
+        for i in range(out.count):
+            it = out.items[i]
+            rel = enc_rels[it.file_index]
+            if rel not in result:
+                continue
+            base = raw[it.base_off : it.base_off + it.base_len].decode("utf-8") if it.base_len else ""
+            if it.subs_len:
+                subs_s = raw[it.subs_off : it.subs_off + it.subs_len].decode("utf-8")
+                subs = tuple(subs_s.split("\n"))
+            else:
+                subs = ()
+            result[rel].append((base, subs))
+    except (UnicodeDecodeError, IndexError):
+        return None
+    finally:
+        lib.prism_free_py_import_batch(ctypes.byref(out))
+    _ = keep
+    return result
+
+
+def _extract_py_imports_from_fused(
+    py_batch: Any,
+    py_paths: list[str],
+) -> dict[str, list[tuple[str, tuple[str, ...]]]]:
+    import ctypes
+    from prism._native_loader import PRISM_OK, PrismPyImportBatchOut, get_stage4_lib
+
+    lib = get_stage4_lib()
+    m = len(py_paths)
+    if lib is None or m == 0 or not hasattr(lib, "prism_batch_extract_imports"):
+        return {}
+    status_arr = (ctypes.c_uint8 * m)()
+    out = PrismPyImportBatchOut(struct_size=ctypes.sizeof(PrismPyImportBatchOut))
+    try:
+        st = lib.prism_batch_extract_imports(py_batch, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return {}
+        result: dict[str, list[tuple[str, tuple[str, ...]]]] = {
+            py_paths[k]: [] for k in range(m) if status_arr[k] == 0
+        }
+        sbuf = out.str_buf
+        slen = int(out.str_len)
+        raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
+        for i in range(out.count):
+            it = out.items[i]
+            rel = py_paths[it.file_index]
+            if rel not in result:
+                continue
+            base = raw[it.base_off : it.base_off + it.base_len].decode("utf-8") if it.base_len else ""
+            if it.subs_len:
+                subs = tuple(raw[it.subs_off : it.subs_off + it.subs_len].decode("utf-8").split("\n"))
+            else:
+                subs = ()
+            result[rel].append((base, subs))
+    except (UnicodeDecodeError, IndexError):
+        return {}
+    finally:
+        lib.prism_free_py_import_batch(ctypes.byref(out))
+    return result
+
+
+_GRAPH_NONPY_EXT_TO_LANG: dict[str, int] = {
+    ".mjs": 1, ".cjs": 1, ".js": 1, ".jsx": 1, ".ts": 1, ".tsx": 1, ".mts": 1, ".cts": 1,
+    ".c": 2, ".cc": 2, ".cpp": 2, ".cxx": 2, ".h": 2, ".hh": 2, ".hpp": 2, ".hxx": 2, ".inl": 2,
+    ".rs": 3,
+    ".swift": 4,
+    ".go": 5,
+}
+
+
+def _extract_graph_imports_batch_stage8d(
+    graph_items: Sequence[tuple[str, str | bytes, int, int]],
+) -> dict[str, dict[int, list[str]]] | None:
+    """Batch-extract JS/TS, C/C++, Rust, Swift, Go imports & symbol words via Stage 8d C++20.
+
+    Returns `{rel: {tok_kind: [strings...]}}` ONLY for files with `status == 0`.
+    """
+    if not graph_items:
+        return None
+    import ctypes
+    from prism._native_loader import (
+        GRAPH_TOK_JS_TYPE_SPAN,
+        PRISM_OK,
+        PrismGraphImportBatchOut,
+        get_stage4_lib,
+        pack_graph_files,
+    )
+
+    lib = get_stage4_lib()
+    if lib is None or not hasattr(lib, "prism_extract_graph_imports_batch"):
+        return None
+    item_list = list(graph_items)
+    files_arr, keep, enc_ok_idx, _ = pack_graph_files(item_list)
+    m = len(enc_ok_idx)
+    if m == 0:
+        return None
+    enc_rels = [item_list[i][0] for i in enc_ok_idx]
+    status_arr = (ctypes.c_uint8 * m)()
+    out = PrismGraphImportBatchOut(struct_size=ctypes.sizeof(PrismGraphImportBatchOut))
+    try:
+        st = lib.prism_extract_graph_imports_batch(files_arr, m, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
+        result: dict[str, dict[int, list[str]]] = {
+            enc_rels[k]: {} for k in range(m) if status_arr[k] == 0
+        }
+        sbuf = out.str_buf
+        slen = int(out.str_len)
+        raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
+        for i in range(out.count):
+            it = out.items[i]
+            rel = enc_rels[it.file_index]
+            bucket = result.get(rel)
+            if bucket is None:
+                continue
+            kind = int(it.kind)
+            if kind == GRAPH_TOK_JS_TYPE_SPAN:
+                continue
+            val = raw[it.str_off : it.str_off + it.str_len].decode("utf-8") if it.str_len else ""
+            lst = bucket.get(kind)
+            if lst is None:
+                bucket[kind] = [val]
+            else:
+                lst.append(val)
+    except (UnicodeDecodeError, IndexError):
+        return None
+    finally:
+        lib.prism_free_graph_import_batch(ctypes.byref(out))
+    _ = keep
+    return result
+
+
+def _has_odd_backslashes(s: str, pos: int) -> bool:
+    c = 0
+    j = pos - 1
+    while j >= 0 and s[j] == "\\":
+        c += 1
+        j -= 1
+    return (c & 1) == 1
+
+
+def _has_unbalanced_ft_string(s: str, q_start: int, q_end: int, qlen: int) -> bool:
+    """Detect Python 3.12+ nested same-quote / ambiguous f/t-strings so we fail closed to `ast.parse`."""
+    p0 = q_start - 1
+    p1 = q_start - 2
+    pref = ""
+    if p0 >= 0 and s[p0] in "rRbBuUfFtT":
+        pref = s[p0].lower()
+        if p1 >= 0 and s[p1] in "rRbBuUfFtT":
+            pref = s[p1].lower() + pref
+            if p1 - 1 >= 0 and (s[p1 - 1].isalnum() or s[p1 - 1] == "_"):
+                return False
+        elif p0 - 1 >= 0 and (s[p0 - 1].isalnum() or s[p0 - 1] == "_"):
+            return False
+    if "f" not in pref and "t" not in pref:
+        return False
+    body = s[q_start + qlen : q_end - qlen]
+    if "{" not in body and "}" not in body:
+        return False
+    nb = len(body)
+    k = 0
+    depth = 0
+    gdepth = 0
+    in_spec = False
+    while k < nb:
+        ch = body[k]
+        if depth == 0:
+            if ch == "{":
+                if k + 1 < nb and body[k + 1] == "{":
+                    k += 2
+                    continue
+                depth = 1
+                gdepth = 0
+                in_spec = False
+            elif ch == "}":
+                if k + 1 < nb and body[k + 1] == "}":
+                    k += 2
+                    continue
+                return True
+        elif in_spec:
+            if ch == "}":
+                depth = 0
+                in_spec = False
+            elif ch == "{" or ch == "\\":
+                return True
+        else:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0 and gdepth != 0:
+                    return True
+            elif ch == "(" or ch == "[":
+                gdepth += 1
+            elif ch == ")" or ch == "]":
+                if gdepth == 0:
+                    return True
+                gdepth -= 1
+            elif ch == ":" and depth == 1 and gdepth == 0:
+                in_spec = True
+            elif ch == "#":
+                return True
+            elif ch == "'" or ch == '"':
+                if body[k : k + 3] == ch * 3:
+                    return True
+                if (k > 0 and body[k - 1] in "fFtT") or (
+                    k > 1 and body[k - 2] in "fFtT" and body[k - 1] in "rR"
+                ):
+                    return True
+                j = k + 1
+                closed = False
+                while j < nb:
+                    cj = body[j]
+                    if cj == "\\":
+                        j += 2
+                        continue
+                    if cj == "\n":
+                        return True
+                    if cj == ch:
+                        closed = True
+                        j += 1
+                        break
+                    j += 1
+                if not closed:
+                    return True
+                k = j
+                continue
+        k += 1
+    return depth != 0
+
+
+def _backtrack_line_start(txt: str, pos: int, floor: int) -> int | None:
+    """Locate logical line start `<= pos`, backing up over explicit `\\` continuations (never `#` comments).
+
+    Returns `None` when a `\\`-ending predecessor contains `#` after non-whitespace so the caller
+    fails closed to `ast.parse` rather than misclassifying inline comments vs `#` inside strings.
+    """
+    ls = txt.rfind("\n", 0, pos) + 1
+    while ls > floor and ls > 1:
+        prev_ls = txt.rfind("\n", 0, ls - 1) + 1
+        prev_line = txt[prev_ls : ls - 1].rstrip("\r")
+        if prev_line.endswith("\\") and not _has_odd_backslashes(prev_line, len(prev_line) - 1):
+            if prev_line.lstrip(" \t").startswith("#"):
+                # A `# ...\` line may live inside a continued string if the line before it also ended with `\`.
+                if prev_ls > floor and prev_ls > 1:
+                    pp_ls = txt.rfind("\n", 0, prev_ls - 1) + 1
+                    pp_line = txt[pp_ls : prev_ls - 1].rstrip("\r")
+                    if pp_line.endswith("\\") and not _has_odd_backslashes(pp_line, len(pp_line) - 1):
+                        return None
+                break
+            if "#" in prev_line:
+                return None
+            ls = prev_ls
+        else:
+            break
+    return floor if ls < floor else ls
+
+
+def _find_py_triple_spans(txt: str) -> list[tuple[int, int]] | None:
+    """Locate disjoint `(start, end)` byte offsets of code-level triple-quoted strings, or None to fallback."""
+    n = len(txt)
+    p_dq = txt.find('"""')
+    p_sq = txt.find("'''")
+    if p_dq == -1 and p_sq == -1:
+        return []
+    spans: list[tuple[int, int]] = []
+    scan_pos = 0
+    while True:
+        if p_dq != -1 and p_dq < scan_pos:
+            p_dq = txt.find('"""', scan_pos)
+        if p_sq != -1 and p_sq < scan_pos:
+            p_sq = txt.find("'''", scan_pos)
+        if p_dq == -1 and p_sq == -1:
+            break
+        if p_dq == -1:
+            qpos = p_sq
+        elif p_sq == -1:
+            qpos = p_dq
+        else:
+            qpos = p_dq if p_dq < p_sq else p_sq
+
+        floor = spans[-1][1] if spans else 0
+        ls = _backtrack_line_start(txt, qpos, floor)
+        if ls is None:
+            return None
+
+        i = ls
+        opened_delim: str | None = None
+        opened_at = -1
+        bdepth = 0
+        gdepth = 0
+        had_unmatched_rbrace = False
+        had_colon = False
+        le = txt.find("\n", qpos)
+        if le == -1:
+            le = n
+        while i <= qpos and i < le:
+            ch = txt[i]
+            if ch == "#":
+                if had_unmatched_rbrace or (had_colon and "}" in txt[i:le]):
+                    return None
+                scan_pos = le + 1
+                break
+            if ch == "{":
+                bdepth += 1
+            elif ch == "}":
+                if bdepth == 0:
+                    had_unmatched_rbrace = True
+                else:
+                    bdepth -= 1
+            elif ch == "(" or ch == "[":
+                gdepth += 1
+            elif ch == ")" or ch == "]":
+                if gdepth > 0:
+                    gdepth -= 1
+            elif ch == ":" and bdepth == 0 and gdepth == 0:
+                had_colon = True
+            elif ch == '"' or ch == "'":
+                if had_unmatched_rbrace:
+                    return None
+                if txt[i : i + 3] == ch * 3:
+                    if had_colon:
+                        return None
+                    opened_delim = ch * 3
+                    opened_at = i
+                    break
+                qch = ch
+                j = i + 1
+                closed = False
+                while j < n:
+                    cj = txt[j]
+                    if cj == "\\":
+                        j += 2
+                        continue
+                    if cj == "\n":
+                        return None
+                    if cj == qch:
+                        closed = True
+                        j += 1
+                        break
+                    j += 1
+                if not closed or _has_unbalanced_ft_string(txt, i, j, 1):
+                    return None
+                if had_colon and "}" in txt[i:j]:
+                    return None
+                i = j
+                if i > qpos:
+                    scan_pos = i
+                    break
+                continue
+            i += 1
+        else:
+            scan_pos = qpos + 3
+
+        if opened_delim is not None:
+            search_from = opened_at + 3
+            end_at = -1
+            while search_from < n:
+                cand = txt.find(opened_delim, search_from)
+                if cand == -1:
+                    return None
+                if _has_odd_backslashes(txt, cand):
+                    search_from = cand + 1
+                    continue
+                end_at = cand + 3
+                break
+            if end_at == -1 or _has_unbalanced_ft_string(txt, opened_at, end_at, 3):
+                return None
+            spans.append((opened_at, end_at))
+            scan_pos = end_at
+    return spans
+
+
+_PY_IMPORT_AST_MAX_CHARS: int = 260_000
+
+
+def _extract_py_imports_fast(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Fast lexical Python import scanner for oversized (> 260,000 char) valid-Python modules.
+
+    Uses a C-speed `str.find` + string/comment/triple-quote lexical scanner to isolate import
+    clauses before parsing only those clauses with `ast.parse`, failing closed to `[]` on NUL
+    bytes and to full-file `_extract_py_imports_ast` on BOM, lone CR/form-feed, top-level
+    indentation errors, leading-backslash first lines, ambiguous/nested f/t-strings, or
+    import-clause syntax errors. Does not syntax-check non-import statements; callers requiring
+    full-file syntax validation up to 260,000 chars should call `_extract_py_imports`.
+    """
+    if "import" not in txt or "\x00" in txt:
+        return []
+    if (
+        txt.startswith("\ufeff")
+        or "\x0c" in txt
+        or ("\r" in txt and txt.count("\r") != txt.count("\r\n"))
+    ):
+        return _extract_py_imports_ast(txt, rel_posix)
+
+    n = len(txt)
+    pos0 = 0
+    while pos0 < n:
+        nl0 = txt.find("\n", pos0)
+        end0 = n if nl0 == -1 else nl0
+        ln0 = txt[pos0:end0].rstrip("\r")
+        stripped0 = ln0.lstrip(" \t")
+        if stripped0 and not stripped0.startswith("#"):
+            if ln0 != stripped0 or stripped0.startswith("\\"):
+                return _extract_py_imports_ast(txt, rel_posix)
+            break
+        pos0 = end0 + 1
+
+    imp_positions: list[int] = []
+    idx = txt.find("import")
+    while idx != -1:
+        before_ok = idx == 0 or not (txt[idx - 1].isalnum() or txt[idx - 1] == "_")
+        after = idx + 6
+        after_ok = after == n or not (txt[after].isalnum() or txt[after] == "_")
+        if before_ok and after_ok:
+            imp_positions.append(idx)
+        idx = txt.find("import", after)
+    if not imp_positions:
+        return []
+
+    spans = _find_py_triple_spans(txt)
+    if spans is None:
+        return _extract_py_imports_ast(txt, rel_posix)
+
+    clauses: list[str] = []
+    span_idx = 0
+    n_spans = len(spans)
+    last_consumed_end = 0
+
+    for idx in imp_positions:
+        if idx < last_consumed_end:
+            continue
+        while span_idx < n_spans and spans[span_idx][1] <= idx:
+            span_idx += 1
+        if span_idx < n_spans and spans[span_idx][0] <= idx < spans[span_idx][1]:
+            continue
+
+        floor = spans[span_idx - 1][1] if span_idx > 0 else 0
+        if last_consumed_end > floor:
+            floor = last_consumed_end
+        ls = _backtrack_line_start(txt, idx, floor)
+        if ls is None:
+            return _extract_py_imports_ast(txt, rel_posix)
+
+        i = ls
+        stmt_start = ls
+        bdepth = 0
+        had_unmatched_rbrace = False
+        in_comment_or_str = False
+        while i < idx:
+            ch = txt[i]
+            if ch == "#":
+                if had_unmatched_rbrace or (stmt_start > ls and "}" in txt[i:idx]):
+                    return _extract_py_imports_ast(txt, rel_posix)
+                in_comment_or_str = True
+                break
+            if ch == "{":
+                bdepth += 1
+            elif ch == "}":
+                if bdepth == 0:
+                    had_unmatched_rbrace = True
+                else:
+                    bdepth -= 1
+            elif ch == '"' or ch == "'":
+                if had_unmatched_rbrace:
+                    return _extract_py_imports_ast(txt, rel_posix)
+                if txt[i : i + 3] == ch * 3:
+                    return _extract_py_imports_ast(txt, rel_posix)
+                qch = ch
+                j = i + 1
+                closed = False
+                while j < n:
+                    cj = txt[j]
+                    if cj == "\\":
+                        j += 2
+                        continue
+                    if cj == "\n":
+                        return _extract_py_imports_ast(txt, rel_posix)
+                    if cj == qch:
+                        closed = True
+                        j += 1
+                        break
+                    j += 1
+                if not closed or _has_unbalanced_ft_string(txt, i, j, 1):
+                    return _extract_py_imports_ast(txt, rel_posix)
+                if stmt_start > ls and "}" in txt[i:j]:
+                    return _extract_py_imports_ast(txt, rel_posix)
+                if j > idx:
+                    in_comment_or_str = True
+                    break
+                i = j
+                continue
+            elif ch == ";" or ch == ":":
+                stmt_start = i + 1
+            i += 1
+        if in_comment_or_str:
+            continue
+
+        k = stmt_start
+        while k < idx:
+            ck = txt[k]
+            if ck == " " or ck == "\t":
+                k += 1
+            elif ck == "\\":
+                if k + 1 < idx and txt[k + 1] == "\n":
+                    k += 2
+                elif k + 2 < idx and txt[k + 1] == "\r" and txt[k + 2] == "\n":
+                    k += 3
+                else:
+                    break
+            else:
+                break
+        prefix = txt[k:idx]
+        if prefix == "":
+            if stmt_start > ls or idx > ls:
+                return _extract_py_imports_ast(txt, rel_posix)
+            clause_start = idx
+        elif prefix.startswith("from") and len(prefix) > 4 and prefix[4] in " \t.\\\r\n":
+            if stmt_start > ls or k > ls:
+                return _extract_py_imports_ast(txt, rel_posix)
+            clause_start = k
+        else:
+            continue
+
+        p = idx + 6
+        depth = 0
+        chunk_parts: list[str] = [txt[clause_start:p]]
+        while p < n:
+            ch = txt[p]
+            if ch == "(":
+                depth += 1
+                chunk_parts.append(ch)
+                p += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    return _extract_py_imports_ast(txt, rel_posix)
+                chunk_parts.append(ch)
+                p += 1
+            elif ch == "#":
+                nl = txt.find("\n", p)
+                p = n if nl == -1 else nl
+                if depth == 0:
+                    break
+            elif ch == "\\" and p + 1 < n and txt[p + 1] in "\r\n":
+                if txt[p + 1] == "\r" and p + 2 < n and txt[p + 2] == "\n":
+                    chunk_parts.append("\\\n")
+                    p += 3
+                else:
+                    chunk_parts.append("\\\n")
+                    p += 2
+            elif ch == "\n":
+                if depth == 0:
+                    break
+                chunk_parts.append("\n")
+                p += 1
+            elif ch == ";" and depth == 0:
+                break
+            elif ch == '"' or ch == "'":
+                return _extract_py_imports_ast(txt, rel_posix)
+            else:
+                chunk_parts.append(ch)
+                p += 1
+        if depth != 0:
+            return _extract_py_imports_ast(txt, rel_posix)
+        last_consumed_end = p
+        clauses.append("".join(chunk_parts).strip())
+
+    if not clauses:
+        return []
+    snippet = "\n".join(clauses)
+    try:
+        tree = ast.parse(snippet)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return _extract_py_imports_ast(txt, rel_posix)
+    return _extract_py_imports_from_tree(tree, rel_posix)
+
+
+def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Return `(base_mod, (sub_candidates...))` tuples so `from pkg import submod` links
+    directly to `pkg/submod.py` without creating artificial star edges to `pkg/__init__.py`.
+
+    A relative import comes as its whole name from the top folder, with a dot in front: `.pkg.submod`.
+
+    Uses full-file `ast.parse` (`_extract_py_imports_ast`) for all files with
+    `len(txt) <= _PY_IMPORT_AST_MAX_CHARS` (260,000 chars) and delegates strictly oversized
+    flat-import files (`len(txt) > 260_000`) to `_extract_py_imports_fast` (which falls back
+    to `_extract_py_imports_ast` whenever any import is indented so BFS `ast.walk` order is
+    always preserved).
+    """
+    if "import" not in txt:
+        return []
+    if len(txt) <= _PY_IMPORT_AST_MAX_CHARS:
+        return _extract_py_imports_ast(txt, rel_posix)
+    return _extract_py_imports_fast(txt, rel_posix)
 
 
 #: How many folders of a path count when a name is looked up.
@@ -533,6 +1172,9 @@ def build_code_graph(
     test_subdirs: Sequence[str] | None = None,
     max_files: int = MAX_GRAPH_FILES,
     left_out: Mapping[str, set[str]] | None = None,
+    _sources_cache: Mapping[str, str] | None = None,
+    _ast_cache: Mapping[str, ast.Module | None] | None = None,
+    _fused_imports: Mapping[str, list[tuple[str, tuple[str, ...]]]] | None = None,
 ) -> CodeGraph:
     """Build directed + undirected dependency graph across Python, JS/TS/MJS, C/C++, and Rust.
 
@@ -572,6 +1214,58 @@ def build_code_graph(
     swift_sym_owners: dict[str, set[int]] = defaultdict(set)
     swift_sources_cache: dict[int, str] = {}
 
+    from prism._native_loader import (
+        GRAPH_F_SWIFT_DECLS,
+        GRAPH_F_SWIFT_REFS,
+        GRAPH_TOK_CPP_ANGLE_INCLUDE,
+        GRAPH_TOK_CPP_INCLUDE,
+        GRAPH_TOK_JS_RUNTIME_SPEC,
+        GRAPH_TOK_RUST_MOD,
+        GRAPH_TOK_RUST_USE_TOP,
+        GRAPH_TOK_SWIFT_DECL,
+        GRAPH_TOK_SWIFT_REF,
+        get_stage4_lib,
+    )
+
+    stage4_lib = get_stage4_lib()
+    has_graph_native = stage4_lib is not None and hasattr(stage4_lib, "prism_extract_graph_imports_batch")
+
+    # Stage 8d: batch-scan non-Python JS/TS, C/C++, Rust, Swift files in one C++20 call
+    native_graph_imports: dict[str, dict[int, list[str]]] = {}
+    nonpy_sources_cache: dict[str, str] = {}
+    unreadable_rels: set[str] = set()
+    if has_graph_native:
+        graph_batch_in: list[tuple[str, str | bytes, int, int]] = []
+        seen_nonpy_rels: set[str] = set()
+        for is_src, fp_list, rel_list in ((True, src_fps, nodes), (False, test_fps, test_nodes)):
+            for fp, rel in zip(fp_list, rel_list):
+                if rel in seen_nonpy_rels:
+                    continue
+                suf = fp.suffix.lower()
+                lang_id = _GRAPH_NONPY_EXT_TO_LANG.get(suf)
+                if lang_id is None:
+                    continue
+                seen_nonpy_rels.add(rel)
+                if _sources_cache is not None and rel in _sources_cache:
+                    payload = _sources_cache[rel]
+                else:
+                    try:
+                        payload = read_text_file(fp)
+                    except OSError:
+                        unreadable_rels.add(rel)
+                        if left_out is not None:
+                            left_out["unreadable"].add(rel)
+                        continue
+                    nonpy_sources_cache[rel] = payload
+                fl = (GRAPH_F_SWIFT_DECLS | GRAPH_F_SWIFT_REFS) if (suf == ".swift" and is_src) else (
+                    GRAPH_F_SWIFT_REFS if suf == ".swift" else 0
+                )
+                graph_batch_in.append((rel, payload, lang_id, fl))
+        if graph_batch_in:
+            got_g = _extract_graph_imports_batch_stage8d(graph_batch_in)
+            if got_g is not None:
+                native_graph_imports = got_g
+
     for i, fp in enumerate(src_fps):
         rel = nodes[i]
         by_basename[fp.name].append(i)
@@ -579,24 +1273,148 @@ def build_code_graph(
         if suf == ".rs":
             rust_stem_to_idx[fp.stem] = i
         elif suf == ".swift":
-            try:
-                stxt = read_text_file(fp)
-            except OSError:
-                if left_out is not None:
-                    left_out["unreadable"].add(rel)
-                stxt = ""
-            swift_sources_cache[i] = stxt
-            for sym in _extract_swift_declared_types(stxt, fp.stem):
-                swift_sym_owners[sym].add(i)
+            g_entry = native_graph_imports.get(rel)
+            if g_entry is not None:
+                for sym in g_entry.get(GRAPH_TOK_SWIFT_DECL, ()):
+                    swift_sym_owners[sym].add(i)
+                stem = fp.stem
+                if len(stem) >= 4 and stem[0].isupper() and stem not in _SWIFT_STOP_TYPES:
+                    swift_sym_owners[stem].add(i)
+            else:
+                if _sources_cache is not None and rel in _sources_cache:
+                    stxt = _sources_cache[rel]
+                elif rel in nonpy_sources_cache:
+                    stxt = nonpy_sources_cache[rel]
+                elif rel in unreadable_rels:
+                    stxt = ""
+                else:
+                    try:
+                        stxt = read_text_file(fp)
+                    except OSError:
+                        unreadable_rels.add(rel)
+                        if left_out is not None:
+                            left_out["unreadable"].add(rel)
+                        stxt = ""
+                swift_sources_cache[i] = stxt
+                for sym in _extract_swift_declared_types(stxt, fp.stem):
+                    swift_sym_owners[sym].add(i)
 
     swift_sym_to_idx: dict[str, int] = {
         sym: next(iter(owners)) for sym, owners in swift_sym_owners.items() if len(owners) == 1
     }
 
+    py_tmp_sources: dict[str, str] = {}
+    native_py_imports: dict[str, list[tuple[str, tuple[str, ...]]]] = (
+        dict(_fused_imports) if (_fused_imports and ast.parse is _ORIG_AST_PARSE) else {}
+    )
+    has_py_native = (
+        stage4_lib is not None
+        and ast.parse is _ORIG_AST_PARSE
+        and hasattr(stage4_lib, "prism_extract_py_imports_raw_batch")
+    )
+    if has_py_native:
+        py_batch_in: list[tuple[str, str | bytes]] = []
+        seen_py_rels: set[str] = set()
+        for fp, rel in (*zip(src_fps, nodes), *zip(test_fps, test_nodes)):
+            if fp.suffix.lower() not in (".py", ".pyw") or rel in seen_py_rels:
+                continue
+            seen_py_rels.add(rel)
+            if _ast_cache is not None and rel in _ast_cache:
+                continue
+            if rel in native_py_imports:
+                continue
+            if _sources_cache is not None and rel in _sources_cache:
+                txt = _sources_cache[rel]
+            else:
+                try:
+                    txt = read_text_file(fp)
+                except OSError:
+                    unreadable_rels.add(rel)
+                    if left_out is not None:
+                        left_out["unreadable"].add(rel)
+                    continue
+                py_tmp_sources[rel] = txt
+            if "import" not in txt:
+                native_py_imports[rel] = []
+            elif len(txt) <= _PY_IMPORT_AST_MAX_CHARS:
+                py_batch_in.append((rel, txt))
+        if py_batch_in:
+            got = _extract_py_imports_batch_stage4_native(py_batch_in)
+            if got is not None:
+                native_py_imports.update(got)
+
     def _find_targets_for_file(fp: pathlib.Path, rel: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
+        suf = fp.suffix.lower()
+        if suf in (".py", ".pyw"):
+            if _ast_cache is not None and rel in _ast_cache:
+                cached_tree = _ast_cache[rel]
+                py_imps = _extract_py_imports_from_tree(cached_tree, rel) if cached_tree is not None else []
+            elif rel in native_py_imports:
+                py_imps = native_py_imports[rel]
+            elif rel in unreadable_rels:
+                return hits
+            else:
+                if _sources_cache is not None and rel in _sources_cache:
+                    txt = _sources_cache[rel]
+                elif rel in py_tmp_sources:
+                    txt = py_tmp_sources[rel]
+                else:
+                    try:
+                        txt = read_text_file(fp)
+                    except OSError:
+                        if left_out is not None:
+                            left_out["unreadable"].add(rel)
+                        return hits
+                py_imps = _extract_py_imports(txt, rel)
+            tops = files.python_tops(rel)
+            for base, subs in py_imps:
+                for sub in subs or ("",):
+                    j = files.module(tops, base, sub)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+            return hits
+
+        g_entry = native_graph_imports.get(rel)
+        if g_entry is not None:
+            if suf in _SCRIPT_SUFFIXES:
+                for raw_imp in g_entry.get(GRAPH_TOK_JS_RUNTIME_SPEC, ()):
+                    j = files.script(rel, raw_imp, self_idx)
+                    if j is not None:
+                        hits[j] += 1
+            elif suf in _C_SUFFIXES:
+                for inc in g_entry.get(GRAPH_TOK_CPP_INCLUDE, ()):
+                    j = files.header(rel, '"', inc, self_idx)
+                    if j is not None:
+                        hits[j] += 1
+                for inc in g_entry.get(GRAPH_TOK_CPP_ANGLE_INCLUDE, ()):
+                    j = files.header(rel, "<", inc, self_idx)
+                    if j is not None:
+                        hits[j] += 1
+            elif suf == ".rs":
+                for mod_name in g_entry.get(GRAPH_TOK_RUST_MOD, ()):
+                    j = rust_stem_to_idx.get(mod_name)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+                for top in g_entry.get(GRAPH_TOK_RUST_USE_TOP, ()):
+                    j = rust_stem_to_idx.get(top)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+            elif suf == ".swift" and swift_sym_to_idx:
+                for sym in g_entry.get(GRAPH_TOK_SWIFT_REF, ()):
+                    j = swift_sym_to_idx.get(sym)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+            return hits
+
+        if rel in unreadable_rels:
+            return hits
         if self_idx is not None and self_idx in swift_sources_cache:
             txt = swift_sources_cache[self_idx]
+        elif _sources_cache is not None and rel in _sources_cache:
+            txt = _sources_cache[rel]
+        elif rel in nonpy_sources_cache:
+            txt = nonpy_sources_cache[rel]
         else:
             try:
                 txt = read_text_file(fp)
@@ -604,15 +1422,7 @@ def build_code_graph(
                 if left_out is not None:
                     left_out["unreadable"].add(rel)
                 return hits
-        suf = fp.suffix.lower()
-        if suf in (".py", ".pyw"):
-            tops = files.python_tops(rel)
-            for base, subs in _extract_py_imports(txt, rel):
-                for sub in subs or ("",):
-                    j = files.module(tops, base, sub)
-                    if j is not None and j != self_idx:
-                        hits[j] += 1
-        elif suf in _SCRIPT_SUFFIXES:
+        if suf in _SCRIPT_SUFFIXES:
             for raw_imp in _extract_js_runtime_imports(txt):
                 j = files.script(rel, raw_imp, self_idx)
                 if j is not None:
@@ -724,8 +1534,8 @@ def build_code_graph(
 # =============================================================================
 
 
-def _jacobi_eigh(mat: list[list[float]], *, max_sweeps: int = 80, tol: float = 1e-10) -> tuple[list[float], list[list[float]]]:
-    """Symmetric eigendecomposition (eigenvalues ascending, eigenvectors as columns) in pure Python."""
+def _jacobi_eigh_dense(mat: list[list[float]], *, max_sweeps: int = 80, tol: float = 1e-10) -> tuple[list[float], list[list[float]]]:
+    """Direct cyclic Jacobi symmetric eigensolver (used for tiny matrices and defensive fallback)."""
     n = len(mat)
     if n == 0:
         return [], []
@@ -781,7 +1591,253 @@ def _jacobi_eigh(mat: list[list[float]], *, max_sweeps: int = 80, tol: float = 1
     return evals, evecs
 
 
+def _householder_tridiag(mat: list[list[float]]) -> tuple[list[float], list[float], list[list[float]]]:
+    """EISPACK `tred2`: reduce real symmetric n x n matrix to tridiagonal `(d, e, Q_cols)`."""
+    n = len(mat)
+    Q = [row[:] for row in mat]
+    d = [0.0] * n
+    e = [0.0] * n
+    for i in range(n - 1, 0, -1):
+        l = i - 1
+        h = 0.0
+        scale = 0.0
+        qi = Q[i]
+        if l > 0:
+            for k in range(i):
+                scale += abs(qi[k])
+            if scale == 0.0:
+                e[i] = qi[l]
+            else:
+                inv_scale = 1.0 / scale
+                for k in range(i):
+                    qi[k] *= inv_scale
+                    h += qi[k] * qi[k]
+                f = qi[l]
+                g = -math.sqrt(h) if f >= 0.0 else math.sqrt(h)
+                e[i] = scale * g
+                h -= f * g
+                qi[l] = f - g
+                f = 0.0
+                for j in range(i):
+                    Q[j][i] = qi[j] / h
+                    g = 0.0
+                    qj = Q[j]
+                    for k in range(j + 1):
+                        g += qj[k] * qi[k]
+                    for k in range(j + 1, i):
+                        g += Q[k][j] * qi[k]
+                    e[j] = g / h
+                    f += e[j] * qi[j]
+                hh = f / (h + h)
+                for j in range(i):
+                    f = qi[j]
+                    g = e[j] - hh * f
+                    e[j] = g
+                    qj = Q[j]
+                    for k in range(j + 1):
+                        qj[k] -= f * e[k] + g * qi[k]
+        else:
+            e[i] = qi[l]
+        d[i] = h
+
+    d[0] = 0.0
+    e[0] = 0.0
+    for i in range(n):
+        if d[i] != 0.0:
+            qi = Q[i]
+            for j in range(i):
+                g = 0.0
+                for k in range(i):
+                    g += qi[k] * Q[k][j]
+                for k in range(i):
+                    Q[k][j] -= g * Q[k][i]
+        d[i] = Q[i][i]
+        Q[i][i] = 1.0
+        for j in range(i):
+            Q[i][j] = 0.0
+            Q[j][i] = 0.0
+    # Return Q as column lists for cache-friendly Givens rotations in `_tridiag_ql_eigh`
+    Q_cols = [[Q[r][c] for r in range(n)] for c in range(n)]
+    return d, e[1:], Q_cols
+
+
+def _tridiag_ql_eigh(
+    diag: Sequence[float],
+    offdiag: Sequence[float],
+    Q_cols: list[list[float]] | None = None,
+    *,
+    max_iter: int = 60,
+) -> tuple[list[float], list[list[float]]]:
+    """Symmetric tridiagonal eigensolver via EISPACK Implicit QL with Wilkinson shifts (`tql2`).
+
+    Returns `(eigenvalues_ascending, eigenvectors_as_columns)` in pure Python stdlib.
+    """
+    n = len(diag)
+    if n == 0:
+        return [], []
+    if n == 1:
+        return [float(diag[0])], ([[Q_cols[0][0]]] if Q_cols is not None else [[1.0]])
+
+    if n >= 6 and n <= 4096 and not isinstance(max_iter, bool) and 0 < max_iter <= 0x7FFFFFFF:
+        from prism._native_loader import PRISM_OK, get_native_lib
+        lib = get_native_lib()
+        if lib is not None and hasattr(lib, "prism_tridiag_ql_eigh"):
+            import ctypes
+            d_arr = (ctypes.c_double * n)(*(float(x) for x in diag))
+            e_arr = (ctypes.c_double * (n - 1))(
+                *(float(offdiag[i]) if i < len(offdiag) else 0.0 for i in range(n - 1))
+            )
+            if Q_cols is not None:
+                q_arr = (ctypes.c_double * (n * n))()
+                for c_idx in range(n):
+                    col = Q_cols[c_idx]
+                    base = c_idx * n
+                    for r_idx in range(n):
+                        q_arr[base + r_idx] = float(col[r_idx])
+                q_ptr = q_arr
+            else:
+                q_ptr = None
+            ev_arr = (ctypes.c_double * n)()
+            vec_arr = (ctypes.c_double * (n * n))()
+            if lib.prism_tridiag_ql_eigh(n, d_arr, e_arr, q_ptr, max_iter, ev_arr, vec_arr) == PRISM_OK:
+                return (
+                    [ev_arr[i] for i in range(n)],
+                    [[vec_arr[r * n + c] for c in range(n)] for r in range(n)],
+                )
+
+    d = [float(x) for x in diag]
+    e = [float(offdiag[i]) if i < len(offdiag) else 0.0 for i in range(n - 1)] + [0.0]
+    if Q_cols is None:
+        Zt = [[1.0 if r == c else 0.0 for r in range(n)] for c in range(n)]
+    else:
+        Zt = [col[:] for col in Q_cols]
+
+    eps = 2.220446049250313e-16
+    hypot = math.hypot
+    copysign = math.copysign
+
+    for l in range(n):
+        iters = 0
+        while True:
+            m = l
+            while m < n - 1:
+                dd = abs(d[m]) + abs(d[m + 1])
+                if abs(e[m]) <= eps * dd or (dd == 0.0 and abs(e[m]) <= 1e-300):
+                    e[m] = 0.0
+                    break
+                m += 1
+            if m == l:
+                break
+            iters += 1
+            if iters > max_iter:
+                T = [[0.0] * n for _ in range(n)]
+                for i in range(n):
+                    T[i][i] = d[i]
+                    if i < n - 1:
+                        T[i][i + 1] = e[i]
+                        T[i + 1][i] = e[i]
+                ev, Q_fb = _jacobi_eigh_dense(T)
+                out_Z = [[0.0] * n for _ in range(n)]
+                for r in range(n):
+                    orow = out_Z[r]
+                    for k in range(n):
+                        zk = Zt[k][r]
+                        if zk:
+                            qk = Q_fb[k]
+                            for c_idx in range(n):
+                                orow[c_idx] += zk * qk[c_idx]
+                return ev, out_Z
+
+            g = (d[l + 1] - d[l]) / (2.0 * e[l])
+            r = hypot(g, 1.0)
+            g = d[m] - d[l] + e[l] / (g + copysign(r, g))
+            s = 1.0
+            c = 1.0
+            p = 0.0
+            deflated_early = False
+            for i in range(m - 1, l - 1, -1):
+                f = s * e[i]
+                b = c * e[i]
+                if f == 0.0 and g == 0.0:
+                    e[i + 1] = 0.0
+                    d[i + 1] -= p
+                    e[m] = 0.0
+                    deflated_early = True
+                    break
+                if abs(f) >= abs(g):
+                    c = g / f
+                    r = hypot(c, 1.0)
+                    e[i + 1] = f * r
+                    s = 1.0 / r
+                    c *= s
+                else:
+                    s = f / g
+                    r = hypot(s, 1.0)
+                    e[i + 1] = g * r
+                    c = 1.0 / r
+                    s *= c
+                g = d[i + 1] - p
+                r = (d[i] - g) * s + 2.0 * c * b
+                p = s * r
+                d[i + 1] = g + p
+                g = c * r - b
+                col_i = Zt[i]
+                col_i1 = Zt[i + 1]
+                for k in range(n):
+                    z_i = col_i[k]
+                    t = col_i1[k]
+                    if z_i or t:
+                        col_i1[k] = s * z_i + c * t
+                        col_i[k] = c * z_i - s * t
+            if deflated_early:
+                continue
+            d[l] -= p
+            e[l] = g
+            e[m] = 0.0
+
+    order = sorted(range(n), key=lambda i: d[i])
+    evals = [d[i] for i in order]
+    evecs = [[Zt[i][r] for i in order] for r in range(n)]
+    return evals, evecs
+
+
+def _jacobi_eigh(mat: list[list[float]], *, max_sweeps: int = 80, tol: float = 1e-10) -> tuple[list[float], list[list[float]]]:
+    """Symmetric eigendecomposition (eigenvalues ascending, eigenvectors as columns) in pure Python.
+
+    Uses Householder tridiagonalization (`tred2`) + Implicit QL (`tql2`) for n >= 6 and direct
+    cyclic Jacobi for tiny matrices (n < 6).
+    """
+    n = len(mat)
+    if n < 6:
+        return _jacobi_eigh_dense(mat, max_sweeps=max_sweeps, tol=tol)
+    from prism._native_loader import PRISM_OK, get_native_lib
+    lib = get_native_lib()
+    if lib is not None:
+        import ctypes
+        nn = n * n
+        mat_arr = (ctypes.c_double * nn)()
+        for r in range(n):
+            row = mat[r]
+            base = r * n
+            for c in range(n):
+                mat_arr[base + c] = row[c]
+        evals_arr = (ctypes.c_double * n)()
+        evecs_arr = (ctypes.c_double * nn)()
+        if lib.prism_eigh(n, mat_arr, evals_arr, evecs_arr) == PRISM_OK:
+            return (
+                [evals_arr[i] for i in range(n)],
+                [[evecs_arr[r * n + c] for c in range(n)] for r in range(n)],
+            )
+    d, e, Q_cols = _householder_tridiag(mat)
+    return _tridiag_ql_eigh(d, e, Q_cols)
+
+
+_SUMPROD = getattr(math, "sumprod", None)
+
+
 def _dot(a: Sequence[float], b: Sequence[float]) -> float:
+    if _SUMPROD is not None:
+        return _SUMPROD(a, b)
     return math.fsum(x * y for x, y in zip(a, b))
 
 
@@ -901,14 +1957,7 @@ def solve_laplacian_modes(
         q = [x / beta for x in w]
 
     m = len(Q)
-    T = [[0.0] * m for _ in range(m)]
-    for i in range(m):
-        T[i][i] = alphas[i]
-        if i < len(betas):
-            T[i][i + 1] = betas[i]
-            T[i + 1][i] = betas[i]
-
-    mu_all, Y = _jacobi_eigh(T)
+    mu_all, Y = _tridiag_ql_eigh(alphas, betas)
     # Largest mu values sit at the END of ascending `mu_all`
     evals = []
     psis = []
@@ -964,53 +2013,86 @@ def find_rootless_cycles(graph: CodeGraph) -> dict[str, Any]:
     for u, v, w in graph.directed_edges:
         adj[u].append((v, w))
 
-    # Iterative Tarjan SCC (immune to Python recursion limits on huge repos)
-    index_counter = 0
-    indices = [-1] * n
-    lowlink = [0] * n
-    on_stack = [False] * n
-    tarjan_stack: list[int] = []
     raw_sccs: list[list[int]] = []
+    used_native_scc = False
+    if n >= 32:
+        from prism._native_loader import PRISM_OK, get_native_lib
+        lib = get_native_lib()
+        if lib is not None:
+            import ctypes
+            row_ptr = (ctypes.c_uint32 * (n + 1))()
+            cols_list: list[int] = []
+            valid_adj = True
+            for u in range(n):
+                row_ptr[u] = len(cols_list)
+                for w, _ in adj[u]:
+                    if not (0 <= w < n):
+                        valid_adj = False
+                        break
+                    cols_list.append(w)
+                if not valid_adj:
+                    break
+            if valid_adj:
+                row_ptr[n] = len(cols_list)
+                col_idx = (ctypes.c_uint32 * max(1, len(cols_list)))(*cols_list) if cols_list else (ctypes.c_uint32 * 1)()
+                out_nodes = (ctypes.c_uint32 * n)()
+                out_offs = (ctypes.c_uint32 * (n + 1))()
+                out_num = ctypes.c_size_t(0)
+                if lib.prism_tarjan_sccs(n, row_ptr, col_idx, out_nodes, n, out_offs, n + 1, ctypes.byref(out_num)) == PRISM_OK:
+                    used_native_scc = True
+                    for si in range(out_num.value):
+                        s0 = out_offs[si]
+                        s1 = out_offs[si + 1]
+                        if s1 - s0 >= 2:
+                            raw_sccs.append(sorted(out_nodes[k] for k in range(s0, s1)))
 
-    for start in range(n):
-        if indices[start] != -1:
-            continue
-        call_stack: list[tuple[int, int]] = [(start, 0)]
-        indices[start] = lowlink[start] = index_counter
-        index_counter += 1
-        tarjan_stack.append(start)
-        on_stack[start] = True
+    if not used_native_scc:
+        # Iterative Tarjan SCC (immune to Python recursion limits on huge repos)
+        index_counter = 0
+        indices = [-1] * n
+        lowlink = [0] * n
+        on_stack = [False] * n
+        tarjan_stack: list[int] = []
 
-        while call_stack:
-            v, edge_pos = call_stack[-1]
-            if edge_pos < len(adj[v]):
-                call_stack[-1] = (v, edge_pos + 1)
-                w, _ = adj[v][edge_pos]
-                if indices[w] == -1:
-                    indices[w] = lowlink[w] = index_counter
-                    index_counter += 1
-                    tarjan_stack.append(w)
-                    on_stack[w] = True
-                    call_stack.append((w, 0))
-                elif on_stack[w]:
-                    if indices[w] < lowlink[v]:
-                        lowlink[v] = indices[w]
-            else:
-                call_stack.pop()
-                if call_stack:
-                    parent = call_stack[-1][0]
-                    if lowlink[v] < lowlink[parent]:
-                        lowlink[parent] = lowlink[v]
-                if lowlink[v] == indices[v]:
-                    comp: list[int] = []
-                    while True:
-                        w = tarjan_stack.pop()
-                        on_stack[w] = False
-                        comp.append(w)
-                        if w == v:
-                            break
-                    if len(comp) >= 2:
-                        raw_sccs.append(sorted(comp))
+        for start in range(n):
+            if indices[start] != -1:
+                continue
+            call_stack: list[tuple[int, int]] = [(start, 0)]
+            indices[start] = lowlink[start] = index_counter
+            index_counter += 1
+            tarjan_stack.append(start)
+            on_stack[start] = True
+
+            while call_stack:
+                v, edge_pos = call_stack[-1]
+                if edge_pos < len(adj[v]):
+                    call_stack[-1] = (v, edge_pos + 1)
+                    w, _ = adj[v][edge_pos]
+                    if indices[w] == -1:
+                        indices[w] = lowlink[w] = index_counter
+                        index_counter += 1
+                        tarjan_stack.append(w)
+                        on_stack[w] = True
+                        call_stack.append((w, 0))
+                    elif on_stack[w]:
+                        if indices[w] < lowlink[v]:
+                            lowlink[v] = indices[w]
+                else:
+                    call_stack.pop()
+                    if call_stack:
+                        parent = call_stack[-1][0]
+                        if lowlink[v] < lowlink[parent]:
+                            lowlink[parent] = lowlink[v]
+                    if lowlink[v] == indices[v]:
+                        comp: list[int] = []
+                        while True:
+                            w = tarjan_stack.pop()
+                            on_stack[w] = False
+                            comp.append(w)
+                            if w == v:
+                                break
+                        if len(comp) >= 2:
+                            raw_sccs.append(sorted(comp))
 
     raw_sccs.sort(key=lambda c: (-len(c), c[0]))
     cycle_edge_count = 0
@@ -1414,20 +2496,6 @@ def build_code_graph_from_sources(
     rust_stem_to_idx: dict[str, int] = {}
     swift_sym_owners: dict[str, set[int]] = defaultdict(set)
 
-    for i, rel in enumerate(nodes):
-        pp = pathlib.PurePosixPath(rel.replace("\\", "/"))
-        by_basename[pp.name].append(i)
-        suf = pp.suffix.lower()
-        if suf == ".rs":
-            rust_stem_to_idx[pp.stem] = i
-        elif suf == ".swift":
-            for sym in _extract_swift_declared_types(sources_by_path.get(rel, ""), pp.stem):
-                swift_sym_owners[sym].add(i)
-
-    swift_sym_to_idx: dict[str, int] = {
-        sym: next(iter(owners)) for sym, owners in swift_sym_owners.items() if len(owners) == 1
-    }
-
     # Build distinctive symbol -> defining file index map for cross-language directed edges
     sym_owners: dict[str, set[int]] = defaultdict(set)
     if events_by_path:
@@ -1451,6 +2519,93 @@ def build_code_graph_from_sources(
     }
     with_signs = names_with_signs(unique_sym_owners)
 
+    from prism._native_loader import (
+        GRAPH_F_JS_SPLIT,
+        GRAPH_F_SWIFT_DECLS,
+        GRAPH_F_SWIFT_REFS,
+        GRAPH_F_SYM_WORDS,
+        GRAPH_LANG_GENERIC,
+        GRAPH_TOK_CPP_ANGLE_INCLUDE,
+        GRAPH_TOK_CPP_INCLUDE,
+        GRAPH_TOK_JS_RUNTIME_SPEC,
+        GRAPH_TOK_JS_TYPE_SPEC,
+        GRAPH_TOK_JS_TYPE_SYM,
+        GRAPH_TOK_RUST_MOD,
+        GRAPH_TOK_RUST_USE_TOP,
+        GRAPH_TOK_SWIFT_DECL,
+        GRAPH_TOK_SWIFT_REF,
+        GRAPH_TOK_SYM_WORD,
+        get_stage4_lib,
+    )
+
+    stage4_lib_mem = get_stage4_lib()
+    native_py_mem: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+    native_graph_mem: dict[str, dict[int, list[str]]] = {}
+    if stage4_lib_mem is not None:
+        py_mem_in: list[tuple[str, str]] = []
+        py_plain_to_rel: dict[str, str] = {}
+        graph_mem_in: list[tuple[str, str, int, int]] = []
+        want_syms_flag = GRAPH_F_SYM_WORDS if unique_sym_owners else 0
+        for is_src, rel_seq in ((True, nodes), (False, test_nodes)):
+            for rel in rel_seq:
+                plain_m = _plain_rel(rel)
+                pp_m = pathlib.PurePosixPath(plain_m)
+                suf_m = pp_m.suffix.lower()
+                txt_m = sources_by_path.get(rel, "")
+                if suf_m in (".py", ".pyw"):
+                    if ast.parse is _ORIG_AST_PARSE:
+                        if "import" not in txt_m:
+                            native_py_mem[rel] = []
+                        elif len(txt_m) <= _PY_IMPORT_AST_MAX_CHARS and plain_m not in py_plain_to_rel:
+                            py_plain_to_rel[plain_m] = rel
+                            py_mem_in.append((plain_m, txt_m))
+                    if want_syms_flag and txt_m.isascii():
+                        graph_mem_in.append((rel, txt_m, GRAPH_LANG_GENERIC, want_syms_flag))
+                else:
+                    lid = _GRAPH_NONPY_EXT_TO_LANG.get(suf_m)
+                    if lid is not None and lid != 5:
+                        fl = want_syms_flag if txt_m.isascii() else 0
+                        if lid == 1:  # JS/TS
+                            fl |= GRAPH_F_JS_SPLIT
+                        elif lid == 4:  # Swift
+                            fl |= GRAPH_F_SWIFT_REFS
+                            if is_src:
+                                fl |= GRAPH_F_SWIFT_DECLS
+                        graph_mem_in.append((rel, txt_m, lid, fl))
+                    elif want_syms_flag and txt_m.isascii():
+                        graph_mem_in.append((rel, txt_m, GRAPH_LANG_GENERIC, want_syms_flag))
+        if py_mem_in:
+            got_pm = _extract_py_imports_batch_stage4_native(py_mem_in)
+            if got_pm is not None:
+                for plain_m, imps in got_pm.items():
+                    native_py_mem[py_plain_to_rel[plain_m]] = imps
+        if graph_mem_in:
+            got_gm = _extract_graph_imports_batch_stage8d(graph_mem_in)
+            if got_gm is not None:
+                native_graph_mem = got_gm
+
+    for i, rel in enumerate(nodes):
+        pp = pathlib.PurePosixPath(rel.replace("\\", "/"))
+        by_basename[pp.name].append(i)
+        suf = pp.suffix.lower()
+        if suf == ".rs":
+            rust_stem_to_idx[pp.stem] = i
+        elif suf == ".swift":
+            g_entry_s = native_graph_mem.get(rel)
+            if g_entry_s is not None:
+                for sym in g_entry_s.get(GRAPH_TOK_SWIFT_DECL, ()):
+                    swift_sym_owners[sym].add(i)
+                stem = pp.stem
+                if len(stem) >= 4 and stem[0].isupper() and stem not in _SWIFT_STOP_TYPES:
+                    swift_sym_owners[stem].add(i)
+            else:
+                for sym in _extract_swift_declared_types(sources_by_path.get(rel, ""), pp.stem):
+                    swift_sym_owners[sym].add(i)
+
+    swift_sym_to_idx: dict[str, int] = {
+        sym: next(iter(owners)) for sym, owners in swift_sym_owners.items() if len(owners) == 1
+    }
+
     def _find_targets_in_memory(rel: str, txt: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
         plain = _plain_rel(rel)
@@ -1458,15 +2613,22 @@ def build_code_graph_from_sources(
         type_only_js_targets: set[int] = set()
         runtime_js_targets: set[int] = set()
         type_only_js_syms: set[str] = set()
+        g_entry = native_graph_mem.get(rel)
         if suf in (".py", ".pyw"):
             tops = files.python_tops(plain)
-            for base, subs in _extract_py_imports(txt, plain):
+            py_imps_mem = native_py_mem[rel] if rel in native_py_mem else _extract_py_imports(txt, plain)
+            for base, subs in py_imps_mem:
                 for sub in subs or ("",):
                     j = files.module(tops, base, sub)
                     if j is not None and j != self_idx:
                         hits[j] += 1
         elif suf in _SCRIPT_SUFFIXES:
-            rt_specs, type_specs, type_only_js_syms = _extract_js_imports_split(txt)
+            if g_entry is not None:
+                rt_specs = g_entry.get(GRAPH_TOK_JS_RUNTIME_SPEC, [])
+                type_specs = g_entry.get(GRAPH_TOK_JS_TYPE_SPEC, [])
+                type_only_js_syms = set(g_entry.get(GRAPH_TOK_JS_TYPE_SYM, ()))
+            else:
+                rt_specs, type_specs, type_only_js_syms = _extract_js_imports_split(txt)
             for raw_imp in rt_specs:
                 j = files.script(plain, raw_imp, self_idx)
                 if j is not None:
@@ -1477,42 +2639,71 @@ def build_code_graph_from_sources(
                 if j is not None:
                     type_only_js_targets.add(j)
         elif suf in _C_SUFFIXES:
-            norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
-            for m in _CPP_INCLUDE_RX.finditer(norm_txt):
-                q, a = m.groups()
-                j = files.header(plain, '"' if q is not None else "<", q if q is not None else a, self_idx)
-                if j is not None:
-                    hits[j] += 1
+            if g_entry is not None:
+                for inc in g_entry.get(GRAPH_TOK_CPP_INCLUDE, ()):
+                    j = files.header(plain, '"', inc, self_idx)
+                    if j is not None:
+                        hits[j] += 1
+                for inc in g_entry.get(GRAPH_TOK_CPP_ANGLE_INCLUDE, ()):
+                    j = files.header(plain, "<", inc, self_idx)
+                    if j is not None:
+                        hits[j] += 1
+            else:
+                norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
+                for m in _CPP_INCLUDE_RX.finditer(norm_txt):
+                    q, a = m.groups()
+                    j = files.header(plain, '"' if q is not None else "<", q if q is not None else a, self_idx)
+                    if j is not None:
+                        hits[j] += 1
         elif suf == ".rs":
-            for m in _RUST_MOD_RX.finditer(txt):
-                j = rust_stem_to_idx.get(m.group(1))
-                if j is not None and j != self_idx:
-                    hits[j] += 1
-            for m in _RUST_USE_RX.finditer(txt):
-                top = m.group(1).split("::", 1)[0]
-                j = rust_stem_to_idx.get(top)
-                if j is not None and j != self_idx:
-                    hits[j] += 1
+            if g_entry is not None:
+                for mod_name in g_entry.get(GRAPH_TOK_RUST_MOD, ()):
+                    j = rust_stem_to_idx.get(mod_name)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+                for top in g_entry.get(GRAPH_TOK_RUST_USE_TOP, ()):
+                    j = rust_stem_to_idx.get(top)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+            else:
+                for m in _RUST_MOD_RX.finditer(txt):
+                    j = rust_stem_to_idx.get(m.group(1))
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+                for m in _RUST_USE_RX.finditer(txt):
+                    top = m.group(1).split("::", 1)[0]
+                    j = rust_stem_to_idx.get(top)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
         elif suf == ".swift" and swift_sym_to_idx:
-            clean = _SWIFT_LINE_COMMENT_RX.sub("", txt)
-            for sym in set(_SWIFT_IDENT_RX.findall(clean)):
-                j = swift_sym_to_idx.get(sym)
-                if j is not None and j != self_idx:
-                    hits[j] += 1
+            if g_entry is not None:
+                for sym in g_entry.get(GRAPH_TOK_SWIFT_REF, ()):
+                    j = swift_sym_to_idx.get(sym)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+            else:
+                clean = _SWIFT_LINE_COMMENT_RX.sub("", txt)
+                for sym in set(_SWIFT_IDENT_RX.findall(clean)):
+                    j = swift_sym_to_idx.get(sym)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
 
         # Directed cross-file symbol references (covers Go, C/C++, Java, Rust, Swift, TS->Rust/WASM, Py->C, etc.)
         # Strip pure TS `import type` / `export type` clauses and their type-only targets/symbols so type-only
         # barrels stay zero-weight while preserving genuine cross-language runtime symbol calls.
         if unique_sym_owners:
-            sym_scan_txt = _strip_js_type_only_imports(txt) if suf in _SCRIPT_SUFFIXES else txt
             skip_targets = type_only_js_targets - runtime_js_targets
             rel_with_signs = with_signs if (with_signs and has_signed_names(rel)) else ()
-            raw_words = names_in(sym_scan_txt, _SYM_WORD_RX, rel_with_signs)
-            if suf in (".py", ".pyi", ".pyw") and not sym_scan_txt.isascii():
-                from unicodedata import normalize
-                words = {w if w.isascii() else normalize("NFKC", w) for w in raw_words} - type_only_js_syms
+            if g_entry is not None and not rel_with_signs and txt.isascii():
+                words: set[str] | list[str] = g_entry.get(GRAPH_TOK_SYM_WORD, ())
             else:
-                words = set(raw_words) - type_only_js_syms
+                sym_scan_txt = _strip_js_type_only_imports(txt) if suf in _SCRIPT_SUFFIXES else txt
+                raw_words = names_in(sym_scan_txt, _SYM_WORD_RX, rel_with_signs)
+                if suf in (".py", ".pyi", ".pyw") and not sym_scan_txt.isascii():
+                    from unicodedata import normalize
+                    words = {w if w.isascii() else normalize("NFKC", w) for w in raw_words} - type_only_js_syms
+                else:
+                    words = set(raw_words) - type_only_js_syms
             for w in words:
                 owners = unique_sym_owners.get(w)
                 if not owners:

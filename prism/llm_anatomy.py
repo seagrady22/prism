@@ -38,11 +38,13 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from dataclasses import replace
+from functools import lru_cache
 import math
 from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
+from prism import _native_loader
 from prism._safe_io import files_below
 from prism.autocomplete import scan_open_triads
 from prism.bands import (
@@ -69,6 +71,9 @@ from prism.skeleton import (
     extract_skeleton,
     hydrate_spans,
 )
+
+_ORIG_AST_PARSE = ast.parse
+_ORIG_EXTRACT_SKELETON = extract_skeleton
 
 __all__ = [
     "TRIAD_VERTICES",
@@ -339,6 +344,117 @@ def _id_rx(pattern: str) -> re.Pattern[str]:
     return re.compile(r"(?<![A-Za-z0-9])(?:" + pattern + r")(?![A-Za-z0-9])", re.IGNORECASE)
 
 
+_LLM_RULE_BANDS: tuple[str, ...] = tuple(b for b, _, _ in _LLM_BAND_RULES)
+_LLM_PATH_RXS: tuple[re.Pattern[str], ...] = tuple(p for _, p, _ in _LLM_BAND_RULES)
+_LLM_TIEBREAK_ORDER: tuple[str, ...] = (
+    "UNIT", "INTEGRATION", "TYPES", "MODEL", "CONTRACT", "CONTROLLER",
+    "ARCH", "DOMAIN", "VIEW", "INTERACTION", "PROCESS", "DEVOPS",
+)
+_LLM_TIEBREAK_INDICES: tuple[int, ...] = tuple(_LLM_RULE_BANDS.index(b) for b in _LLM_TIEBREAK_ORDER)
+
+
+def _split_top_level_rx_alts(pat: str) -> list[str]:
+    inner = pat[5:-3]
+    alts: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    for ch in inner:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "|" and depth == 0:
+            alts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    alts.append("".join(cur))
+    return alts
+
+
+def _expand_opt_underscores(s: str) -> list[str]:
+    if "_?" not in s:
+        return [s]
+    i = s.index("_?")
+    rest = _expand_opt_underscores(s[i + 2 :])
+    return [s[:i] + "_" + r for r in rest] + [s[:i] + r for r in rest]
+
+
+_LLM_CONTENT_WORD_DICT: dict[str, int] = {}
+_LLM_CONTENT_PREFIX_RULES: list[tuple[str, int]] = []
+_LLM_CONTENT_RESIDUAL_ALTS: list[tuple[int, str]] = []
+for _bidx, (_bname, _, _crx) in enumerate(_LLM_BAND_RULES):
+    for _alt in _split_top_level_rx_alts(_crx.pattern):
+        if _alt == r"dedup(?:licat\w*)?":
+            _LLM_CONTENT_WORD_DICT["dedup"] = _bidx
+            _LLM_CONTENT_PREFIX_RULES.append(("deduplicat", _bidx))
+            continue
+        _expanded = _expand_opt_underscores(_alt)
+        if all(re.fullmatch(r"[A-Za-z0-9_]+", x) for x in _expanded):
+            for _x in _expanded:
+                _LLM_CONTENT_WORD_DICT[_x.lower()] = _bidx
+        elif all(re.fullmatch(r"[A-Za-z0-9_]+\\w\*", x) for x in _expanded):
+            for _x in _expanded:
+                _LLM_CONTENT_PREFIX_RULES.append((_x[:-3].lower(), _bidx))
+        else:
+            _LLM_CONTENT_RESIDUAL_ALTS.append((_bidx, _alt))
+
+_LLM_CONTENT_WORD_KEYS = _LLM_CONTENT_WORD_DICT.keys()
+_LLM_CONTENT_PREFIX_TUPLE: tuple[tuple[str, int], ...] = tuple(_LLM_CONTENT_PREFIX_RULES)
+_LLM_CONTENT_RESIDUAL_RX: re.Pattern[str] = re.compile(
+    "|".join(f"(?P<R{k}>\\b(?:{alt})\\b)" for k, (_, alt) in enumerate(_LLM_CONTENT_RESIDUAL_ALTS)),
+    re.IGNORECASE,
+)
+_LLM_CONTENT_RESIDUAL_GROUP_TO_BAND: dict[str, int] = {
+    f"R{k}": bidx for k, (bidx, _) in enumerate(_LLM_CONTENT_RESIDUAL_ALTS)
+}
+_LLM_WORD_SCAN_RX: re.Pattern[str] = re.compile(r"\w+")
+_RE_ICASE_NONASCII_TRANS = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s"})
+
+
+def _count_llm_content_hits(text: str) -> list[int]:
+    counts = [0] * 12
+    low = text.lower() if text.isascii() else text.translate(_RE_ICASE_NONASCII_TRANS).lower()
+    wc = Counter(_LLM_WORD_SCAN_RX.findall(low))
+    hits = wc.keys() & _LLM_CONTENT_WORD_KEYS
+    if hits:
+        wdict = _LLM_CONTENT_WORD_DICT
+        for w in hits:
+            counts[wdict[w]] += wc[w]
+    if "quantiz" in low or "deduplicat" in low or "redact" in low or "reproducib" in low:
+        for w, cnt in wc.items():
+            for pref, pb in _LLM_CONTENT_PREFIX_TUPLE:
+                if w.startswith(pref):
+                    counts[pb] += cnt
+                    break
+    if (
+        "@" in low or "swe" in low or "humaneval" in low or "mbpp" in low
+        or "system" in low or "jsonl" in low or "triton" in low or "apache" in low
+        or "cc-" in low or "cc " in low or "red-" in low or "red " in low or "redteam" in low
+    ):
+        gmap = _LLM_CONTENT_RESIDUAL_GROUP_TO_BAND
+        for m in _LLM_CONTENT_RESIDUAL_RX.finditer(text):
+            lg = m.lastgroup
+            if lg is not None:
+                counts[gmap[lg]] += 1
+    return counts
+
+
+@lru_cache(maxsize=4096)
+def _llm_path_hits_cached(p_norm: str) -> tuple[int, ...]:
+    return tuple(len(rx.findall(p_norm)) for rx in _LLM_PATH_RXS)
+
+
+@lru_cache(maxsize=8192)
+def _llm_title_hits_cached(title: str) -> tuple[int, ...]:
+    counts = _count_llm_content_hits(title)
+    for idx, prx in enumerate(_LLM_PATH_RXS):
+        th = len(prx.findall(title))
+        if th:
+            counts[idx] += th
+    return tuple(counts)
+
+
 def infer_llm_band(
     path: str,
     source: str = "",
@@ -349,28 +465,33 @@ def infer_llm_band(
     """Classify an LLM/Dataset/Eval file or skeleton symbol into Prism's 12-band SE EQ."""
     p_norm = path.replace("\\", "/")
     sample = source[:3500]
-    scores: dict[str, int] = {b: 0 for b in SE_BIN_KEYS}
+    scores = [0] * 12
     # When classifying a specific symbol/section (`title` given), temper path weight so
     # inner grader/schema/loss blocks inside an eval/model file resolve to their true band.
     path_w = 2 if title else 4
+    path_cap = 2 if title else 3
     title_w = 5 if title else 3
 
-    for band, path_rx, content_rx in _LLM_BAND_RULES:
-        p_hits = len(path_rx.findall(p_norm))
-        if p_hits:
-            scores[band] += path_w * min(2 if title else 3, p_hits)
-        if title:
-            t_hits = len(content_rx.findall(title)) + len(path_rx.findall(title))
-            if t_hits:
-                scores[band] += title_w * min(3, t_hits)
-        if sample:
-            c_hits = len(content_rx.findall(sample))
-            if c_hits:
-                scores[band] += min(6, c_hits)
+    p_hits = _llm_path_hits_cached(p_norm)
+    for idx, ph in enumerate(p_hits):
+        if ph:
+            scores[idx] += path_w * (path_cap if ph > path_cap else ph)
 
+    if title:
+        for idx, tc in enumerate(_llm_title_hits_cached(title)):
+            if tc:
+                scores[idx] += title_w * (3 if tc > 3 else tc)
+
+    if sample:
+        c_counts = _count_llm_content_hits(sample)
+        for idx, cc in enumerate(c_counts):
+            if cc:
+                scores[idx] += 6 if cc > 6 else cc
+
+    best_score = max(scores)
     # Mild tie-break bias from triad vertex only when signal is otherwise zero/tied
-    v_norm = vertex_hint.strip().lower()
-    if max(scores.values()) == 0:
+    if best_score == 0:
+        v_norm = vertex_hint.strip().lower()
         if v_norm == "eval":
             return "INTEGRATION"
         if v_norm == "dataset":
@@ -378,11 +499,10 @@ def infer_llm_band(
         return "MODEL"
 
     # Prefer Minor (interface/grader/schema) on exact tie to protect seams
-    order = (
-        "UNIT", "INTEGRATION", "TYPES", "MODEL", "CONTRACT", "CONTROLLER",
-        "ARCH", "DOMAIN", "VIEW", "INTERACTION", "PROCESS", "DEVOPS",
-    )
-    return max(order, key=lambda b: (scores[b], -order.index(b)))
+    for idx in _LLM_TIEBREAK_INDICES:
+        if scores[idx] == best_score:
+            return _LLM_RULE_BANDS[idx]
+    return "MODEL"
 
 
 # ------------------------------------------------------------------ 2. Disjoint Skeleton Extraction
@@ -428,6 +548,8 @@ def extract_llm_skeleton(
     *,
     reclassify_bands: bool = True,
     vertex_hint: str = "",
+    raw_events: Sequence[SkeletonEvent] | None = None,
+    _ast_cache: dict[str, ast.Module | None] | None = None,
 ) -> tuple[SkeletonEvent, ...]:
     """Extract lossless disjoint `SkeletonEvent`s from any LLM/Dataset/Eval artifact.
 
@@ -438,26 +560,46 @@ def extract_llm_skeleton(
     if not lines:
         return ()
 
-    p = Path(path)
-    low_name = p.name.lower()
-    suf = p.suffix.lower()
-
-    if low_name.endswith(".wp.txt") or suf == ".wp":
-        raw_evs = extract_whitepaper_skeleton(source, path)
-    elif suf in (".tex", ".latex"):
-        raw_evs = extract_latex_skeleton(source, path)
-    elif suf == ".bib":
-        raw_evs = extract_bibtex_skeleton(source, path)
-    elif suf in _CUDA_SUFFIXES:
-        raw_evs = extract_cpp_skeleton(source, path)
-    elif suf in _YAML_SUFFIXES:
-        raw_evs = extract_yaml_skeleton(source, path)
-    elif suf in SUPPORTED_SKELETON_SUFFIXES:
-        raw_evs = extract_skeleton(source, path)
+    if raw_events is not None:
+        clean_evs = tuple(raw_events)
     else:
-        return ()
+        p = Path(path)
+        low_name = p.name.lower()
+        suf = p.suffix.lower()
 
-    clean_evs = _enforce_disjoint_events(raw_evs, len(lines))
+        if low_name.endswith(".wp.txt") or suf == ".wp":
+            raw_evs = extract_whitepaper_skeleton(source, path)
+        elif suf in (".tex", ".latex"):
+            raw_evs = extract_latex_skeleton(source, path)
+        elif suf == ".bib":
+            raw_evs = extract_bibtex_skeleton(source, path)
+        elif suf in _CUDA_SUFFIXES:
+            raw_evs = extract_cpp_skeleton(source, path)
+        elif suf in _YAML_SUFFIXES:
+            raw_evs = extract_yaml_skeleton(source, path)
+        elif suf in SUPPORTED_SKELETON_SUFFIXES:
+            tree: ast.Module | None = None
+            if suf in (".py", ".pyw") and _ast_cache is not None and not source.startswith("\ufeff"):
+                if path in _ast_cache:
+                    tree = _ast_cache[path]
+                else:
+                    # Keep _ast_cache lazy when Stage 4 C++20 is loaded so extract_python_skeleton
+                    # hits native C++20 directly instead of eagerly paying Python ast.parse() up front.
+                    if _native_loader.get_stage4_lib() is None or ast.parse is not _ORIG_AST_PARSE:
+                        try:
+                            tree = ast.parse(source, filename=path)
+                        except (SyntaxError, ValueError, RecursionError, MemoryError):
+                            tree = None
+                        _ast_cache[path] = tree
+            if tree is not None and extract_skeleton is _ORIG_EXTRACT_SKELETON:
+                raw_evs = extract_skeleton(source, path, tree=tree)
+            else:
+                raw_evs = extract_skeleton(source, path)
+        else:
+            return ()
+
+        clean_evs = _enforce_disjoint_events(raw_evs, len(lines))
+
     return _with_llm_bands(clean_evs, lines, path, vertex_hint) if reclassify_bands else clean_evs
 
 
@@ -465,11 +607,81 @@ def _with_llm_bands(
     events: Sequence[SkeletonEvent], lines: Sequence[str], path: str, vertex_hint: str
 ) -> tuple[SkeletonEvent, ...]:
     """The entries of one file, each on its band of the 12-band LLM/Dataset/Eval SE EQ."""
+    clean_evs = tuple(events)
+    llm_bands: list[str] | None = None
+    if clean_evs:
+        from prism._native_loader import (
+            PRISM_OK,
+            SE_BAND_NAMES,
+            PackedBytesArena,
+            PrismBytes,
+            get_native_lib,
+        )
+        import ctypes
+        lib = get_native_lib()
+        if lib is not None:
+            m = len(clean_evs)
+            try:
+                arena = PackedBytesArena()
+                p_idx = arena.add(path.encode("utf-8"))
+                v_idx = arena.add((vertex_hint or "").encode("utf-8"))
+                body_idxs: list[int] = []
+                title_idxs: list[int] = []
+                for ev in clean_evs:
+                    body = "\n".join(lines[ev.start_line - 1 : ev.end_line])[:3500]
+                    body_idxs.append(arena.add(body.encode("utf-8")))
+                    title_idxs.append(arena.add(ev.signature.encode("utf-8")))
+                spans, keep = arena.finalize()
+                p_b = spans[p_idx]
+                v_b = spans[v_idx]
+                paths_a = (PrismBytes * m)()
+                srcs_a = (PrismBytes * m)()
+                titles_a = (PrismBytes * m)()
+                vhints_a = (PrismBytes * m)()
+                out_ids = (ctypes.c_uint8 * m)()
+                for i in range(m):
+                    paths_a[i] = p_b
+                    srcs_a[i] = spans[body_idxs[i]]
+                    titles_a[i] = spans[title_idxs[i]]
+                    vhints_a[i] = v_b
+                if lib.prism_infer_llm_band_batch(paths_a, srcs_a, titles_a, vhints_a, m, out_ids) == PRISM_OK:
+                    ids = [int(out_ids[i]) for i in range(m)]
+                    if all(bid < len(SE_BAND_NAMES) for bid in ids):
+                        llm_bands = [SE_BAND_NAMES[bid] for bid in ids]
+                _ = keep
+            except UnicodeEncodeError:
+                llm_bands = None
+
     reclassified: list[SkeletonEvent] = []
-    for ev in events:
-        body = "\n".join(lines[ev.start_line - 1 : ev.end_line])
-        llm_band = infer_llm_band(path, body, title=ev.signature, vertex_hint=vertex_hint)
-        reclassified.append(replace(ev, band=llm_band))
+    for idx, ev in enumerate(clean_evs):
+        if llm_bands is not None:
+            llm_band = llm_bands[idx]
+        else:
+            body = "\n".join(lines[ev.start_line - 1 : ev.end_line])
+            llm_band = infer_llm_band(path, body, title=ev.signature, vertex_hint=vertex_hint)
+        if llm_band == ev.band:
+            reclassified.append(ev)
+        else:
+            reclassified.append(
+                SkeletonEvent(
+                    event_id=ev.event_id,
+                    path=ev.path,
+                    start_line=ev.start_line,
+                    end_line=ev.end_line,
+                    kind=ev.kind,
+                    band=llm_band,
+                    signature=ev.signature,
+                    raw_tokens=ev.raw_tokens,
+                    stub_tokens=ev.stub_tokens,
+                    addr_tokens=ev.addr_tokens,
+                    novelty_crest=ev.novelty_crest,
+                    section_progress=ev.section_progress,
+                    full_tokens=ev.full_tokens,
+                    relative_tier=ev.relative_tier,
+                    body_terms=ev.body_terms,
+                    container_end_line=ev.container_end_line,
+                )
+            )
     return tuple(reclassified)
 
 
@@ -538,17 +750,18 @@ def _first_match_line(src: str, m: re.Match[str] | None) -> int:
     return src[: m.start()].count("\n") + 1
 
 
-def _scan_py_unsafe_exec(src: str) -> tuple[str, int, str] | None:
+def _scan_py_unsafe_exec(src: str, *, tree: ast.Module | None = None) -> tuple[str, int, str] | None:
     """AST-based detector for builtin `exec()`/`eval()` or `subprocess(..., shell=True)`.
 
     Ignores locally shadowed names (e.g. `eval = HealthBenchEval(...); eval(sampler)`)
     and benign fixed-command subprocess probes (e.g. `subprocess.check_output(['which', 'python'])`).
     Returns `(kind, lineno, evidence)` or `None`.
     """
-    try:
-        tree = ast.parse(src)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return None
+    if tree is None:
+        try:
+            tree = ast.parse(src)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return None
 
     shadowed: set[str] = set()
     for node in ast.walk(tree):
@@ -583,13 +796,14 @@ def _scan_py_unsafe_exec(src: str) -> tuple[str, int, str] | None:
     return None
 
 
-def _py_docstring_lines(src: str) -> set[int]:
+def _py_docstring_lines(src: str, *, tree: ast.Module | None = None) -> set[int]:
     """Return 1-based line numbers belonging solely to module/class/function docstrings."""
     doc_lines: set[int] = set()
-    try:
-        tree = ast.parse(src)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return doc_lines
+    if tree is None:
+        try:
+            tree = ast.parse(src)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return doc_lines
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             if node.body and isinstance(node.body[0], ast.Expr):
@@ -602,11 +816,309 @@ def _py_docstring_lines(src: str) -> set[int]:
     return doc_lines
 
 
+def _scan_eval_one_py(
+    path: str,
+    src: str,
+    guard_ledger: Any,
+    _ast_cache: dict[str, ast.Module | None] | None,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    p_norm = path.replace("\\", "/")
+    suf = Path(p_norm).suffix.lower()
+    if suf not in (".py", ".pyw", ".yaml", ".yml", ".js", ".ts", ".mjs", ".sh"):
+        return out
+    is_eval_context = bool(_EVAL_FILE_HINT_RX.search(p_norm)) or (
+        "lm_eval" in src[:1200] or "exact_match" in src[:2000] or "score(" in src[:2000]
+    )
+    if not is_eval_context:
+        return out
+    low_parts = [pt.lower() for pt in p_norm.split("/")]
+    is_self_test = any(pt in ("tests", "test", "unit_tests") for pt in low_parts[:-1]) or low_parts[-1].startswith("test_")
+    if is_self_test:
+        return out
+
+    guard_src = src
+    if suf in (".py", ".pyw"):
+        from prism.skeleton_types import strip_py_comments as _strip_py_comments
+
+        guard_src = _strip_py_comments(src)
+
+    def _guard_trusted(rule_id: str) -> bool:
+        return True if guard_ledger is None else bool(guard_ledger.is_trusted(rule_id))
+
+    raw_robust = bool(_ROBUST_GRADER_RX.search(guard_src))
+    has_robust = raw_robust and _guard_trusted("eval_robust_grader_guard")
+    robust_note = " [guard disqualified: eval_robust_grader_guard]" if (raw_robust and not has_robust) else ""
+
+    m_brittle = _BRITTLE_GRADER_RX.search(src)
+    if m_brittle and not has_robust:
+        out.append(
+            {
+                "scar_type": "brittle_regex_or_string_grader",
+                "severity": "high",
+                "file": p_norm,
+                "line": _first_match_line(src, m_brittle),
+                "evidence": _snip(m_brittle.group(0), 80),
+                "detail": (
+                    "Grader/task relies on brittle regex or exact-string matching without "
+                    "AST, symbolic equivalence, or execution verification" + robust_note
+                ),
+            }
+        )
+
+    if suf in (".py", ".pyw"):
+        cached_py_tree: ast.Module | None = None
+        has_cached_py = False
+        if _ast_cache is not None and path in _ast_cache:
+            cached_py_tree = _ast_cache[path]
+            has_cached_py = True
+        exec_hit = (
+            None
+            if (has_cached_py and cached_py_tree is None)
+            else _scan_py_unsafe_exec(src, tree=cached_py_tree)
+        )
+        raw_os_sandbox = bool(_OS_SANDBOX_GUARD_RX.search(guard_src))
+        has_os_sandbox = raw_os_sandbox and _guard_trusted("eval_os_sandbox_guard")
+        if exec_hit and _GENERATED_CODE_CTX_RX.search(src) and not has_os_sandbox:
+            kind, lineno, ev_txt = exec_hit
+            sandbox_note = " [guard disqualified: eval_os_sandbox_guard]" if (raw_os_sandbox and not has_os_sandbox) else ""
+            if kind == "inproc_exec" and _INPROC_MONKEYPATCH_RX.search(guard_src):
+                out.append(
+                    {
+                        "scar_type": "inprocess_monkeypatch_sandbox",
+                        "severity": "high",
+                        "file": p_norm,
+                        "line": lineno,
+                        "evidence": ev_txt,
+                        "detail": (
+                            "Executes candidate code via in-process exec()/eval() guarded only by "
+                            "Python-level monkey-patching/rlimit instead of OS/container sandbox" + sandbox_note
+                        ),
+                    }
+                )
+            else:
+                out.append(
+                    {
+                        "scar_type": "unsandboxed_code_execution",
+                        "severity": "critical" if kind == "inproc_exec" else "high",
+                        "file": p_norm,
+                        "line": lineno,
+                        "evidence": ev_txt,
+                        "detail": (
+                            "Executes untrusted/candidate code via builtin exec()/eval() or "
+                            "dynamic shell=True subprocess without container/OS sandbox isolation" + sandbox_note
+                        ),
+                    }
+                )
+
+    if not _SEED_OR_PASSK_RX.search(src):
+        for idx, ln in enumerate(src.splitlines(), start=1):
+            code_part = ln.split("#", 1)[0]
+            m_temp = _NONDET_TEMP_RX.search(code_part)
+            if m_temp:
+                out.append(
+                    {
+                        "scar_type": "nondeterministic_eval_config",
+                        "severity": "medium",
+                        "file": p_norm,
+                        "line": idx,
+                        "evidence": _snip(m_temp.group(0), 80),
+                        "detail": (
+                            "Non-zero sampling temperature or do_sample=True configured with no explicit "
+                            "seed or multi-sample pass@k/repeats variance control"
+                        ),
+                    }
+                )
+                break
+
+    if not has_robust:
+        if suf in (".py", ".pyw"):
+            doc_tree = _ast_cache.get(path) if _ast_cache is not None else None
+            doc_lines = _py_docstring_lines(src, tree=doc_tree)
+            for idx, ln in enumerate(src.splitlines(), start=1):
+                if idx in doc_lines or ln.lstrip().startswith("#"):
+                    continue
+                m_fmt = _FORMAT_TRIVIA_RX.search(ln)
+                if m_fmt and _PY_ASSERT_OR_PARSE_LINE_RX.search(ln):
+                    out.append(
+                        {
+                            "scar_type": "prompt_format_trivia_assertion",
+                            "severity": "medium",
+                            "file": p_norm,
+                            "line": idx,
+                            "evidence": _snip(m_fmt.group(0), 80),
+                            "detail": (
+                                "Grader checks rigid prompt-wrapper formatting (e.g., 'Final Answer:', "
+                                "'####', markdown fences, or XML tags) without semantic fallback" + robust_note
+                            ),
+                        }
+                    )
+                    break
+        else:
+            m_fmt = _FORMAT_TRIVIA_RX.search(src)
+            if m_fmt:
+                out.append(
+                    {
+                        "scar_type": "prompt_format_trivia_assertion",
+                        "severity": "medium",
+                        "file": p_norm,
+                        "line": _first_match_line(src, m_fmt),
+                        "evidence": _snip(m_fmt.group(0), 80),
+                        "detail": (
+                            "Task config checks rigid prompt-wrapper formatting (e.g., 'Final Answer:', "
+                            "'####', markdown fences, or XML tags) without semantic fallback" + robust_note
+                        ),
+                    }
+                )
+    return out
+
+
+def _scan_eval_native(
+    sorted_items: list[tuple[str, str]],
+    guard_ledger: Any,
+    _ast_cache: dict[str, ast.Module | None] | None,
+    _fused_ctx: tuple[Any, list[str], dict[str, int]] | None,
+) -> list[dict[str, Any]] | None:
+    import ctypes
+    from prism._native_loader import (
+        EVAL_F_OS_SANDBOX_TRUSTED,
+        EVAL_F_ROBUST_TRUSTED,
+        PRISM_NONE_U32,
+        PRISM_OK,
+        PrismEvalBatchOut,
+        get_stage4_lib,
+        host_py_parse_flags,
+        pack_raw_py_files,
+    )
+
+    lib = get_stage4_lib()
+    if lib is None or ast.parse is not _ORIG_AST_PARSE or not hasattr(lib, "prism_scan_eval_scars_fused"):
+        return None
+    if not sorted_items:
+        return []
+    files_arr, keep, ok_idx, fail_idx = pack_raw_py_files(sorted_items, host_py_parse_flags())
+    m = len(ok_idx)
+    if m == 0:
+        return None
+    ledger_flags = 0
+    if guard_ledger is None or bool(guard_ledger.is_trusted("eval_robust_grader_guard")):
+        ledger_flags |= EVAL_F_ROBUST_TRUSTED
+    if guard_ledger is None or bool(guard_ledger.is_trusted("eval_os_sandbox_guard")):
+        ledger_flags |= EVAL_F_OS_SANDBOX_TRUSTED
+    py_batch = None
+    idx_arr = None
+    if _fused_ctx is not None:
+        py_batch, _, py_idx_map = _fused_ctx
+        idx_arr = (ctypes.c_uint32 * m)()
+        for fi, orig_i in enumerate(ok_idx):
+            idx_arr[fi] = py_idx_map.get(sorted_items[orig_i][0], PRISM_NONE_U32)
+    status_arr = (ctypes.c_uint8 * m)()
+    out = PrismEvalBatchOut(struct_size=ctypes.sizeof(PrismEvalBatchOut))
+    findings: list[dict[str, Any]] = []
+    try:
+        st = lib.prism_scan_eval_scars_fused(files_arr, m, ledger_flags, py_batch, idx_arr, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
+        sbuf = out.str_buf
+        slen = int(out.str_len)
+        raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
+        for i in range(out.count):
+            it = out.items[i]
+            if status_arr[it.file_index] != 0:
+                continue
+            p_norm = sorted_items[ok_idx[it.file_index]][0].replace("\\", "/")
+            ev_txt = raw[it.ev_off : it.ev_off + it.ev_len].decode("utf-8") if it.ev_len else ""
+            rnote = " [guard disqualified: eval_robust_grader_guard]" if (it.note_flags & 1) else ""
+            snote = " [guard disqualified: eval_os_sandbox_guard]" if (it.note_flags & 2) else ""
+            ln = int(it.line)
+            k = it.kind
+            if k == 0:
+                findings.append({
+                    "scar_type": "brittle_regex_or_string_grader",
+                    "severity": "high",
+                    "file": p_norm,
+                    "line": ln,
+                    "evidence": ev_txt,
+                    "detail": (
+                        "Grader/task relies on brittle regex or exact-string matching without "
+                        "AST, symbolic equivalence, or execution verification" + rnote
+                    ),
+                })
+            elif k == 1:
+                findings.append({
+                    "scar_type": "inprocess_monkeypatch_sandbox",
+                    "severity": "high",
+                    "file": p_norm,
+                    "line": ln,
+                    "evidence": ev_txt,
+                    "detail": (
+                        "Executes candidate code via in-process exec()/eval() guarded only by "
+                        "Python-level monkey-patching/rlimit instead of OS/container sandbox" + snote
+                    ),
+                })
+            elif k in (2, 3):
+                findings.append({
+                    "scar_type": "unsandboxed_code_execution",
+                    "severity": "critical" if k == 2 else "high",
+                    "file": p_norm,
+                    "line": ln,
+                    "evidence": ev_txt,
+                    "detail": (
+                        "Executes untrusted/candidate code via builtin exec()/eval() or "
+                        "dynamic shell=True subprocess without container/OS sandbox isolation" + snote
+                    ),
+                })
+            elif k == 4:
+                findings.append({
+                    "scar_type": "nondeterministic_eval_config",
+                    "severity": "medium",
+                    "file": p_norm,
+                    "line": ln,
+                    "evidence": ev_txt,
+                    "detail": (
+                        "Non-zero sampling temperature or do_sample=True configured with no explicit "
+                        "seed or multi-sample pass@k/repeats variance control"
+                    ),
+                })
+            else:
+                if Path(p_norm).suffix.lower() in (".py", ".pyw"):
+                    det = (
+                        "Grader checks rigid prompt-wrapper formatting (e.g., 'Final Answer:', "
+                        "'####', markdown fences, or XML tags) without semantic fallback" + rnote
+                    )
+                else:
+                    det = (
+                        "Task config checks rigid prompt-wrapper formatting (e.g., 'Final Answer:', "
+                        "'####', markdown fences, or XML tags) without semantic fallback" + rnote
+                    )
+                findings.append({
+                    "scar_type": "prompt_format_trivia_assertion",
+                    "severity": "medium",
+                    "file": p_norm,
+                    "line": ln,
+                    "evidence": ev_txt,
+                    "detail": det,
+                })
+    finally:
+        lib.prism_free_eval_batch(ctypes.byref(out))
+    _ = keep
+    for fi in range(m):
+        if status_arr[fi] != 0:
+            p, s = sorted_items[ok_idx[fi]]
+            findings.extend(_scan_eval_one_py(p, s, guard_ledger, _ast_cache))
+    for orig_i in fail_idx:
+        p, s = sorted_items[orig_i]
+        findings.extend(_scan_eval_one_py(p, s, guard_ledger, _ast_cache))
+    return findings
+
+
 def scan_eval_grader_scars(
     sources_by_path: Mapping[str, str],
     *,
     max_findings: int = 40,
     guard_ledger: Any = None,
+    _ast_cache: dict[str, ast.Module | None] | None = None,
+    _fused_ctx: tuple[Any, list[str], dict[str, int]] | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 Deterministic Eval Grader Scar Scanner (zero LLM calls).
 
@@ -619,153 +1131,15 @@ def scan_eval_grader_scars(
       - `nondeterministic_eval_config`: `temperature > 0` or `do_sample=True` without seed or pass@k
       - `prompt_format_trivia_assertion`: grader asserting wrapper/tag/fence trivia without semantic fallback
     """
-    findings: list[dict[str, Any]] = []
     severity_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-
-    for path, src in sorted(sources_by_path.items()):
-        p_norm = path.replace("\\", "/")
-        suf = Path(p_norm).suffix.lower()
-        if suf not in (".py", ".pyw", ".yaml", ".yml", ".js", ".ts", ".mjs", ".sh"):
-            continue
-        is_eval_context = bool(_EVAL_FILE_HINT_RX.search(p_norm)) or (
-            "lm_eval" in src[:1200] or "exact_match" in src[:2000] or "score(" in src[:2000]
-        )
-        if not is_eval_context:
-            continue
-        low_parts = [pt.lower() for pt in p_norm.split("/")]
-        is_self_test = any(pt in ("tests", "test", "unit_tests") for pt in low_parts[:-1]) or low_parts[-1].startswith("test_")
-        if is_self_test:
-            continue
-
-        guard_src = src
-        if suf in (".py", ".pyw"):
-            from prism.skeleton_types import strip_py_comments as _strip_py_comments
-
-            guard_src = _strip_py_comments(src)
-
-        def _guard_trusted(rule_id: str) -> bool:
-            return True if guard_ledger is None else bool(guard_ledger.is_trusted(rule_id))
-
-        raw_robust = bool(_ROBUST_GRADER_RX.search(guard_src))
-        has_robust = raw_robust and _guard_trusted("eval_robust_grader_guard")
-        robust_note = " [guard disqualified: eval_robust_grader_guard]" if (raw_robust and not has_robust) else ""
-
-        # 1. Brittle regex / exact-string grader
-        m_brittle = _BRITTLE_GRADER_RX.search(src)
-        if m_brittle and not has_robust:
-            findings.append(
-                {
-                    "scar_type": "brittle_regex_or_string_grader",
-                    "severity": "high",
-                    "file": p_norm,
-                    "line": _first_match_line(src, m_brittle),
-                    "evidence": _snip(m_brittle.group(0), 80),
-                    "detail": (
-                        "Grader/task relies on brittle regex or exact-string matching without "
-                        "AST, symbolic equivalence, or execution verification" + robust_note
-                    ),
-                }
-            )
-
-        # 2. AST-verified unsandboxed / monkeypatch-only execution of generated code
-        if suf in (".py", ".pyw"):
-            exec_hit = _scan_py_unsafe_exec(src)
-            raw_os_sandbox = bool(_OS_SANDBOX_GUARD_RX.search(guard_src))
-            has_os_sandbox = raw_os_sandbox and _guard_trusted("eval_os_sandbox_guard")
-            if exec_hit and _GENERATED_CODE_CTX_RX.search(src) and not has_os_sandbox:
-                kind, lineno, ev_txt = exec_hit
-                sandbox_note = " [guard disqualified: eval_os_sandbox_guard]" if (raw_os_sandbox and not has_os_sandbox) else ""
-                if kind == "inproc_exec" and _INPROC_MONKEYPATCH_RX.search(guard_src):
-                    findings.append(
-                        {
-                            "scar_type": "inprocess_monkeypatch_sandbox",
-                            "severity": "high",
-                            "file": p_norm,
-                            "line": lineno,
-                            "evidence": ev_txt,
-                            "detail": (
-                                "Executes candidate code via in-process exec()/eval() guarded only by "
-                                "Python-level monkey-patching/rlimit instead of OS/container sandbox" + sandbox_note
-                            ),
-                        }
-                    )
-                else:
-                    findings.append(
-                        {
-                            "scar_type": "unsandboxed_code_execution",
-                            "severity": "critical" if kind == "inproc_exec" else "high",
-                            "file": p_norm,
-                            "line": lineno,
-                            "evidence": ev_txt,
-                            "detail": (
-                                "Executes untrusted/candidate code via builtin exec()/eval() or "
-                                "dynamic shell=True subprocess without container/OS sandbox isolation" + sandbox_note
-                            ),
-                        }
-                    )
-
-        # 3. Non-deterministic eval sampling config without seed or multi-sample pass@k
-        #    (skip commented-out lines like `# temperature=0.7`)
-        if not _SEED_OR_PASSK_RX.search(src):
-            for idx, ln in enumerate(src.splitlines(), start=1):
-                code_part = ln.split("#", 1)[0]
-                m_temp = _NONDET_TEMP_RX.search(code_part)
-                if m_temp:
-                    findings.append(
-                        {
-                            "scar_type": "nondeterministic_eval_config",
-                            "severity": "medium",
-                            "file": p_norm,
-                            "line": idx,
-                            "evidence": _snip(m_temp.group(0), 80),
-                            "detail": (
-                                "Non-zero sampling temperature or do_sample=True configured with no explicit "
-                                "seed or multi-sample pass@k/repeats variance control"
-                            ),
-                        }
-                    )
-                    break
-
-        # 4. Prompt-format trivia assertions (exclude Python docstrings!)
-        if not has_robust:
-            if suf in (".py", ".pyw"):
-                doc_lines = _py_docstring_lines(src)
-                for idx, ln in enumerate(src.splitlines(), start=1):
-                    if idx in doc_lines or ln.lstrip().startswith("#"):
-                        continue
-                    m_fmt = _FORMAT_TRIVIA_RX.search(ln)
-                    if m_fmt and _PY_ASSERT_OR_PARSE_LINE_RX.search(ln):
-                        findings.append(
-                            {
-                                "scar_type": "prompt_format_trivia_assertion",
-                                "severity": "medium",
-                                "file": p_norm,
-                                "line": idx,
-                                "evidence": _snip(m_fmt.group(0), 80),
-                                "detail": (
-                                    "Grader checks rigid prompt-wrapper formatting (e.g., 'Final Answer:', "
-                                    "'####', markdown fences, or XML tags) without semantic fallback" + robust_note
-                                ),
-                            }
-                        )
-                        break
-            else:
-                m_fmt = _FORMAT_TRIVIA_RX.search(src)
-                if m_fmt:
-                    findings.append(
-                        {
-                            "scar_type": "prompt_format_trivia_assertion",
-                            "severity": "medium",
-                            "file": p_norm,
-                            "line": _first_match_line(src, m_fmt),
-                            "evidence": _snip(m_fmt.group(0), 80),
-                            "detail": (
-                                "Task config checks rigid prompt-wrapper formatting (e.g., 'Final Answer:', "
-                                "'####', markdown fences, or XML tags) without semantic fallback" + robust_note
-                            ),
-                        }
-                    )
-
+    sorted_items = sorted(sources_by_path.items())
+    native_res = _scan_eval_native(sorted_items, guard_ledger, _ast_cache, _fused_ctx)
+    if native_res is not None:
+        native_res.sort(key=lambda r: (severity_rank.get(r["severity"], 9), r["scar_type"], r["file"], r["line"]))
+        return native_res[:max_findings]
+    findings: list[dict[str, Any]] = []
+    for path, src in sorted_items:
+        findings.extend(_scan_eval_one_py(path, src, guard_ledger, _ast_cache))
     findings.sort(key=lambda r: (severity_rank.get(r["severity"], 9), r["scar_type"], r["file"], r["line"]))
     return findings[:max_findings]
 
@@ -843,10 +1217,269 @@ _PROVENANCE_SIGNAL_RX = re.compile(
 )
 
 
+_DECONTAM_NEEDLES: tuple[str, ...] = (
+    "contaminat",
+    "benchmark_filter",
+    "eval_overlap",
+    "canary",
+    "test_set_overlap",
+)
+_DECONTAM_GRAM_NEEDLES: tuple[str, ...] = (
+    "gram_overlap",
+    "13-gram", "13_gram", "13 gram", "13gram",
+    "8-gram", "8_gram", "8 gram", "8gram",
+)
+_SYNTH_NEEDLES: tuple[str, ...] = (
+    "synth",
+    "instruct",
+    "magpie",
+    "teacher",
+    "distill",
+    "cosmopedia",
+    "textbooks",
+    "generated",
+)
+
+
+def _scan_dataset_one_py(
+    path: str,
+    src: str,
+    _ast_cache: dict[str, ast.Module | None] | None,
+) -> tuple[bool, bool, bool, bool, set[str], list[dict[str, Any]]]:
+    p_norm = path.replace("\\", "/")
+    low_parts = [pt.lower() for pt in p_norm.split("/")]
+    is_test = any(pt in ("tests", "test") for pt in low_parts[:-1]) or low_parts[-1].startswith("test_")
+    suf = Path(p_norm).suffix.lower()
+    if is_test or suf in (".md", ".markdown", ".rst", ".txt"):
+        return False, False, False, False, set(), []
+    src_low = src.lower() if src.isascii() else src.translate(_RE_ICASE_NONASCII_TRANS).lower()
+    is_pipe = (
+        bool(_DATA_PIPELINE_PATH_RX.search(p_norm))
+        or bool(_DATA_PIPELINE_HINT_RX.search(src[:1500]))
+        or (bool(_GENERIC_PIPELINE_PATH_RX.search(p_norm)) and bool(_GENERIC_PIPELINE_CORPUS_CTX_RX.search(src[:2500])))
+    )
+    has_dedup = bool(_DEDUP_SIGNAL_RX.search(src))
+    decontam_hit = "decontam" in p_norm.lower()
+    if not decontam_hit:
+        if any(k in src_low for k in _DECONTAM_NEEDLES) or (
+            "gram" in src_low and any(k in src_low for k in _DECONTAM_GRAM_NEEDLES)
+        ):
+            decontam_hit = bool(_DECONTAM_SIGNAL_RX.search(src))
+    benches: set[str] = set()
+    if decontam_hit:
+        for bname, brx in CANONICAL_BENCHMARKS:
+            if brx.search(src):
+                benches.add(bname)
+    has_pii = False
+    file_findings: list[dict[str, Any]] = []
+    if _PII_FILE_RX.search(p_norm) or ("pii" in src_low[:1500] and "re.compile" in src):
+        has_pii = True
+        present_cls = [k for k, rx in _PII_CLASSES.items() if rx.search(src)]
+        missing_cls = [k for k in _PII_CLASSES if k not in present_cls]
+        if present_cls and ("api_key_secret" in missing_cls or len(missing_cls) >= 3):
+            m_pii = _PII_FILE_RX.search(src)
+            file_findings.append(
+                {
+                    "scar_type": "unguarded_pii_or_secret_regex_gap",
+                    "severity": "high" if "api_key_secret" in missing_cls else "medium",
+                    "file": p_norm,
+                    "line": _first_match_line(src, m_pii),
+                    "covered_classes": present_cls,
+                    "missing_classes": missing_cls,
+                    "detail": (
+                        f"PII/redaction scrubber covers {', '.join(present_cls)} but misses "
+                        f"{', '.join(missing_cls)}"
+                    ),
+                }
+            )
+        if suf in (".py", ".pyw"):
+            m_bs = _NONRAW_REGEX_BACKSPACE_RX.search(src)
+            if m_bs:
+                file_findings.append(
+                    {
+                        "scar_type": "pii_regex_unescaped_backspace",
+                        "severity": "high",
+                        "file": p_norm,
+                        "line": _first_match_line(src, m_bs),
+                        "evidence": _snip(m_bs.group(0), 80),
+                        "detail": (
+                            "Non-raw string passed to re.compile() contains single-backslash '\\b' "
+                            "(compiled as ASCII 0x08 backspace instead of word boundary)"
+                        ),
+                    }
+                )
+    if suf in (".py", ".pyw", ".rs", ".yaml", ".yml", ".json", ".sh", ".ts", ".js"):
+        m_synth = (
+            _SYNTHETIC_SIGNAL_RX.search(src)
+            if any(k in src_low for k in _SYNTH_NEEDLES)
+            else None
+        )
+        if m_synth and not _PROVENANCE_SIGNAL_RX.search(src):
+            match_ln = _first_match_line(src, m_synth)
+            skip_marker_const = False
+            if suf in (".py", ".pyw"):
+                try:
+                    _tree = (
+                        _ast_cache[path]
+                        if (_ast_cache is not None and path in _ast_cache)
+                        else ast.parse(src)
+                    )
+                    if _tree is not None:
+                        for _node in ast.walk(_tree):
+                            if isinstance(_node, (ast.Assign, ast.AnnAssign)):
+                                _end = getattr(_node, "end_lineno", _node.lineno)
+                                if _node.lineno <= match_ln <= _end:
+                                    _tgts = _node.targets if isinstance(_node, ast.Assign) else [_node.target]
+                                    if any(
+                                        isinstance(_t, ast.Name)
+                                        and any(k in _t.id.upper() for k in ("HINT", "MARKER", "PATTERN", "_RX", "REGEX"))
+                                        for _t in _tgts
+                                    ):
+                                        skip_marker_const = True
+                                        break
+                except (SyntaxError, ValueError, RecursionError, MemoryError):
+                    pass
+            if not skip_marker_const:
+                file_findings.append(
+                    {
+                        "scar_type": "untracked_synthetic_feedback_loop",
+                        "severity": "high",
+                        "file": p_norm,
+                        "line": match_ln,
+                        "evidence": _snip(m_synth.group(0), 80),
+                        "detail": (
+                            "Synthetic/distilled training data referenced without provenance, "
+                            "generator_model, or recursion/lineage tracking (model-collapse risk)"
+                        ),
+                    }
+                )
+    return is_pipe, has_dedup, decontam_hit, has_pii, benches, file_findings
+
+
+def _scan_dataset_native(
+    sorted_items: list[tuple[str, str]],
+    _ast_cache: dict[str, ast.Module | None] | None,
+    _fused_ctx: tuple[Any, list[str], dict[str, int]] | None,
+) -> tuple[bool, bool, bool, bool, int | None, set[str], list[dict[str, Any]]] | None:
+    import ctypes
+    from prism._native_loader import (
+        CANONICAL_BENCH_NAMES,
+        PII_CLASS_NAMES,
+        PRISM_NONE_U32,
+        PRISM_OK,
+        PrismDatasetBatchOut,
+        get_stage4_lib,
+        host_py_parse_flags,
+        pack_raw_py_files,
+    )
+
+    lib = get_stage4_lib()
+    if lib is None or ast.parse is not _ORIG_AST_PARSE or not hasattr(lib, "prism_scan_dataset_scars_fused"):
+        return None
+    if not sorted_items:
+        return False, False, False, False, None, set(), []
+    files_arr, keep, ok_idx, fail_idx = pack_raw_py_files(sorted_items, host_py_parse_flags())
+    m = len(ok_idx)
+    if m == 0:
+        return None
+    py_batch = None
+    idx_arr = None
+    if _fused_ctx is not None:
+        py_batch, _, py_idx_map = _fused_ctx
+        idx_arr = (ctypes.c_uint32 * m)()
+        for fi, orig_i in enumerate(ok_idx):
+            idx_arr[fi] = py_idx_map.get(sorted_items[orig_i][0], PRISM_NONE_U32)
+    status_arr = (ctypes.c_uint8 * m)()
+    out = PrismDatasetBatchOut(struct_size=ctypes.sizeof(PrismDatasetBatchOut))
+    findings: list[dict[str, Any]] = []
+    try:
+        st = lib.prism_scan_dataset_scars_fused(files_arr, m, py_batch, idx_arr, ctypes.byref(out), status_arr)
+        if st != PRISM_OK:
+            return None
+        has_dedup = bool(out.has_any_dedup)
+        has_decontam = bool(out.has_any_decontam)
+        has_pii = bool(out.has_any_pii)
+        bmask = int(out.decontam_bench_mask)
+        benches = {CANONICAL_BENCH_NAMES[b] for b in range(12) if bmask & (1 << b)}
+        first_pipe: int | None = ok_idx[out.first_pipeline_file_idx] if out.has_pipeline_file else None
+        sbuf = out.str_buf
+        slen = int(out.str_len)
+        raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
+        for i in range(out.count):
+            it = out.items[i]
+            if status_arr[it.file_index] != 0:
+                continue
+            p_norm = sorted_items[ok_idx[it.file_index]][0].replace("\\", "/")
+            ln = int(it.line)
+            if it.kind == 0:
+                pm = int(it.pii_present_mask)
+                present_cls = [PII_CLASS_NAMES[c] for c in range(6) if pm & (1 << c)]
+                missing_cls = [PII_CLASS_NAMES[c] for c in range(6) if not (pm & (1 << c))]
+                findings.append({
+                    "scar_type": "unguarded_pii_or_secret_regex_gap",
+                    "severity": "high" if "api_key_secret" in missing_cls else "medium",
+                    "file": p_norm,
+                    "line": ln,
+                    "covered_classes": present_cls,
+                    "missing_classes": missing_cls,
+                    "detail": (
+                        f"PII/redaction scrubber covers {', '.join(present_cls)} but misses "
+                        f"{', '.join(missing_cls)}"
+                    ),
+                })
+            elif it.kind == 1:
+                ev_txt = raw[it.ev_off : it.ev_off + it.ev_len].decode("utf-8") if it.ev_len else ""
+                findings.append({
+                    "scar_type": "pii_regex_unescaped_backspace",
+                    "severity": "high",
+                    "file": p_norm,
+                    "line": ln,
+                    "evidence": ev_txt,
+                    "detail": (
+                        "Non-raw string passed to re.compile() contains single-backslash '\\b' "
+                        "(compiled as ASCII 0x08 backspace instead of word boundary)"
+                    ),
+                })
+            else:
+                ev_txt = raw[it.ev_off : it.ev_off + it.ev_len].decode("utf-8") if it.ev_len else ""
+                findings.append({
+                    "scar_type": "untracked_synthetic_feedback_loop",
+                    "severity": "high",
+                    "file": p_norm,
+                    "line": ln,
+                    "evidence": ev_txt,
+                    "detail": (
+                        "Synthetic/distilled training data referenced without provenance, "
+                        "generator_model, or recursion/lineage tracking (model-collapse risk)"
+                    ),
+                })
+    finally:
+        lib.prism_free_dataset_batch(ctypes.byref(out))
+    _ = keep
+    fb_indices = [ok_idx[fi] for fi in range(m) if status_arr[fi] != 0]
+    fb_indices.extend(fail_idx)
+    for orig_i in fb_indices:
+        p, s = sorted_items[orig_i]
+        is_pipe, f_dedup, f_dec, f_pii, f_b, f_rows = _scan_dataset_one_py(p, s, _ast_cache)
+        if is_pipe and (first_pipe is None or orig_i < first_pipe):
+            first_pipe = orig_i
+        if f_dedup:
+            has_dedup = True
+        if f_dec:
+            has_decontam = True
+            benches.update(f_b)
+        if f_pii:
+            has_pii = True
+        findings.extend(f_rows)
+    return (first_pipe is not None), has_dedup, has_decontam, has_pii, first_pipe, benches, findings
+
+
 def scan_dataset_pipeline_scars(
     sources_by_path: Mapping[str, str],
     *,
     max_findings: int = 40,
+    _ast_cache: dict[str, ast.Module | None] | None = None,
+    _fused_ctx: tuple[Any, list[str], dict[str, int]] | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 Deterministic Dataset Pipeline Scar Scanner (zero LLM calls).
 
@@ -864,121 +1497,35 @@ def scan_dataset_pipeline_scars(
         return findings
 
     severity_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    sorted_items = sorted(sources_by_path.items())
 
-    pipeline_files: list[str] = []
-    has_any_dedup = False
-    has_any_decontam = False
-    has_any_pii = False
-    decontam_benchmarks_covered: set[str] = set()
-
-    for path, src in sorted(sources_by_path.items()):
-        p_norm = path.replace("\\", "/")
-        low_parts = [pt.lower() for pt in p_norm.split("/")]
-        is_test = any(pt in ("tests", "test") for pt in low_parts[:-1]) or low_parts[-1].startswith("test_")
-        if is_test or Path(p_norm).suffix.lower() in (".md", ".markdown", ".rst", ".txt"):
-            continue
-
-        is_pipe = (
-            bool(_DATA_PIPELINE_PATH_RX.search(p_norm))
-            or bool(_DATA_PIPELINE_HINT_RX.search(src[:1500]))
-            or (bool(_GENERIC_PIPELINE_PATH_RX.search(p_norm)) and bool(_GENERIC_PIPELINE_CORPUS_CTX_RX.search(src[:2500])))
-        )
-        if is_pipe:
-            pipeline_files.append(p_norm)
-
-        if _DEDUP_SIGNAL_RX.search(src):
-            has_any_dedup = True
-
-        decontam_hit = bool(_DECONTAM_SIGNAL_RX.search(src)) or "decontam" in p_norm.lower()
-        if decontam_hit:
-            has_any_decontam = True
-            for bname, brx in CANONICAL_BENCHMARKS:
-                if brx.search(src):
-                    decontam_benchmarks_covered.add(bname)
-
-        # File-level PII / secret scrubber coverage audit
-        if _PII_FILE_RX.search(p_norm) or ("pii" in src[:1500].lower() and "re.compile" in src):
-            has_any_pii = True
-            present_cls = [k for k, rx in _PII_CLASSES.items() if rx.search(src)]
-            missing_cls = [k for k in _PII_CLASSES if k not in present_cls]
-            if present_cls and ("api_key_secret" in missing_cls or len(missing_cls) >= 3):
-                m_pii = _PII_FILE_RX.search(src)
-                findings.append(
-                    {
-                        "scar_type": "unguarded_pii_or_secret_regex_gap",
-                        "severity": "high" if "api_key_secret" in missing_cls else "medium",
-                        "file": p_norm,
-                        "line": _first_match_line(src, m_pii),
-                        "covered_classes": present_cls,
-                        "missing_classes": missing_cls,
-                        "detail": (
-                            f"PII/redaction scrubber covers {', '.join(present_cls)} but misses "
-                            f"{', '.join(missing_cls)}"
-                        ),
-                    }
-                )
-
-            # Also flag non-raw Python regex strings with literal `\b` (compiled as ASCII backspace 0x08!)
-            if Path(p_norm).suffix.lower() in (".py", ".pyw"):
-                m_bs = _NONRAW_REGEX_BACKSPACE_RX.search(src)
-                if m_bs:
-                    findings.append(
-                        {
-                            "scar_type": "pii_regex_unescaped_backspace",
-                            "severity": "high",
-                            "file": p_norm,
-                            "line": _first_match_line(src, m_bs),
-                            "evidence": _snip(m_bs.group(0), 80),
-                            "detail": (
-                                "Non-raw string passed to re.compile() contains single-backslash '\\b' "
-                                "(compiled as ASCII 0x08 backspace instead of word boundary)"
-                            ),
-                        }
-                    )
-
-        # File-level untracked synthetic-data feedback loop (code/config files only, not README links)
-        if Path(p_norm).suffix.lower() in (".py", ".pyw", ".rs", ".yaml", ".yml", ".json", ".sh", ".ts", ".js"):
-            m_synth = _SYNTHETIC_SIGNAL_RX.search(src)
-            if m_synth and not _PROVENANCE_SIGNAL_RX.search(src):
-                match_ln = _first_match_line(src, m_synth)
-                skip_marker_const = False
-                if Path(p_norm).suffix.lower() in (".py", ".pyw"):
-                    try:
-                        import ast as _ast
-
-                        _tree = _ast.parse(src)
-                        for _node in _ast.walk(_tree):
-                            if isinstance(_node, (_ast.Assign, _ast.AnnAssign)):
-                                _end = getattr(_node, "end_lineno", _node.lineno)
-                                if _node.lineno <= match_ln <= _end:
-                                    _tgts = _node.targets if isinstance(_node, _ast.Assign) else [_node.target]
-                                    if any(
-                                        isinstance(_t, _ast.Name)
-                                        and any(k in _t.id.upper() for k in ("HINT", "MARKER", "PATTERN", "_RX", "REGEX"))
-                                        for _t in _tgts
-                                    ):
-                                        skip_marker_const = True
-                                        break
-                    except (SyntaxError, ValueError, RecursionError, MemoryError):
-                        pass
-                if not skip_marker_const:
-                    findings.append(
-                        {
-                            "scar_type": "untracked_synthetic_feedback_loop",
-                            "severity": "high",
-                            "file": p_norm,
-                            "line": match_ln,
-                            "evidence": _snip(m_synth.group(0), 80),
-                            "detail": (
-                                "Synthetic/distilled training data referenced without provenance, "
-                                "generator_model, or recursion/lineage tracking (model-collapse risk)"
-                            ),
-                        }
-                    )
+    native_res = _scan_dataset_native(sorted_items, _ast_cache, _fused_ctx)
+    if native_res is not None:
+        has_pipe, has_any_dedup, has_any_decontam, has_any_pii, first_pipe_i, decontam_benchmarks_covered, findings = native_res
+        anchor_file = sorted_items[first_pipe_i][0].replace("\\", "/") if (has_pipe and first_pipe_i is not None) else sorted_items[0][0]
+    else:
+        pipeline_files: list[str] = []
+        has_any_dedup = False
+        has_any_decontam = False
+        has_any_pii = False
+        decontam_benchmarks_covered = set()
+        for path, src in sorted_items:
+            is_pipe, f_dedup, f_dec, f_pii, f_b, f_rows = _scan_dataset_one_py(path, src, _ast_cache)
+            if is_pipe:
+                pipeline_files.append(path.replace("\\", "/"))
+            if f_dedup:
+                has_any_dedup = True
+            if f_dec:
+                has_any_decontam = True
+                decontam_benchmarks_covered.update(f_b)
+            if f_pii:
+                has_any_pii = True
+            findings.extend(f_rows)
+        has_pipe = bool(pipeline_files)
+        anchor_file = pipeline_files[0] if pipeline_files else sorted_items[0][0]
 
     # Corpus/pipeline-level structural omissions (emitted only when dataset pipeline files exist)
-    anchor_file = pipeline_files[0] if pipeline_files else sorted(sources_by_path.keys())[0]
-    if pipeline_files:
+    if has_pipe:
         if not has_any_dedup:
             findings.append(
                 {
@@ -1556,6 +2103,9 @@ def measure_compression_density(
     rack: Mapping[str, BandCompressorSpec] = DEFAULT_MULTIBAND_RACK,
     hydrate_sample_n: int = 12,
     events_by_path: Mapping[str, Sequence[SkeletonEvent]] | None = None,
+    raw_events_by_path: Mapping[str, Sequence[SkeletonEvent]] | None = None,
+    _ast_cache: dict[str, ast.Module | None] | None = None,
+    _precomputed_llm_bands: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """Run Prism Skeleton Compression across LLM/Dataset/Eval files and verify lossless hydration.
 
@@ -1580,12 +2130,132 @@ def measure_compression_density(
     band_addr: Counter[str] = Counter()
     band_events: Counter[str] = Counter()
 
+    pre_events_map = events_by_path if events_by_path is not None else raw_events_by_path
+    # Corpus-wide single-buffer batch reclassification via Stage 2 native infer_llm_band_batch
+    per_file_raw: list[tuple[str, str, tuple[SkeletonEvent, ...]]] = []
     for path, src in sorted(sources_by_path.items()):
-        if events_by_path is not None and path in events_by_path:
-            pre = events_by_path[path]
-            evs = _with_llm_bands(pre, src.splitlines(), path, vertex_hint) if pre else ()
+        pre_evs = pre_events_map.get(path) if pre_events_map is not None else None
+        if pre_evs is not None:
+            evs_t = tuple(pre_evs)
         else:
-            evs = extract_llm_skeleton(src, path, vertex_hint=vertex_hint)
+            evs_t = extract_llm_skeleton(
+                src,
+                path,
+                reclassify_bands=False,
+                vertex_hint=vertex_hint,
+                _ast_cache=_ast_cache,
+            )
+        if not evs_t:
+            skipped_files += 1
+            continue
+        per_file_raw.append((path, src, evs_t))
+
+    batch_bands: list[list[str] | None] = [None] * len(per_file_raw)
+    need_native_idx: list[int] = []
+    if _precomputed_llm_bands is not None and not vertex_hint:
+        for fi, (path, _, evs_t) in enumerate(per_file_raw):
+            pre_b = _precomputed_llm_bands.get(path)
+            if pre_b is not None and len(pre_b) == len(evs_t) and all(pre_b):
+                batch_bands[fi] = list(pre_b)
+            else:
+                need_native_idx.append(fi)
+    else:
+        need_native_idx = list(range(len(per_file_raw)))
+
+    if need_native_idx:
+        from prism._native_loader import (
+            PRISM_OK,
+            SE_BAND_NAMES,
+            PackedBytesArena,
+            PrismBytes,
+            get_native_lib,
+        )
+        import ctypes
+        lib = get_native_lib()
+        if lib is not None:
+            arena = PackedBytesArena()
+            try:
+                vh_b = (vertex_hint or "").encode("utf-8")
+            except UnicodeEncodeError:
+                vh_b = None
+            vh_idx = arena.add(vh_b) if vh_b is not None else -1
+            triples: list[tuple[int, int, int, int, int]] = []
+            packed_fis: set[int] = set()
+            if vh_b is not None:
+                for fi in need_native_idx:
+                    path, src, evs_t = per_file_raw[fi]
+                    lines = src.splitlines()
+                    if not lines:
+                        continue
+                    try:
+                        p_idx = arena.add(path.encode("utf-8"))
+                        f_triples: list[tuple[int, int, int, int, int]] = []
+                        for ei, ev in enumerate(evs_t):
+                            body = "\n".join(lines[ev.start_line - 1 : ev.end_line])[:3500]
+                            b_idx = arena.add(body.encode("utf-8"))
+                            t_idx = arena.add(ev.signature.encode("utf-8"))
+                            f_triples.append((fi, ei, p_idx, b_idx, t_idx))
+                        triples.extend(f_triples)
+                        packed_fis.add(fi)
+                    except UnicodeEncodeError:
+                        continue
+            if triples:
+                spans, keep = arena.finalize()
+                m = len(triples)
+                paths_a = (PrismBytes * m)()
+                srcs_a = (PrismBytes * m)()
+                titles_a = (PrismBytes * m)()
+                vhints_a = (PrismBytes * m)()
+                out_ids = (ctypes.c_uint8 * m)()
+                v_sp = spans[vh_idx]
+                for k, (_, _, p_i, b_i, t_i) in enumerate(triples):
+                    paths_a[k] = spans[p_i]
+                    srcs_a[k] = spans[b_i]
+                    titles_a[k] = spans[t_i]
+                    vhints_a[k] = v_sp
+                if lib.prism_infer_llm_band_batch(paths_a, srcs_a, titles_a, vhints_a, m, out_ids) == PRISM_OK:
+                    n_bands = len(SE_BAND_NAMES)
+                    for fi in packed_fis:
+                        batch_bands[fi] = [""] * len(per_file_raw[fi][2])
+                    for k, (fi, ei, _, _, _) in enumerate(triples):
+                        bid = int(out_ids[k])
+                        if bid < n_bands:
+                            flist = batch_bands[fi]
+                            if flist is not None:
+                                flist[ei] = SE_BAND_NAMES[bid]
+                _ = keep
+
+    for fi, (path, src, evs_t) in enumerate(per_file_raw):
+        blist = batch_bands[fi]
+        if blist is not None and all(blist):
+            recls: list[SkeletonEvent] = []
+            for ev, nb in zip(evs_t, blist):
+                if nb == ev.band:
+                    recls.append(ev)
+                else:
+                    recls.append(
+                        SkeletonEvent(
+                            event_id=ev.event_id,
+                            path=ev.path,
+                            start_line=ev.start_line,
+                            end_line=ev.end_line,
+                            kind=ev.kind,
+                            band=nb,
+                            signature=ev.signature,
+                            raw_tokens=ev.raw_tokens,
+                            stub_tokens=ev.stub_tokens,
+                            addr_tokens=ev.addr_tokens,
+                            novelty_crest=ev.novelty_crest,
+                            section_progress=ev.section_progress,
+                            full_tokens=ev.full_tokens,
+                            relative_tier=ev.relative_tier,
+                            body_terms=ev.body_terms,
+                            container_end_line=ev.container_end_line,
+                        )
+                    )
+            evs = tuple(recls)
+        else:
+            evs = _with_llm_bands(evs_t, src.splitlines(), path, vertex_hint)
         if not evs:
             skipped_files += 1
             continue
@@ -1719,6 +2389,9 @@ def audit_triad_repo_spectral(
     max_files: int = 1200,
     min_degree: int = 4,
     max_open_triads: int = 15,
+    _sources_cache: Mapping[str, str] | None = None,
+    _ast_cache: Mapping[str, ast.Module | None] | None = None,
+    _fused_imports: Mapping[str, list[tuple[str, tuple[str, ...]]]] | None = None,
 ) -> dict[str, Any]:
     """Run Prism Eidophone spectral modes + Tarjan SCC cycles + Open-Triad hub scan on an LLM/Data/Eval repo."""
     root_p = Path(repo_root).resolve()
@@ -1727,16 +2400,23 @@ def audit_triad_repo_spectral(
         include_subdirs=include_subdirs,
         test_subdirs=test_subdirs,
         max_files=max_files,
+        _sources_cache=_sources_cache,
+        _ast_cache=_ast_cache,
+        _fused_imports=_fused_imports,
     )
     eido = sweep_eidophone(graph, max_modes=8)
     files = len(graph.nodes) + len(graph.test_nodes)
-    every_file = not test_subdirs and files < min(max_files, MAX_GRAPH_FILES)  # then the scan would build this very graph
+    every_file = not test_subdirs and (
+        max_files == MAX_GRAPH_FILES or files < min(max_files, MAX_GRAPH_FILES)
+    )
     open_triads = scan_open_triads(
         root_p,
         include_subdirs=include_subdirs,
         min_degree=min_degree,
         max_findings=max_open_triads,
         graph=graph if every_file else None,
+        _sources_cache=_sources_cache,
+        _ast_cache=_ast_cache,
     )
     tagged_triads = [
         {**row, "hub_role": _tag_hub_role(row["file"])}

@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "Official free open-source marketplace for Prism skills (prism, prism-xray, signal-prompt, helix, double-helix) and the zero-dependency <1k-token prism-mcp server.",
-    "version": "0.21.0"
+    "version": "0.22.0"
   },
   "plugins": [
     {
       "name": "prism",
       "source": "./",
       "description": "Zero-dependency pre-LLM token skeletons (4-8x smaller code maps with 100% byte-exact hydration), static repo/LLM X-Ray audits, Signal-Dense Prompt Linter, and <1k-token MCP server.",
-      "version": "0.21.0",
+      "version": "0.22.0",
       "author": {
         "name": "Sean Grady",
         "url": "https://prismhz.dev"

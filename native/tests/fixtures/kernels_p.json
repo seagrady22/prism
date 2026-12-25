@@ -1,0 +1,4006 @@
+{
+  "assess_security_posture": [
+    {
+      "cycles": 0,
+      "defects": [],
+      "name": "empty",
+      "posture": {
+        "bnd_pct": 0.0,
+        "chromatic_pairs": {
+          "CONTROLLER/CONTRACT": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "CONTROLLER",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "CONTRACT",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "DOMAIN/ARCH": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "DOMAIN",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "ARCH",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "INTEGRATION/UNIT": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "INTEGRATION",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "UNIT",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "MODEL/TYPES": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "MODEL",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "TYPES",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "PROCESS/DEVOPS": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "PROCESS",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "DEVOPS",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "VIEW/INTERACTION": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "VIEW",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "INTERACTION",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          }
+        },
+        "dependency_cycles": 0,
+        "elevated_risk_file_pct": 0.0,
+        "err_pct": 0.0,
+        "high_risk_file_pct": 0.0,
+        "hotspots": [],
+        "major_band_pct": 0.0,
+        "mean_risk_score": 0.0,
+        "minor_band_pct": 0.0,
+        "ord_pct": 0.0,
+        "poles_12_pct": {
+          "BND": 0.0,
+          "END": 0.0,
+          "ENT": 0.0,
+          "ERR": 0.0,
+          "GEN": 0.0,
+          "LNK": 0.0,
+          "MAG": 0.0,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "posture_grade": "A",
+        "posture_score": 100,
+        "pressure_pct": 0.0,
+        "pressure_to_bnd_r": 0.0,
+        "prod_files": 0,
+        "se_band_pcts": {
+          "ARCH": 0.0,
+          "CONTRACT": 0.0,
+          "CONTROLLER": 0.0,
+          "DEVOPS": 0.0,
+          "DOMAIN": 0.0,
+          "INTEGRATION": 0.0,
+          "INTERACTION": 0.0,
+          "MODEL": 0.0,
+          "PROCESS": 0.0,
+          "TYPES": 0.0,
+          "UNIT": 0.0,
+          "VIEW": 0.0
+        },
+        "shannon_entropy_h": 0.0,
+        "structural_integrity_grade": "A",
+        "structural_integrity_score": 100,
+        "tru_pct": 0.0,
+        "trust_boundary_bnd_pct": 0.0,
+        "trust_boundary_files": 0,
+        "trust_boundary_grade": "A",
+        "trust_boundary_hotspots": [],
+        "trust_boundary_r": 0.0,
+        "trust_boundary_score": 100,
+        "trust_boundary_tru_err_pct": 0.0,
+        "unit_band_pct": 0.0,
+        "white_light_grade": "A",
+        "white_light_score": 100
+      },
+      "sources": {}
+    },
+    {
+      "cycles": 0,
+      "defects": [],
+      "name": "single_utf8",
+      "posture": {
+        "bnd_pct": 20.0,
+        "chromatic_pairs": {
+          "CONTROLLER/CONTRACT": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "CONTROLLER",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "CONTRACT",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "DOMAIN/ARCH": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "DOMAIN",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "ARCH",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "INTEGRATION/UNIT": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "INTEGRATION",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "UNIT",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "MODEL/TYPES": {
+            "bnd_pct": 20.0,
+            "defects": 0,
+            "major_band": "MODEL",
+            "major_files": 1,
+            "major_token_pct": 100.0,
+            "minor_band": "TYPES",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "open_major_only"
+          },
+          "PROCESS/DEVOPS": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "PROCESS",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "DEVOPS",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "VIEW/INTERACTION": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "VIEW",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "INTERACTION",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          }
+        },
+        "dependency_cycles": 0,
+        "elevated_risk_file_pct": 0.0,
+        "err_pct": 0.0,
+        "high_risk_file_pct": 0.0,
+        "hotspots": [],
+        "major_band_pct": 100.0,
+        "mean_risk_score": 0.0,
+        "minor_band_pct": 0.0,
+        "ord_pct": 0.0,
+        "poles_12_pct": {
+          "BND": 20.0,
+          "END": 0.0,
+          "ENT": 60.0,
+          "ERR": 0.0,
+          "GEN": 20.0,
+          "LNK": 0.0,
+          "MAG": 0.0,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "posture_grade": "A",
+        "posture_score": 92,
+        "pressure_pct": 0.0,
+        "pressure_to_bnd_r": 0.0,
+        "prod_files": 1,
+        "se_band_pcts": {
+          "ARCH": 0.0,
+          "CONTRACT": 0.0,
+          "CONTROLLER": 0.0,
+          "DEVOPS": 0.0,
+          "DOMAIN": 0.0,
+          "INTEGRATION": 0.0,
+          "INTERACTION": 0.0,
+          "MODEL": 100.0,
+          "PROCESS": 0.0,
+          "TYPES": 0.0,
+          "UNIT": 0.0,
+          "VIEW": 0.0
+        },
+        "shannon_entropy_h": 0.616,
+        "structural_integrity_grade": "A",
+        "structural_integrity_score": 100,
+        "tru_pct": 0.0,
+        "trust_boundary_bnd_pct": 20.0,
+        "trust_boundary_files": 0,
+        "trust_boundary_grade": "A",
+        "trust_boundary_hotspots": [],
+        "trust_boundary_r": 0.0,
+        "trust_boundary_score": 90,
+        "trust_boundary_tru_err_pct": 0.0,
+        "unit_band_pct": 0.0,
+        "white_light_grade": "A",
+        "white_light_score": 92
+      },
+      "sources": {
+        "app.py": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\ndef f(x): return x\n"
+      }
+    },
+    {
+      "cycles": 2,
+      "defects": [
+        {
+          "file": "pkg/api/routes.py",
+          "scar_type": "unsafe_yaml_load"
+        },
+        {
+          "file": "pkg/api/routes.py",
+          "scar_type": "tarfile_extractall_no_filter"
+        },
+        {
+          "file": "pkg/core.py",
+          "scar_type": "duplicate_if_elif_condition"
+        }
+      ],
+      "name": "mixed_tb_and_unit",
+      "posture": {
+        "bnd_pct": 16.1,
+        "chromatic_pairs": {
+          "CONTROLLER/CONTRACT": {
+            "bnd_pct": 9.1,
+            "defects": 2,
+            "major_band": "CONTROLLER",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "CONTRACT",
+            "minor_files": 1,
+            "minor_share_of_pair_pct": 100.0,
+            "minor_token_pct": 13.3,
+            "pressure_to_bnd_r": 0.0,
+            "status": "minor_only"
+          },
+          "DOMAIN/ARCH": {
+            "bnd_pct": 11.8,
+            "defects": 0,
+            "major_band": "DOMAIN",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "ARCH",
+            "minor_files": 2,
+            "minor_share_of_pair_pct": 100.0,
+            "minor_token_pct": 26.1,
+            "pressure_to_bnd_r": 0.0,
+            "status": "minor_only"
+          },
+          "INTEGRATION/UNIT": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "INTEGRATION",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "UNIT",
+            "minor_files": 1,
+            "minor_share_of_pair_pct": 100.0,
+            "minor_token_pct": 9.7,
+            "pressure_to_bnd_r": 0.0,
+            "status": "minor_only"
+          },
+          "MODEL/TYPES": {
+            "bnd_pct": 21.6,
+            "defects": 1,
+            "major_band": "MODEL",
+            "major_files": 1,
+            "major_token_pct": 26.4,
+            "minor_band": "TYPES",
+            "minor_files": 1,
+            "minor_share_of_pair_pct": 36.4,
+            "minor_token_pct": 15.1,
+            "pressure_to_bnd_r": 0.24,
+            "status": "closed"
+          },
+          "PROCESS/DEVOPS": {
+            "bnd_pct": 12.5,
+            "defects": 0,
+            "major_band": "PROCESS",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "DEVOPS",
+            "minor_files": 1,
+            "minor_share_of_pair_pct": 100.0,
+            "minor_token_pct": 9.4,
+            "pressure_to_bnd_r": 0.0,
+            "status": "minor_only"
+          },
+          "VIEW/INTERACTION": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "VIEW",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "INTERACTION",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          }
+        },
+        "dependency_cycles": 2,
+        "elevated_risk_file_pct": 50.0,
+        "err_pct": 0.0,
+        "high_risk_file_pct": 0.0,
+        "hotspots": [
+          {
+            "band": "MODEL",
+            "bnd_pct": 7.7,
+            "file": "pkg/core.py",
+            "is_trust_boundary": false,
+            "pressure_pct": 7.7,
+            "pressure_to_bnd_r": 0.885,
+            "risk_score": 0.626,
+            "semantic_tokens": 130
+          },
+          {
+            "band": "CONTRACT",
+            "bnd_pct": 9.1,
+            "file": "pkg/api/routes.py",
+            "is_trust_boundary": true,
+            "pressure_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "risk_score": 0.14,
+            "semantic_tokens": 66
+          },
+          {
+            "band": "TYPES",
+            "bnd_pct": 54.5,
+            "file": "pkg/types.py",
+            "is_trust_boundary": false,
+            "pressure_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "risk_score": 0.14,
+            "semantic_tokens": 55
+          },
+          {
+            "band": "ARCH",
+            "bnd_pct": 8.3,
+            "file": "pkg/security/gate.py",
+            "is_trust_boundary": true,
+            "pressure_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "risk_score": 0.0,
+            "semantic_tokens": 72
+          }
+        ],
+        "major_band_pct": 26.4,
+        "mean_risk_score": 0.255,
+        "minor_band_pct": 73.6,
+        "ord_pct": 0.0,
+        "poles_12_pct": {
+          "BND": 16.1,
+          "END": 0.0,
+          "ENT": 55.85,
+          "ERR": 0.0,
+          "GEN": 8.31,
+          "LNK": 8.31,
+          "MAG": 0.0,
+          "ORD": 0.0,
+          "SEP": 2.6,
+          "SET": 0.0,
+          "TRN": 6.23,
+          "TRU": 2.6
+        },
+        "posture_grade": "C",
+        "posture_score": 59,
+        "pressure_pct": 2.6,
+        "pressure_to_bnd_r": 0.152,
+        "prod_files": 6,
+        "se_band_pcts": {
+          "ARCH": 26.1,
+          "CONTRACT": 13.3,
+          "CONTROLLER": 0.0,
+          "DEVOPS": 9.4,
+          "DOMAIN": 0.0,
+          "INTEGRATION": 0.0,
+          "INTERACTION": 0.0,
+          "MODEL": 26.4,
+          "PROCESS": 0.0,
+          "TYPES": 15.1,
+          "UNIT": 9.7,
+          "VIEW": 0.0
+        },
+        "shannon_entropy_h": 3.723,
+        "structural_integrity_grade": "D",
+        "structural_integrity_score": 54,
+        "tru_pct": 2.6,
+        "trust_boundary_bnd_pct": 11.0,
+        "trust_boundary_files": 4,
+        "trust_boundary_grade": "B",
+        "trust_boundary_hotspots": [
+          {
+            "band": "CONTRACT",
+            "bnd_pct": 9.1,
+            "file": "pkg/api/routes.py",
+            "is_trust_boundary": true,
+            "pressure_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "risk_score": 0.14,
+            "semantic_tokens": 66
+          },
+          {
+            "band": "ARCH",
+            "bnd_pct": 8.3,
+            "file": "pkg/security/gate.py",
+            "is_trust_boundary": true,
+            "pressure_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "risk_score": 0.0,
+            "semantic_tokens": 72
+          }
+        ],
+        "trust_boundary_r": 0.0,
+        "trust_boundary_score": 78,
+        "trust_boundary_tru_err_pct": 5.0,
+        "unit_band_pct": 9.7,
+        "white_light_grade": "C",
+        "white_light_score": 59
+      },
+      "sources": {
+        "README.md": "# Project\nOverview and architecture notes.\n# Project\nOverview and architecture notes.\n# Project\nOverview and architecture notes.\n# Project\nOverview and architecture notes.\n# Project\nOverview and architecture notes.\n# Project\nOverview and architecture notes.\n",
+        "pkg/api/routes.py": "import tarfile, yaml\ndef load(p, s):\n    return yaml.load(s)\nimport tarfile, yaml\ndef load(p, s):\n    return yaml.load(s)\nimport tarfile, yaml\ndef load(p, s):\n    return yaml.load(s)\nimport tarfile, yaml\ndef load(p, s):\n    return yaml.load(s)\nimport tarfile, yaml\ndef load(p, s):\n    return yaml.load(s)\nimport tarfile, yaml\ndef load(p, s):\n    return yaml.load(s)\n",
+        "pkg/core.py": "def compute(a, b):\n    if a != b:\n        return a - b\n    return a + b\ndef compute(a, b):\n    if a != b:\n        return a - b\n    return a + b\ndef compute(a, b):\n    if a != b:\n        return a - b\n    return a + b\ndef compute(a, b):\n    if a != b:\n        return a - b\n    return a + b\ndef compute(a, b):\n    if a != b:\n        return a - b\n    return a + b\ndef compute(a, b):\n    if a != b:\n        return a - b\n    return a + b\ndef compute(a, b):\n    if a != b:\n        return a - b\n    return a + b\ndef compute(a, b):\n    if a != b:\n        return a - b\n    return a + b\ndef compute(a, b):\n    if a != b:\n        return a - b\n    return a + b\ndef compute(a, b):\n    if a != b:\n        return a - b\n    return a + b\n",
+        "pkg/security/gate.py": "import hmac, hashlib\ndef verify(a, b):\n    return hmac.compare_digest(a, b)\nimport hmac, hashlib\ndef verify(a, b):\n    return hmac.compare_digest(a, b)\nimport hmac, hashlib\ndef verify(a, b):\n    return hmac.compare_digest(a, b)\nimport hmac, hashlib\ndef verify(a, b):\n    return hmac.compare_digest(a, b)\nimport hmac, hashlib\ndef verify(a, b):\n    return hmac.compare_digest(a, b)\nimport hmac, hashlib\ndef verify(a, b):\n    return hmac.compare_digest(a, b)\n",
+        "pkg/types.py": "from dataclasses import dataclass\n@dataclass\nclass Item:\n    id: int\n    name: str\nfrom dataclasses import dataclass\n@dataclass\nclass Item:\n    id: int\n    name: str\nfrom dataclasses import dataclass\n@dataclass\nclass Item:\n    id: int\n    name: str\nfrom dataclasses import dataclass\n@dataclass\nclass Item:\n    id: int\n    name: str\nfrom dataclasses import dataclass\n@dataclass\nclass Item:\n    id: int\n    name: str\n",
+        "scripts/deploy.py": "import subprocess\ndef run():\n    subprocess.run(['echo', 'ok'])\nimport subprocess\ndef run():\n    subprocess.run(['echo', 'ok'])\nimport subprocess\ndef run():\n    subprocess.run(['echo', 'ok'])\nimport subprocess\ndef run():\n    subprocess.run(['echo', 'ok'])\n",
+        "tests/test_core.py": "def test_ok():\n    assert 1 == 1\ndef test_ok():\n    assert 1 == 1\ndef test_ok():\n    assert 1 == 1\ndef test_ok():\n    assert 1 == 1\ndef test_ok():\n    assert 1 == 1\ndef test_ok():\n    assert 1 == 1\ndef test_ok():\n    assert 1 == 1\ndef test_ok():\n    assert 1 == 1\n"
+      }
+    },
+    {
+      "cycles": 0,
+      "defects": [],
+      "name": "dark_and_minor_only",
+      "posture": {
+        "bnd_pct": 20.0,
+        "chromatic_pairs": {
+          "CONTROLLER/CONTRACT": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "CONTROLLER",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "CONTRACT",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "DOMAIN/ARCH": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "DOMAIN",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "ARCH",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "INTEGRATION/UNIT": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "INTEGRATION",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "UNIT",
+            "minor_files": 1,
+            "minor_share_of_pair_pct": 100.0,
+            "minor_token_pct": 43.3,
+            "pressure_to_bnd_r": 0.0,
+            "status": "minor_only"
+          },
+          "MODEL/TYPES": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "MODEL",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "TYPES",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "PROCESS/DEVOPS": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "PROCESS",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "DEVOPS",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "VIEW/INTERACTION": {
+            "bnd_pct": 20.0,
+            "defects": 0,
+            "major_band": "VIEW",
+            "major_files": 1,
+            "major_token_pct": 56.7,
+            "minor_band": "INTERACTION",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "open_major_only"
+          }
+        },
+        "dependency_cycles": 0,
+        "elevated_risk_file_pct": 0.0,
+        "err_pct": 0.0,
+        "high_risk_file_pct": 0.0,
+        "hotspots": [
+          {
+            "band": "VIEW",
+            "bnd_pct": 20.0,
+            "file": "pkg/view.tsx",
+            "is_trust_boundary": false,
+            "pressure_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "risk_score": 0.0,
+            "semantic_tokens": 60
+          }
+        ],
+        "major_band_pct": 56.7,
+        "mean_risk_score": 0.0,
+        "minor_band_pct": 43.3,
+        "ord_pct": 0.0,
+        "poles_12_pct": {
+          "BND": 20.0,
+          "END": 0.0,
+          "ENT": 40.0,
+          "ERR": 0.0,
+          "GEN": 20.0,
+          "LNK": 0.0,
+          "MAG": 20.0,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "posture_grade": "A",
+        "posture_score": 92,
+        "pressure_pct": 0.0,
+        "pressure_to_bnd_r": 0.0,
+        "prod_files": 1,
+        "se_band_pcts": {
+          "ARCH": 0.0,
+          "CONTRACT": 0.0,
+          "CONTROLLER": 0.0,
+          "DEVOPS": 0.0,
+          "DOMAIN": 0.0,
+          "INTEGRATION": 0.0,
+          "INTERACTION": 0.0,
+          "MODEL": 0.0,
+          "PROCESS": 0.0,
+          "TYPES": 0.0,
+          "UNIT": 43.3,
+          "VIEW": 56.7
+        },
+        "shannon_entropy_h": 3.459,
+        "structural_integrity_grade": "A",
+        "structural_integrity_score": 100,
+        "tru_pct": 0.0,
+        "trust_boundary_bnd_pct": 20.0,
+        "trust_boundary_files": 0,
+        "trust_boundary_grade": "A",
+        "trust_boundary_hotspots": [],
+        "trust_boundary_r": 0.0,
+        "trust_boundary_score": 90,
+        "trust_boundary_tru_err_pct": 0.0,
+        "unit_band_pct": 43.3,
+        "white_light_grade": "A",
+        "white_light_score": 92
+      },
+      "sources": {
+        "pkg/view.tsx": "export function V() { return 1; }\nexport function V() { return 1; }\nexport function V() { return 1; }\nexport function V() { return 1; }\nexport function V() { return 1; }\nexport function V() { return 1; }\nexport function V() { return 1; }\nexport function V() { return 1; }\nexport function V() { return 1; }\nexport function V() { return 1; }\nexport function V() { return 1; }\nexport function V() { return 1; }\n",
+        "tests/test_only.py": "def test_x(): assert True\ndef test_x(): assert True\ndef test_x(): assert True\ndef test_x(): assert True\ndef test_x(): assert True\ndef test_x(): assert True\ndef test_x(): assert True\ndef test_x(): assert True\ndef test_x(): assert True\ndef test_x(): assert True\ndef test_x(): assert True\ndef test_x(): assert True\n"
+      }
+    },
+    {
+      "cycles": 0,
+      "defects": [],
+      "name": "high_risk_tiebreak",
+      "posture": {
+        "bnd_pct": 0.0,
+        "chromatic_pairs": {
+          "CONTROLLER/CONTRACT": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "CONTROLLER",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "CONTRACT",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "DOMAIN/ARCH": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "DOMAIN",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "ARCH",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "INTEGRATION/UNIT": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "INTEGRATION",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "UNIT",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "MODEL/TYPES": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "MODEL",
+            "major_files": 2,
+            "major_token_pct": 100.0,
+            "minor_band": "TYPES",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 11.1,
+            "status": "open_major_only"
+          },
+          "PROCESS/DEVOPS": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "PROCESS",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "DEVOPS",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          },
+          "VIEW/INTERACTION": {
+            "bnd_pct": 0.0,
+            "defects": 0,
+            "major_band": "VIEW",
+            "major_files": 0,
+            "major_token_pct": 0.0,
+            "minor_band": "INTERACTION",
+            "minor_files": 0,
+            "minor_share_of_pair_pct": 0.0,
+            "minor_token_pct": 0.0,
+            "pressure_to_bnd_r": 0.0,
+            "status": "dark"
+          }
+        },
+        "dependency_cycles": 0,
+        "elevated_risk_file_pct": 0.0,
+        "err_pct": 0.0,
+        "high_risk_file_pct": 100.0,
+        "hotspots": [
+          {
+            "band": "MODEL",
+            "bnd_pct": 0.0,
+            "file": "a.py",
+            "is_trust_boundary": false,
+            "pressure_pct": 11.1,
+            "pressure_to_bnd_r": 11.11,
+            "risk_score": 1.0,
+            "semantic_tokens": 180
+          },
+          {
+            "band": "MODEL",
+            "bnd_pct": 0.0,
+            "file": "b.py",
+            "is_trust_boundary": false,
+            "pressure_pct": 11.1,
+            "pressure_to_bnd_r": 11.11,
+            "risk_score": 1.0,
+            "semantic_tokens": 180
+          }
+        ],
+        "major_band_pct": 100.0,
+        "mean_risk_score": 1.0,
+        "minor_band_pct": 0.0,
+        "ord_pct": 0.0,
+        "poles_12_pct": {
+          "BND": 0.0,
+          "END": 0.0,
+          "ENT": 88.89,
+          "ERR": 0.0,
+          "GEN": 0.0,
+          "LNK": 0.0,
+          "MAG": 0.0,
+          "ORD": 0.0,
+          "SEP": 11.11,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "posture_grade": "F",
+        "posture_score": 16,
+        "pressure_pct": 11.11,
+        "pressure_to_bnd_r": 11.11,
+        "prod_files": 2,
+        "se_band_pcts": {
+          "ARCH": 0.0,
+          "CONTRACT": 0.0,
+          "CONTROLLER": 0.0,
+          "DEVOPS": 0.0,
+          "DOMAIN": 0.0,
+          "INTEGRATION": 0.0,
+          "INTERACTION": 0.0,
+          "MODEL": 100.0,
+          "PROCESS": 0.0,
+          "TYPES": 0.0,
+          "UNIT": 0.0,
+          "VIEW": 0.0
+        },
+        "shannon_entropy_h": 3.461,
+        "structural_integrity_grade": "F",
+        "structural_integrity_score": 20,
+        "tru_pct": 0.0,
+        "trust_boundary_bnd_pct": 0.0,
+        "trust_boundary_files": 0,
+        "trust_boundary_grade": "F",
+        "trust_boundary_hotspots": [],
+        "trust_boundary_r": 11.11,
+        "trust_boundary_score": 15,
+        "trust_boundary_tru_err_pct": 0.0,
+        "unit_band_pct": 0.0,
+        "white_light_grade": "F",
+        "white_light_score": 16
+      },
+      "sources": {
+        "a.py": "if a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\n",
+        "b.py": "if a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\nif a, b, c; d - e; f, g, h;\n"
+      }
+    }
+  ],
+  "baseline_commit": "4279d39",
+  "classify_pole": [
+    {
+      "pole": "BND",
+      "tok": "\\"
+    },
+    {
+      "pole": "BND",
+      "tok": "\\forall"
+    },
+    {
+      "pole": "BND",
+      "tok": "\\section*"
+    },
+    {
+      "pole": "BND",
+      "tok": "\\section"
+    },
+    {
+      "pole": "ERR",
+      "tok": "\\error"
+    },
+    {
+      "pole": "BND",
+      "tok": "\\foo"
+    },
+    {
+      "pole": "BND",
+      "tok": "\\Pi"
+    },
+    {
+      "pole": "BND",
+      "tok": "\n  "
+    },
+    {
+      "pole": "MAG",
+      "tok": "123"
+    },
+    {
+      "pole": "MAG",
+      "tok": "3.14"
+    },
+    {
+      "pole": "SET",
+      "tok": "{"
+    },
+    {
+      "pole": "SET",
+      "tok": "}"
+    },
+    {
+      "pole": "SET",
+      "tok": "["
+    },
+    {
+      "pole": "SET",
+      "tok": "]"
+    },
+    {
+      "pole": "BND",
+      "tok": "("
+    },
+    {
+      "pole": "BND",
+      "tok": ")"
+    },
+    {
+      "pole": "BND",
+      "tok": ":"
+    },
+    {
+      "pole": "BND",
+      "tok": "'"
+    },
+    {
+      "pole": "BND",
+      "tok": "\""
+    },
+    {
+      "pole": "BND",
+      "tok": "`"
+    },
+    {
+      "pole": "SEP",
+      "tok": ","
+    },
+    {
+      "pole": "SEP",
+      "tok": ";"
+    },
+    {
+      "pole": "SEP",
+      "tok": "!="
+    },
+    {
+      "pole": "SEP",
+      "tok": "<"
+    },
+    {
+      "pole": "SEP",
+      "tok": ">"
+    },
+    {
+      "pole": "SEP",
+      "tok": "<="
+    },
+    {
+      "pole": "SEP",
+      "tok": ">="
+    },
+    {
+      "pole": "LNK",
+      "tok": "."
+    },
+    {
+      "pole": "LNK",
+      "tok": "=="
+    },
+    {
+      "pole": "LNK",
+      "tok": "@"
+    },
+    {
+      "pole": "GEN",
+      "tok": "+"
+    },
+    {
+      "pole": "END",
+      "tok": "-"
+    },
+    {
+      "pole": "TRN",
+      "tok": "="
+    },
+    {
+      "pole": "TRN",
+      "tok": "->"
+    },
+    {
+      "pole": "TRN",
+      "tok": ":="
+    },
+    {
+      "pole": "TRN",
+      "tok": "*"
+    },
+    {
+      "pole": "TRN",
+      "tok": "/"
+    },
+    {
+      "pole": "TRN",
+      "tok": "//"
+    },
+    {
+      "pole": "TRN",
+      "tok": "**"
+    },
+    {
+      "pole": "TRN",
+      "tok": "%"
+    },
+    {
+      "pole": "TRN",
+      "tok": "|"
+    },
+    {
+      "pole": "TRN",
+      "tok": "&"
+    },
+    {
+      "pole": "TRN",
+      "tok": "^"
+    },
+    {
+      "pole": "TRN",
+      "tok": "~"
+    },
+    {
+      "pole": "ERR",
+      "tok": "!"
+    },
+    {
+      "pole": "ERR",
+      "tok": "error"
+    },
+    {
+      "pole": "ERR",
+      "tok": "set_error"
+    },
+    {
+      "pole": "TRU",
+      "tok": "my-ok-check"
+    },
+    {
+      "pole": "BND",
+      "tok": "FooBar"
+    },
+    {
+      "pole": "BND",
+      "tok": "HTTPServer"
+    },
+    {
+      "pole": "ENT",
+      "tok": "x"
+    },
+    {
+      "pole": "ENT",
+      "tok": "unknown_word"
+    },
+    {
+      "pole": "ENT",
+      "tok": "FOOBAR"
+    },
+    {
+      "pole": "MAG",
+      "tok": "ratio"
+    },
+    {
+      "pole": "SEP",
+      "tok": "split_node"
+    },
+    {
+      "pole": "MAG",
+      "tok": "alpha_beta_gamma"
+    },
+    {
+      "pole": "ENT",
+      "tok": "café"
+    },
+    {
+      "pole": "ERR",
+      "tok": "ab_err_ok"
+    },
+    {
+      "pole": "TRU",
+      "tok": "pass"
+    },
+    {
+      "pole": "TRU",
+      "tok": "true"
+    },
+    {
+      "pole": "ERR",
+      "tok": "false"
+    },
+    {
+      "pole": "ORD",
+      "tok": "time_ms"
+    }
+  ],
+  "cli_max_files_floor": {
+    "arch_at_max_files_1000": {
+      "cycle_nodes": 0,
+      "dependency_cycles": 0,
+      "fiedler_value": 1.0,
+      "languages_not_read": {},
+      "lcc_size": 6,
+      "load_bearing_core": [
+        {
+          "degree": 5,
+          "file": "target.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 5.0
+        }
+      ],
+      "natural_subsystems_k": 5,
+      "nodes": 6,
+      "tests": 0,
+      "top_cycles": [],
+      "untested_hubs": [],
+      "untested_hubs_count": 0
+    },
+    "arch_at_max_files_2": {
+      "cycle_nodes": 0,
+      "dependency_cycles": 0,
+      "fiedler_value": 1.0,
+      "languages_not_read": {},
+      "lcc_size": 6,
+      "load_bearing_core": [
+        {
+          "degree": 5,
+          "file": "target.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 5.0
+        }
+      ],
+      "natural_subsystems_k": 5,
+      "nodes": 6,
+      "tests": 0,
+      "top_cycles": [],
+      "untested_hubs": [],
+      "untested_hubs_count": 0
+    },
+    "equal": true
+  },
+  "compute_text_spectrum": [
+    {
+      "path": "empty.py",
+      "spectrum": {
+        "bnd_pct": 0.0,
+        "engine": "prism.stdlib",
+        "est_rework_prob": 0.15,
+        "lex_tokens": 0,
+        "pole_shares": {
+          "BND": 0.0,
+          "END": 0.0,
+          "ENT": 0.0,
+          "ERR": 0.0,
+          "GEN": 0.0,
+          "LNK": 0.0,
+          "MAG": 0.0,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "pressure_pct": 0.0,
+        "recommended_preset": "lean_pocket",
+        "rework_risk_r": 0.0,
+        "risk_score": 0.0,
+        "risk_tier": "low",
+        "semantic_tokens": 0,
+        "shannon_entropy_h": 0.0,
+        "tru_mag_pct": 0.0
+      },
+      "text": ""
+    },
+    {
+      "path": "punct.py",
+      "spectrum": {
+        "bnd_pct": 0.0,
+        "engine": "prism.stdlib",
+        "est_rework_prob": 0.15,
+        "lex_tokens": 8,
+        "pole_shares": {
+          "BND": 0.0,
+          "END": 0.0,
+          "ENT": 0.0,
+          "ERR": 0.0,
+          "GEN": 0.0,
+          "LNK": 0.0,
+          "MAG": 0.0,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "pressure_pct": 0.0,
+        "recommended_preset": "lean_pocket",
+        "rework_risk_r": 0.0,
+        "risk_score": 0.0,
+        "risk_tier": "low",
+        "semantic_tokens": 0,
+        "shannon_entropy_h": 2.75,
+        "tru_mag_pct": 0.0
+      },
+      "text": "   \n()[]{}\n"
+    },
+    {
+      "path": "math.tex",
+      "spectrum": {
+        "bnd_pct": 18.2,
+        "engine": "prism.stdlib",
+        "est_rework_prob": 0.16,
+        "lex_tokens": 21,
+        "pole_shares": {
+          "BND": 0.1818,
+          "END": 0.0,
+          "ENT": 0.4545,
+          "ERR": 0.0909,
+          "GEN": 0.0,
+          "LNK": 0.0,
+          "MAG": 0.0,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.1818,
+          "TRU": 0.0909
+        },
+        "pressure_pct": 0.0,
+        "recommended_preset": "lean_pocket",
+        "rework_risk_r": 0.0,
+        "risk_score": 0.0,
+        "risk_tier": "low",
+        "semantic_tokens": 11,
+        "shannon_entropy_h": 3.749,
+        "tru_mag_pct": 9.1
+      },
+      "text": "\\begin{theorem} \\forall x \\in S, \\lambda x \\to \\bot \\section*{Proof} \\end{theorem}"
+    },
+    {
+      "path": "regex.py",
+      "spectrum": {
+        "bnd_pct": 7.1,
+        "engine": "prism.stdlib",
+        "est_rework_prob": 0.16,
+        "lex_tokens": 32,
+        "pole_shares": {
+          "BND": 0.0714,
+          "END": 0.0,
+          "ENT": 0.7143,
+          "ERR": 0.0714,
+          "GEN": 0.0714,
+          "LNK": 0.0714,
+          "MAG": 0.0,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "pressure_pct": 0.0,
+        "recommended_preset": "lean_pocket",
+        "rework_risk_r": 0.0,
+        "risk_score": 0.0,
+        "risk_tier": "low",
+        "semantic_tokens": 14,
+        "shannon_entropy_h": 4.328,
+        "tru_mag_pct": 0.0
+      },
+      "text": "import re\nRX = re.compile(r\"\\s+\\w+\\section*\\b\")\ndef set_error(x): return x\n"
+    },
+    {
+      "path": "ui.tsx",
+      "spectrum": {
+        "bnd_pct": 57.1,
+        "engine": "prism.stdlib",
+        "est_rework_prob": 0.16,
+        "lex_tokens": 27,
+        "pole_shares": {
+          "BND": 0.5714,
+          "END": 0.0,
+          "ENT": 0.2143,
+          "ERR": 0.0,
+          "GEN": 0.0714,
+          "LNK": 0.0,
+          "MAG": 0.1429,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "pressure_pct": 0.0,
+        "recommended_preset": "lean_pocket",
+        "rework_risk_r": 0.0,
+        "risk_score": 0.0,
+        "risk_tier": "low",
+        "semantic_tokens": 14,
+        "shannon_entropy_h": 4.088,
+        "tru_mag_pct": 14.3
+      },
+      "text": "export interface Props { readonly count: number; }\nexport function View(p: Props) { return p.count; }\n"
+    },
+    {
+      "path": "deficit.py",
+      "spectrum": {
+        "bnd_pct": 0.0,
+        "engine": "prism.stdlib",
+        "est_rework_prob": 0.16,
+        "lex_tokens": 60,
+        "pole_shares": {
+          "BND": 0.0,
+          "END": 0.0,
+          "ENT": 0.0,
+          "ERR": 0.0,
+          "GEN": 0.0,
+          "LNK": 0.0,
+          "MAG": 1.0,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "pressure_pct": 0.0,
+        "recommended_preset": "lean_pocket",
+        "rework_risk_r": 0.0,
+        "risk_score": 0.0,
+        "risk_tier": "low",
+        "semantic_tokens": 60,
+        "shannon_entropy_h": 5.907,
+        "tru_mag_pct": 100.0
+      },
+      "text": "alpha_0 beta_0 alpha_1 beta_1 alpha_2 beta_2 alpha_3 beta_3 alpha_4 beta_4 alpha_5 beta_5 alpha_6 beta_6 alpha_7 beta_7 alpha_8 beta_8 alpha_9 beta_9 alpha_10 beta_10 alpha_11 beta_11 alpha_12 beta_12 alpha_13 beta_13 alpha_14 beta_14 alpha_15 beta_15 alpha_16 beta_16 alpha_17 beta_17 alpha_18 beta_18 alpha_19 beta_19 alpha_20 beta_20 alpha_21 beta_21 alpha_22 beta_22 alpha_23 beta_23 alpha_24 beta_24 alpha_25 beta_25 alpha_26 beta_26 alpha_27 beta_27 alpha_28 beta_28 alpha_29 beta_29"
+    },
+    {
+      "path": "big.py",
+      "spectrum": {
+        "bnd_pct": 0.0,
+        "engine": "prism.stdlib",
+        "est_rework_prob": 0.72,
+        "lex_tokens": 1319,
+        "pole_shares": {
+          "BND": 0.0,
+          "END": 0.0,
+          "ENT": 0.8333,
+          "ERR": 0.0,
+          "GEN": 0.0,
+          "LNK": 0.0,
+          "MAG": 0.0,
+          "ORD": 0.0,
+          "SEP": 0.1667,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "pressure_pct": 16.7,
+        "recommended_preset": "decompressed_focus",
+        "rework_risk_r": 16.67,
+        "risk_score": 1.0,
+        "risk_tier": "high",
+        "semantic_tokens": 720,
+        "shannon_entropy_h": 6.601,
+        "tru_mag_pct": 0.0
+      },
+      "text": "if a_0 != b_0: x_0 = y_0 - z_0\nif a_1 != b_1: x_1 = y_1 - z_1\nif a_2 != b_2: x_2 = y_2 - z_2\nif a_3 != b_3: x_3 = y_3 - z_3\nif a_4 != b_4: x_4 = y_4 - z_4\nif a_5 != b_5: x_5 = y_5 - z_5\nif a_6 != b_6: x_6 = y_6 - z_6\nif a_7 != b_7: x_7 = y_7 - z_7\nif a_8 != b_8: x_8 = y_8 - z_8\nif a_9 != b_9: x_9 = y_9 - z_9\nif a_10 != b_10: x_10 = y_10 - z_10\nif a_11 != b_11: x_11 = y_11 - z_11\nif a_12 != b_12: x_12 = y_12 - z_12\nif a_13 != b_13: x_13 = y_13 - z_13\nif a_14 != b_14: x_14 = y_14 - z_14\nif a_15 != b_15: x_15 = y_15 - z_15\nif a_16 != b_16: x_16 = y_16 - z_16\nif a_17 != b_17: x_17 = y_17 - z_17\nif a_18 != b_18: x_18 = y_18 - z_18\nif a_19 != b_19: x_19 = y_19 - z_19\nif a_20 != b_20: x_20 = y_20 - z_20\nif a_21 != b_21: x_21 = y_21 - z_21\nif a_22 != b_22: x_22 = y_22 - z_22\nif a_23 != b_23: x_23 = y_23 - z_23\nif a_24 != b_24: x_24 = y_24 - z_24\nif a_25 != b_25: x_25 = y_25 - z_25\nif a_26 != b_26: x_26 = y_26 - z_26\nif a_27 != b_27: x_27 = y_27 - z_27\nif a_28 != b_28: x_28 = y_28 - z_28\nif a_29 != b_29: x_29 = y_29 - z_29\nif a_30 != b_30: x_30 = y_30 - z_30\nif a_31 != b_31: x_31 = y_31 - z_31\nif a_32 != b_32: x_32 = y_32 - z_32\nif a_33 != b_33: x_33 = y_33 - z_33\nif a_34 != b_34: x_34 = y_34 - z_34\nif a_35 != b_35: x_35 = y_35 - z_35\nif a_36 != b_36: x_36 = y_36 - z_36\nif a_37 != b_37: x_37 = y_37 - z_37\nif a_38 != b_38: x_38 = y_38 - z_38\nif a_39 != b_39: x_39 = y_39 - z_39\nif a_40 != b_40: x_40 = y_40 - z_40\nif a_41 != b_41: x_41 = y_41 - z_41\nif a_42 != b_42: x_42 = y_42 - z_42\nif a_43 != b_43: x_43 = y_43 - z_43\nif a_44 != b_44: x_44 = y_44 - z_44\nif a_45 != b_45: x_45 = y_45 - z_45\nif a_46 != b_46: x_46 = y_46 - z_46\nif a_47 != b_47: x_47 = y_47 - z_47\nif a_48 != b_48: x_48 = y_48 - z_48\nif a_49 != b_49: x_49 = y_49 - z_49\nif a_50 != b_50: x_50 = y_50 - z_50\nif a_51 != b_51: x_51 = y_51 - z_51\nif a_52 != b_52: x_52 = y_52 - z_52\nif a_53 != b_53: x_53 = y_53 - z_53\nif a_54 != b_54: x_54 = y_54 - z_54\nif a_55 != b_55: x_55 = y_55 - z_55\nif a_56 != b_56: x_56 = y_56 - z_56\nif a_57 != b_57: x_57 = y_57 - z_57\nif a_58 != b_58: x_58 = y_58 - z_58\nif a_59 != b_59: x_59 = y_59 - z_59\nif a_60 != b_60: x_60 = y_60 - z_60\nif a_61 != b_61: x_61 = y_61 - z_61\nif a_62 != b_62: x_62 = y_62 - z_62\nif a_63 != b_63: x_63 = y_63 - z_63\nif a_64 != b_64: x_64 = y_64 - z_64\nif a_65 != b_65: x_65 = y_65 - z_65\nif a_66 != b_66: x_66 = y_66 - z_66\nif a_67 != b_67: x_67 = y_67 - z_67\nif a_68 != b_68: x_68 = y_68 - z_68\nif a_69 != b_69: x_69 = y_69 - z_69\nif a_70 != b_70: x_70 = y_70 - z_70\nif a_71 != b_71: x_71 = y_71 - z_71\nif a_72 != b_72: x_72 = y_72 - z_72\nif a_73 != b_73: x_73 = y_73 - z_73\nif a_74 != b_74: x_74 = y_74 - z_74\nif a_75 != b_75: x_75 = y_75 - z_75\nif a_76 != b_76: x_76 = y_76 - z_76\nif a_77 != b_77: x_77 = y_77 - z_77\nif a_78 != b_78: x_78 = y_78 - z_78\nif a_79 != b_79: x_79 = y_79 - z_79\nif a_80 != b_80: x_80 = y_80 - z_80\nif a_81 != b_81: x_81 = y_81 - z_81\nif a_82 != b_82: x_82 = y_82 - z_82\nif a_83 != b_83: x_83 = y_83 - z_83\nif a_84 != b_84: x_84 = y_84 - z_84\nif a_85 != b_85: x_85 = y_85 - z_85\nif a_86 != b_86: x_86 = y_86 - z_86\nif a_87 != b_87: x_87 = y_87 - z_87\nif a_88 != b_88: x_88 = y_88 - z_88\nif a_89 != b_89: x_89 = y_89 - z_89\nif a_90 != b_90: x_90 = y_90 - z_90\nif a_91 != b_91: x_91 = y_91 - z_91\nif a_92 != b_92: x_92 = y_92 - z_92\nif a_93 != b_93: x_93 = y_93 - z_93\nif a_94 != b_94: x_94 = y_94 - z_94\nif a_95 != b_95: x_95 = y_95 - z_95\nif a_96 != b_96: x_96 = y_96 - z_96\nif a_97 != b_97: x_97 = y_97 - z_97\nif a_98 != b_98: x_98 = y_98 - z_98\nif a_99 != b_99: x_99 = y_99 - z_99\nif a_100 != b_100: x_100 = y_100 - z_100\nif a_101 != b_101: x_101 = y_101 - z_101\nif a_102 != b_102: x_102 = y_102 - z_102\nif a_103 != b_103: x_103 = y_103 - z_103\nif a_104 != b_104: x_104 = y_104 - z_104\nif a_105 != b_105: x_105 = y_105 - z_105\nif a_106 != b_106: x_106 = y_106 - z_106\nif a_107 != b_107: x_107 = y_107 - z_107\nif a_108 != b_108: x_108 = y_108 - z_108\nif a_109 != b_109: x_109 = y_109 - z_109\nif a_110 != b_110: x_110 = y_110 - z_110\nif a_111 != b_111: x_111 = y_111 - z_111\nif a_112 != b_112: x_112 = y_112 - z_112\nif a_113 != b_113: x_113 = y_113 - z_113\nif a_114 != b_114: x_114 = y_114 - z_114\nif a_115 != b_115: x_115 = y_115 - z_115\nif a_116 != b_116: x_116 = y_116 - z_116\nif a_117 != b_117: x_117 = y_117 - z_117\nif a_118 != b_118: x_118 = y_118 - z_118\nif a_119 != b_119: x_119 = y_119 - z_119"
+    },
+    {
+      "path": "num.py",
+      "spectrum": {
+        "bnd_pct": 0.0,
+        "engine": "prism.stdlib",
+        "est_rework_prob": 0.16,
+        "lex_tokens": 26,
+        "pole_shares": {
+          "BND": 0.0,
+          "END": 0.0,
+          "ENT": 0.3333,
+          "ERR": 0.0,
+          "GEN": 0.0,
+          "LNK": 0.0833,
+          "MAG": 0.5833,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "pressure_pct": 0.0,
+        "recommended_preset": "lean_pocket",
+        "rework_risk_r": 0.0,
+        "risk_score": 0.0,
+        "risk_tier": "low",
+        "semantic_tokens": 12,
+        "shannon_entropy_h": 4.287,
+        "tru_mag_pct": 58.3
+      },
+      "text": "x = 1 + 2.5 * 3 // 2 ** 4; y = (x >= 10) and (x != 5)\n"
+    },
+    {
+      "path": "unicode.py",
+      "spectrum": {
+        "bnd_pct": 12.5,
+        "engine": "prism.stdlib",
+        "est_rework_prob": 0.16,
+        "lex_tokens": 25,
+        "pole_shares": {
+          "BND": 0.125,
+          "END": 0.0,
+          "ENT": 0.5,
+          "ERR": 0.0,
+          "GEN": 0.125,
+          "LNK": 0.0,
+          "MAG": 0.25,
+          "ORD": 0.0,
+          "SEP": 0.0,
+          "SET": 0.0,
+          "TRN": 0.0,
+          "TRU": 0.0
+        },
+        "pressure_pct": 0.0,
+        "recommended_preset": "lean_pocket",
+        "rework_risk_r": 0.0,
+        "risk_score": 0.0,
+        "risk_tier": "low",
+        "semantic_tokens": 8,
+        "shannon_entropy_h": 4.294,
+        "tru_mag_pct": 25.0
+      },
+      "text": "café = 1\n# 日本語コメント\ndef f(x): return x + 1\n"
+    }
+  ],
+  "eigh": [
+    {
+      "evals": [],
+      "mat": [],
+      "name": "dense_0"
+    },
+    {
+      "evals": [
+        -2.285281
+      ],
+      "mat": [
+        [
+          -2.285281
+        ]
+      ],
+      "name": "dense_1"
+    },
+    {
+      "evals": [
+        0.012751579148712718,
+        2.162347420851287
+      ],
+      "mat": [
+        [
+          0.015095,
+          0.070936
+        ],
+        [
+          0.070936,
+          2.160004
+        ]
+      ],
+      "name": "dense_2"
+    },
+    {
+      "evals": [
+        -3.6253513693917707,
+        -0.29607974857492786,
+        2.1634751179666982
+      ],
+      "mat": [
+        [
+          -2.384179,
+          -1.660293,
+          0.606184
+        ],
+        [
+          -1.660293,
+          0.339354,
+          1.70024
+        ],
+        [
+          0.606184,
+          1.70024,
+          0.286869
+        ]
+      ],
+      "name": "dense_3"
+    },
+    {
+      "evals": [
+        -4.282426958503735,
+        -0.8196067677430504,
+        1.5444022063321778,
+        3.5933178038497737,
+        5.062171716064834
+      ],
+      "mat": [
+        [
+          1.383234,
+          1.608692,
+          1.506156,
+          0.519125,
+          -1.560396
+        ],
+        [
+          1.608692,
+          0.685226,
+          -2.335581,
+          1.900568,
+          -0.302071
+        ],
+        [
+          1.506156,
+          -2.335581,
+          1.888576,
+          1.111068,
+          1.076334
+        ],
+        [
+          0.519125,
+          1.900568,
+          1.111068,
+          -1.738652,
+          -1.490921
+        ],
+        [
+          -1.560396,
+          -0.302071,
+          1.076334,
+          -1.490921,
+          2.879474
+        ]
+      ],
+      "name": "dense_5"
+    },
+    {
+      "evals": [
+        -6.1857132154152055,
+        -2.666503651518759,
+        0.2366815952468511,
+        2.188477708240136,
+        3.7962537539591557,
+        5.578138809487825
+      ],
+      "mat": [
+        [
+          2.575904,
+          1.830815,
+          2.997937,
+          0.081525,
+          -2.542081,
+          -0.957633
+        ],
+        [
+          1.830815,
+          0.344703,
+          -1.247269,
+          -0.255313,
+          2.258849,
+          1.223853
+        ],
+        [
+          2.997937,
+          -1.247269,
+          0.46454,
+          -2.851564,
+          1.265174,
+          -0.818747
+        ],
+        [
+          0.081525,
+          -0.255313,
+          -2.851564,
+          -0.466695,
+          -0.60736,
+          0.514307
+        ],
+        [
+          -2.542081,
+          2.258849,
+          1.265174,
+          -0.60736,
+          -0.009269,
+          -2.301312
+        ],
+        [
+          -0.957633,
+          1.223853,
+          -0.818747,
+          0.514307,
+          -2.301312,
+          0.038152
+        ]
+      ],
+      "name": "dense_6"
+    },
+    {
+      "evals": [
+        -9.003320242445275,
+        -7.631199544172143,
+        -5.909245729801957,
+        -4.397422541758936,
+        -1.8938712025987081,
+        0.3801526207543479,
+        1.5131125457176415,
+        2.4502728379174434,
+        4.69669384306085,
+        6.717257410181862,
+        7.6708556890963235,
+        8.622348314048551
+      ],
+      "mat": [
+        [
+          1.500881,
+          0.600991,
+          -0.053816,
+          2.500528,
+          -1.448139,
+          -0.480203,
+          2.557399,
+          -0.12486,
+          0.107923,
+          -2.847743,
+          -1.652851,
+          -2.226007
+        ],
+        [
+          0.600991,
+          -2.706674,
+          1.227976,
+          2.320948,
+          -2.384542,
+          0.733858,
+          -0.179758,
+          -0.107321,
+          -1.626436,
+          2.315527,
+          0.760023,
+          -0.259222
+        ],
+        [
+          -0.053816,
+          1.227976,
+          -0.183564,
+          2.576788,
+          2.923354,
+          0.273794,
+          0.358776,
+          1.018524,
+          -1.154236,
+          1.798812,
+          0.011398,
+          -0.126643
+        ],
+        [
+          2.500528,
+          2.320948,
+          2.576788,
+          2.306701,
+          -0.401599,
+          -1.233755,
+          -1.385784,
+          -2.801344,
+          0.933856,
+          0.583639,
+          -0.250635,
+          0.137333
+        ],
+        [
+          -1.448139,
+          -2.384542,
+          2.923354,
+          -0.401599,
+          -0.062895,
+          2.529058,
+          -1.439337,
+          -0.086585,
+          0.067601,
+          1.957041,
+          1.847756,
+          0.347028
+        ],
+        [
+          -0.480203,
+          0.733858,
+          0.273794,
+          -1.233755,
+          2.529058,
+          2.443597,
+          1.988418,
+          -1.100057,
+          2.50087,
+          -2.409756,
+          1.135999,
+          1.710504
+        ],
+        [
+          2.557399,
+          -0.179758,
+          0.358776,
+          -1.385784,
+          -1.439337,
+          1.988418,
+          0.09104,
+          -0.282476,
+          2.791609,
+          2.803607,
+          2.054639,
+          -0.125123
+        ],
+        [
+          -0.12486,
+          -0.107321,
+          1.018524,
+          -2.801344,
+          -0.086585,
+          -1.100057,
+          -0.282476,
+          -2.614229,
+          -1.401203,
+          -0.009475,
+          -2.420025,
+          1.485308
+        ],
+        [
+          0.107923,
+          -1.626436,
+          -1.154236,
+          0.933856,
+          0.067601,
+          2.50087,
+          2.791609,
+          -1.401203,
+          -0.532135,
+          -0.303631,
+          -2.915805,
+          -2.998716
+        ],
+        [
+          -2.847743,
+          2.315527,
+          1.798812,
+          0.583639,
+          1.957041,
+          -2.409756,
+          2.803607,
+          -0.009475,
+          -0.303631,
+          0.48384,
+          2.59307,
+          -2.501607
+        ],
+        [
+          -1.652851,
+          0.760023,
+          0.011398,
+          -0.250635,
+          1.847756,
+          1.135999,
+          2.054639,
+          -2.420025,
+          -2.915805,
+          2.59307,
+          1.762624,
+          -1.512974
+        ],
+        [
+          -2.226007,
+          -0.259222,
+          -0.126643,
+          0.137333,
+          0.347028,
+          1.710504,
+          -0.125123,
+          1.485308,
+          -2.998716,
+          -2.501607,
+          -1.512974,
+          0.726448
+        ]
+      ],
+      "name": "dense_12"
+    },
+    {
+      "evals": [
+        -12.077920367936395,
+        -10.404644475000891,
+        -9.610979184930748,
+        -8.474241178495218,
+        -8.043956850661209,
+        -5.798314922912384,
+        -4.169298073650332,
+        -3.048819281954436,
+        -1.3253614933598683,
+        -0.3845620296315758,
+        0.005019843386255063,
+        2.231404577079954,
+        3.6380271605084826,
+        4.3157446768594525,
+        6.129685494763172,
+        7.105744329612416,
+        8.792129021244293,
+        9.812173513396017,
+        11.006189292157366,
+        12.202237949525642
+      ],
+      "mat": [
+        [
+          1.51113,
+          2.738201,
+          1.010863,
+          0.812451,
+          -2.071435,
+          -1.119344,
+          0.498393,
+          1.617167,
+          2.699613,
+          -0.048066,
+          1.322836,
+          -2.190812,
+          -1.662434,
+          0.527607,
+          2.749665,
+          2.255963,
+          0.028328,
+          -2.493401,
+          1.011329,
+          2.610335
+        ],
+        [
+          2.738201,
+          1.700628,
+          2.490097,
+          -1.163974,
+          -0.527765,
+          1.84797,
+          0.120186,
+          -1.819817,
+          -2.915209,
+          -2.363196,
+          2.326625,
+          -2.691748,
+          -0.917893,
+          -0.879583,
+          1.617202,
+          -2.845259,
+          0.062327,
+          -1.03344,
+          -1.17797,
+          -1.043744
+        ],
+        [
+          1.010863,
+          2.490097,
+          -2.271763,
+          2.692693,
+          0.429709,
+          1.829632,
+          -2.076656,
+          0.117682,
+          -0.398355,
+          -0.981487,
+          0.589318,
+          1.07099,
+          -2.582949,
+          -0.605058,
+          -1.827036,
+          2.528733,
+          -2.72858,
+          0.268599,
+          2.033882,
+          -0.289075
+        ],
+        [
+          0.812451,
+          -1.163974,
+          2.692693,
+          1.528258,
+          -1.868824,
+          1.265673,
+          2.266901,
+          -2.225161,
+          0.179619,
+          1.712454,
+          0.101116,
+          2.739525,
+          -2.037656,
+          2.066248,
+          -0.660171,
+          -0.447874,
+          -0.515479,
+          -2.528047,
+          -1.170544,
+          -0.935604
+        ],
+        [
+          -2.071435,
+          -0.527765,
+          0.429709,
+          -1.868824,
+          -1.419338,
+          -0.014385,
+          1.681488,
+          -0.505576,
+          -0.193798,
+          -1.045264,
+          -0.107683,
+          -2.279366,
+          1.779615,
+          1.780272,
+          1.896914,
+          2.08722,
+          -1.611991,
+          2.722043,
+          2.271725,
+          0.874075
+        ],
+        [
+          -1.119344,
+          1.84797,
+          1.829632,
+          1.265673,
+          -0.014385,
+          -0.551985,
+          1.699883,
+          2.096961,
+          1.022394,
+          2.767192,
+          -0.888299,
+          -2.059445,
+          0.372015,
+          0.433993,
+          0.230272,
+          -2.341839,
+          1.296075,
+          0.334799,
+          0.408249,
+          -1.71339
+        ],
+        [
+          0.498393,
+          0.120186,
+          -2.076656,
+          2.266901,
+          1.681488,
+          1.699883,
+          -1.231799,
+          -1.391396,
+          0.334405,
+          -2.391266,
+          -1.417724,
+          2.729254,
+          -1.972349,
+          1.107284,
+          1.554676,
+          1.33415,
+          -1.887029,
+          0.780519,
+          0.03976,
+          -1.339284
+        ],
+        [
+          1.617167,
+          -1.819817,
+          0.117682,
+          -2.225161,
+          -0.505576,
+          2.096961,
+          -1.391396,
+          2.024347,
+          -1.253783,
+          -1.112389,
+          -1.43485,
+          -2.622726,
+          -0.530146,
+          2.388324,
+          1.660676,
+          -0.51283,
+          -2.90742,
+          -2.421301,
+          -2.862134,
+          -2.261878
+        ],
+        [
+          2.699613,
+          -2.915209,
+          -0.398355,
+          0.179619,
+          -0.193798,
+          1.022394,
+          0.334405,
+          -1.253783,
+          1.114959,
+          0.458886,
+          2.616667,
+          -0.898159,
+          1.678541,
+          0.64353,
+          0.928303,
+          0.690869,
+          2.548464,
+          -1.103618,
+          -1.706183,
+          -0.223981
+        ],
+        [
+          -0.048066,
+          -2.363196,
+          -0.981487,
+          1.712454,
+          -1.045264,
+          2.767192,
+          -2.391266,
+          -1.112389,
+          0.458886,
+          2.874673,
+          2.270419,
+          1.118781,
+          2.167805,
+          1.088422,
+          2.542392,
+          -0.665716,
+          2.682382,
+          -0.862093,
+          1.412322,
+          -0.379552
+        ],
+        [
+          1.322836,
+          2.326625,
+          0.589318,
+          0.101116,
+          -0.107683,
+          -0.888299,
+          -1.417724,
+          -1.43485,
+          2.616667,
+          2.270419,
+          -2.85802,
+          1.171804,
+          -1.262666,
+          2.749705,
+          1.799059,
+          -2.266109,
+          1.60736,
+          -1.086705,
+          2.417763,
+          0.252941
+        ],
+        [
+          -2.190812,
+          -2.691748,
+          1.07099,
+          2.739525,
+          -2.279366,
+          -2.059445,
+          2.729254,
+          -2.622726,
+          -0.898159,
+          1.118781,
+          1.171804,
+          -0.945097,
+          0.365177,
+          1.330069,
+          -2.324414,
+          0.713822,
+          -2.290302,
+          -2.245908,
+          -0.875756,
+          0.887361
+        ],
+        [
+          -1.662434,
+          -0.917893,
+          -2.582949,
+          -2.037656,
+          1.779615,
+          0.372015,
+          -1.972349,
+          -0.530146,
+          1.678541,
+          2.167805,
+          -1.262666,
+          0.365177,
+          0.934799,
+          -2.827235,
+          0.468763,
+          -0.864171,
+          -0.695365,
+          -1.564164,
+          -0.474087,
+          -1.682608
+        ],
+        [
+          0.527607,
+          -0.879583,
+          -0.605058,
+          2.066248,
+          1.780272,
+          0.433993,
+          1.107284,
+          2.388324,
+          0.64353,
+          1.088422,
+          2.749705,
+          1.330069,
+          -2.827235,
+          -2.248752,
+          0.257562,
+          0.969376,
+          2.607993,
+          1.102513,
+          -0.618849,
+          -1.470154
+        ],
+        [
+          2.749665,
+          1.617202,
+          -1.827036,
+          -0.660171,
+          1.896914,
+          0.230272,
+          1.554676,
+          1.660676,
+          0.928303,
+          2.542392,
+          1.799059,
+          -2.324414,
+          0.468763,
+          0.257562,
+          -2.1139,
+          -2.859828,
+          -1.339011,
+          -0.12694,
+          -1.417103,
+          -1.111532
+        ],
+        [
+          2.255963,
+          -2.845259,
+          2.528733,
+          -0.447874,
+          2.08722,
+          -2.341839,
+          1.33415,
+          -0.51283,
+          0.690869,
+          -0.665716,
+          -2.266109,
+          0.713822,
+          -0.864171,
+          0.969376,
+          -2.859828,
+          2.665367,
+          0.561903,
+          2.03732,
+          0.317893,
+          0.901279
+        ],
+        [
+          0.028328,
+          0.062327,
+          -2.72858,
+          -0.515479,
+          -1.611991,
+          1.296075,
+          -1.887029,
+          -2.90742,
+          2.548464,
+          2.682382,
+          1.60736,
+          -2.290302,
+          -0.695365,
+          2.607993,
+          -1.339011,
+          0.561903,
+          2.767833,
+          0.08428,
+          -1.408663,
+          0.798039
+        ],
+        [
+          -2.493401,
+          -1.03344,
+          0.268599,
+          -2.528047,
+          2.722043,
+          0.334799,
+          0.780519,
+          -2.421301,
+          -1.103618,
+          -0.862093,
+          -1.086705,
+          -2.245908,
+          -1.564164,
+          1.102513,
+          -0.12694,
+          2.03732,
+          0.08428,
+          1.527192,
+          -1.095012,
+          0.947206
+        ],
+        [
+          1.011329,
+          -1.17797,
+          2.033882,
+          -1.170544,
+          2.271725,
+          0.408249,
+          0.03976,
+          -2.862134,
+          -1.706183,
+          1.412322,
+          2.417763,
+          -0.875756,
+          -0.474087,
+          -0.618849,
+          -1.417103,
+          0.317893,
+          -1.408663,
+          -1.095012,
+          -2.931544,
+          2.868772
+        ],
+        [
+          2.610335,
+          -1.043744,
+          -0.289075,
+          -0.935604,
+          0.874075,
+          -1.71339,
+          -1.339284,
+          -2.261878,
+          -0.223981,
+          -0.379552,
+          0.252941,
+          0.887361,
+          -1.682608,
+          -1.470154,
+          -1.111532,
+          0.901279,
+          0.798039,
+          0.947206,
+          2.868772,
+          -0.17673
+        ]
+      ],
+      "name": "dense_20"
+    },
+    {
+      "evals": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mat": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "name": "zero_6"
+    },
+    {
+      "evals": [
+        8.326672684688674e-17,
+        1.1111111111111105,
+        1.1111111111111107,
+        1.1111111111111112,
+        1.1111111111111112,
+        1.1111111111111112,
+        1.1111111111111112,
+        1.1111111111111112,
+        1.1111111111111116,
+        1.1111111111111118
+      ],
+      "mat": [
+        [
+          1.0,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          1.0,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          -0.1111111111111111,
+          1.0,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          1.0,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          1.0,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          1.0,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          1.0,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          1.0,
+          -0.1111111111111111,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          1.0,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          -0.1111111111111111,
+          1.0
+        ]
+      ],
+      "name": "K10_laplacian"
+    }
+  ],
+  "estimate_tokens": [
+    {
+      "text": "",
+      "tokens": 1
+    },
+    {
+      "text": "a",
+      "tokens": 1
+    },
+    {
+      "text": "ab",
+      "tokens": 1
+    },
+    {
+      "text": "abc",
+      "tokens": 1
+    },
+    {
+      "text": "abcd",
+      "tokens": 1
+    },
+    {
+      "text": "abcde",
+      "tokens": 1
+    },
+    {
+      "text": "abcdef",
+      "tokens": 2
+    },
+    {
+      "text": "abcdefg",
+      "tokens": 2
+    },
+    {
+      "text": "abcdefgh",
+      "tokens": 2
+    },
+    {
+      "text": "abcdefghi",
+      "tokens": 2
+    },
+    {
+      "text": "abcdefghij",
+      "tokens": 2
+    },
+    {
+      "text": "abcdefghijk",
+      "tokens": 3
+    },
+    {
+      "text": "abcdefghijkl",
+      "tokens": 3
+    },
+    {
+      "text": "é",
+      "tokens": 1
+    },
+    {
+      "text": "éé",
+      "tokens": 1
+    },
+    {
+      "text": "ééé",
+      "tokens": 2
+    },
+    {
+      "text": "ééééé",
+      "tokens": 2
+    },
+    {
+      "text": "🚀",
+      "tokens": 1
+    },
+    {
+      "text": "a🚀b",
+      "tokens": 2
+    },
+    {
+      "text": "def f():\n    return 1\n",
+      "tokens": 6
+    },
+    {
+      "text": "日本語テスト",
+      "tokens": 4
+    },
+    {
+      "text": "mix_é_🚀_12345",
+      "tokens": 4
+    }
+  ],
+  "infer_llm_band": [
+    {
+      "band": "PROCESS",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        0
+      ],
+      "path": "docs/dataset_card.md",
+      "source": "apache-2.0 cc-by red-team redacted",
+      "title": "dataset_card",
+      "vertex_hint": ""
+    },
+    {
+      "band": "ARCH",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0
+      ],
+      "path": "src/pipeline_parallel.py",
+      "source": "triton.jit kv_cache fsdp",
+      "title": "def pipeline_parallel():",
+      "vertex_hint": ""
+    },
+    {
+      "band": "INTEGRATION",
+      "content_hits": [
+        1,
+        5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "eval/exec_eval.py",
+      "source": "pass@k pass@1 pass@10 swe-bench humaneval+ mbpp+",
+      "title": "def exec_eval():",
+      "vertex_hint": "eval"
+    },
+    {
+      "band": "CONTROLLER",
+      "content_hits": [
+        0,
+        0,
+        1,
+        0,
+        1,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "src/chat.py",
+      "source": "role: 'system' chat_template jsonl.gz deduplicated quantized",
+      "title": "def format():",
+      "vertex_hint": ""
+    },
+    {
+      "band": "CONTROLLER",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "src/generic.py",
+      "source": "x = 1 + 2",
+      "title": "def helper():",
+      "vertex_hint": "dataset"
+    },
+    {
+      "band": "INTEGRATION",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "src/generic2.py",
+      "source": "x = 1 + 2",
+      "title": "",
+      "vertex_hint": "eval"
+    },
+    {
+      "band": "MODEL",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "src/generic3.py",
+      "source": "x = 1 + 2",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "PROCESS",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      "path": "src/model_card.py",
+      "source": "reproducibility checkpoint",
+      "title": "model_card",
+      "vertex_hint": ""
+    },
+    {
+      "band": "INTEGRATION",
+      "content_hits": [
+        0,
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "path": "src/unicode.py",
+      "source": "PİI quantıze ſwe-bench",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "UNIT",
+      "content_hits": [
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "src/x.py",
+      "source": "exact_match lm_eval",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "MODEL",
+      "content_hits": [
+        0,
+        0,
+        0,
+        5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "models/attention.py",
+      "source": "self_attention flash_attn rmsnorm swiglu rope gqa",
+      "title": "class Attention:",
+      "vertex_hint": ""
+    },
+    {
+      "band": "VIEW",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "vision/siglip.py",
+      "source": "vit patch_embedding multimodal spectrogram",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "INTERACTION",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        5,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "agents/loop.py",
+      "source": "multi_turn trajectory rollout react_loop subagent",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "DOMAIN",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0
+      ],
+      "path": "theory/scaling.py",
+      "source": "chinchilla isoflop cosine_schedule grokking",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "DEVOPS",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        5
+      ],
+      "path": "scripts/train.py",
+      "source": "slurm sbatch dockerfile wandb tensorboard",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "TYPES",
+      "content_hits": [
+        0,
+        0,
+        7,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "pkg/tokenizer.py",
+      "source": "bpe tiktoken sentencepiece bf16 fp8 int4 gguf",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "CONTROLLER",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "data/dedup.py",
+      "source": "minhash bloom_filter common_crawl datatrove fineweb",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "CONTRACT",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "prompts/template.py",
+      "source": "apply_chat_template json_schema role=\"system\" tool_call",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "MODEL",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "src/trunc.py",
+      "source": "x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x  exact_match scorer grader",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "PROCESS",
+      "content_hits": [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        7,
+        0
+      ],
+      "path": "src/redteam.py",
+      "source": "red team red-team redteam cc by cc-by apache 2.0 apache-2.0 swe bench",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "CONTROLLER",
+      "content_hits": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        2,
+        1
+      ],
+      "path": "src/dedup_prefix.py",
+      "source": "dedup deduplicate deduplicating deduplication redact redacted reproducible",
+      "title": "",
+      "vertex_hint": ""
+    },
+    {
+      "band": "INTEGRATION",
+      "content_hits": [
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "path": "pkg\\windows\\eval_suite.py",
+      "source": "humaneval mbpp+ mmlu gsm8k",
+      "title": "run_eval",
+      "vertex_hint": ""
+    }
+  ],
+  "infer_se_band": [
+    {
+      "band": "ARCH",
+      "path": "README.md",
+      "signature": ""
+    },
+    {
+      "band": "DEVOPS",
+      "path": "docs/deploy_guide.md",
+      "signature": ""
+    },
+    {
+      "band": "PROCESS",
+      "path": "docs/BACKLOG.md",
+      "signature": ""
+    },
+    {
+      "band": "INTERACTION",
+      "path": "docs/ui_design.markdown",
+      "signature": ""
+    },
+    {
+      "band": "TYPES",
+      "path": "schema/init.sql",
+      "signature": ""
+    },
+    {
+      "band": "UNIT",
+      "path": "tests/test_foo.py",
+      "signature": ""
+    },
+    {
+      "band": "UNIT",
+      "path": "pkg/foo_test.py",
+      "signature": ""
+    },
+    {
+      "band": "UNIT",
+      "path": "pkg/conftest.py",
+      "signature": ""
+    },
+    {
+      "band": "INTEGRATION",
+      "path": "tests/e2e/test_flow.py",
+      "signature": ""
+    },
+    {
+      "band": "INTEGRATION",
+      "path": "pkg/integration_test.py",
+      "signature": ""
+    },
+    {
+      "band": "TYPES",
+      "path": "pkg/schema.py",
+      "signature": ""
+    },
+    {
+      "band": "TYPES",
+      "path": "pkg/types.py",
+      "signature": ""
+    },
+    {
+      "band": "TYPES",
+      "path": "pkg/mod.py",
+      "signature": "@dataclass\nclass Foo:"
+    },
+    {
+      "band": "TYPES",
+      "path": "pkg/mod.py",
+      "signature": "class Bar(TypedDict):"
+    },
+    {
+      "band": "TYPES",
+      "path": "pkg/mod.py",
+      "signature": "class Baz(NamedTuple):"
+    },
+    {
+      "band": "CONTRACT",
+      "path": "pkg/router.py",
+      "signature": ""
+    },
+    {
+      "band": "CONTRACT",
+      "path": "pkg/app.py",
+      "signature": "@router.get('/x')"
+    },
+    {
+      "band": "VIEW",
+      "path": "ui/page.py",
+      "signature": ""
+    },
+    {
+      "band": "VIEW",
+      "path": "web/card.tsx",
+      "signature": ""
+    },
+    {
+      "band": "ARCH",
+      "path": "pkg/security/gate.py",
+      "signature": ""
+    },
+    {
+      "band": "ARCH",
+      "path": "pkg/jwt.py",
+      "signature": ""
+    },
+    {
+      "band": "ARCH",
+      "path": "pkg/auth_helper.py",
+      "signature": ""
+    },
+    {
+      "band": "CONTROLLER",
+      "path": "pkg/cli.py",
+      "signature": ""
+    },
+    {
+      "band": "CONTROLLER",
+      "path": "api/main.py",
+      "signature": ""
+    },
+    {
+      "band": "DEVOPS",
+      "path": ".github/workflows/ci.yml",
+      "signature": ""
+    },
+    {
+      "band": "DEVOPS",
+      "path": "setup.py",
+      "signature": ""
+    },
+    {
+      "band": "MODEL",
+      "path": "pkg/core.py",
+      "signature": "def compute(x):"
+    },
+    {
+      "band": "UNIT",
+      "path": "pkg\\windows\\test_win.py",
+      "signature": ""
+    },
+    {
+      "band": "TYPES",
+      "path": "pkg/schema/router.py",
+      "signature": ""
+    },
+    {
+      "band": "UNIT",
+      "path": "tests/types_test.py",
+      "signature": ""
+    },
+    {
+      "band": "ARCH",
+      "path": "docs/router.md",
+      "signature": "@dataclass"
+    },
+    {
+      "band": "TYPES",
+      "path": "pkg/my.sql",
+      "signature": "@router.get"
+    }
+  ],
+  "novelty_crest": [
+    {
+      "crest": 0.0,
+      "text": ""
+    },
+    {
+      "crest": 0.0,
+      "text": "the and for with"
+    },
+    {
+      "crest": 0.0,
+      "text": "def f(x): return x"
+    },
+    {
+      "crest": 0.65,
+      "text": "alpha beta gamma delta"
+    },
+    {
+      "crest": 1.0,
+      "text": "implementation architecture reconciliation verification"
+    },
+    {
+      "crest": 0.26,
+      "text": "foo foo foo foo bar"
+    },
+    {
+      "crest": 0.0,
+      "text": "a b c ab cd"
+    },
+    {
+      "crest": 1.0,
+      "text": "supercalifragilistic expialidocious"
+    },
+    {
+      "crest": 0.7667,
+      "text": "café naïve résumé algorithm"
+    },
+    {
+      "crest": 1.0,
+      "text": "hello_world foo_bar_baz the from"
+    }
+  ],
+  "poles_12": [
+    "ENT",
+    "SET",
+    "BND",
+    "GEN",
+    "TRN",
+    "END",
+    "LNK",
+    "SEP",
+    "ORD",
+    "MAG",
+    "TRU",
+    "ERR"
+  ],
+  "schema_version": 1,
+  "split_lines_lf": [
+    {
+      "lines": [],
+      "text": ""
+    },
+    {
+      "lines": [
+        "a"
+      ],
+      "text": "a"
+    },
+    {
+      "lines": [
+        "a"
+      ],
+      "text": "a\n"
+    },
+    {
+      "lines": [
+        "a",
+        "b"
+      ],
+      "text": "a\nb"
+    },
+    {
+      "lines": [
+        "a",
+        "b"
+      ],
+      "text": "a\r\nb\r\n"
+    },
+    {
+      "lines": [
+        "a",
+        "b",
+        "c"
+      ],
+      "text": "a\rb\rc"
+    },
+    {
+      "lines": [
+        "a\fb\u000bc"
+      ],
+      "text": "a\fb\u000bc"
+    },
+    {
+      "lines": [
+        "a b cd"
+      ],
+      "text": "a b cd"
+    },
+    {
+      "lines": [
+        "",
+        "",
+        ""
+      ],
+      "text": "\n\n\n"
+    },
+    {
+      "lines": [
+        "",
+        ""
+      ],
+      "text": "\r\n\r\n"
+    },
+    {
+      "lines": [
+        "line1",
+        "line2",
+        "line3"
+      ],
+      "text": "line1\rline2\nline3\r\n"
+    },
+    {
+      "lines": [
+        "a\u001cb\u001dc\u001ed\u001fe"
+      ],
+      "text": "a\u001cb\u001dc\u001ed\u001fe"
+    }
+  ],
+  "stem": [
+    {
+      "stem": "",
+      "word": ""
+    },
+    {
+      "stem": "a",
+      "word": "a"
+    },
+    {
+      "stem": "ab",
+      "word": "ab"
+    },
+    {
+      "stem": "is",
+      "word": "is"
+    },
+    {
+      "stem": "as",
+      "word": "as"
+    },
+    {
+      "stem": "ss",
+      "word": "ss"
+    },
+    {
+      "stem": "pass",
+      "word": "pass"
+    },
+    {
+      "stem": "class",
+      "word": "class"
+    },
+    {
+      "stem": "class",
+      "word": "classes"
+    },
+    {
+      "stem": "refu",
+      "word": "refuses"
+    },
+    {
+      "stem": "refu",
+      "word": "refused"
+    },
+    {
+      "stem": "pag",
+      "word": "pages"
+    },
+    {
+      "stem": "pag",
+      "word": "page"
+    },
+    {
+      "stem": "runn",
+      "word": "running"
+    },
+    {
+      "stem": "try",
+      "word": "tries"
+    },
+    {
+      "stem": "study",
+      "word": "studies"
+    },
+    {
+      "stem": "act",
+      "word": "action"
+    },
+    {
+      "stem": "act",
+      "word": "actions"
+    },
+    {
+      "stem": "comput",
+      "word": "computed"
+    },
+    {
+      "stem": "comput",
+      "word": "computing"
+    },
+    {
+      "stem": "box",
+      "word": "boxes"
+    },
+    {
+      "stem": "cat",
+      "word": "cats"
+    },
+    {
+      "stem": "test",
+      "word": "testing"
+    },
+    {
+      "stem": "test",
+      "word": "tested"
+    },
+    {
+      "stem": "cach",
+      "word": "caches"
+    },
+    {
+      "stem": "cach",
+      "word": "caching"
+    },
+    {
+      "stem": "fil",
+      "word": "files"
+    },
+    {
+      "stem": "byt",
+      "word": "bytes"
+    },
+    {
+      "stem": "sery",
+      "word": "series"
+    },
+    {
+      "stem": "ies",
+      "word": "ies"
+    },
+    {
+      "stem": "ing",
+      "word": "ing"
+    },
+    {
+      "stem": "ed",
+      "word": "ed"
+    },
+    {
+      "stem": "es",
+      "word": "es"
+    },
+    {
+      "stem": "abed",
+      "word": "abed"
+    },
+    {
+      "stem": "abing",
+      "word": "abing"
+    },
+    {
+      "stem": "abion",
+      "word": "abion"
+    },
+    {
+      "stem": "apy",
+      "word": "apies"
+    },
+    {
+      "stem": "nod",
+      "word": "nodes"
+    },
+    {
+      "stem": "edg",
+      "word": "edges"
+    },
+    {
+      "stem": "mass",
+      "word": "masses"
+    },
+    {
+      "stem": "loss",
+      "word": "losses"
+    }
+  ],
+  "tarjan": [
+    {
+      "edges": [],
+      "n": 0,
+      "name": "empty",
+      "rootless": {
+        "asymmetry_ratio": 1.0,
+        "cycle_count": 0,
+        "cycles": []
+      },
+      "sccs": []
+    },
+    {
+      "edges": [],
+      "n": 1,
+      "name": "single",
+      "rootless": {
+        "asymmetry_ratio": 1.0,
+        "cycle_count": 0,
+        "cycle_nodes": 0,
+        "cycles": []
+      },
+      "sccs": [
+        [
+          0
+        ]
+      ]
+    },
+    {
+      "edges": [
+        [
+          0,
+          0,
+          1.0
+        ]
+      ],
+      "n": 1,
+      "name": "self_loop",
+      "rootless": {
+        "asymmetry_ratio": 1.0,
+        "cycle_count": 0,
+        "cycle_nodes": 0,
+        "cycles": []
+      },
+      "sccs": [
+        [
+          0
+        ]
+      ]
+    },
+    {
+      "edges": [
+        [
+          0,
+          1,
+          1.0
+        ],
+        [
+          1,
+          2,
+          1.0
+        ],
+        [
+          2,
+          3,
+          1.0
+        ],
+        [
+          0,
+          2,
+          2.0
+        ]
+      ],
+      "n": 4,
+      "name": "dag_4",
+      "rootless": {
+        "asymmetry_ratio": 1.0,
+        "cycle_count": 0,
+        "cycle_nodes": 0,
+        "cycles": []
+      },
+      "sccs": [
+        [
+          3
+        ],
+        [
+          2
+        ],
+        [
+          1
+        ],
+        [
+          0
+        ]
+      ]
+    },
+    {
+      "edges": [
+        [
+          0,
+          1,
+          2.0
+        ],
+        [
+          1,
+          0,
+          1.0
+        ]
+      ],
+      "n": 2,
+      "name": "cycle_2",
+      "rootless": {
+        "asymmetry_ratio": 0.0,
+        "cycle_count": 1,
+        "cycle_nodes": 2,
+        "cycles": [
+          {
+            "files": [
+              "m0.py",
+              "m1.py"
+            ],
+            "internal_edges": 2,
+            "size": 2,
+            "weakest_feedback_edge": {
+              "dst": "m0.py",
+              "src": "m1.py",
+              "weight": 1.0
+            }
+          }
+        ]
+      },
+      "sccs": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "edges": [
+        [
+          0,
+          1,
+          3.0
+        ],
+        [
+          1,
+          2,
+          1.5
+        ],
+        [
+          2,
+          0,
+          2.0
+        ],
+        [
+          2,
+          3,
+          1.0
+        ]
+      ],
+      "n": 4,
+      "name": "cycle_3_weighted",
+      "rootless": {
+        "asymmetry_ratio": 0.25,
+        "cycle_count": 1,
+        "cycle_nodes": 3,
+        "cycles": [
+          {
+            "files": [
+              "m0.py",
+              "m1.py",
+              "m2.py"
+            ],
+            "internal_edges": 3,
+            "size": 3,
+            "weakest_feedback_edge": {
+              "dst": "m2.py",
+              "src": "m1.py",
+              "weight": 1.5
+            }
+          }
+        ]
+      },
+      "sccs": [
+        [
+          3
+        ],
+        [
+          2,
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "edges": [
+        [
+          0,
+          1,
+          1.0
+        ],
+        [
+          1,
+          0,
+          1.0
+        ],
+        [
+          2,
+          3,
+          2.0
+        ],
+        [
+          3,
+          2,
+          2.0
+        ],
+        [
+          1,
+          2,
+          1.0
+        ],
+        [
+          4,
+          5,
+          1.0
+        ]
+      ],
+      "n": 6,
+      "name": "two_sccs_tie",
+      "rootless": {
+        "asymmetry_ratio": 0.3333,
+        "cycle_count": 2,
+        "cycle_nodes": 4,
+        "cycles": [
+          {
+            "files": [
+              "m0.py",
+              "m1.py"
+            ],
+            "internal_edges": 2,
+            "size": 2,
+            "weakest_feedback_edge": {
+              "dst": "m1.py",
+              "src": "m0.py",
+              "weight": 1.0
+            }
+          },
+          {
+            "files": [
+              "m2.py",
+              "m3.py"
+            ],
+            "internal_edges": 2,
+            "size": 2,
+            "weakest_feedback_edge": {
+              "dst": "m3.py",
+              "src": "m2.py",
+              "weight": 2.0
+            }
+          }
+        ]
+      },
+      "sccs": [
+        [
+          3,
+          2
+        ],
+        [
+          1,
+          0
+        ],
+        [
+          5
+        ],
+        [
+          4
+        ]
+      ]
+    },
+    {
+      "edges": [
+        [
+          0,
+          1,
+          1.0
+        ],
+        [
+          1,
+          2,
+          1.0
+        ],
+        [
+          2,
+          0,
+          1.0
+        ],
+        [
+          2,
+          3,
+          2.0
+        ],
+        [
+          3,
+          4,
+          0.5
+        ],
+        [
+          4,
+          2,
+          1.0
+        ],
+        [
+          5,
+          6,
+          1.0
+        ],
+        [
+          6,
+          5,
+          1.0
+        ],
+        [
+          6,
+          7,
+          1.0
+        ]
+      ],
+      "n": 8,
+      "name": "overlapping_8",
+      "rootless": {
+        "asymmetry_ratio": 0.1111,
+        "cycle_count": 2,
+        "cycle_nodes": 7,
+        "cycles": [
+          {
+            "files": [
+              "m0.py",
+              "m1.py",
+              "m2.py",
+              "m3.py",
+              "m4.py"
+            ],
+            "internal_edges": 6,
+            "size": 5,
+            "weakest_feedback_edge": {
+              "dst": "m4.py",
+              "src": "m3.py",
+              "weight": 0.5
+            }
+          },
+          {
+            "files": [
+              "m5.py",
+              "m6.py"
+            ],
+            "internal_edges": 2,
+            "size": 2,
+            "weakest_feedback_edge": {
+              "dst": "m6.py",
+              "src": "m5.py",
+              "weight": 1.0
+            }
+          }
+        ]
+      },
+      "sccs": [
+        [
+          4,
+          3,
+          2,
+          1,
+          0
+        ],
+        [
+          7
+        ],
+        [
+          6,
+          5
+        ]
+      ]
+    }
+  ],
+  "terms": [
+    {
+      "terms": [],
+      "text": ""
+    },
+    {
+      "terms": [
+        "bar",
+        "camel",
+        "camelcaseval",
+        "cas",
+        "foo",
+        "foo_bar",
+        "httpserver2",
+        "val"
+      ],
+      "text": "def foo_bar(camelCaseVal, HTTPServer2): return x + 1"
+    },
+    {
+      "terms": [
+        "get_user_id",
+        "max",
+        "set_max_token",
+        "token",
+        "user"
+      ],
+      "text": "get_user_id set_max_tokens add file files"
+    },
+    {
+      "terms": [
+        "func",
+        "init",
+        "myfuncnam",
+        "nam",
+        "privat",
+        "xyz"
+      ],
+      "text": "a b ab xyz _private __init__ myFuncName"
+    },
+    {
+      "terms": [
+        "act",
+        "actionitem",
+        "item",
+        "pag",
+        "refu",
+        "refusedpag",
+        "runn",
+        "test",
+        "tests_runn"
+      ],
+      "text": "tests_running RefusedPages ActionItem"
+    },
+    {
+      "terms": [
+        "caf",
+        "cafe_mod",
+        "loop",
+        "mod",
+        "naiv",
+        "naive_loop"
+      ],
+      "text": "café_mode naive_loop"
+    }
+  ],
+  "tridiag_ql": [
+    {
+      "diag": [],
+      "evals": [],
+      "name": "empty",
+      "off": []
+    },
+    {
+      "diag": [
+        3.5
+      ],
+      "evals": [
+        3.5
+      ],
+      "name": "one",
+      "off": []
+    },
+    {
+      "diag": [
+        2.0,
+        2.0,
+        2.0,
+        5.0,
+        5.0,
+        1.0,
+        1.0,
+        3.0
+      ],
+      "evals": [
+        0.30000000000000016,
+        1.5,
+        1.6999999999999997,
+        2.0,
+        2.5,
+        3.0,
+        3.8000000000000003,
+        6.199999999999999
+      ],
+      "name": "split_repeated",
+      "off": [
+        0.5,
+        0.0,
+        0.0,
+        1.2,
+        0.0,
+        0.7,
+        0.0
+      ]
+    },
+    {
+      "diag": [
+        2.0,
+        1.5,
+        3.0,
+        0.5,
+        4.0,
+        2.5
+      ],
+      "evals": [
+        0.07805395842889047,
+        0.829794994639086,
+        2.3524551617493628,
+        2.4455108960469003,
+        3.532319144879643,
+        4.2618658442561195
+      ],
+      "max_iter": 1,
+      "name": "fallback_max_iter_1",
+      "off": [
+        0.8,
+        0.7,
+        0.9,
+        0.6,
+        0.5
+      ]
+    }
+  ]
+}

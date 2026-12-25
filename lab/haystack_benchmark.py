@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -639,11 +640,14 @@ def build_haystack_context(
                 tf.extractall(snap)
         sp = tdp / "sources.json"
         sp.write_text(json.dumps(target_sources), encoding="utf-8")
+        snap_env = dict(os.environ)
+        snap_env.pop("PRISM_REQUIRE_NATIVE", None)
         proc = subprocess.run(
             [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-c", script, str(snap), str(bench_repo), str(sp), task, "1" if use_lambdaphone else "0", str(top_k)],
             capture_output=True,
             text=True,
             timeout=30,
+            env=snap_env,
         )
         if proc.returncode != 0:
             raise RuntimeError((proc.stderr or proc.stdout).strip()[:400])

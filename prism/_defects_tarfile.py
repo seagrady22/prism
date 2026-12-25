@@ -145,7 +145,7 @@ def _detect_tarfile_filter_mutation(tree: ast.Module) -> bool:
                 tfn.attr in _CALLABLE_PATCH_DUNDERS and isinstance(tfn.ctx, (ast.Store, ast.Del))
             ):
                 mutated = True
-            elif tfn.attr in ("data_filter", "tar_filter") and isinstance(tfn.ctx, (ast.Store, ast.Del)):
+            elif tfn.attr in ("data_filter", "tar_filter", "tarinfo") and isinstance(tfn.ctx, (ast.Store, ast.Del)):
                 mutated = True
             elif isinstance(tfn.value, ast.Name) and tfn.value.id in all_tarfile_mod_names:
                 if isinstance(tfn.ctx, ast.Load) and tfn.attr not in ("__dict__", "__setattr__", "__delattr__"):
@@ -526,6 +526,26 @@ class _TarfileScopeAnalyzer:
                     safe_attr_value_ids.add(id(expr_n.value))
                 else:
                     untrackable_pep706.add(expr_n.value.id)
+        def _is_callback_free_tar_open_expr(rhs: ast.expr) -> bool:
+            if isinstance(rhs, ast.IfExp):
+                return _is_callback_free_tar_open_expr(rhs.body) and _is_callback_free_tar_open_expr(rhs.orelse)
+            if not isinstance(rhs, ast.Call):
+                return False
+            if any(isinstance(a, ast.Starred) for a in rhs.args) or len(rhs.args) > 2:
+                return False
+            for kw in rhs.keywords:
+                if kw.arg is None or kw.arg not in ("name", "mode", "bufsize", "encoding", "errors"):
+                    return False
+            return True
+
+        for st_f in scope_stmts:
+            if (
+                isinstance(st_f, ast.For)
+                and isinstance(st_f.iter, ast.Name)
+                and st_f.iter.id in cand_by_name
+                and all(_is_callback_free_tar_open_expr(r) for r in cand_by_name[st_f.iter.id])
+            ):
+                safe_attr_value_ids.add(id(st_f.iter))
         for expr_n in scope_exprs:
             if (
                 isinstance(expr_n, ast.Name)
@@ -1093,6 +1113,25 @@ class _TarfileScopeAnalyzer:
 
 
 def analyze_tarfile_scopes(tree: ast.Module, try_types: tuple[type, ...]) -> TarfileAnalysisResult:
+    has_tarfile_import = False
+    has_extract_call = False
+    for node in _tree_walk.walk(tree):
+        nt = type(node)
+        if nt is ast.Import:
+            for al in node.names:
+                if al.name == "tarfile":
+                    has_tarfile_import = True
+                    break
+        elif nt is ast.ImportFrom and node.level == 0 and node.module == "tarfile":
+            has_tarfile_import = True
+        elif nt is ast.Call:
+            fn = node.func
+            if type(fn) is ast.Attribute and (fn.attr == "extract" or fn.attr == "extractall"):
+                has_extract_call = True
+        if has_tarfile_import and has_extract_call:
+            break
+    if not (has_tarfile_import and has_extract_call):
+        return TarfileAnalysisResult(set(), set(), set())
     analyzer = _TarfileScopeAnalyzer(tree, try_types)
     analyzer.analyze_scope(tree.body, set(), set(), set(), set(), is_module_scope=True)
     return TarfileAnalysisResult(

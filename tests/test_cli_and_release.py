@@ -133,7 +133,8 @@ def test_one_very_long_expression_stops_no_command(
     """`a + a + ...` with 1,500 parts is a tree 1,500 levels deep. Python 3.13 reads 3,000 on Windows and 1,000 on Windows for ARM."""
     (tmp_path / "pay.py").write_text("def rate(hours):\n    return hours * 40\n", encoding="utf-8")
     long = " + ".join(["a"] * 1500)
-    (tmp_path / "table.py").write_text(f"import pay\n\n\ndef table(a):\n    return {long}\n\n\ndef after():\n    return pay.rate(1)\n", encoding="utf-8")
+    table_src = f"import pay\n\n\ndef table(a):\n    return {long}\n\n\ndef after():\n    return pay.rate(1)\n"
+    (tmp_path / "table.py").write_text(table_src, encoding="utf-8")
     if parser_gives_up:
         parse = ast.parse
 
@@ -143,15 +144,44 @@ def test_one_very_long_expression_stops_no_command(
             return parse(source, *args, **kw)  # type: ignore[call-overload,no-any-return]
 
         monkeypatch.setattr(ast, "parse", limited)
+        table_parsed = False
+    else:
+        try:
+            ast.parse(table_src)
+            table_parsed = True
+        except RecursionError:
+            table_parsed = False
     monkeypatch.chdir(tmp_path)
     shown = {}
     for command in COMMANDS_ON_A_PROJECT:
         assert cli_main(command.split()) == 0, command
         shown[command] = capsys.readouterr().out
     assert "rate" in shown["."]
-    if parser_gives_up:
-        assert "::__file__ (L1-L9): (not parsed: maximum recursion depth" in shown["."]
-    assert f"Not checked       : table.py · Python {sys.version_info[0]}.{sys.version_info[1]} cannot read this" in shown["xray ."]
+    if parser_gives_up or not table_parsed:
+        if parser_gives_up:
+            assert "::__file__ (L1-L9): (not parsed: maximum recursion depth" in shown["."]
+        assert f"Not checked       : table.py · Python {sys.version_info[0]}.{sys.version_info[1]} cannot read this" in shown["xray ."]
+    else:
+        assert "table" in shown["."]
+        assert "Not checked" not in shown["xray ."]
+
+
+def test_deep_tarfile_expression_reports_not_checked_without_crashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When a genuinely recursive tarfile scope check hits RecursionError on a 1,500-term sum, xray reports it under Not checked."""
+    (tmp_path / "pay.py").write_text("def rate(hours):\n    return hours * 40\n", encoding="utf-8")
+    long_sum = " + ".join(["a"] * 1500)
+    (tmp_path / "archive.py").write_text(
+        f"import tarfile\n\n\ndef unpack(tf, a):\n    tf.extractall()\n    return {long_sum}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    assert cli_main(["xray", "."]) == 0
+    out = capsys.readouterr().out
+    assert f"Not checked       : archive.py · Python {sys.version_info[0]}.{sys.version_info[1]} cannot read this" in out
+    report = run_repo_xray(tmp_path)
+    assert report["scars"]["python_files_not_read"] == ["archive.py"]
 
 
 def test_xray_names_python_files_it_could_not_read(tmp_path: Path) -> None:
@@ -692,7 +722,7 @@ def test_release_metadata_and_scripts() -> None:
     tomllib = pytest.importorskip("tomllib")  # stdlib from Python 3.11
     project = tomllib.loads((PRISM_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert project["name"] == "prism-tokens"
-    assert project["version"] == "0.21.0"
+    assert project["version"] == "0.22.0"
     assert project["urls"]["Homepage"] == "https://prismhz.dev"
     assert project["dependencies"] == []
     assert set(project["scripts"]) == {

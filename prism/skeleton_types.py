@@ -8,6 +8,7 @@ symbol for full backwards compatibility.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import importlib
@@ -117,7 +118,8 @@ class SkeletonEvent:
 
 def estimate_tokens(text: str) -> int:
     """Estimated tokens of `text`: UTF-8 bytes / 4, at least 1."""
-    return max(1, round(len(text.encode("utf-8", "replace")) / 4.0))
+    nbytes = len(text) if text.isascii() else len(text.encode("utf-8", "replace"))
+    return max(1, round(nbytes / 4.0))
 
 
 _LINE_BREAK_RX = re.compile(r"\r\n|\n|\r")
@@ -153,11 +155,21 @@ def _split_lines_lf(source: str) -> list[str]:
 
 
 def _novelty_crest(text: str) -> float:
-    words = [w.lower() for w in _WORD_RX.findall(text) if w.lower() not in _COMMON_STOP]
+    if text.isascii():
+        words = _WORD_RX.findall(text.lower())
+    else:
+        words = [w.lower() for w in _WORD_RX.findall(text)]
     if not words:
         return 0.0
-    unique_ratio = len(set(words)) / len(words)
-    long_ratio = sum(1 for w in words if len(w) >= 8) / len(words)
+    stop = _COMMON_STOP
+    wc = Counter(words)
+    for sw in stop:
+        wc.pop(sw, None)
+    if not wc:
+        return 0.0
+    n = sum(wc.values())
+    unique_ratio = len(wc) / n
+    long_ratio = sum(cnt for w, cnt in wc.items() if len(w) >= 8) / n
     return round(min(1.0, 0.65 * unique_ratio + 0.35 * long_ratio), 4)
 
 
@@ -166,6 +178,7 @@ def _path_has(words: set[str], keys: Sequence[str]) -> bool:
     return any(w == k or (len(k) >= 4 and w.startswith(k)) for w in words for k in keys)
 
 
+@lru_cache(maxsize=32768)
 def _stem(word: str) -> str:
     """A crude English stem: enough that "refuses" meets `_Refused` and "pages" meets "page"."""
     for _ in range(3):
@@ -195,9 +208,13 @@ def plain_words(text: str) -> str:
     return text if text.isascii() else _NOT_ASCII_RX.sub(lambda m: _plain_letters(m[0]), text)
 
 
-@lru_cache(maxsize=1 << 15)
+@lru_cache(maxsize=131072)
 def _ident_terms(ident: str) -> frozenset[str]:
     """Stems of one identifier. A project uses the same names over and over, so they are kept."""
+    if "_" not in ident and ident.isascii() and ident.islower():
+        if len(ident) >= 3 and ident not in _TASK_STOP:
+            return frozenset((_stem(ident),))
+        return frozenset()
     words = (part.lower().strip("_") for part in (ident, *_IDENT_PARTS_RX.split(ident)))
     return frozenset(_stem(word) for word in words if (len(word) >= 3 or (len(word) >= 2 and _PAIRED_RX.match(word))) and word not in _TASK_STOP)
 
@@ -208,22 +225,24 @@ def _terms(text: str) -> set[str]:
     return set().union(*map(_ident_terms, set((_IDENT_RX if text.isascii() else _any_ident_rx()).findall(text))))
 
 
-def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
-    """The band of an entry, from the words of its file's path (and a dataclass/router signature)."""
+_BAND_WORD_SPLIT_RX = re.compile(r"[^a-z0-9]+")
+
+
+@lru_cache(maxsize=4096)
+def _infer_se_band_by_path(path: str) -> tuple[str, bool]:
     low = path.replace("\\", "/").lower()
     parts = low.split("/")
-    words = set(re.split(r"[^a-z0-9]+", low)) - {""}
-    sig_low = signature.lower()
+    words = set(_BAND_WORD_SPLIT_RX.split(low)) - {""}
     if low.endswith((".md", ".markdown")):
         if _path_has(words, ("deploy", "infra", "ci", "devops")):
-            return "DEVOPS"
+            return ("DEVOPS", True)
         if _path_has(words, ("backlog", "process", "agreement", "agents", "skill")):
-            return "PROCESS"
+            return ("PROCESS", True)
         if _path_has(words, ("frontend", "design", "ui")):
-            return "INTERACTION"
-        return "ARCH"
+            return ("INTERACTION", True)
+        return ("ARCH", True)
     if low.endswith(".sql"):
-        return "TYPES"
+        return ("TYPES", True)
     name = parts[-1]
     is_test = (
         name in ("tests.py", "test.py", "conftest.py")
@@ -235,30 +254,38 @@ def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
         or any(p in ("tests", "test", "__tests__") for p in parts[:-1])
     )
     if is_test:
-        return "INTEGRATION" if _path_has(words, ("e2e", "smoke", "integration")) else "UNIT"
+        return ("INTEGRATION" if _path_has(words, ("e2e", "smoke", "integration")) else "UNIT", True)
     dirs = set(parts[:-1])
-    if (
-        _path_has(words, ("schema", "types", "contract", "protocol", "typedef"))
-        or "dataclass" in sig_low
-        or "typeddict" in sig_low
-        or "namedtuple" in sig_low
-    ):
-        return "TYPES"
-    if _path_has(words, ("router", "route", "endpoint", "openapi")) or "@router." in sig_low:
-        return "CONTRACT"
+    if _path_has(words, ("schema", "types", "contract", "protocol", "typedef")):
+        return ("TYPES", True)
+    if _path_has(words, ("router", "route", "endpoint", "openapi")):
+        return ("CONTRACT", False)
     if dirs & {"ui", "web", "frontend"} or low.endswith((".tsx", ".jsx")):
-        return "VIEW"
+        return ("VIEW", False)
     if (
         dirs & {"security", "auth", "crypto", "sandbox", "isolation", "isolation_provider", "policy", "policies", "guardrails", "validators", "middleware"}
         or _path_has(words, ("security", "sandbox", "isolation", "guardrail", "policy", "validator", "auth", "crypto", "seccomp"))
         or name in ("jwt.py", "jws.py", "jwk.py", "oauth.py", "oauth2.py", "tls.py", "ssl.py")
     ):
-        return "ARCH"
+        return ("ARCH", False)
     if dirs & {"api", "server", "bin", "cli", "cmd", "commands"} or name in ("cli.py", "__main__.py", "server.py"):
-        return "CONTROLLER"
+        return ("CONTROLLER", False)
     if dirs & {".github", "ci", "deploy", "infra", "packaging", "scripts", "hooks"} or name == "setup.py":
-        return "DEVOPS"
-    return "MODEL"
+        return ("DEVOPS", False)
+    return ("MODEL", False)
+
+
+def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
+    """The band of an entry, from the words of its file's path (and a dataclass/router signature)."""
+    band, fixed = _infer_se_band_by_path(path)
+    if fixed or not signature:
+        return band
+    sig_low = signature.lower()
+    if "dataclass" in sig_low or "typeddict" in sig_low or "namedtuple" in sig_low:
+        return "TYPES"
+    if "@router." in sig_low:
+        return "CONTRACT"
+    return band
 
 
 def _render_head(ev: SkeletonEvent, mode: str, position_independent: bool = False) -> str:
@@ -287,27 +314,31 @@ def _make_event(
     container_end_line: int = 0,
 ) -> SkeletonEvent:
     body = "\n".join(lines[start - 1 : end])
-    ev = SkeletonEvent(
+    resolved_band = band or infer_se_band(path, kind=kind, signature=sig)
+    body_bytes = len(body) if body.isascii() else len(body.encode("utf-8", "replace"))
+    raw_toks = max(1, round(body_bytes / 4.0))
+    addr_head = f"[{resolved_band}:addr] {eid} (L{start}-L{end})"
+    stub_head = f"[{resolved_band}:stub] {eid} (L{start}-L{end})"
+    if sig:
+        stub_head = f"{stub_head}: {sig}"
+    full_head = f"[{resolved_band}:full] {eid} (L{start}-L{end})"
+    full_head_bytes = len(full_head) if full_head.isascii() else len(full_head.encode("utf-8", "replace"))
+    return SkeletonEvent(
         event_id=eid,
         path=path,
         start_line=start,
         end_line=end,
         kind=kind,
-        band=band or infer_se_band(path, kind=kind, signature=sig),
+        band=resolved_band,
         signature=sig,
-        raw_tokens=estimate_tokens(body),
-        stub_tokens=0,
-        addr_tokens=0,
+        raw_tokens=raw_toks,
+        stub_tokens=estimate_tokens(stub_head),
+        addr_tokens=estimate_tokens(addr_head),
         novelty_crest=_novelty_crest(body),
         section_progress=round((start - 1) / max(1, len(lines)), 3),
+        full_tokens=max(1, round((2 + full_head_bytes + body_bytes) / 4.0)),
         body_terms=frozenset(_terms(body)),
         container_end_line=container_end_line,
-    )
-    return replace(
-        ev,
-        stub_tokens=estimate_tokens(_render_head(ev, "stub")),
-        addr_tokens=estimate_tokens(_render_head(ev, "addr")),
-        full_tokens=estimate_tokens(f"\n{_render_head(ev, 'full')}\n{body}"),
     )
 
 

@@ -63,15 +63,37 @@ def _sentinel_assign_kind(stmt: ast.stmt, var_name: str) -> str | None:
     return None
 
 
-def _if_fd_guard(test: ast.expr) -> tuple[set[str], set[str]]:
+def _bool_flag_assign(stmt: ast.stmt) -> tuple[str, bool] | None:
+    if (
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+        and isinstance(stmt.value, ast.Constant)
+        and type(stmt.value.value) is bool
+    ):
+        return stmt.targets[0].id, stmt.value.value
+    return None
+
+
+def _if_fd_guard(test: ast.expr) -> tuple[set[str], set[str], set[str], set[str]]:
     g_none: set[str] = set()
     g_neg: set[str] = set()
+    g_not_flag: set[str] = set()
+    g_pos_flag: set[str] = set()
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
         for part in test.values:
-            pn, pg = _if_fd_guard(part)
+            pn, pg, pnf, ppf = _if_fd_guard(part)
             g_none.update(pn)
             g_neg.update(pg)
-        return g_none, g_neg
+            g_not_flag.update(pnf)
+            g_pos_flag.update(ppf)
+        return g_none, g_neg, g_not_flag, g_pos_flag
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and isinstance(test.operand, ast.Name):
+        g_not_flag.add(test.operand.id)
+        return g_none, g_neg, g_not_flag, g_pos_flag
+    if isinstance(test, ast.Name):
+        g_pos_flag.add(test.id)
+        return g_none, g_neg, g_not_flag, g_pos_flag
     if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
         lhs, op, rhs = test.left, test.ops[0], test.comparators[0]
         if isinstance(op, ast.IsNot):
@@ -79,6 +101,11 @@ def _if_fd_guard(test: ast.expr) -> tuple[set[str], set[str]]:
                 g_none.add(lhs.id)
             elif isinstance(rhs, ast.Name) and isinstance(lhs, ast.Constant) and lhs.value is None:
                 g_none.add(rhs.id)
+        elif isinstance(op, (ast.Is, ast.Eq)):
+            if isinstance(lhs, ast.Name) and isinstance(rhs, ast.Constant) and type(rhs.value) is bool:
+                (g_pos_flag if rhs.value else g_not_flag).add(lhs.id)
+            elif isinstance(rhs, ast.Name) and isinstance(lhs, ast.Constant) and type(lhs.value) is bool:
+                (g_pos_flag if lhs.value else g_not_flag).add(rhs.id)
         elif isinstance(op, ast.GtE):
             if isinstance(lhs, ast.Name) and _is_int_lit(rhs, 0):
                 g_neg.add(lhs.id)
@@ -90,7 +117,7 @@ def _if_fd_guard(test: ast.expr) -> tuple[set[str], set[str]]:
                 g_neg.add(lhs.id)
             elif isinstance(rhs, ast.Name) and _is_neg1(lhs):
                 g_neg.add(rhs.id)
-    return g_none, g_neg
+    return g_none, g_neg, g_not_flag, g_pos_flag
 
 
 def _check_if_assert_compare(node: ast.AST, flow: _PythonFlowState) -> None:
@@ -107,32 +134,38 @@ def _check_if_assert_compare(node: ast.AST, flow: _PythonFlowState) -> None:
                     )
                     break
 
-        seen_conds: dict[str, tuple[int, str]] = {}
-        cur: ast.If | None = node
-        while isinstance(cur, ast.If):
-            has_stateful_call = any(
-                isinstance(sub, ast.Call)
-                and not (isinstance(sub.func, ast.Name) and sub.func.id in _PURE_CALL_NAMES)
-                for sub in _tree_walk.walk(cur.test)
-            )
-            cond_dump = ast.dump(cur.test)
-            body_dump = ast.dump(ast.Module(body=cur.body, type_ignores=[]))
-            if not has_stateful_call and cond_dump in seen_conds:
-                first_ln, first_body = seen_conds[cond_dump]
-                if body_dump != first_body:
-                    flow.add(
-                        "duplicate_if_elif_condition",
-                        "high",
-                        cur.lineno,
-                        f"Duplicate `elif` condition matching L{first_ln} with distinct branch body (unreachable code)",
-                        "isolated_hook_and_boundary_tests",
-                    )
-            elif not has_stateful_call:
-                seen_conds[cond_dump] = (cur.lineno, body_dump)
-            if len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
-                cur = cur.orelse[0]
-            else:
-                break
+        if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
+            seen_conds: dict[str, tuple[int, list[ast.stmt], str | None]] = {}
+            cur: ast.If | None = node
+            while isinstance(cur, ast.If):
+                has_stateful_call = any(
+                    isinstance(sub, ast.Call)
+                    and not (isinstance(sub.func, ast.Name) and sub.func.id in _PURE_CALL_NAMES)
+                    for sub in _tree_walk.walk(cur.test)
+                )
+                if not has_stateful_call:
+                    cond_dump = ast.dump(cur.test)
+                    prev = seen_conds.get(cond_dump)
+                    if prev is not None:
+                        first_ln, first_body_stmts, first_body_dump = prev
+                        if first_body_dump is None:
+                            first_body_dump = ast.dump(ast.Module(body=first_body_stmts, type_ignores=[]))
+                            seen_conds[cond_dump] = (first_ln, first_body_stmts, first_body_dump)
+                        body_dump = ast.dump(ast.Module(body=cur.body, type_ignores=[]))
+                        if body_dump != first_body_dump:
+                            flow.add(
+                                "duplicate_if_elif_condition",
+                                "high",
+                                cur.lineno,
+                                f"Duplicate `elif` condition matching L{first_ln} with distinct branch body (unreachable code)",
+                                "isolated_hook_and_boundary_tests",
+                            )
+                    else:
+                        seen_conds[cond_dump] = (cur.lineno, cur.body, None)
+                if len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
+                    cur = cur.orelse[0]
+                else:
+                    break
 
     if isinstance(node, ast.Assert):
         if isinstance(node.test, ast.Tuple) and len(node.test.elts) >= 2 and node.msg is None:
@@ -161,6 +194,7 @@ def _check_if_assert_compare(node: ast.AST, flow: _PythonFlowState) -> None:
 def _check_try_double_os_close(node: ast.Try, flow: _PythonFlowState) -> None:
     inner_closed: set[str] = set()
     cleared_after_close: dict[str, str] = {}
+    bool_flag_after_close: dict[str, tuple[str, bool, int]] = {}
     for idx, st in enumerate(node.body):
         next_exits = idx + 1 < len(node.body) and isinstance(node.body[idx + 1], (ast.Return, ast.Break))
         if next_exits:
@@ -169,37 +203,83 @@ def _check_try_double_os_close(node: ast.Try, flow: _PythonFlowState) -> None:
             fd_nm = _is_os_close_call(st.value)
             if fd_nm is not None and idx + 1 < len(node.body):
                 skind = _sentinel_assign_kind(node.body[idx + 1], fd_nm)
+                bf = _bool_flag_assign(node.body[idx + 1])
                 if skind is not None and fd_nm not in inner_closed:
                     if idx + 2 < len(node.body):
                         cleared_after_close[fd_nm] = skind
+                elif bf is not None and fd_nm not in inner_closed:
+                    if idx + 2 < len(node.body):
+                        bool_flag_after_close[fd_nm] = (bf[0], bf[1], idx + 2)
                 else:
                     inner_closed.add(fd_nm)
                     cleared_after_close.pop(fd_nm, None)
-    if not (inner_closed or cleared_after_close):
+                    bool_flag_after_close.pop(fd_nm, None)
+    if not (inner_closed or cleared_after_close or bool_flag_after_close):
         return
+    # Verify any boolean flag is never reassigned/pattern-bound AFTER the close+flag pair
+    for fd_nm, (flag_nm, _flag_val, after_idx) in list(bool_flag_after_close.items()):
+        tail_mod = ast.Module(body=node.body[after_idx:], type_ignores=[])
+        if flag_nm in _store_names(tail_mod):
+            bool_flag_after_close.pop(fd_nm, None)
+            inner_closed.add(fd_nm)
     for h in node.handlers:
-        rebound_in_handler: set[str] = set()
+        rebound_in_handler: set[str] = _store_names(h)
+        if h.name:
+            rebound_in_handler.add(h.name)
         close_counts_in_handler: dict[str, int] = {}
         for hsub in _tree_walk.walk(h):
-            if isinstance(hsub, ast.Name) and isinstance(hsub.ctx, ast.Store):
-                rebound_in_handler.add(hsub.id)
-            elif isinstance(hsub, ast.ExceptHandler) and hsub.name:
+            if isinstance(hsub, ast.ExceptHandler) and hsub.name:
                 rebound_in_handler.add(hsub.name)
-            else:
-                c_fd = _is_os_close_call(hsub)
-                if c_fd is not None:
-                    close_counts_in_handler[c_fd] = close_counts_in_handler.get(c_fd, 0) + 1
+            c_fd = _is_os_close_call(hsub)
+            if c_fd is not None:
+                close_counts_in_handler[c_fd] = close_counts_in_handler.get(c_fd, 0) + 1
 
-        def _walk_except_for_close(cur_node: ast.AST, g_none: set[str], g_neg: set[str]) -> None:
+        def _single_flag_polarity(test: ast.expr) -> tuple[str | None, bool | None]:
+            if isinstance(test, ast.Name):
+                return test.id, True
+            if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and isinstance(test.operand, ast.Name):
+                return test.operand.id, False
+            if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+                lhs, op, rhs = test.left, test.ops[0], test.comparators[0]
+                if isinstance(op, (ast.Is, ast.Eq)):
+                    if isinstance(lhs, ast.Name) and isinstance(rhs, ast.Constant) and type(rhs.value) is bool:
+                        return lhs.id, rhs.value
+                    if isinstance(rhs, ast.Name) and isinstance(lhs, ast.Constant) and type(lhs.value) is bool:
+                        return rhs.id, lhs.value
+            return None, None
+
+        def _walk_except_for_close(
+            cur_node: ast.AST,
+            g_none: set[str],
+            g_neg: set[str],
+            g_not_flag: set[str],
+            g_pos_flag: set[str],
+        ) -> None:
             if isinstance(cur_node, ast.If):
-                add_none, add_neg = _if_fd_guard(cur_node.test)
+                # Condition itself executes before body/else guards take effect
+                _walk_except_for_close(cur_node.test, g_none, g_neg, g_not_flag, g_pos_flag)
+                add_none, add_neg, add_nf, add_pf = _if_fd_guard(cur_node.test)
                 for b in cur_node.body:
-                    _walk_except_for_close(b, g_none | add_none, g_neg | add_neg)
+                    _walk_except_for_close(b, g_none | add_none, g_neg | add_neg, g_not_flag | add_nf, g_pos_flag | add_pf)
+                else_nf = set(g_not_flag)
+                else_pf = set(g_pos_flag)
+                sf_name, sf_pol = _single_flag_polarity(cur_node.test)
+                if sf_name is not None and sf_pol is not None:
+                    (else_nf if sf_pol else else_pf).add(sf_name)
                 for o in cur_node.orelse:
-                    _walk_except_for_close(o, g_none, g_neg)
+                    _walk_except_for_close(o, g_none, g_neg, else_nf, else_pf)
                 return
             fd_nm = _is_os_close_call(cur_node)
             if fd_nm is not None:
+                bf_info = bool_flag_after_close.get(fd_nm)
+                bool_guarded = (
+                    bf_info is not None
+                    and bf_info[0] not in rebound_in_handler
+                    and (
+                        (bf_info[1] is True and bf_info[0] in g_not_flag)
+                        or (bf_info[1] is False and bf_info[0] in g_pos_flag)
+                    )
+                )
                 is_guarded = (
                     fd_nm not in inner_closed
                     and fd_nm not in rebound_in_handler
@@ -207,9 +287,10 @@ def _check_try_double_os_close(node: ast.Try, flow: _PythonFlowState) -> None:
                     and (
                         (cleared_after_close.get(fd_nm) == "none" and fd_nm in g_none)
                         or (cleared_after_close.get(fd_nm) == "neg" and fd_nm in g_neg)
+                        or bool_guarded
                     )
                 )
-                if (fd_nm in inner_closed or fd_nm in cleared_after_close) and not is_guarded:
+                if (fd_nm in inner_closed or fd_nm in cleared_after_close or fd_nm in bool_flag_after_close) and not is_guarded:
                     flow.add(
                         "double_os_close_in_except",
                         "high",
@@ -218,10 +299,10 @@ def _check_try_double_os_close(node: ast.Try, flow: _PythonFlowState) -> None:
                         "atomic_persistence_and_fds",
                     )
             for child in _tree_walk.iter_child_nodes(cur_node):
-                _walk_except_for_close(child, g_none, g_neg)
+                _walk_except_for_close(child, g_none, g_neg, g_not_flag, g_pos_flag)
 
         for hst in h.body:
-            _walk_except_for_close(hst, set(), set())
+            _walk_except_for_close(hst, set(), set(), set(), set())
 
 
 def _check_for_and_bare_raise(node: ast.AST, flow: _PythonFlowState) -> None:
@@ -562,17 +643,977 @@ def _check_call_yaml_load(node: ast.Call, flow: _PythonFlowState) -> None:
         )
 
 
-def emit_ast_defects(flow: _PythonFlowState) -> list[dict[str, Any]]:
-    for node in _tree_walk.walk(flow.tree):
-        _check_if_assert_compare(node, flow)
-        if isinstance(node, ast.Try):
-            _check_try_double_os_close(node, flow)
-        _check_for_and_bare_raise(node, flow)
-        if isinstance(node, ast.Call):
-            _check_call_regex_and_str(node, flow)
-            if _check_call_tarfile_extract(node, flow):
+def _is_path_mod_expr(
+    expr: ast.AST,
+    os_aliases: set[str],
+    path_mod_aliases: set[str],
+    shadowed: set[str],
+) -> bool:
+    """True only for verified, unshadowed `os.path`, `posixpath`, `ntpath`, or imported aliases."""
+    if isinstance(expr, ast.Name) and expr.id in path_mod_aliases and expr.id not in shadowed:
+        return True
+    if (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == "path"
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id in os_aliases
+        and expr.value.id not in shadowed
+    ):
+        return True
+    return False
+
+
+_DUNDER_FILE_REFLECT_NAMES: frozenset[str] = frozenset(
+    {
+        "__file__",
+        "globals",
+        "locals",
+        "vars",
+        "exec",
+        "eval",
+        "setattr",
+        "delattr",
+        "__setattr__",
+        "__delattr__",
+        "__getattribute__",
+        "__getattr__",
+        "__subclasses__",
+        "modules",
+        "__dict__",
+        "__globals__",
+        "f_globals",
+        "f_locals",
+        "_getframe",
+        "_current_frames",
+        "__builtins__",
+        "builtins",
+        "__import__",
+        "import_module",
+        "importlib",
+        "inspect",
+        "ctypes",
+        "gc",
+        "operator",
+        "attrgetter",
+        "methodcaller",
+        "unittest",
+        "mock",
+        "patch",
+        "monkeypatch",
+        "__main__",
+    }
+)
+
+
+def _is_dunder_file_tainted(tree: ast.AST) -> bool:
+    """Fail-closed check for any static or reflective binding/mutation of ``__file__`` in the module."""
+    safe_getattr_ids: set[int] = set()
+    for n in _tree_walk.walk(tree):
+        if (
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+            and n.func.id == "getattr"
+            and len(n.args) in (2, 3)
+            and not n.keywords
+            and not any(isinstance(a, ast.Starred) for a in n.args)
+            and isinstance(n.args[1], ast.Constant)
+            and isinstance(n.args[1].value, str)
+            and n.args[1].value not in _DUNDER_FILE_REFLECT_NAMES
+        ):
+            safe_getattr_ids.add(id(n.func))
+    for n in _tree_walk.walk(tree):
+        if isinstance(n, ast.Name):
+            if n.id == "__file__" and isinstance(n.ctx, (ast.Store, ast.Del)):
+                return True
+            if n.id == "getattr" and id(n) not in safe_getattr_ids:
+                return True
+            if n.id != "__file__" and n.id in _DUNDER_FILE_REFLECT_NAMES:
+                return True
+        elif isinstance(n, ast.Attribute):
+            if n.attr == "__file__" and isinstance(n.ctx, (ast.Store, ast.Del)):
+                return True
+            if n.attr != "__file__" and n.attr in _DUNDER_FILE_REFLECT_NAMES:
+                return True
+        elif isinstance(n, ast.ImportFrom):
+            if n.module and n.module.split(".", 1)[0] in _DUNDER_FILE_REFLECT_NAMES:
+                return True
+        elif isinstance(n, ast.keyword) and n.arg == "__file__":
+            return True
+        elif isinstance(n, ast.Constant):
+            if isinstance(n.value, str) and "__file__" in n.value:
+                return True
+            if isinstance(n.value, bytes) and b"__file__" in n.value:
+                return True
+        elif isinstance(n, (ast.Global, ast.Nonlocal)) and "__file__" in n.names:
+            return True
+        elif isinstance(n, ast.arg) and n.arg == "__file__":
+            return True
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == "__file__":
+            return True
+        elif isinstance(n, ast.ExceptHandler) and n.name == "__file__":
+            return True
+        elif isinstance(n, ast.alias):
+            if n.name == "*" or n.name in _DUNDER_FILE_REFLECT_NAMES or (n.asname or n.name.split(".", 1)[0]) == "__file__":
+                return True
+        elif type(n).__name__ in ("MatchAs", "MatchStar", "MatchMapping", "TypeVar", "ParamSpec", "TypeVarTuple"):
+            for attr in ("name", "rest"):
+                if getattr(n, attr, None) == "__file__":
+                    return True
+        elif type(n).__name__ == "MatchClass":
+            if any(a in _DUNDER_FILE_REFLECT_NAMES for a in getattr(n, "kwd_attrs", ())):
+                return True
+        elif type(n).__name__ == "TypeAlias":
+            ta_name = getattr(n, "name", None)
+            if isinstance(ta_name, ast.Name) and ta_name.id == "__file__":
+                return True
+    return False
+
+
+def _is_lexical_norm_call(
+    expr: ast.AST,
+    os_aliases: set[str],
+    path_mod_aliases: set[str],
+    imported_norm_names: set[str],
+    shadowed: set[str],
+    *,
+    dunder_file_tainted: bool = False,
+) -> str | None:
+    """Return 'abspath' or 'normpath' for verified, unshadowed os.path/posixpath/ntpath calls."""
+    if not isinstance(expr, ast.Call):
+        return None
+    if (
+        not dunder_file_tainted
+        and len(expr.args) == 1
+        and not expr.keywords
+        and isinstance(expr.args[0], ast.Name)
+        and expr.args[0].id == "__file__"
+        and "__file__" not in shadowed
+    ):
+        return None
+    fn = expr.func
+    if isinstance(fn, ast.Attribute) and fn.attr in ("abspath", "normpath") and _is_path_mod_expr(
+        fn.value, os_aliases, path_mod_aliases, shadowed
+    ):
+        return fn.attr
+    if isinstance(fn, ast.Name) and fn.id in imported_norm_names and fn.id not in shadowed:
+        return fn.id
+    return None
+
+
+def _is_nul_membership_on_var(node: ast.AST, var_name: str) -> bool:
+    if not isinstance(node, ast.Compare) or len(node.ops) != 1 or len(node.comparators) != 1:
+        return False
+    if not isinstance(node.ops[0], (ast.In, ast.NotIn)):
+        return False
+    if not (isinstance(node.left, ast.Constant) and node.left.value == "\x00"):
+        return False
+    return isinstance(node.comparators[0], ast.Name) and node.comparators[0].id == var_name
+
+
+def _is_nul_membership_on_filename_attr(node: ast.AST, var_name: str) -> bool:
+    if not isinstance(node, ast.Compare) or len(node.ops) != 1 or len(node.comparators) != 1:
+        return False
+    if not isinstance(node.ops[0], (ast.In, ast.NotIn)):
+        return False
+    if not (isinstance(node.left, ast.Constant) and node.left.value == "\x00"):
+        return False
+    comp = node.comparators[0]
+    return isinstance(comp, ast.Attribute) and comp.attr == "filename" and isinstance(comp.value, ast.Name) and comp.value.id == var_name
+
+
+def _is_zipfile_ctor_call(
+    expr: ast.AST,
+    zip_mod_aliases: set[str],
+    zip_cls_aliases: set[str],
+    shadowed: set[str],
+) -> bool:
+    if not isinstance(expr, ast.Call):
+        return False
+    fn = expr.func
+    if (
+        isinstance(fn, ast.Attribute)
+        and fn.attr == "ZipFile"
+        and isinstance(fn.value, ast.Name)
+        and fn.value.id in zip_mod_aliases
+        and fn.value.id not in shadowed
+    ):
+        return True
+    if isinstance(fn, ast.Name) and fn.id in zip_cls_aliases and fn.id not in shadowed:
+        return True
+    return False
+
+
+def _is_zipfile_annotation(
+    ann: ast.AST | None,
+    zip_mod_aliases: set[str],
+    zip_cls_aliases: set[str],
+    shadowed: set[str],
+) -> bool:
+    if ann is None:
+        return False
+    if isinstance(ann, ast.Constant) and isinstance(ann.value, str):
+        return ann.value.rsplit(".", 1)[-1] == "ZipFile"
+    if isinstance(ann, ast.Name) and ann.id in zip_cls_aliases and ann.id not in shadowed:
+        return True
+    if (
+        isinstance(ann, ast.Attribute)
+        and ann.attr == "ZipFile"
+        and isinstance(ann.value, ast.Name)
+        and ann.value.id in zip_mod_aliases
+        and ann.value.id not in shadowed
+    ):
+        return True
+    return False
+
+
+def _zip_iter_kind(
+    it: ast.AST,
+    zip_vars: set[str],
+    zip_mod_aliases: set[str],
+    zip_cls_aliases: set[str],
+    shadowed: set[str],
+) -> tuple[str | None, bool]:
+    """Return ('namelist'|'infolist', via_enumerate) when iterating a proven ZipFile receiver."""
+    via_enum = False
+    if (
+        isinstance(it, ast.Call)
+        and isinstance(it.func, ast.Name)
+        and it.func.id == "enumerate"
+        and it.func.id not in shadowed
+        and it.args
+    ):
+        it = it.args[0]
+        via_enum = True
+
+    def _is_zip_recv(recv: ast.AST) -> bool:
+        if isinstance(recv, ast.Name) and recv.id in zip_vars:
+            return True
+        return _is_zipfile_ctor_call(recv, zip_mod_aliases, zip_cls_aliases, shadowed)
+
+    if isinstance(it, ast.Call) and isinstance(it.func, ast.Attribute) and not it.args and not it.keywords:
+        if it.func.attr == "namelist" and _is_zip_recv(it.func.value):
+            return "namelist", via_enum
+        if it.func.attr == "infolist" and _is_zip_recv(it.func.value):
+            return "infolist", via_enum
+    if isinstance(it, ast.Attribute) and it.attr == "filelist" and _is_zip_recv(it.value):
+        return "infolist", via_enum
+    return None, False
+
+
+def _extract_loop_var(target: ast.AST, via_enum: bool) -> str | None:
+    if not via_enum:
+        return target.id if isinstance(target, ast.Name) else None
+    if isinstance(target, (ast.Tuple, ast.List)) and len(target.elts) == 2 and isinstance(target.elts[1], ast.Name):
+        return target.elts[1].id
+    return None
+
+
+def _store_names(node: ast.AST) -> set[str]:
+    names = {
+        sub.id
+        for sub in _tree_walk.walk(node)
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del))
+    }
+    for sub in _tree_walk.walk(node):
+        if type(sub).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):
+            for attr in ("name", "rest"):
+                val = getattr(sub, attr, None)
+                if isinstance(val, str):
+                    names.add(val)
+    return names
+
+
+def _branch_always_terminates(body: list[ast.stmt]) -> bool:
+    if not body:
+        return False
+    for st in body:
+        if isinstance(st, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+            return True
+        if isinstance(st, ast.If) and st.orelse and _branch_always_terminates(st.body) and _branch_always_terminates(st.orelse):
+            return True
+    return False
+
+
+def _check_path_and_zip_guards(flow: _PythonFlowState) -> None:
+    """Detect symlink-before-`..` collapse (`realpath(abspath(...))`) and ZipInfo NUL truncation."""
+    if not (getattr(flow, "_can_hit_realpath", True) or getattr(flow, "_can_hit_zip_nul", True)):
+        return
+    try_types: tuple[type, ...] = (ast.Try, getattr(ast, "TryStar")) if hasattr(ast, "TryStar") else (ast.Try,)
+    _dunder_tainted_cache: list[bool] = []
+
+    def _get_dunder_file_tainted() -> bool:
+        if not _dunder_tainted_cache:
+            _dunder_tainted_cache.append(_is_dunder_file_tainted(flow.tree))
+        return _dunder_tainted_cache[0]
+
+    def _collect_scope_bindings(
+        stmts: list[ast.stmt],
+    ) -> tuple[set[str], set[str], set[str], set[str], set[str], set[str], set[str], set[str], set[str]]:
+        os_a: set[str] = set()
+        path_a: set[str] = set()
+        rp_a: set[str] = set()
+        norm_a: set[str] = set()
+        plib_a: set[str] = set()
+        pcls_a: set[str] = set()
+        zip_a: set[str] = set()
+        zcls_a: set[str] = set()
+        non_import_bound: set[str] = set()
+
+        for node in _iter_func_body_nodes(stmts):
+            if isinstance(node, ast.Import):
+                for al in node.names:
+                    if al.name == "os":
+                        os_a.add(al.asname or "os")
+                    elif al.name == "os.path":
+                        if al.asname:
+                            path_a.add(al.asname)
+                        else:
+                            os_a.add("os")
+                    elif al.name in ("posixpath", "ntpath"):
+                        path_a.add(al.asname or al.name)
+                    elif al.name == "pathlib":
+                        plib_a.add(al.asname or "pathlib")
+                    elif al.name == "zipfile":
+                        zip_a.add(al.asname or "zipfile")
+                    else:
+                        non_import_bound.add(al.asname or al.name.split(".", 1)[0])
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                if node.module == "os":
+                    for al in node.names:
+                        if al.name == "path":
+                            path_a.add(al.asname or "path")
+                        else:
+                            non_import_bound.add(al.asname or al.name)
+                elif node.module in ("os.path", "posixpath", "ntpath"):
+                    for al in node.names:
+                        bound = al.asname or al.name
+                        if al.name == "realpath":
+                            rp_a.add(bound)
+                        elif al.name in ("abspath", "normpath"):
+                            norm_a.add(bound)
+                        else:
+                            non_import_bound.add(bound)
+                elif node.module == "pathlib":
+                    for al in node.names:
+                        bound = al.asname or al.name
+                        if al.name in ("Path", "PosixPath", "WindowsPath"):
+                            pcls_a.add(bound)
+                        else:
+                            non_import_bound.add(bound)
+                elif node.module == "zipfile":
+                    for al in node.names:
+                        bound = al.asname or al.name
+                        if al.name == "ZipFile":
+                            zcls_a.add(bound)
+                        else:
+                            non_import_bound.add(bound)
+                else:
+                    for al in node.names:
+                        non_import_bound.add(al.asname or al.name)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                non_import_bound.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    non_import_bound.update(_store_names(t))
+            elif isinstance(node, ast.AnnAssign):
+                non_import_bound.update(_store_names(node.target))
+            elif isinstance(node, ast.AugAssign):
+                non_import_bound.update(_store_names(node.target))
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                non_import_bound.update(_store_names(node.target))
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for wi in node.items:
+                    if wi.optional_vars is not None:
+                        non_import_bound.update(_store_names(wi.optional_vars))
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                non_import_bound.add(node.name)
+            elif isinstance(node, ast.NamedExpr):
+                non_import_bound.update(_store_names(node.target))
+            elif isinstance(node, ast.Delete):
+                for t in node.targets:
+                    non_import_bound.update(_store_names(t))
+            elif hasattr(node, "cases"):
+                for mc in getattr(node, "cases", []):
+                    non_import_bound.update(_store_names(mc.pattern))
+        return os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, non_import_bound
+
+    def _emit_zip_nul_in_expr(expr: ast.AST, zkind: str, loop_var: str) -> None:
+        """Walk `expr` for raw NUL checks on `loop_var`, respecting nested lambda/comp shadowing."""
+        if isinstance(expr, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return
+        if isinstance(expr, ast.Lambda):
+            l_params = {
+                a.arg
+                for a in (
+                    expr.args.posonlyargs
+                    + expr.args.args
+                    + expr.args.kwonlyargs
+                    + ([expr.args.vararg] if expr.args.vararg else [])
+                    + ([expr.args.kwarg] if expr.args.kwarg else [])
+                )
+            }
+            for d in expr.args.defaults:
+                _emit_zip_nul_in_expr(d, zkind, loop_var)
+            for d in expr.args.kw_defaults:
+                if d is not None:
+                    _emit_zip_nul_in_expr(d, zkind, loop_var)
+            if loop_var not in l_params:
+                _emit_zip_nul_in_expr(expr.body, zkind, loop_var)
+            return
+        if isinstance(expr, (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)):
+            shadowed = False
+            for gen in expr.generators:
+                if not shadowed:
+                    _emit_zip_nul_in_expr(gen.iter, zkind, loop_var)
+                if loop_var in _store_names(gen.target):
+                    shadowed = True
+                if not shadowed:
+                    for if_e in gen.ifs:
+                        _emit_zip_nul_in_expr(if_e, zkind, loop_var)
+            if not shadowed:
+                if isinstance(expr, ast.DictComp):
+                    _emit_zip_nul_in_expr(expr.key, zkind, loop_var)
+                    _emit_zip_nul_in_expr(expr.value, zkind, loop_var)
+                else:
+                    _emit_zip_nul_in_expr(expr.elt, zkind, loop_var)
+            return
+        if zkind == "namelist" and _is_nul_membership_on_var(expr, loop_var):
+            flow.add(
+                "zipfile_nul_check_on_truncated_filename",
+                "high",
+                expr.lineno,
+                "NUL-byte check inspects `namelist()` (`ZipInfo.filename`), which Python's `zipfile` truncates at the first `\\x00`; iterate `infolist()` and check `info.orig_filename` instead",
+                "safe_archive_and_paths",
+            )
+            return
+        if zkind == "infolist" and _is_nul_membership_on_filename_attr(expr, loop_var):
+            flow.add(
+                "zipfile_nul_check_on_truncated_filename",
+                "high",
+                expr.lineno,
+                "NUL-byte check inspects `ZipInfo.filename`, which Python's `zipfile` truncates at the first `\\x00`; check `info.orig_filename` instead",
+                "safe_archive_and_paths",
+            )
+            return
+        for ch in _tree_walk.iter_child_nodes(expr):
+            _emit_zip_nul_in_expr(ch, zkind, loop_var)
+
+    def _scan_loop_body_before_rebind(body: list[ast.stmt], zkind: str, loop_var: str) -> bool:
+        """Scan statements in execution order until `loop_var` is rebound on a fallthrough path."""
+        for st in body:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if st.name == loop_var:
+                    return True
                 continue
-            _check_call_yaml_load(node, flow)
+            if isinstance(st, ast.If):
+                _emit_zip_nul_in_expr(st.test, zkind, loop_var)
+                if loop_var in _store_names(st.test):
+                    return True
+                b_reb = _scan_loop_body_before_rebind(st.body, zkind, loop_var)
+                o_reb = _scan_loop_body_before_rebind(st.orelse, zkind, loop_var)
+                b_falls = not _branch_always_terminates(st.body)
+                o_falls = not _branch_always_terminates(st.orelse)
+                if (b_reb and b_falls) or (o_reb and o_falls):
+                    return True
+                continue
+            if isinstance(st, (ast.With, ast.AsyncWith)):
+                for wi in st.items:
+                    _emit_zip_nul_in_expr(wi.context_expr, zkind, loop_var)
+                    if wi.optional_vars is not None and loop_var in _store_names(wi.optional_vars):
+                        return True
+                if _scan_loop_body_before_rebind(st.body, zkind, loop_var) and not _branch_always_terminates(st.body):
+                    return True
+                continue
+            if hasattr(st, "cases"):
+                _emit_zip_nul_in_expr(getattr(st, "subject"), zkind, loop_var)
+                any_case_rebound = False
+                for mc in getattr(st, "cases", []):
+                    if loop_var in _store_names(mc.pattern):
+                        if not _branch_always_terminates(mc.body):
+                            any_case_rebound = True
+                        continue
+                    if mc.guard is not None:
+                        _emit_zip_nul_in_expr(mc.guard, zkind, loop_var)
+                    c_reb = _scan_loop_body_before_rebind(mc.body, zkind, loop_var)
+                    if c_reb and not _branch_always_terminates(mc.body):
+                        any_case_rebound = True
+                if any_case_rebound:
+                    return True
+                continue
+            if isinstance(st, try_types):
+                b_reb = _scan_loop_body_before_rebind(st.body, zkind, loop_var)
+                any_prior_store = (
+                    any(
+                        loop_var in _store_names(sub)
+                        for part in (st.body, st.orelse, *[h.body for h in st.handlers])
+                        for sub in _iter_func_body_nodes(part)
+                    )
+                    or any(
+                        h.name == loop_var or (h.type is not None and loop_var in _store_names(h.type))
+                        for h in st.handlers
+                    )
+                )
+                f_any_store = any(
+                    loop_var in _store_names(sub) for sub in _iter_func_body_nodes(st.finalbody)
+                ) and not _branch_always_terminates(st.finalbody)
+                if b_reb:
+                    return True
+                h_reb = False
+                for h in st.handlers:
+                    if h.name == loop_var:
+                        if not _branch_always_terminates(h.body):
+                            h_reb = True
+                        continue
+                    if h.type is not None and loop_var in _store_names(h.type):
+                        if not _branch_always_terminates(h.body):
+                            h_reb = True
+                        continue
+                    if _scan_loop_body_before_rebind(h.body, zkind, loop_var) and not _branch_always_terminates(h.body):
+                        h_reb = True
+                o_reb = _scan_loop_body_before_rebind(st.orelse, zkind, loop_var) and not _branch_always_terminates(st.orelse)
+                f_reb = f_any_store
+                if not any_prior_store:
+                    f_reb = (_scan_loop_body_before_rebind(st.finalbody, zkind, loop_var) and not _branch_always_terminates(st.finalbody)) or f_any_store
+                if h_reb or o_reb or f_reb:
+                    return True
+                continue
+            if isinstance(st, (ast.For, ast.AsyncFor)):
+                _emit_zip_nul_in_expr(st.iter, zkind, loop_var)
+                if loop_var in _store_names(st.target):
+                    return True
+                b_reb = _scan_loop_body_before_rebind(st.body, zkind, loop_var)
+                o_reb = _scan_loop_body_before_rebind(st.orelse, zkind, loop_var)
+                if b_reb or (o_reb and not _branch_always_terminates(st.orelse)):
+                    return True
+                continue
+            if isinstance(st, ast.While):
+                _emit_zip_nul_in_expr(st.test, zkind, loop_var)
+                b_reb = _scan_loop_body_before_rebind(st.body, zkind, loop_var)
+                o_reb = _scan_loop_body_before_rebind(st.orelse, zkind, loop_var)
+                if b_reb or (o_reb and not _branch_always_terminates(st.orelse)):
+                    return True
+                continue
+            if isinstance(st, ast.Assign):
+                _emit_zip_nul_in_expr(st.value, zkind, loop_var)
+                if any(loop_var in _store_names(t) for t in st.targets):
+                    return True
+                continue
+            if isinstance(st, ast.AnnAssign):
+                if st.value is not None:
+                    _emit_zip_nul_in_expr(st.value, zkind, loop_var)
+                if loop_var in _store_names(st.target):
+                    return True
+                continue
+            if isinstance(st, ast.AugAssign):
+                _emit_zip_nul_in_expr(st.value, zkind, loop_var)
+                if loop_var in _store_names(st.target):
+                    return True
+                continue
+            if isinstance(st, ast.Delete):
+                if any(loop_var in _store_names(t) for t in st.targets):
+                    return True
+                continue
+            _emit_zip_nul_in_expr(st, zkind, loop_var)
+            if loop_var in _store_names(st):
+                return True
+        return False
+
+    def _scan_expr_with_shadow(
+        node: ast.AST,
+        os_a: set[str],
+        path_a: set[str],
+        rp_a: set[str],
+        norm_a: set[str],
+        plib_a: set[str],
+        pcls_a: set[str],
+        zip_a: set[str],
+        zcls_a: set[str],
+        zip_vars: set[str],
+        shadow: set[str],
+        in_class_body: bool = False,
+        enclosing_env: tuple[
+            set[str], set[str], set[str], set[str], set[str], set[str], set[str], set[str], set[str], set[str]
+        ]
+        | None = None,
+    ) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return
+        if isinstance(node, ast.Lambda):
+            l_params = {
+                a.arg
+                for a in (
+                    node.args.posonlyargs
+                    + node.args.args
+                    + node.args.kwonlyargs
+                    + ([node.args.vararg] if node.args.vararg else [])
+                    + ([node.args.kwarg] if node.args.kwarg else [])
+                )
+            }
+            for d in node.args.defaults:
+                _scan_expr_with_shadow(
+                    d, os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, zip_vars, shadow, in_class_body, enclosing_env
+                )
+            for d in node.args.kw_defaults:
+                if d is not None:
+                    _scan_expr_with_shadow(
+                        d, os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, zip_vars, shadow, in_class_body, enclosing_env
+                    )
+            if in_class_body and enclosing_env is not None:
+                e_os, e_path, e_rp, e_norm, e_plib, e_pcls, e_zip, e_zcls, e_zvars, e_shad = enclosing_env
+            else:
+                e_os, e_path, e_rp, e_norm, e_plib, e_pcls, e_zip, e_zcls, e_zvars, e_shad = (
+                    os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, zip_vars, shadow
+                )
+            _scan_expr_with_shadow(
+                node.body, e_os, e_path, e_rp, e_norm, e_plib, e_pcls, e_zip, e_zcls, e_zvars - l_params, e_shad | l_params, False, None
+            )
+            return
+        if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)):
+            if in_class_body and enclosing_env is not None:
+                e_os, e_path, e_rp, e_norm, e_plib, e_pcls, e_zip, e_zcls, e_zvars, e_shad = enclosing_env
+            else:
+                e_os, e_path, e_rp, e_norm, e_plib, e_pcls, e_zip, e_zcls, e_zvars, e_shad = (
+                    os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, zip_vars, shadow
+                )
+            cur_shadow = set(e_shad)
+            cur_zvars = set(e_zvars)
+            active_zip_gens: list[tuple[int, str, str]] = []
+            for gi, gen in enumerate(node.generators):
+                if gi == 0 and in_class_body:
+                    _scan_expr_with_shadow(
+                        gen.iter, os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, zip_vars, shadow, True, enclosing_env
+                    )
+                    zkind, via_enum = _zip_iter_kind(gen.iter, zip_vars, zip_a, zcls_a, shadow)
+                else:
+                    _scan_expr_with_shadow(
+                        gen.iter, e_os, e_path, e_rp, e_norm, e_plib, e_pcls, e_zip, e_zcls, cur_zvars, cur_shadow, False, None
+                    )
+                    zkind, via_enum = _zip_iter_kind(gen.iter, cur_zvars, e_zip, e_zcls, cur_shadow)
+                for _, az_kind, az_var in active_zip_gens:
+                    _emit_zip_nul_in_expr(gen.iter, az_kind, az_var)
+                loop_var = _extract_loop_var(gen.target, via_enum) if zkind else None
+                tgt_names = _store_names(gen.target)
+                cur_shadow |= tgt_names
+                cur_zvars -= tgt_names
+                active_zip_gens = [az for az in active_zip_gens if az[2] not in tgt_names]
+                if zkind and loop_var is not None:
+                    active_zip_gens.append((gi, zkind, loop_var))
+                for if_e in gen.ifs:
+                    _scan_expr_with_shadow(
+                        if_e, e_os, e_path, e_rp, e_norm, e_plib, e_pcls, e_zip, e_zcls, cur_zvars, cur_shadow, False, None
+                    )
+                    for _, az_kind, az_var in active_zip_gens:
+                        _emit_zip_nul_in_expr(if_e, az_kind, az_var)
+            elt_nodes = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            for en in elt_nodes:
+                _scan_expr_with_shadow(
+                    en, e_os, e_path, e_rp, e_norm, e_plib, e_pcls, e_zip, e_zcls, cur_zvars, cur_shadow, False, None
+                )
+                for _, az_kind, az_var in active_zip_gens:
+                    _emit_zip_nul_in_expr(en, az_kind, az_var)
+            return
+        if isinstance(node, ast.Call):
+            fn = node.func
+            is_realpath = (
+                (isinstance(fn, ast.Attribute) and fn.attr == "realpath" and _is_path_mod_expr(fn.value, os_a, path_a, shadow))
+                or (isinstance(fn, ast.Name) and fn.id in rp_a and fn.id not in shadow)
+            )
+            if is_realpath and node.args:
+                arg0 = node.args[0]
+                tainted = in_class_body or (
+                    isinstance(arg0, ast.Call)
+                    and len(arg0.args) == 1
+                    and not arg0.keywords
+                    and isinstance(arg0.args[0], ast.Name)
+                    and arg0.args[0].id == "__file__"
+                    and _get_dunder_file_tainted()
+                )
+                inner_kind = _is_lexical_norm_call(
+                    arg0, os_a, path_a, norm_a, shadow, dunder_file_tainted=tainted
+                )
+                if inner_kind is not None:
+                    flow.add(
+                        "realpath_wraps_abspath_or_normpath",
+                        "high",
+                        node.lineno,
+                        f"`realpath()` wraps `{inner_kind}()`, collapsing `..` lexically before symlinks are resolved on POSIX (symlink escape bypass); call `os.path.realpath(path)` directly",
+                        "safe_archive_and_paths",
+                    )
+            if isinstance(fn, ast.Attribute) and fn.attr == "resolve" and isinstance(fn.value, ast.Call):
+                ctor = fn.value.func
+                is_path_ctor = (
+                    (isinstance(ctor, ast.Name) and ctor.id in pcls_a and ctor.id not in shadow)
+                    or (
+                        isinstance(ctor, ast.Attribute)
+                        and ctor.attr in ("Path", "PosixPath", "WindowsPath")
+                        and isinstance(ctor.value, ast.Name)
+                        and ctor.value.id in plib_a
+                        and ctor.value.id not in shadow
+                    )
+                )
+                if is_path_ctor and fn.value.args:
+                    arg0 = fn.value.args[0]
+                    tainted = in_class_body or (
+                        isinstance(arg0, ast.Call)
+                        and len(arg0.args) == 1
+                        and not arg0.keywords
+                        and isinstance(arg0.args[0], ast.Name)
+                        and arg0.args[0].id == "__file__"
+                        and _get_dunder_file_tainted()
+                    )
+                    inner_kind = _is_lexical_norm_call(
+                        arg0, os_a, path_a, norm_a, shadow, dunder_file_tainted=tainted
+                    )
+                    if inner_kind is not None:
+                        flow.add(
+                            "realpath_wraps_abspath_or_normpath",
+                            "high",
+                            node.lineno,
+                            f"`Path(...).resolve()` wraps `{inner_kind}()`, collapsing `..` lexically before symlinks are resolved on POSIX; call `Path(path).resolve()` directly",
+                            "safe_archive_and_paths",
+                        )
+        if isinstance(node, ast.For):
+            zkind, via_enum = _zip_iter_kind(node.iter, zip_vars, zip_a, zcls_a, shadow)
+            loop_var = _extract_loop_var(node.target, via_enum) if zkind else None
+            if zkind and loop_var is not None:
+                _scan_loop_body_before_rebind(node.body, zkind, loop_var)
+        for ch in _tree_walk.iter_child_nodes(node):
+            _scan_expr_with_shadow(
+                ch, os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, zip_vars, shadow, in_class_body, enclosing_env
+            )
+
+    def _scan_scope(
+        stmts: list[ast.stmt],
+        *,
+        param_names: set[str],
+        annotated_zip_vars: set[str],
+        inherited_os: set[str],
+        inherited_path: set[str],
+        inherited_rp: set[str],
+        inherited_norm: set[str],
+        inherited_plib: set[str],
+        inherited_pcls: set[str],
+        inherited_zip: set[str],
+        inherited_zcls: set[str],
+        inherited_shadow: set[str],
+        is_class_scope: bool = False,
+    ) -> None:
+        (
+            loc_os,
+            loc_path,
+            loc_rp,
+            loc_norm,
+            loc_plib,
+            loc_pcls,
+            loc_zip,
+            loc_zcls,
+            loc_non_imp,
+        ) = _collect_scope_bindings(stmts)
+        loc_imp_all = loc_os | loc_path | loc_rp | loc_norm | loc_plib | loc_pcls | loc_zip | loc_zcls
+
+        os_a = set(inherited_os) | loc_os
+        path_a = set(inherited_path) | loc_path
+        rp_a = set(inherited_rp) | loc_rp
+        norm_a = set(inherited_norm) | loc_norm
+        plib_a = set(inherited_plib) | loc_plib
+        pcls_a = set(inherited_pcls) | loc_pcls
+        zip_a = set(inherited_zip) | loc_zip
+        zcls_a = set(inherited_zcls) | loc_zcls
+        shadow = (set(inherited_shadow) - loc_imp_all) | set(param_names) | loc_non_imp
+
+        # Collect proven ZipFile handles in this scope (fail-closed if rebound by any For/With/Assign/Except/NamedExpr/Match)
+        zip_vars: set[str] = set(annotated_zip_vars)
+        non_zip_assigned: set[str] = set()
+        for node in _iter_func_body_nodes(stmts):
+            if isinstance(node, (ast.With, ast.AsyncWith)):
+                for wi in node.items:
+                    if isinstance(wi.optional_vars, ast.Name):
+                        if _is_zipfile_ctor_call(wi.context_expr, zip_a, zcls_a, shadow):
+                            zip_vars.add(wi.optional_vars.id)
+                        else:
+                            non_zip_assigned.add(wi.optional_vars.id)
+                    elif wi.optional_vars is not None:
+                        non_zip_assigned.update(_store_names(wi.optional_vars))
+            elif isinstance(node, ast.Assign):
+                if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                    nm = node.targets[0].id
+                    if _is_zipfile_ctor_call(node.value, zip_a, zcls_a, shadow):
+                        zip_vars.add(nm)
+                    else:
+                        non_zip_assigned.add(nm)
+                else:
+                    for t in node.targets:
+                        non_zip_assigned.update(_store_names(t))
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                nm = node.target.id
+                if (
+                    (node.value is not None and _is_zipfile_ctor_call(node.value, zip_a, zcls_a, shadow))
+                    or _is_zipfile_annotation(node.annotation, zip_a, zcls_a, shadow)
+                ):
+                    zip_vars.add(nm)
+                elif node.value is not None:
+                    non_zip_assigned.add(nm)
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                non_zip_assigned.update(_store_names(node.target))
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                non_zip_assigned.add(node.name)
+            elif isinstance(node, ast.NamedExpr):
+                non_zip_assigned.update(_store_names(node.target))
+            elif isinstance(node, ast.Delete):
+                for t in node.targets:
+                    non_zip_assigned.update(_store_names(t))
+            elif hasattr(node, "cases"):
+                for mc in getattr(node, "cases", []):
+                    non_zip_assigned.update(_store_names(mc.pattern))
+        zip_vars -= non_zip_assigned
+
+        # In Python, class-body bindings do NOT enclose methods, lambdas, or comprehension bodies
+        child_os = inherited_os if is_class_scope else os_a
+        child_path = inherited_path if is_class_scope else path_a
+        child_rp = inherited_rp if is_class_scope else rp_a
+        child_norm = inherited_norm if is_class_scope else norm_a
+        child_plib = inherited_plib if is_class_scope else plib_a
+        child_pcls = inherited_pcls if is_class_scope else pcls_a
+        child_zip = inherited_zip if is_class_scope else zip_a
+        child_zcls = inherited_zcls if is_class_scope else zcls_a
+        child_shadow = inherited_shadow if is_class_scope else shadow
+        class_enclosing_env = (
+            (child_os, child_path, child_rp, child_norm, child_plib, child_pcls, child_zip, child_zcls, set(), child_shadow)
+            if is_class_scope
+            else None
+        )
+
+        for st in stmts:
+            if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                _scan_expr_with_shadow(
+                    st, os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, zip_vars, shadow, is_class_scope, class_enclosing_env
+                )
+
+        # Recurse into ALL nested defs/classes inside this scope (including conditional `if enabled: def f():`)
+        scope_stack: list[ast.stmt] = list(stmts)
+        nested_defs: list[ast.stmt] = []
+        while scope_stack:
+            st = scope_stack.pop(0)
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                nested_defs.append(st)
+                continue
+            for attr in ("body", "orelse", "finalbody"):
+                child_body = getattr(st, attr, None)
+                if isinstance(child_body, list):
+                    scope_stack.extend(child_body)
+            if isinstance(st, try_types):
+                for h in st.handlers:
+                    scope_stack.extend(h.body)
+            if hasattr(st, "cases"):
+                for mc in getattr(st, "cases", []):
+                    scope_stack.extend(mc.body)
+
+        for sub in nested_defs:
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                all_args = (
+                    sub.args.posonlyargs
+                    + sub.args.args
+                    + sub.args.kwonlyargs
+                    + ([sub.args.vararg] if sub.args.vararg else [])
+                    + ([sub.args.kwarg] if sub.args.kwarg else [])
+                )
+                for hdr_expr in (
+                    list(sub.decorator_list)
+                    + list(sub.args.defaults)
+                    + [d for d in sub.args.kw_defaults if d is not None]
+                    + [a.annotation for a in all_args if a.annotation is not None]
+                    + ([sub.returns] if sub.returns is not None else [])
+                ):
+                    _scan_expr_with_shadow(
+                        hdr_expr, os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, zip_vars, shadow, is_class_scope, class_enclosing_env
+                    )
+                pnames = {a.arg for a in all_args}
+                azips = {
+                    a.arg
+                    for a in all_args
+                    if _is_zipfile_annotation(a.annotation, child_zip, child_zcls, child_shadow)
+                }
+                _scan_scope(
+                    sub.body,
+                    param_names=pnames,
+                    annotated_zip_vars=azips,
+                    inherited_os=child_os,
+                    inherited_path=child_path,
+                    inherited_rp=child_rp,
+                    inherited_norm=child_norm,
+                    inherited_plib=child_plib,
+                    inherited_pcls=child_pcls,
+                    inherited_zip=child_zip,
+                    inherited_zcls=child_zcls,
+                    inherited_shadow=child_shadow,
+                )
+            elif isinstance(sub, ast.ClassDef):
+                for hdr_expr in (
+                    list(sub.decorator_list)
+                    + list(sub.bases)
+                    + [kw.value for kw in sub.keywords]
+                ):
+                    _scan_expr_with_shadow(
+                        hdr_expr, os_a, path_a, rp_a, norm_a, plib_a, pcls_a, zip_a, zcls_a, zip_vars, shadow, is_class_scope, class_enclosing_env
+                    )
+                _scan_scope(
+                    sub.body,
+                    param_names=set(),
+                    annotated_zip_vars=set(),
+                    inherited_os=child_os,
+                    inherited_path=child_path,
+                    inherited_rp=child_rp,
+                    inherited_norm=child_norm,
+                    inherited_plib=child_plib,
+                    inherited_pcls=child_pcls,
+                    inherited_zip=child_zip,
+                    inherited_zcls=child_zcls,
+                    inherited_shadow=child_shadow,
+                    is_class_scope=True,
+                )
+
+    _scan_scope(
+        flow.tree.body,
+        param_names=set(),
+        annotated_zip_vars=set(),
+        inherited_os=set(),
+        inherited_path=set(),
+        inherited_rp=set(),
+        inherited_norm=set(),
+        inherited_plib=set(),
+        inherited_pcls=set(),
+        inherited_zip=set(),
+        inherited_zcls=set(),
+        inherited_shadow=set(),
+    )
+
+
+def emit_ast_defects(flow: _PythonFlowState) -> list[dict[str, Any]]:
+    _check_path_and_zip_guards(flow)
+    nodes = flow._emit_candidates if flow._emit_candidates is not None else _tree_walk.walk(flow.tree)
+    need_tar = getattr(flow, "_needs_tarfile_check", True)
+    need_yaml = getattr(flow, "_needs_yaml_flow", True)
+    _If = ast.If
+    _Assert = ast.Assert
+    _Compare = ast.Compare
+    _Try = ast.Try
+    _For = ast.For
+    _Raise = ast.Raise
+    _Call = ast.Call
+    for node in nodes:
+        nt = type(node)
+        if nt is _Call:
+            _check_call_regex_and_str(node, flow)
+            if need_tar and _check_call_tarfile_extract(node, flow):
+                continue
+            if need_yaml:
+                _check_call_yaml_load(node, flow)
+        elif nt is _If or nt is _Assert or nt is _Compare:
+            _check_if_assert_compare(node, flow)
+        elif nt is _For or nt is _Raise:
+            _check_for_and_bare_raise(node, flow)
+        elif nt is _Try:
+            _check_try_double_os_close(node, flow)
 
     seen: set[tuple[str, str, int]] = set()
     uniq: list[dict[str, Any]] = []

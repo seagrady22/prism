@@ -11,10 +11,14 @@ import ast
 from typing import Any
 
 from prism import _tree_walk
-from prism._defects_regex import _comment_noqa_s506_lines, _ruamel_yaml_ctor_safety
+from prism._defects_regex import _RE_FUNCS, _comment_noqa_s506_lines, _ruamel_yaml_ctor_safety
 from prism._defects_sys_exc import collect_sys_guarded_bare_raise_lines
 from prism._defects_tarfile import analyze_tarfile_scopes
 from prism.skeleton_types import split_source_lines, strip_py_comments as _strip_py_comments
+
+_EMIT_CALL_ATTRS: frozenset[str] = _RE_FUNCS | frozenset(
+    {"lstrip", "rstrip", "extract", "extractall", "load", "unsafe_load"}
+)
 
 __all__ = [
     "_TRY_TYPES",
@@ -297,11 +301,10 @@ class _PythonFlowState:
         self.src = src
         self.tree = tree
         self.guard_ledger = guard_ledger
-        self.lines = split_source_lines(src)
-        code_no_comments = _strip_py_comments(src)
-        self.code_lines = split_source_lines(code_no_comments)
+        self._lines: list[str] | None = None
+        self._code_lines: list[str] | None = None
         self.findings: list[dict[str, Any]] = []
-        self.noqa_s506_lines = _comment_noqa_s506_lines(src)
+        self._noqa_s506_lines: set[int] | None = None
 
         self.except_lines: set[int] = set()
         self.except_helper_lines: set[int] = set()
@@ -354,6 +357,48 @@ class _PythonFlowState:
         self.call_scope_yaml_aliases: dict[int, set[str]] = {}
         self.call_scope_yaml_direct: dict[int, dict[str, str]] = {}
         self.call_scope_comp_bound: dict[int, set[str]] = {}
+
+        # Sound AST-level prescan gate flags (populated by _collect_ast_facts)
+        self._emit_candidates: list[ast.AST] | None = None
+        self._needs_bare_raise_flow = True
+        self._needs_tarfile_flow = True
+        self._needs_tarfile_check = True
+        self._needs_yaml_flow = True
+        self._can_hit_realpath = True
+        self._can_hit_zip_nul = True
+
+    @property
+    def lines(self) -> list[str]:
+        if self._lines is None:
+            self._lines = split_source_lines(self.src)
+        return self._lines
+
+    @lines.setter
+    def lines(self, value: list[str]) -> None:
+        self._lines = value
+
+    @property
+    def code_lines(self) -> list[str]:
+        if self._code_lines is None:
+            self._code_lines = split_source_lines(_strip_py_comments(self.src))
+        return self._code_lines
+
+    @code_lines.setter
+    def code_lines(self, value: list[str]) -> None:
+        self._code_lines = value
+
+    @property
+    def noqa_s506_lines(self) -> set[int]:
+        if self._noqa_s506_lines is None:
+            if "506" in self.src:
+                self._noqa_s506_lines = _comment_noqa_s506_lines(self.src)
+            else:
+                self._noqa_s506_lines = set()
+        return self._noqa_s506_lines
+
+    @noqa_s506_lines.setter
+    def noqa_s506_lines(self, value: set[int]) -> None:
+        self._noqa_s506_lines = value
 
     def guard_trusted(self, rule_id: str) -> bool:
         return True if self.guard_ledger is None else bool(self.guard_ledger.is_trusted(rule_id))
@@ -551,25 +596,176 @@ class _PythonFlowState:
         return all(r.value is not None and self.is_safe_loader_value(r.value, effective_safe) for r in returns)
 
     def _collect_ast_facts(self) -> None:
-        for node in _tree_walk.walk(self.tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name == "ruamel.yaml" or alias.name.startswith("ruamel.yaml."):
-                        self.has_ruamel_import = True
-            elif isinstance(node, ast.ImportFrom):
-                if node.module and (node.module == "ruamel.yaml" or node.module.startswith("ruamel.yaml.")):
-                    self.has_ruamel_import = True
+        """Single BFS AST pass collecting sound gate flags, core defs, and emit candidates."""
+        _Import = ast.Import
+        _ImportFrom = ast.ImportFrom
+        _ExceptHandler = ast.ExceptHandler
+        _FunctionDef = ast.FunctionDef
+        _AsyncFunctionDef = ast.AsyncFunctionDef
+        _If = ast.If
+        _Assert = ast.Assert
+        _Compare = ast.Compare
+        _Try = ast.Try
+        _For = ast.For
+        _Raise = ast.Raise
+        _Call = ast.Call
+        _Attribute = ast.Attribute
+        _Name = ast.Name
+        _Constant = ast.Constant
+        _In = ast.In
+        _NotIn = ast.NotIn
+        emit_call_attrs = _EMIT_CALL_ATTRS
+
+        bare_raise_lines: set[int] = set()
+        except_handlers: list[ast.ExceptHandler] = []
+        emit_candidates: list[ast.AST] = []
+        func_defs = self.func_defs
+
+        has_tarfile_import = False
+        has_extract_attr_call = False
+        has_yaml_import = False
+        has_yaml_from_load_import = False
+        has_ruamel_ctor = False
+        has_yaml_dot_load = False
+        has_any_load_attr_call = False
+        has_nul_compare = False
+        has_zipfile_import = False
+        has_zipfile_str_const = False
+        has_os_or_path_import = False
+        has_realpath_or_resolve_call = False
+        has_imported_realpath = False
+        has_abspath_or_normpath_call = False
+        has_imported_norm = False
 
         for node in _tree_walk.walk(self.tree):
-            if isinstance(node, ast.ExceptHandler):
-                for sub in _tree_walk.walk(node):
+            nt = type(node)
+            if nt is _Call:
+                fn = node.func
+                fnt = type(fn)
+                if fnt is _Attribute:
+                    attr = fn.attr
+                    if attr in emit_call_attrs:
+                        emit_candidates.append(node)
+                    if attr == "extract" or attr == "extractall":
+                        has_extract_attr_call = True
+                    elif attr == "load" or attr == "unsafe_load":
+                        if type(fn.value) is _Name:
+                            has_any_load_attr_call = True
+                            if fn.value.id == "yaml":
+                                has_yaml_dot_load = True
+                    elif attr == "YAML":
+                        has_ruamel_ctor = True
+                    elif attr == "realpath" or attr == "resolve":
+                        has_realpath_or_resolve_call = True
+                    elif attr == "abspath" or attr == "normpath":
+                        has_abspath_or_normpath_call = True
+                elif fnt is _Name and fn.id == "YAML":
+                    has_ruamel_ctor = True
+            elif nt is _If or nt is _Try or nt is _For or nt is _Assert:
+                emit_candidates.append(node)
+            elif nt is _Compare:
+                if len(node.ops) == 1 and len(node.comparators) == 1:
+                    op_t = type(node.ops[0])
+                    if op_t is _In or op_t is _NotIn:
+                        comp = node.comparators[0]
+                        if type(comp) is _Constant and isinstance(comp.value, str) and len(comp.value) >= 2:
+                            emit_candidates.append(node)
+                        left = node.left
+                        if type(left) is _Constant and left.value == "\x00":
+                            has_nul_compare = True
+            elif nt is _Raise:
+                if node.exc is None:
+                    bare_raise_lines.add(node.lineno)
+                    emit_candidates.append(node)
+            elif nt is _FunctionDef or nt is _AsyncFunctionDef:
+                func_defs.append(node)
+            elif nt is _ExceptHandler:
+                except_handlers.append(node)
+            elif nt is _Constant:
+                v = node.value
+                if isinstance(v, str) and v.endswith("ZipFile"):
+                    has_zipfile_str_const = True
+            elif nt is _Import:
+                for alias in node.names:
+                    an = alias.name
+                    if an == "tarfile":
+                        has_tarfile_import = True
+                    elif an == "zipfile":
+                        has_zipfile_import = True
+                    elif an == "os" or an == "os.path" or an == "posixpath" or an == "ntpath":
+                        has_os_or_path_import = True
+                    elif an == "yaml" or an.startswith(("yaml.", "ruamel.")):
+                        has_yaml_import = True
+                        if an == "ruamel.yaml" or an.startswith("ruamel.yaml."):
+                            self.has_ruamel_import = True
+            elif nt is _ImportFrom:
+                for alias in node.names:
+                    if alias.name == "*":
+                        self.has_any_module_wildcard_import = True
+                        break
+                if node.level == 0:
+                    mod = node.module
+                    if mod == "tarfile":
+                        has_tarfile_import = True
+                    elif mod == "zipfile":
+                        has_zipfile_import = True
+                    elif mod == "os":
+                        for alias in node.names:
+                            if alias.name == "path":
+                                has_os_or_path_import = True
+                                break
+                    elif mod == "os.path" or mod == "posixpath" or mod == "ntpath":
+                        has_os_or_path_import = True
+                        for alias in node.names:
+                            an = alias.name
+                            if an == "realpath":
+                                has_imported_realpath = True
+                            elif an == "abspath" or an == "normpath":
+                                has_imported_norm = True
+                    elif mod and (
+                        mod in ("yaml", "ruamel", "ruamel.yaml") or mod.startswith(("yaml.", "ruamel."))
+                    ):
+                        has_yaml_import = True
+                        if mod == "ruamel.yaml" or mod.startswith("ruamel.yaml."):
+                            self.has_ruamel_import = True
+                        if mod in ("yaml", "ruamel.yaml"):
+                            for alias in node.names:
+                                if alias.name in ("load", "unsafe_load", "*"):
+                                    has_yaml_from_load_import = True
+                                    break
+
+        if bare_raise_lines:
+            for eh in except_handlers:
+                for sub in _tree_walk.walk(eh):
                     ln = getattr(sub, "lineno", None)
                     if ln is not None:
                         self.except_lines.add(ln)
+            self._needs_bare_raise_flow = bool(bare_raise_lines - self.except_lines)
+        else:
+            self._needs_bare_raise_flow = False
+
+        self._needs_tarfile_flow = has_tarfile_import and has_extract_attr_call
+        self._needs_tarfile_check = has_extract_attr_call
+        self._needs_yaml_flow = (
+            has_yaml_dot_load
+            or has_yaml_from_load_import
+            or ((has_yaml_import or has_ruamel_ctor) and has_any_load_attr_call)
+        )
+        self._can_hit_realpath = (
+            has_os_or_path_import
+            and (has_realpath_or_resolve_call or has_imported_realpath)
+            and (has_abspath_or_normpath_call or has_imported_norm)
+        )
+        self._can_hit_zip_nul = has_nul_compare and (has_zipfile_import or has_zipfile_str_const)
+        # Direct `from yaml import load` calls use bare `ast.Name` callees: fall back to full BFS walk.
+        self._emit_candidates = None if has_yaml_from_load_import else emit_candidates
+
+    def _collect_detailed_ast_facts(self) -> None:
+        """Collect module-wide YAML/tarfile/rebind facts needed only when deep flow passes are active."""
+        for node in _tree_walk.walk(self.tree):
+            if isinstance(node, ast.ExceptHandler):
                 if node.name:
                     self.module_unsafe_names.add(node.name)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self.func_defs.append(node)
             elif isinstance(node, ast.ClassDef):
                 self.local_class_names.add(node.name)
                 base_specs: list[tuple[str, str | None, str]] = []
@@ -1143,30 +1339,203 @@ class _PythonFlowState:
                     return True
         return False
 
+    @staticmethod
+    def _collect_block_bound_names(stmts: list[ast.stmt]) -> tuple[set[str], bool]:
+        """Collect names bound/deleted directly in a class or function block (excluding nested defs/classes' bodies)."""
+        bound: set[str] = set()
+        has_wildcard = False
+        for sub in _iter_func_body_nodes(stmts, yield_nested_defs=True):
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bound.add(sub.name)
+            elif isinstance(sub, ast.Assign):
+                for t in sub.targets:
+                    for inner in _tree_walk.walk(t):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            bound.add(inner.id)
+            elif isinstance(sub, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+                for inner in _tree_walk.walk(sub.target):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        bound.add(inner.id)
+            elif isinstance(sub, ast.Delete):
+                for dt in sub.targets:
+                    for inner in _tree_walk.walk(dt):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Del):
+                            bound.add(inner.id)
+            elif isinstance(sub, (ast.For, ast.AsyncFor)):
+                for inner in _tree_walk.walk(sub.target):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        bound.add(inner.id)
+            elif isinstance(sub, (ast.With, ast.AsyncWith)):
+                for item in sub.items:
+                    if item.optional_vars is not None:
+                        for inner in _tree_walk.walk(item.optional_vars):
+                            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                                bound.add(inner.id)
+            elif isinstance(sub, ast.ExceptHandler) and sub.name:
+                bound.add(sub.name)
+            elif hasattr(ast, "MatchAs") and isinstance(sub, ast.MatchAs) and sub.name:
+                bound.add(sub.name)
+            elif hasattr(ast, "MatchStar") and isinstance(sub, ast.MatchStar) and sub.name:
+                bound.add(sub.name)
+            elif hasattr(ast, "MatchMapping") and isinstance(sub, ast.MatchMapping) and sub.rest:
+                bound.add(sub.rest)
+            elif hasattr(ast, "TypeAlias") and isinstance(sub, ast.TypeAlias) and isinstance(sub.name, ast.Name):
+                bound.add(sub.name.id)
+            elif isinstance(sub, ast.ImportFrom):
+                for alias in sub.names:
+                    if alias.name == "*":
+                        has_wildcard = True
+                    else:
+                        bound.add(alias.asname or alias.name)
+            elif isinstance(sub, ast.Import):
+                for alias in sub.names:
+                    bound.add(alias.asname or alias.name.split(".", 1)[0])
+        # Lambda defaults evaluate in the enclosing scope, so walruses inside them bind here.
+        bound.update(_PythonFlowState._named_expr_targets(list(stmts)))
+        return bound, has_wildcard
+
+    @staticmethod
+    def _named_expr_targets(nodes: list[ast.AST]) -> set[str]:
+        out: set[str] = set()
+        stack: list[ast.AST] = list(nodes)
+        while stack:
+            sub = stack.pop()
+            if isinstance(sub, ast.NamedExpr) and isinstance(sub.target, ast.Name):
+                out.add(sub.target.id)
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(sub, ast.Lambda):
+                stack.extend(sub.args.defaults)
+                stack.extend(d for d in sub.args.kw_defaults if d is not None)
+                continue
+            stack.extend(_tree_walk.iter_child_nodes(sub))
+        return out
+
     def _collect_except_helpers_and_nullables(self) -> None:
         logging_handle_error_ids: set[int] = set()
         server_handle_error_ids: set[int] = set()
-        for node_cls in self.tree.body:
-            if not isinstance(node_cls, ast.ClassDef):
-                continue
-            if any(self._is_stdlib_logging_handler_base(b) for b in node_cls.bases):
-                for cst in node_cls.body:
-                    if (
-                        isinstance(cst, ast.FunctionDef)
-                        and cst.name == "handleError"
-                        and not cst.decorator_list
-                        and len(cst.args.posonlyargs) + len(cst.args.args) == 2
+
+        def _base_unshadowed(base: ast.expr, shadowed: frozenset[str]) -> bool:
+            root = _attr_root_name(base)
+            return root is not None and root not in shadowed
+
+        def _header_nodes(st: ast.stmt) -> list[ast.AST]:
+            if isinstance(st, ast.ClassDef):
+                return [*st.decorator_list, *st.bases, *(kw.value for kw in st.keywords)]
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                nodes: list[ast.AST] = [
+                    *st.decorator_list,
+                    *st.args.defaults,
+                    *(d for d in st.args.kw_defaults if d is not None),
+                ]
+                if st.returns is not None:
+                    nodes.append(st.returns)
+                for a in st.args.posonlyargs + st.args.args + st.args.kwonlyargs:
+                    if a.annotation is not None:
+                        nodes.append(a.annotation)
+                for va in (st.args.vararg, st.args.kwarg):
+                    if va is not None and va.annotation is not None:
+                        nodes.append(va.annotation)
+                return nodes
+            return []
+
+        def _collect_block_hdr_walrus(stmts: list[ast.stmt]) -> set[str]:
+            out: set[str] = set()
+            for sub in _iter_func_body_nodes(stmts, yield_nested_defs=True):
+                if isinstance(sub, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    out.update(self._named_expr_targets(_header_nodes(sub)))
+            return out
+
+        def _walk_callback_classes(
+            stmts: list[ast.stmt],
+            func_shadowed: frozenset[str],
+            cls_shadowed: frozenset[str],
+        ) -> None:
+            active_shadowed = func_shadowed | cls_shadowed
+            for st in stmts:
+                if isinstance(st, ast.ClassDef):
+                    cls_tparams = frozenset(
+                        tp.name for tp in getattr(st, "type_params", ()) if getattr(tp, "name", None)
+                    )
+                    base_shadowed = active_shadowed | cls_tparams
+                    if any(
+                        _base_unshadowed(b, base_shadowed) and self._is_stdlib_logging_handler_base(b)
+                        for b in st.bases
                     ):
-                        logging_handle_error_ids.add(id(cst))
-            if any(self._is_stdlib_socketserver_base(b) for b in node_cls.bases):
-                for cst in node_cls.body:
-                    if (
-                        isinstance(cst, ast.FunctionDef)
-                        and cst.name == "handle_error"
-                        and not cst.decorator_list
-                        and len(cst.args.posonlyargs) + len(cst.args.args) == 3
+                        for cst in st.body:
+                            if (
+                                isinstance(cst, ast.FunctionDef)
+                                and cst.name == "handleError"
+                                and not cst.decorator_list
+                                and len(cst.args.posonlyargs) + len(cst.args.args) == 2
+                                and all(d is not None for d in cst.args.kw_defaults)
+                                and not _contains_yield_in_frame(cst)
+                            ):
+                                logging_handle_error_ids.add(id(cst))
+                    if any(
+                        _base_unshadowed(b, base_shadowed) and self._is_stdlib_socketserver_base(b)
+                        for b in st.bases
                     ):
-                        server_handle_error_ids.add(id(cst))
+                        for cst in st.body:
+                            if (
+                                isinstance(cst, ast.FunctionDef)
+                                and cst.name == "handle_error"
+                                and not cst.decorator_list
+                                and len(cst.args.posonlyargs) + len(cst.args.args) == 3
+                                and all(d is not None for d in cst.args.kw_defaults)
+                                and not _contains_yield_in_frame(cst)
+                            ):
+                                server_handle_error_ids.add(id(cst))
+                    own_cls_bound, cls_wildcard = self._collect_block_bound_names(st.body)
+                    if not cls_wildcard:
+                        own_cls_all = own_cls_bound | _collect_block_hdr_walrus(st.body)
+                        _walk_callback_classes(
+                            st.body,
+                            func_shadowed | cls_tparams,
+                            frozenset(own_cls_all),
+                        )
+                elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    fn_params = {
+                        a.arg for a in st.args.posonlyargs + st.args.args + st.args.kwonlyargs
+                    }
+                    if st.args.vararg is not None:
+                        fn_params.add(st.args.vararg.arg)
+                    if st.args.kwarg is not None:
+                        fn_params.add(st.args.kwarg.arg)
+                    fn_tparams = {
+                        tp.name for tp in getattr(st, "type_params", ()) if getattr(tp, "name", None)
+                    }
+                    fn_bound, fn_wildcard = self._collect_block_bound_names(st.body)
+                    if not fn_wildcard:
+                        fn_hdr_walrus = _collect_block_hdr_walrus(st.body)
+                        _walk_callback_classes(
+                            st.body,
+                            func_shadowed | fn_params | fn_tparams | fn_bound | fn_hdr_walrus,
+                            frozenset(),
+                        )
+                elif isinstance(st, ast.If):
+                    _walk_callback_classes(st.body, func_shadowed, cls_shadowed)
+                    _walk_callback_classes(st.orelse, func_shadowed, cls_shadowed)
+                elif isinstance(st, _TRY_TYPES):
+                    _walk_callback_classes(st.body, func_shadowed, cls_shadowed)
+                    for h in st.handlers:
+                        _walk_callback_classes(h.body, func_shadowed, cls_shadowed)
+                    _walk_callback_classes(st.orelse, func_shadowed, cls_shadowed)
+                    _walk_callback_classes(st.finalbody, func_shadowed, cls_shadowed)
+                elif isinstance(st, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
+                    _walk_callback_classes(st.body, func_shadowed, cls_shadowed)
+                    orelse = getattr(st, "orelse", None)
+                    if orelse:
+                        _walk_callback_classes(orelse, func_shadowed, cls_shadowed)
+                elif hasattr(st, "cases"):
+                    for mc in getattr(st, "cases", []):
+                        _walk_callback_classes(mc.body, func_shadowed, cls_shadowed)
+
+        _walk_callback_classes(
+            self.tree.body,
+            frozenset(_collect_block_hdr_walrus(self.tree.body)),
+            frozenset(),
+        )
 
         rmtree_error_callbacks: set[str] = set()
         call_site_lines_by_name: dict[str, set[int]] = {}
@@ -1183,6 +1552,11 @@ class _PythonFlowState:
                     handle_error_ref_lines.add(node.lineno)
                 elif node.id == "handle_error":
                     server_handle_error_ref_lines.add(node.lineno)
+            elif hasattr(ast, "MatchClass") and isinstance(node, ast.MatchClass):
+                if "handleError" in node.kwd_attrs:
+                    handle_error_ref_lines.add(node.lineno)
+                if "handle_error" in node.kwd_attrs:
+                    server_handle_error_ref_lines.add(node.lineno)
             elif isinstance(node, ast.Call):
                 for kw in node.keywords:
                     if kw.arg in ("onerror", "onexc"):
@@ -1195,6 +1569,14 @@ class _PythonFlowState:
                     if isinstance(node.func, ast.Name)
                     else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
                 )
+                if cname in ("getattr", "attrgetter", "methodcaller"):
+                    for arg in node.args:
+                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                            names_in_arg = arg.value.split(".") if cname == "attrgetter" else (arg.value,)
+                            if "handleError" in names_in_arg:
+                                handle_error_ref_lines.add(node.lineno)
+                            if "handle_error" in names_in_arg:
+                                server_handle_error_ref_lines.add(node.lineno)
                 if cname:
                     call_site_lines_by_name.setdefault(cname, set()).add(node.lineno)
 
@@ -1821,31 +2203,37 @@ class _PythonFlowState:
 
     def run_prescan(self) -> None:
         self._collect_ast_facts()
-        self._collect_module_yaml_imports()
-        self._collect_stdlib_bindings()
-        self._collect_except_helpers_and_nullables()
-        self.sys_guarded_bare_raise_lines = collect_sys_guarded_bare_raise_lines(
-            self.tree,
-            try_types=_TRY_TYPES,
-            iter_func_body_nodes=_iter_func_body_nodes,
-            has_module_wildcard_import=self.has_module_wildcard_import,
-            nullable_type_names=self.nullable_type_names,
-            stdlib_cb_mutated_attrs=self.stdlib_cb_mutated_attrs,
-            stdlib_cb_rebound_names=self.stdlib_cb_rebound_names,
-            sys_exc_info_aliases=self.sys_exc_info_aliases,
-            sys_exception_aliases=self.sys_exception_aliases,
-            sys_mod_aliases=self.sys_mod_aliases,
-        )
-        tar_res = analyze_tarfile_scopes(self.tree, _TRY_TYPES)
-        self.exact_tarfile_extract_call_ids = tar_res.exact_extract_call_ids
-        self.exact_tarfile_extractall_call_ids = tar_res.exact_extractall_call_ids
-        self.pep706_filtered_extract_call_ids = tar_res.pep706_filtered_extract_call_ids
-        self._propagate_safe_yaml_loaders()
-        self._collect_unreachable_bare_raises()
-        self._walk_scope_for_calls(
-            self.tree,
-            self.safe_yaml_loaders,
-            set(),
-            self.yaml_module_aliases,
-            self.yaml_direct_load_funcs,
-        )
+        needs_deep_facts = self._needs_yaml_flow or self._needs_bare_raise_flow or self._needs_tarfile_check
+        if needs_deep_facts:
+            self._collect_detailed_ast_facts()
+            self._collect_module_yaml_imports()
+            self._propagate_safe_yaml_loaders()
+        if self._needs_bare_raise_flow:
+            self._collect_stdlib_bindings()
+            self._collect_except_helpers_and_nullables()
+            self.sys_guarded_bare_raise_lines = collect_sys_guarded_bare_raise_lines(
+                self.tree,
+                try_types=_TRY_TYPES,
+                iter_func_body_nodes=_iter_func_body_nodes,
+                has_module_wildcard_import=self.has_module_wildcard_import,
+                nullable_type_names=self.nullable_type_names,
+                stdlib_cb_mutated_attrs=self.stdlib_cb_mutated_attrs,
+                stdlib_cb_rebound_names=self.stdlib_cb_rebound_names,
+                sys_exc_info_aliases=self.sys_exc_info_aliases,
+                sys_exception_aliases=self.sys_exception_aliases,
+                sys_mod_aliases=self.sys_mod_aliases,
+            )
+            self._collect_unreachable_bare_raises()
+        if self._needs_tarfile_flow:
+            tar_res = analyze_tarfile_scopes(self.tree, _TRY_TYPES)
+            self.exact_tarfile_extract_call_ids = tar_res.exact_extract_call_ids
+            self.exact_tarfile_extractall_call_ids = tar_res.exact_extractall_call_ids
+            self.pep706_filtered_extract_call_ids = tar_res.pep706_filtered_extract_call_ids
+        if self._needs_yaml_flow:
+            self._walk_scope_for_calls(
+                self.tree,
+                self.safe_yaml_loaders,
+                set(),
+                self.yaml_module_aliases,
+                self.yaml_direct_load_funcs,
+            )
