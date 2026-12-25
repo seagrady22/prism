@@ -1,0 +1,184 @@
+# IEEE Std 754-2019 Binary Floating-Point Anatomy, Catastrophic Cancellation,
+# Givens QR / Crank-Nicolson A-Stability, Fixed-Point Saturation, SIMD Lane Packing & Richardson Extrapolation.
+# Grounded in IEEE Std 754-2019 Table 3.5 (binary16, binary32, binary64, binary128, binary256)
+# and LAPACK/Julia/Fortran numerical primitives — pure exact-rational Q exercising ALL SIX conservation classes:
+#   1. Product (Q×)     : cond_sub * inv_cond = 1, diff_ab * cond_sub = sum_ab,
+#                         sum_ab * diff_ab = sum_sq_diff, one_plus_c * t_param = givens_s, cn_amp * cn_inv = 1
+#   2. Affine (Q)       : e_min + e_max = 1, total_width - precision_bits = exp_bits_out,
+#                         val_clamped + val_overflow = val_in, rich_est - rich_corr = fine_echo,
+#                         one_plus_c - givens_c = 1
+#   3. Quadratic (Q²)   : givens_c^2 + givens_s^2 = 1
+#   4. Euclidean (mq+r) : 8 * vec_block + vec_lane = idx_out
+#   5. Lattice (Z)      : idx_out - half_lo - half_prev = 1
+#   6. Partition (B)    : within_ulp + exceeds_ulp = 1
+domain ieee754_numerical_analysis
+
+law ieee754_fp8_e4m3
+    # OCP/IEEE FP8 E4M3 (1 sign + 4 exp + 3 trailing significand = 8 bits, bias = 7)
+    given exp_bits = 4
+    given sig_trail = 3
+    given exp_bias = 7
+    expect exp_bits_out = 4
+    expect total_width = 8
+    expect precision_bits = 4
+    expect e_max = 7
+    expect e_min = -6
+    expect subnormal_min_exp = -9
+
+law ieee754_fp8_e5m2
+    # OCP/IEEE FP8 E5M2 (1 sign + 5 exp + 2 trailing significand = 8 bits, bias = 15)
+    given exp_bits = 5
+    given sig_trail = 2
+    given exp_bias = 15
+    expect exp_bits_out = 5
+    expect total_width = 8
+    expect precision_bits = 3
+    expect e_max = 15
+    expect e_min = -14
+    expect subnormal_min_exp = -16
+
+law ieee754_bfloat16
+    # Brain Float16 (1 sign + 8 exp + 7 trailing significand = 16 bits, bias = 127)
+    given exp_bits = 8
+    given sig_trail = 7
+    given exp_bias = 127
+    expect exp_bits_out = 8
+    expect total_width = 16
+    expect precision_bits = 8
+    expect e_max = 127
+    expect e_min = -126
+    expect subnormal_min_exp = -133
+
+law ieee754_tf32
+    # TensorFloat-32 (1 sign + 8 exp + 10 trailing significand = 19 bits, bias = 127)
+    given exp_bits = 8
+    given sig_trail = 10
+    given exp_bias = 127
+    expect exp_bits_out = 8
+    expect total_width = 19
+    expect precision_bits = 11
+    expect e_max = 127
+    expect e_min = -126
+    expect subnormal_min_exp = -136
+
+law ieee754_binary16
+    # Verified IEEE Std 754-2019 Table 3.5 binary16 (half precision)
+    given exp_bits = 5
+    given sig_trail = 10
+    given exp_bias = 15
+    expect exp_bits_out = 5
+    expect total_width = 16
+    expect precision_bits = 11
+    expect e_max = 15
+    expect e_min = -14
+    expect subnormal_min_exp = -24
+
+law ieee754_binary32
+    # Verified IEEE Std 754-2019 Table 3.5 binary32 (single precision)
+    given exp_bits = 8
+    given sig_trail = 23
+    given exp_bias = 127
+    expect exp_bits_out = 8
+    expect total_width = 32
+    expect precision_bits = 24
+    expect e_max = 127
+    expect e_min = -126
+    expect subnormal_min_exp = -149
+
+law ieee754_binary64
+    # Verified IEEE Std 754-2019 Table 3.5 binary64 (double precision)
+    given exp_bits = 11
+    given sig_trail = 52
+    given exp_bias = 1023
+    expect exp_bits_out = 11
+    expect total_width = 64
+    expect precision_bits = 53
+    expect e_max = 1023
+    expect e_min = -1022
+    expect subnormal_min_exp = -1074
+
+law ieee754_binary128
+    # Verified IEEE Std 754-2019 Table 3.5 binary128 (quadruple precision)
+    given exp_bits = 15
+    given sig_trail = 112
+    given exp_bias = 16383
+    expect exp_bits_out = 15
+    expect total_width = 128
+    expect precision_bits = 113
+    expect e_max = 16383
+    expect e_min = -16382
+    expect subnormal_min_exp = -16494
+
+law ieee754_binary256
+    # Verified IEEE Std 754-2019 Table 3.5 binary256 (octuple precision)
+    given exp_bits = 19
+    given sig_trail = 236
+    given exp_bias = 262143
+    expect exp_bits_out = 19
+    expect total_width = 256
+    expect precision_bits = 237
+    expect e_max = 262143
+    expect e_min = -262142
+    expect subnormal_min_exp = -262378
+
+law cancellation_and_safe_midpoint
+    # Floating-point subtraction condition number kappa(a - b) = (a + b) / (a - b):
+    # Catastrophic cancellation pole a == b sits in empty space; midpoint/half-gap conserve a and b.
+    for a in [5, 6, 7, 8, 9]
+    for b in [1, 2, 3, 4]
+    expect sum_ab = a + b
+    expect diff_ab = a - b
+    expect cond_sub = (a + b) / (a - b)
+    expect inv_cond = (a - b) / (a + b)
+    expect midpoint = (a + b) / 2
+    expect half_gap = (a - b) / 2
+    expect sum_sq_diff = a * a - b * b
+
+law givens_qr_and_crank_nicolson
+    # Rational Givens QR orthogonal rotation (c, s) on S^1 + Crank-Nicolson A-stability factor R(t) = (1 - t) / (1 + t)
+    for t in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect t_param = t
+    expect givens_c = (1 - t * t) / (1 + t * t)
+    expect givens_s = (2 * t) / (1 + t * t)
+    expect one_plus_c = 2 / (1 + t * t)
+    expect cn_amp = (1 - t) / (1 + t)
+    expect cn_inv = (1 + t) / (1 - t)
+
+law saturating_fixed_point_clamp
+    # Signed 8-bit symmetric saturating arithmetic on [-127, +127] (knees -127 and +127 lie in empty space!)
+    # Conserves clamped + overflow = input across all 3 continuous piecewise regimes.
+    for val in [-200, -160, -135, -80, -30, 0, 30, 80, 135, 160, 200]
+    expect val_in = val
+    expect val_clamped = -127 if val <= -127 else (127 if val >= 127 else val)
+    expect val_overflow = val + 127 if val <= -127 else (val - 127 if val >= 127 else 0)
+
+law simd_lane_alignment_lattice
+    # 8-lane SIMD vector block/lane decomposition (Euclidean mq + r) + integer half-word lattice (Z)
+    for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    expect idx_out = idx
+    expect vec_block = idx // 8
+    expect vec_lane = idx % 8
+    expect half_lo = idx // 2
+    expect half_prev = (idx - 1) // 2
+
+law richardson_extrapolation_conservation
+    # O(h^4) Richardson / Romberg step refinement: R = (4*I_fine - I_coarse)/3, corr = (I_fine - I_coarse)/3
+    # Conserves rich_est - rich_corr = fine_echo across every grid spacing pair.
+    for i_coarse in [1, 2, 3, 4, 5]
+    for i_fine in [1, 2, 3, 4, 5]
+    expect fine_echo = i_fine
+    expect rich_est = (4 * i_fine - i_coarse) / 3
+    expect rich_corr = (i_fine - i_coarse) / 3
+
+law ulp_tolerance_partition
+    # Binary ULP acceptance partition with exact tolerance boundary err == tol
+    for tol in [1, 2, 3, 4, 5]
+    for err in [1, 2, 3, 4, 5]
+    expect within_ulp = err <= tol
+    expect exceeds_ulp = err > tol
+
+law symmetric_rounding_band
+    # Symmetric rounding error cone |delta| <= half_ulp
+    for half_ulp in [1, 2, 3, 4]
+    for delta in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect in_round_band = delta <= half_ulp and -delta <= half_ulp

@@ -31,9 +31,11 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -265,7 +267,14 @@ def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
         for member in tf.getmembers():
             raw_name = _strip_curdir_prefix(member.name)
-            if not raw_name or raw_name.startswith("/") or ".." in Path(raw_name).parts:
+            if (
+                not raw_name
+                or "\x00" in raw_name
+                or raw_name.startswith("/")
+                or Path(raw_name).is_absolute()
+                or (len(raw_name) >= 2 and raw_name[1] == ":" and raw_name[0].isalpha())
+                or ".." in Path(raw_name).parts
+            ):
                 skipped.append(member.name)
                 continue
             if member.issym() or member.islnk() or member.isdev() or member.isfifo():
@@ -283,13 +292,21 @@ def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str
                 skipped.append(raw_name)
                 continue
             if member.isdir():
+                if extracted_files >= _MAX_ARCHIVE_FILES:
+                    skipped.append(raw_name)
+                    continue
                 target.mkdir(parents=True, exist_ok=True)
+                extracted_files += 1
+                continue
+            if target == dest:
+                skipped.append(member.name)
                 continue
             if not member.isfile():
                 skipped.append(raw_name)
                 continue
             if (
-                member.size > _MAX_ARCHIVE_FILE_BYTES
+                member.size < 0
+                or member.size > _MAX_ARCHIVE_FILE_BYTES
                 or extracted_bytes + member.size > _MAX_ARCHIVE_TOTAL_BYTES
                 or extracted_files >= _MAX_ARCHIVE_FILES
             ):
@@ -298,8 +315,9 @@ def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str
             f_obj = tf.extractfile(member)
             if f_obj is None:
                 continue
-            data = f_obj.read(member.size + 1)
-            if len(data) > _MAX_ARCHIVE_FILE_BYTES:
+            with f_obj:
+                data = f_obj.read(min(member.size, _MAX_ARCHIVE_FILE_BYTES) + 1)
+            if len(data) > _MAX_ARCHIVE_FILE_BYTES or extracted_bytes + len(data) > _MAX_ARCHIVE_TOTAL_BYTES:
                 skipped.append(raw_name)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -308,6 +326,50 @@ def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str
             extracted_bytes += len(data)
 
     return {"ok": True, "dest": str(dest), "files": extracted_files, "bytes": extracted_bytes, "skipped": skipped}
+
+
+def _paths_overlap_or_enclose(src_root: Path, out_root: Path) -> bool:
+    """Case- and APFS/Windows-aware check: True if `out_root` equals or is an ancestor of `src_root`."""
+    try:
+        if out_root.exists() and src_root.exists() and os.path.samefile(src_root, out_root):
+            return True
+    except OSError:
+        pass
+    if out_root.exists():
+        for anc in src_root.parents:
+            try:
+                if os.path.samefile(anc, out_root):
+                    return True
+            except OSError:
+                continue
+    norm_src = os.path.normcase(str(src_root))
+    norm_out = os.path.normcase(str(out_root))
+    if sys.platform == "darwin":
+        norm_src = norm_src.lower()
+        norm_out = norm_out.lower()
+    try:
+        return os.path.commonpath([norm_src, norm_out]) == norm_out
+    except ValueError:
+        return False
+
+
+def _same_dir_case_safe(a: Path, b: Path) -> bool:
+    try:
+        if a.exists() and b.exists() and os.path.samefile(a, b):
+            return True
+    except OSError:
+        pass
+    na, nb = os.path.normcase(str(a)), os.path.normcase(str(b))
+    if sys.platform == "darwin":
+        na, nb = na.lower(), nb.lower()
+    return na == nb
+
+
+def _validate_safe_path_token(raw: str, label: str) -> str:
+    tok = str(raw or "").strip()
+    if not tok or not re.fullmatch(r"[A-Za-z0-9._-]+", tok) or tok in (".", "..") or ".." in tok:
+        raise SecurityError(f"Unsafe {label} path token rejected: {raw!r}")
+    return tok
 
 
 def materialize_git_snapshot(
@@ -320,6 +382,32 @@ def materialize_git_snapshot(
     """Safely export a git revision (or WORKTREE) into an isolated staging directory (TarSlip-proof)."""
     src_root = Path(os.path.realpath(str(repo_dir)))
     out_root = Path(os.path.realpath(str(dest_dir)))
+    if out_root == out_root.parent:
+        raise SecurityError(f"Refusing to materialize snapshot at filesystem root: {out_root}")
+    if _paths_overlap_or_enclose(src_root, out_root):
+        raise SecurityError(f"Refusing to materialize snapshot onto or above source repo: {out_root}")
+
+    # Validate git revision BEFORE wiping any existing dest_dir!
+    resolved_sha = ""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
+    if rev != "WORKTREE":
+        raw_rev = str(rev or "").strip()
+        if not raw_rev or raw_rev.startswith("-") or ".." in raw_rev or any(c.isspace() or ord(c) < 32 for c in raw_rev):
+            raise SecurityError(f"Unsafe git revision rejected (possible option injection): {rev!r}")
+        resolve_proc = subprocess.run(
+            ["git", "-C", str(src_root), "rev-parse", "--verify", f"{raw_rev}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        resolved_sha = resolve_proc.stdout.strip()
+        if (
+            resolve_proc.returncode != 0
+            or not (40 <= len(resolved_sha) <= 64 and all(c in "0123456789abcdefABCDEF" for c in resolved_sha))
+        ):
+            raise ValueError(f"Cannot resolve git revision {rev!r}: {resolve_proc.stderr.strip()}")
+
     if out_root.exists():
         if not overwrite:
             raise ValueError(f"Snapshot directory already exists: {out_root}")
@@ -327,6 +415,8 @@ def materialize_git_snapshot(
     out_root.mkdir(parents=True, exist_ok=True)
 
     if rev == "WORKTREE":
+        import stat as _stat
+
         extracted_files = 0
         extracted_bytes = 0
         skipped: list[str] = []
@@ -341,20 +431,26 @@ def materialize_git_snapshot(
             ".prism_swarm",
         }
         for dp, dns, fns in os.walk(src_root):
-            dns[:] = sorted(d for d in dns if d not in skip_dirs and not d.startswith("."))
+            dns[:] = sorted(
+                d for d in dns
+                if d not in skip_dirs
+                and not d.startswith(".")
+                and not _same_dir_case_safe(Path(os.path.realpath(str(Path(dp) / d))), out_root)
+            )
             for fn in sorted(fns):
                 fp = Path(dp) / fn
-                if fp.is_symlink():
+                try:
+                    st = os.lstat(fp)
+                except OSError:
+                    continue
+                if _stat.S_ISLNK(st.st_mode) or not _stat.S_ISREG(st.st_mode):
                     skipped.append(fn)
                     continue
                 rel = fp.relative_to(src_root).as_posix()
                 if _matches_deny_list(rel):
                     skipped.append(rel)
                     continue
-                try:
-                    sz = fp.stat().st_size
-                except OSError:
-                    continue
+                sz = st.st_size
                 if (
                     sz > _MAX_ARCHIVE_FILE_BYTES
                     or extracted_bytes + sz > _MAX_ARCHIVE_TOTAL_BYTES
@@ -383,9 +479,8 @@ def materialize_git_snapshot(
             "skipped": skipped,
         }
 
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
     proc = subprocess.run(
-        ["git", "-C", str(src_root), "archive", "--format=tar", rev],
+        ["git", "-C", str(src_root), "archive", "--format=tar", resolved_sha],
         capture_output=True,
         env=env,
         timeout=60,
@@ -440,16 +535,19 @@ def build_per_agent_spl_specs(
     per_agent_specs: list[dict[str, Any]] = []
 
     for slot in slots:
-        sid = str(slot["slot_id"])
-        role = str(slot.get("snapshot_role") or "after")
+        sid = _validate_safe_path_token(str(slot["slot_id"]), "slot_id")
+        role = _validate_safe_path_token(str(slot.get("snapshot_role") or "after"), "snapshot_role")
         rev = str(slot.get("rev") or "WORKTREE")
-        short_sha = str(slot.get("short_sha") or "WORKTREE")
+        short_sha = _validate_safe_path_token(str(slot.get("short_sha") or "WORKTREE"), "short_sha")
         slot_ac = list(slot.get("ac_paths") or [])
         slot_files = list(slot.get("vbap_files") or [])
 
         # Per-slot isolation when in_vm_agent or extra_copy_dirs is active so briefs never bleed across sibling slots
         snap_key = f"{sid}_{role}_{short_sha}" if (in_vm_agent or extra_copy_dirs) else f"{role}_{short_sha}"
-        snap_dir = base_state / "snapshots" / snap_key
+        snap_base = (base_state / "snapshots").resolve()
+        snap_dir = (snap_base / snap_key).resolve()
+        if os.path.commonpath([str(snap_dir), str(snap_base)]) != str(snap_base):
+            raise SecurityError(f"Snapshot directory escapes staging root: {snap_dir}")
         if materialize_snapshots:
             if snap_key not in materialized_revs:
                 materialize_git_snapshot(root, rev, snap_dir, overwrite=True)

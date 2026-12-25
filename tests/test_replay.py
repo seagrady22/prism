@@ -53,14 +53,14 @@ def test_sanitized_replay_env_strips_secrets() -> None:
             "PATH": "/usr/bin",
             "ANTHROPIC_API_KEY": "sk-secret",
             "DATABASE_URL": "postgres://prod",
-            "SAMSARA_API_TOKEN": "tok",
+            "STRIPE_API_KEY": "tok",
             "FLY_API_TOKEN": "fly",
             "HOME": "/tmp",
         }
     )
     assert env["PRISM_REPLAY_SANDBOX"] == "1"
     assert env["HOME"] == "/tmp"
-    for bad in ("ANTHROPIC_API_KEY", "DATABASE_URL", "SAMSARA_API_TOKEN", "FLY_API_TOKEN"):
+    for bad in ("ANTHROPIC_API_KEY", "DATABASE_URL", "STRIPE_API_KEY", "FLY_API_TOKEN"):
         assert bad not in env
 
 

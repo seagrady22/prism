@@ -517,6 +517,40 @@ def build_disagreement_pipe_packet(
 # ---------------------------------------------------------------------------
 
 
+def _validate_safe_git_ref(ref: str) -> str:
+    raw = str(ref or "").strip()
+    if (
+        not raw
+        or raw.startswith("-")
+        or ".." in raw
+        or any(c.isspace() or ord(c) < 32 for c in raw)
+    ):
+        raise SecurityError(f"Unsafe git revision rejected (possible option injection): {ref!r}")
+    return raw
+
+
+def _filter_unified_diff_deny_list(diff_text: str) -> str:
+    """Strip any `diff --git` sections touching secret/credential deny-listed paths."""
+    if not diff_text:
+        return ""
+    out_chunks: list[str] = []
+    cur_chunk: list[str] = []
+    cur_denied = False
+    for ln in diff_text.splitlines(keepends=True):
+        if ln.startswith("diff --git "):
+            if cur_chunk and not cur_denied:
+                out_chunks.extend(cur_chunk)
+            cur_chunk = [ln]
+            parts = ln.strip().split()
+            paths = [p[2:] if p.startswith(("a/", "b/")) else p for p in parts[2:4]]
+            cur_denied = any(_matches_deny_list(p) for p in paths)
+        else:
+            cur_chunk.append(ln)
+    if cur_chunk and not cur_denied:
+        out_chunks.extend(cur_chunk)
+    return "".join(out_chunks)
+
+
 def suggest_blame_anchor(
     repo_dir: str | Path,
     *,
@@ -531,11 +565,14 @@ def suggest_blame_anchor(
     `recommended_rev` skips unrelated intermediate commits while keeping the causal cone `.git`-free.
     """
     src = Path(repo_dir).expanduser().resolve()
-    revs_out = _git(src, "rev-list", f"--max-count={max(2, int(max_lookback))}", head_rev, check=False).stdout
+    safe_head = _validate_safe_git_ref(head_rev)
+    revs_out = _git(src, "rev-list", f"--max-count={max(2, int(max_lookback))}", safe_head, check=False).stdout
     revs = [r.strip() for r in revs_out.splitlines() if r.strip()]
     rev_idx = {sha: i for i, sha in enumerate(revs)}
+    # `git blame -l` prefixes root/boundary commits with `^` and truncates them to 39 hex chars.
+    rev_prefix_idx = {sha[:39]: i for i, sha in enumerate(revs) if len(sha) >= 39}
     best_depth = 1
-    best_sha = revs[1] if len(revs) > 1 else (revs[0] if revs else head_rev)
+    best_sha = revs[1] if len(revs) > 1 else (revs[0] if revs else safe_head)
     file_depths: dict[str, int] = {}
 
     for rel in list(target_files)[:8]:
@@ -544,17 +581,19 @@ def suggest_blame_anchor(
             norm = norm[2:]
         if not norm or ".." in Path(norm).parts or _matches_deny_list(norm):
             continue
-        bl = _git(src, "blame", "-l", head_rev, "--", norm, check=False)
+        bl = _git(src, "blame", "-l", safe_head, "--", norm, check=False)
         if bl.returncode != 0:
             continue
         # Find the most recent non-HEAD commit touching this file (nearest causal parent)
         min_d_for_file: int | None = None
-        for ln in bl.stdout.splitlines()[:200]:
+        for ln in bl.stdout.splitlines()[:4000]:
             parts = ln.split(" ", 1)
             if not parts:
                 continue
             sha = parts[0].lstrip("^")
             d = rev_idx.get(sha)
+            if d is None and len(sha) >= 39:
+                d = rev_prefix_idx.get(sha[:39])
             if d is not None and d >= 1:
                 if min_d_for_file is None or d < min_d_for_file:
                     min_d_for_file = d
@@ -593,10 +632,14 @@ def materialize_causal_cone(
     """
     src = Path(repo_dir).expanduser().resolve()
     out = Path(dest_dir).expanduser().resolve()
+    safe_anchor = _validate_safe_git_ref(anchor_rev)
+    if safe_anchor == "WORKTREE":
+        raise SecurityError("Causal cone anchor_rev must be a pinned git commit, not WORKTREE")
+    safe_forward = _validate_safe_git_ref(forward_rev)
     repo_out = out / "repo"
     future_out = out / "future"
 
-    mat = materialize_git_snapshot(src, anchor_rev, repo_out, overwrite=True)
+    mat = materialize_git_snapshot(src, safe_anchor, repo_out, overwrite=True)
     # Strip top-level AND any nested submodule .git markers
     for gm in sorted(repo_out.rglob(".git"), reverse=True):
         if gm.is_dir() and not gm.is_symlink():
@@ -611,7 +654,8 @@ def materialize_causal_cone(
             _collect_tree_files(Path(current_tree_dir)),
         )
     else:
-        base_to_t = _git(src, "diff", "--no-color", f"{anchor_rev}..{forward_rev}", check=False).stdout
+        raw_diff = _git(src, "diff", "--no-color", f"{safe_anchor}..{safe_forward}", check=False).stdout
+        base_to_t = _filter_unified_diff_deny_list(raw_diff)
     (future_out / "base_to_t.diff").write_text(base_to_t[:32_000], encoding="utf-8", newline="\n")
     (future_out / "t_to_A.diff").write_text((diff_t_to_a or "")[:32_000], encoding="utf-8", newline="\n")
     (future_out / "t_to_B.diff").write_text((diff_t_to_b or "")[:32_000], encoding="utf-8", newline="\n")

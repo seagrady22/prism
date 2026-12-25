@@ -486,6 +486,20 @@ def test_spl_guest_toolbox_prism_ac_diff_and_learn_loop(tmp_path: Path) -> None:
     assert tb.execute("prism_ac_diff", {"old_path": "pricing.ac"})["ok"] is False
     assert tb.execute("prism_ac_diff", {"old_path": "pricing.ac", "new_source": "x" * 300_000})["ok"] is False
 
+    # 5. In-VM `prism_ac_codegen` + `prism_defects` boundary-defect visibility
+    assert any(spec["name"] == "prism_ac_codegen" for spec in tb.tool_specs())
+    cg_jl = tb.execute("prism_ac_codegen", {"path": "platonic.ac", "language": "julia"})
+    assert cg_jl["ok"] is True
+    assert cg_jl["domain"] == "platonic_geometry"
+    assert "Rational{BigInt}" in cg_jl["code"]
+    assert "faces + vertices - edges = 2" in cg_jl["code"]
+    assert tb.execute("prism_ac_codegen", {"path": "../outside.ac", "language": "python"})["ok"] is False
+    assert tb.execute("prism_ac_codegen", {"path": "platonic.ac", "language": "cobol"})["ok"] is False
 
-
-
+    (repo / "bad_boundary.py").write_text(
+        "def classify(x):\n    if isinstance(x, int):\n        return 1\n    elif isinstance(x, bool):\n        return 2\n",
+        encoding="utf-8",
+    )
+    df_b = tb.execute("prism_defects", {"paths": ["bad_boundary.py"]})
+    assert df_b["ok"] is True
+    assert any(f["scar_type"] == "shadowed_bool_after_int" for f in df_b["boundary_findings"])

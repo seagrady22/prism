@@ -1,0 +1,78 @@
+# Geodesy, WGS-84 Reference Ellipsoid Flattening, Mercator 1569 Isometric-Latitude
+# Gudermannian Conformal Mapping (t = exp(psi) = sec(phi) + tan(phi)), Sexagesimal
+# DMS Arcminute Decomposition (mod 60), 360-Degree Nautical Azimuth Wrap (mod 360),
+# Symmetric +/-90 deg Polar Latitude Clamp & Celestial Horizon Visibility Partition.
+# First 6-class domain exercising extended scientific moduli (60 & 360) simultaneously:
+#   1. Product (Q×)     : a_out * axis_ratio = b_out, axis_ratio^2 = axis_ratio_sq,
+#                         merc_scale * parallel_r = 1 (Tissot indicatrix!),
+#                         merc_scale * sin_lat = merc_tan (Gudermannian ratio!)
+#   2. Affine (Q)       : f_flat + axis_ratio = 1, a_share + b_share = 1,
+#                         a_share - b_share - n_third = 0, e_sq + axis_ratio_sq = 1,
+#                         lat_clamped + lat_excess - lat_in = 0
+#   3. Quadratic (Q²)   : merc_scale^2 - merc_tan^2 = 1 (Mercator hyperbola H¹) AND
+#                         parallel_r^2 + sin_lat^2 = 1 (Spherical meridian S¹!)
+#   4. Euclidean (mq+r) : 60 * dms_deg + dms_min = arc_out (sexagesimal DMS!) AND
+#                         360 * compass_turns + azimuth_deg = hdg_out (360° compass!)
+#   5. Lattice (Z)      : arc_out - dms_even - dms_odd = 1
+#   6. Partition (B)    : above_horizon + below_horizon = 1
+domain geodesy_navigation_wgs84_mercator
+
+law wgs84_ellipsoid_flattening
+    # NGA WGS-84 / Helmert / Karney reference ellipsoid flattening & eccentricity relations (a > b > 0)
+    for a in [5, 6, 7, 8, 9]
+    for b in [1, 2, 3, 4]
+    expect a_out = a
+    expect b_out = b
+    expect f_flat = (a - b) / a
+    expect axis_ratio = b / a
+    expect n_third = (a - b) / (a + b)
+    expect a_share = a / (a + b)
+    expect b_share = b / (a + b)
+    expect e_sq = (a * a - b * b) / (a * a)
+    expect axis_ratio_sq = (b * b) / (a * a)
+
+law mercator_gudermannian_conformal
+    # Mercator 1569 conformal projection in exact isometric exponential t = exp(psi) = sec(phi) + tan(phi) > 0:
+    # Unifies Mercator chart scale with Bondi Doppler rapidity (Space Without Things isomorphism!)
+    # Empty-space South-Pole singularity at t = 0!
+    for t in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect merc_scale = (t * t + 1) / (2 * t)
+    expect merc_tan = (t * t - 1) / (2 * t)
+    expect parallel_r = (2 * t) / (t * t + 1)
+    expect sin_lat = (t * t - 1) / (t * t + 1)
+
+law sexagesimal_dms_arcminute_lattice
+    # IAU / Bowditch sexagesimal degrees-arcminutes decomposition (mod 60) + parity lattice (Z)
+    for arc_min in [-120, -61, -60, -1, 0, 1, 29, 59, 60, 61, 119, 120, 121, 179, 180, 239]
+    expect arc_out = arc_min
+    expect dms_deg = arc_min // 60
+    expect dms_min = arc_min % 60
+    expect dms_even = arc_min // 2
+    expect dms_odd = (arc_min - 1) // 2
+
+law compass_azimuth_360_wrap
+    # Nautical compass / longitude 360-degree full-circle Euclidean wrap (mod 360)
+    for hdg in [-360, -90, -1, 0, 1, 90, 180, 270, 359, 360, 361, 540, 719, 720]
+    expect hdg_out = hdg
+    expect compass_turns = hdg // 360
+    expect azimuth_deg = hdg % 360
+
+law latitude_90deg_polar_clamp
+    # Symmetric +/-90 deg geodetic latitude clamp (empty-space polar clamp knees at -90, +90)
+    for lat_raw in [-180, -135, -100, -60, -30, 0, 30, 60, 100, 135, 180]
+    expect lat_in = lat_raw
+    expect lat_clamped = -90 if lat_raw <= -90 else (90 if lat_raw >= 90 else lat_raw)
+    expect lat_excess = lat_raw + 90 if lat_raw <= -90 else (lat_raw - 90 if lat_raw >= 90 else 0)
+
+law horizon_altitude_visibility_partition
+    # Celestial navigation true altitude vs horizon dip visibility partition
+    for alt_deg in [-2, -1, 0, 1, 2]
+    for dip_deg in [-2, -1, 0, 1, 2]
+    expect above_horizon = alt_deg >= dip_deg
+    expect below_horizon = alt_deg < dip_deg
+
+law waypoint_cross_track_corridor
+    # Great-circle / rhumb-line cross-track error navigation corridor |xte_err| <= xte_tol
+    for xte_tol in [1, 2, 3, 4]
+    for xte_err in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect on_rhumb_corridor = xte_err <= xte_tol and -xte_err <= xte_tol

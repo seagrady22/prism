@@ -151,7 +151,7 @@ KERNEL_CPP = r"""
 #include <cstddef>
 
 extern "C" {
-uint32_t gex_study_gcd(uint32_t a, uint32_t b) noexcept {
+uint32_t prism_study_gcd(uint32_t a, uint32_t b) noexcept {
     while (b != 0u) {
         uint32_t t = a % b;
         a = b;
@@ -160,7 +160,7 @@ uint32_t gex_study_gcd(uint32_t a, uint32_t b) noexcept {
     return a;
 }
 
-uint64_t gex_study_sum_max(const uint32_t* xs, size_t n, uint32_t* out_max) noexcept {
+uint64_t prism_study_sum_max(const uint32_t* xs, size_t n, uint32_t* out_max) noexcept {
     uint64_t total = 0;
     uint32_t mx = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -222,7 +222,7 @@ def run_assembly_evolution() -> dict:
                 [
                     "emcc", "-std=c++20", "-O2", "-fno-exceptions", "-fno-rtti",
                     "-sSTANDALONE_WASM=1", "--no-entry",
-                    "-Wl,--export=gex_study_gcd", "-Wl,--export=gex_study_sum_max",
+                    "-Wl,--export=prism_study_gcd", "-Wl,--export=prism_study_sum_max",
                     str(cpp), "-o", str(wasm_out),
                 ],
                 capture_output=True,

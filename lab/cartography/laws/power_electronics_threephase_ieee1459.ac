@@ -1,0 +1,90 @@
+# Power Electronics, IEEE Std 1459 Power Factor Triangle, DC-DC Buck/Boost Transfer,
+# Transmission-Line Poynting Balance, 3-Phase Kirchhoff Neutral Conservation,
+# DC-Bus Braking Chopper Clamp & 6-Pulse SVPWM Sector Lattice.
+# Grounded in IEEE Std 1459, IEEE Std 145 / 1547 & Power Electronics Fundamentals —
+# pure exact-rational Q exercising ALL SIX conservation classes simultaneously (11th full-6-class domain):
+#   1. Product (Q×)     : off_d * boost_gain = 1, duty_d * boost_gain = buck_boost_gain,
+#                         tan_phi * cot_phi = 1, pf_cos * tan_phi = qf_sin,
+#                         gamma_refl^2 = pwr_refl
+#   2. Affine (Q)       : duty_d + off_d = 1, boost_gain - buck_boost_gain = 1,
+#                         tau_trans - gamma_refl = 1, pwr_refl + pwr_trans = 1 (Poynting!),
+#                         i_a_out + i_b_out + i_c_neutral = 0 (3-phase Kirchhoff zero-sequence!),
+#                         v_bus_clamped + v_bus_dumped = v_bus_in
+#   3. Quadratic (Q²)   : pf_cos^2 + qf_sin^2 = 1 (IEEE 1459 apparent power circle!)
+#   4. Euclidean (mq+r) : 6 * svpwm_rev + svpwm_sector = step_out (6-pulse SVPWM hexagon!)
+#   5. Lattice (Z)      : step_out - high_half - low_half = 1
+#   6. Partition (B)    : is_soa_safe + is_fault_trip = 1
+domain power_electronics_threephase_ieee1459
+
+law dcdc_buck_boost_conservation
+    # Ideal CCM DC-DC Buck, Boost, and Buck-Boost voltage conversion ratios over (ton, toff) > 0:
+    # Duty D = ton / (ton + toff), Off-duty D' = toff / (ton + toff),
+    # Boost gain M_boost = (ton + toff) / toff (empty-space pole at toff = 0, i.e. D = 1!),
+    # Buck-Boost gain M_bb = ton / toff.
+    for ton in [1, 2, 3, 4, 5]
+    for toff in [1, 2, 3, 4]
+    expect duty_d = ton / (ton + toff)
+    expect off_d = toff / (ton + toff)
+    expect boost_gain = (ton + toff) / toff
+    expect buck_boost_gain = ton / toff
+
+law ieee1459_power_factor_triangle
+    # Exact rational IEEE 1459 displacement power factor triangle via half-angle u = tan(phi/2):
+    # pf_cos^2 + qf_sin^2 = 1, tan_phi * cot_phi = 1, pf_cos * tan_phi = qf_sin.
+    # Unobserved poles at u = 1 (purely reactive 90 deg load) and u = 0 (unity power factor cot pole)!
+    for u in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect pf_cos = (1 - u * u) / (1 + u * u)
+    expect qf_sin = (2 * u) / (1 + u * u)
+    expect tan_phi = (2 * u) / (1 - u * u)
+    expect cot_phi = (1 - u * u) / (2 * u)
+
+law transmission_line_poynting_balance
+    # Lossless surge-impedance line (normalized load z = Z_L / Z_0 > 1):
+    # Boundary voltage continuity tau - gamma = 1, Poynting power conservation R + T = 1,
+    # and amplitude-power square identity gamma^2 = R. Pole at z = -1 (negative-resistance instability)!
+    for z in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect gamma_refl = (z - 1) / (z + 1)
+    expect tau_trans = (2 * z) / (z + 1)
+    expect pwr_refl = (z - 1) * (z - 1) / ((z + 1) * (z + 1))
+    expect pwr_trans = (4 * z) / ((z + 1) * (z + 1))
+
+law threephase_zero_sequence_balance
+    # Balanced 3-phase Kirchhoff zero-sequence neutral conservation (i_a + i_b + i_c = 0)
+    # and scaled Clarke alpha-beta quadrature current components.
+    for i_a in [-2, -1, 0, 1, 2]
+    for i_b in [-2, -1, 0, 1, 2]
+    expect i_a_out = i_a
+    expect i_b_out = i_b
+    expect i_c_neutral = -(i_a + i_b)
+    expect clarke_beta = i_a + 2 * i_b
+
+law dc_bus_chopper_clamp
+    # Symmetric +/-400 V DC-link braking chopper clamp (knees -400 and +400 sit in empty space!)
+    # Conserves clamped bus voltage + resistor-dumped surge = raw bus voltage.
+    for v_bus in [-650, -520, -450, -300, -120, 0, 120, 300, 450, 520, 650]
+    expect v_bus_in = v_bus
+    expect v_bus_clamped = -400 if v_bus <= -400 else (400 if v_bus >= 400 else v_bus)
+    expect v_bus_dumped = v_bus + 400 if v_bus <= -400 else (v_bus - 400 if v_bus >= 400 else 0)
+
+law svpwm_six_pulse_sector_lattice
+    # 6-pulse 3-phase Space-Vector PWM hexagon sector decomposition (6 * q + r = step)
+    # plus complementary half-bridge parity lattice (Z).
+    for step in [0, 1, 2, 5, 6, 7, 11, 12, 13, 17, 18, 19, 23, 24, 25, 29]
+    expect step_out = step
+    expect svpwm_rev = step // 6
+    expect svpwm_sector = step % 6
+    expect high_half = step // 2
+    expect low_half = (step - 1) // 2
+
+law igbt_soa_fault_partition
+    # Binary IGBT Safe Operating Area current-limit trip partition
+    for i_lim in [1, 2, 3, 4, 5]
+    for i_load in [1, 2, 3, 4, 5]
+    expect is_soa_safe = i_load <= i_lim
+    expect is_fault_trip = i_load > i_lim
+
+law grid_frequency_deadband
+    # IEEE 1547 grid-tie synchronization deadband |freq_err| <= freq_tol
+    for freq_tol in [1, 2, 3, 4]
+    for freq_err in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect in_sync_band = freq_err <= freq_tol and -freq_err <= freq_tol

@@ -85,7 +85,7 @@ python3 -m prism prism/ --task "path confinement and bearer token" --warmth 0.55
 python3 -m prism prism/ --key "prism/skeleton.py::compress_skeleton"
 
 # 5. Compress a C++20 native library alongside its Python wrapper
-python3 -m prism native/billing/include/ gex/billing.py --warmth 0.45
+python3 -m prism native/billing/include/ app/billing.py --warmth 0.45
 ```
 
 > **Note on CLI 1-hop neighbor wiring:** Today, 1-hop call-graph guard protection (`extract_call_edges` → `neighbor_ids`) is wired automatically inside `FrozenPrefixSession` and `lab/knobs.py`; wiring it into `python3 -m prism --key` and `prism.hub.build_minimal_node_packet()` is tracked in [`LEARN-01`](ROADMAP.md).
@@ -239,7 +239,7 @@ python3 -m lab.knobs review  --log .prism_hub/telemetry/knobs.jsonl
 
 In this workspace, two central JSONL logs are maintained:
 - `.prism_hub/telemetry/knobs.jsonl` — live sessions and pilot runs.
-- `.prism_hub/telemetry/knobs_gex_replay.jsonl` — 7-day historical GEX `origin/main` replay (`207` tickets, `718` files).
+- `.prism_hub/telemetry/knobs_replay.jsonl` — 7-day historical production git replay (`207` tickets, `718` files).
 
 ### C. Live Truecolor ASCII Fluid Visualizer (`lab.fluid`)
 

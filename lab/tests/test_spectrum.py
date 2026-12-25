@@ -228,7 +228,7 @@ def test_carrier_payload_ringing_separates_rabbit_hole_from_convergent_chain():
         ("granite_haul", "wrong_unit", "row_2314_b", "probe_b", "land_b"),
         ("calportland_pit", "dup_ticket", "row_2602_c", "probe_c", "land_c"),
         ("miles_gravel", "credit_sign", "row_2401_d", "probe_d", "land_d"),
-        ("lakeside_asphalt", "void_flag", "row_2303_e", "probe_e", "land_e"),
+        ("vendor_alpha_batch", "void_flag", "row_2303_e", "probe_e", "land_e"),
         ("cadman_agg", "tax_line", "row_2607_f", "probe_f", "land_f"),
     ]
     conv = "\n".join(

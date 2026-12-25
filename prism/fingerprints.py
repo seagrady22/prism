@@ -553,7 +553,7 @@ def ingest_tag_team_dir(path: str | Path) -> list[DriverTrip]:
 
 
 def ingest_knobs_ledger(path: str | Path) -> list[DriverTrip]:
-    """Ingest a `lab/knobs.py` telemetry ledger (`knobs.jsonl` / `knobs_gex_replay.jsonl`)."""
+    """Ingest a `lab/knobs.py` telemetry ledger (`knobs.jsonl` / `knobs_replay.jsonl`)."""
     p = _assert_safe_ingest_path(path)
     if not p.is_file():
         return []

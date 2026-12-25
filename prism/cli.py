@@ -228,7 +228,7 @@ def _resolve_guard_ledger(
     root: Path,
     guard_ledger: GuardLedger | str | Path | None,
 ) -> tuple[GuardLedger | None, dict[str, Any]]:
-    """Resolve explicit or default (`<repo>/.prism_hub/guard_ledger.json`) ADR-0017 GuardLedger."""
+    """Resolve explicit or default (`<repo>/.prism_hub/guard_ledger.json`) GuardLedger."""
     if isinstance(guard_ledger, GuardLedger):
         d = guard_ledger.to_dict()
         return guard_ledger, {
@@ -683,7 +683,7 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         dq = gl.get("disqualified_rules") or []
         dq_s = ", ".join(dq) if dq else "none"
         lines.append(
-            f"   ADR-0017 Ledger   : {gl.get('tallies_count', 0)} guard rule(s) tracked | disqualified (fail-visible): {dq_s}"
+            f"   Guard Ledger      : {gl.get('tallies_count', 0)} guard rule(s) tracked | disqualified (fail-visible): {dq_s}"
         )
     if s.get("languages_read_in_part"):
         lines.append(f"   Checked in part   : {_endings(s['languages_read_in_part'])} · most of these checks read Python only")
@@ -849,7 +849,7 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument(
         "--guard-ledger",
         default=None,
-        help="Optional ADR-0017 GuardLedger JSON path (auto-loads <repo>/.prism_hub/guard_ledger.json when present)",
+        help="Optional GuardLedger JSON path (auto-loads <repo>/.prism_hub/guard_ledger.json when present)",
     )
     ap.add_argument(
         "--fail-on-critical",
@@ -1898,6 +1898,7 @@ def _print_help() -> None:
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
         "Commands:\n"
         "  prism xray [path]        Run 60-second compression, cycle, hub, and scar X-Ray (alias: audit)\n"
+        "  prism glue <command>     Plan distinguishing questions and temporal measurements (beta)\n"
         "  prism ac <command>       Check, compile, run and refine acceptance criteria (.ac)\n"
         "  prism helix [repo]       Rotate git branch vs dynamic AC 0.20 support with SPL + 1 Tag-Team partner\n"
         "  prism double-helix [dir] 180° 2-model (or --models 4 90° quad) Prism audit of Code, Prompt, AC & Datasets\n"
@@ -1948,6 +1949,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd, rest = raw[0], raw[1:]
     if cmd in ("xray", "audit"):
         return xray_main(rest)
+    if cmd == "glue":
+        from prism.glue.cli import main as glue_main
+        return glue_main(rest)
     if cmd == "ac":
         from prism.ac.cli import main as ac_main
         return ac_main(rest)

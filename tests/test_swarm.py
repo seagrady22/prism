@@ -207,16 +207,16 @@ def test_swarm_dry_run_default_and_exec_cmd_runner_with_board_jsonl(tmp_path: Pa
 
 def test_ch10_general_vector_doppler_moving_source_collision() -> None:
     # Eq. 10.16 & 10.25: approaching agent + mutated source file on disk => sonic_boom_collisions!
-    state: dict[str, int] = {"gex/hours.py::paid_hours": 1}
+    state: dict[str, int] = {"app/hours.py::paid_hours": 1}
     res = doppler_trajectory_shift(
         turn_index=2,
-        active_ids=["gex/hours.py::paid_hours"],
+        active_ids=["app/hours.py::paid_hours"],
         event_last_turn=state,
-        stale_paths=["gex/hours.py"],
+        stale_paths=["app/hours.py"],
     )
     assert "sonic_boom_collisions" in res
     col = res["sonic_boom_collisions"][0]
-    assert col["event_id"] == "gex/hours.py::paid_hours"
+    assert col["event_id"] == "app/hours.py::paid_hours"
     # w_l / w_s = (c + v_ls) / (c - v_sl) >> 1.0 and dD/dt < -1.0 when both move toward each other!
     assert col["shift_factor"] > 3.0
     assert col["delay_growth_rate"] < -1.0

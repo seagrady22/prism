@@ -76,8 +76,8 @@ def test_reference_scope_and_absence(tmp_path):
 
 def test_rule_family_rejects_empty_continuation():
     row = {"goal": "example", "kwargs": {"line_uom": "Ton", "uses_vendor_scales": True,
-           "lt_units": "12", "outlier_cap": 100, "solo_tcy_rate": 12, "material_default": None,
-           "qty_per_load": None}, "expect": [12, "lt_units"]}
+           "measured_units": "12", "outlier_cap": 100, "base_vol_rate": 12, "material_default": None,
+           "qty_per_unit": None}, "expect": [12, "measured_units"]}
     space = growth.initial([row])
     growth.learn(space, [row], [], 1)
     assert "allowance" in next(iter(space.values()))

@@ -46,7 +46,7 @@ Pass `--cases cases.json` when generating the bundle. An example for the shop ab
 
 Paths are relative to the source root. Targets must be importable, unique, synchronous module functions. Use `sets` to name keyword arrays to convert to sets, or `select` to compare a list of result positions or keys. Results are compared as JSON, including numeric representation. A known bug can be recorded faithfully. Use an independent criterion to judge whether it should be preserved.
 
-The [H-16 tables](../notes/16-acceptance.json) expand into 16 Prism checks or 32 GEX checks with [one lab adapter](../lab/release_cases.py). From this repo, run
+The [H-16 tables](../notes/16-acceptance.json) expand into 16 Prism checks or 32 billing-quantity checks with [one lab adapter](../lab/release_cases.py). From this repo, run
 
 ```sh
 python -m lab.release_cases source_excerpt > ../excerpt-cases.json
@@ -54,7 +54,7 @@ python -m prism snapshot . --out ../excerpt-v1 --cases ../excerpt-cases.json
 python -I -B ../excerpt-v1/test_contracts.py --root .
 ```
 
-Change the table to `load_quantity` and point the snapshot and runner at GEX for the other experiment.
+Change the table to `load_quantity` and point the snapshot and runner at a target billing checkout for the other experiment.
 
 ## Replay a scenario in Prism Viz
 

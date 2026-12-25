@@ -188,7 +188,7 @@ Math is only useful if it changes what you do on Tuesday afternoon. Here is **wh
 **How binning prevents it:**
 - Inspect `lab.knobs risk` before Turn 1. If $R_{\text{rework}}$ is `elevated` or `high` (lots of `SEP`/`ORD`/`END` branching relative to `BND` contracts), **do not run `lean_pocket`**.
 - Switch to **`warm_contour`** (`--warmth 0.55`) or **`seam_shield`**: you still save `3×–4×` on boilerplate bodies, while `TYPES`, `CONTRACT`, `UNIT`, and verbatim guard lines stay intact so the agent gets the patch right on Turn 1.
-- *Empirical proof from GEX's 7-day 207-ticket replay:* tickets with `elevated`/`high` $R_{\text{rework}}$ had **`85.5%–85.7%`** follow-up rates vs. **`77.6%`** for `low` — a real **`+8.1` percentage-point signal** telling you *before you spend tokens* where extra seam fidelity pays back.
+- *Empirical proof from a 7-day 207-ticket production replay:* tickets with `elevated`/`high` $R_{\text{rework}}$ had **`85.5%–85.7%`** follow-up rates vs. **`77.6%`** for `low` — a real **`+8.1` percentage-point signal** telling you *before you spend tokens* where extra seam fidelity pays back.
 
 ### Practical Win 2: Keeping Form Fixed While Compressing Implementation
 
@@ -219,7 +219,7 @@ Math is only useful if it changes what you do on Tuesday afternoon. Here is **wh
 **The trap:** Developers assume "compiling Python with Cython" automatically gives C++ performance.
 
 **How $P_4$ and $H$ binning caught a `0.98×` slowdown immediately:**
-- Untyped Cython on GEX `bid_control` compiled to **`77,960 B`** with **`P4 = 701.8×`** (a monstrous 4-byte crystal of repetitive `PyObject*` refcount/type-check boilerplate) and ran **slower** than pure Python (`0.98×`).
+- Untyped Cython on a production rate-conversion kernel compiled to **`77,960 B`** with **`P4 = 701.8×`** (a monstrous 4-byte crystal of repetitive `PyObject*` refcount/type-check boilerplate) and ran **slower** than pure Python (`0.98×`).
 - Ratcheting types dropped `P4` and sped it up **`376×`** (`1.77 ms`); native C++20 compressed the entire kernel to **`1,020 B`** (`P4 = 7.56×`).
 - The exact same spectral lens distinguishes fixed-width ARM64 binaries (`P4 = 60–138×`) from variable-length LEB128 standalone `.wasm` (`P4 = 0.76–0.98×`), proving objectively when compiler optimization actually eliminated overhead vs. merely relocating it.
 

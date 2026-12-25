@@ -2,7 +2,7 @@
 
 > **Navigation:** [Docs Hub](README.md) · [How Prism Works](how-prism-works.md) · [Operator Runbook](running-and-working-with-prism.md) · [Agents & MCP](agents-and-mcp-architecture.md) · [Math & Binning](binning-and-mathematics.md) · [ASCII Fluid Lab](ascii-fluid-generator.md) · [Why C++ & Benchmarks](cpp-and-benchmarks.md) · [Glossary](glossary.md) · [Roadmap](ROADMAP.md)
 
-A living, brutally honest engineering ledger of the hypotheses explored while building Prism and the GEX C++20/WASM stack. Every entry records **the intuition**, **where it proved right**, **where it broke or hit a real boundary**, and **exact links to the evidence** — so we can come back, revisit open leads, and never re-litigate settled experiments.
+A living, brutally honest engineering ledger of the hypotheses explored while building Prism and its companion C++20/WASM spectroscopy stack. Every entry records **the intuition**, **where it proved right**, **where it broke or hit a real boundary**, and **exact links to the evidence** — so we can come back, revisit open leads, and never re-litigate settled experiments.
 
 ---
 
@@ -12,7 +12,7 @@ Every hypothesis below sits on one recurring axis:
 
 - **Verification is fast ($P$):** Given a candidate and a closed boundary (`TYPES`, `CONTRACT`, `UNIT`, `pytest`, `-Werror`, ASan/UBSan/TSan, a 429k-case differential), *checking* takes milliseconds to seconds on a laptop CPU.
 - **Unbounded Search blows up (the Rabbit Hole):** Searching an open-world domain (`str` = $\Sigma^*$, dark-matter params, untyped $\lambda$, ungrounded business problems) explodes exponentially.
-- **Sean's refinement — *"we built $P$ from thousands of years of $NP$"* (Amortized Search → Precomputed Advice / [$P/\text{poly}$](https://en.wikipedia.org/wiki/P/poly)):** Even if worst-case $P \neq NP$ holds formally, human engineering progresses by paying the hard open-ended search *once*, ratcheting what we find into a compressed closed-world representation (mathematics, double-entry bookkeeping, Modern C++ `std::`, finite `Enum`s, Golden Images, Prism's semantic maps), and turning yesterday's search into today's polynomial check inside that bounded domain.
+- **Author's refinement — *"we built $P$ from thousands of years of $NP$"* (Amortized Search → Precomputed Advice / [$P/\text{poly}$](https://en.wikipedia.org/wiki/P/poly)):** Even if worst-case $P \neq NP$ holds formally, human engineering progresses by paying the hard open-ended search *once*, ratcheting what we find into a compressed closed-world representation (mathematics, double-entry bookkeeping, Modern C++ `std::`, finite `Enum`s, verified templates, Prism's semantic maps), and turning yesterday's search into today's polynomial check inside that bounded domain.
 
 ---
 
@@ -27,8 +27,8 @@ Every hypothesis below sits on one recurring axis:
 | [**H-05**](#h-05--dark-matter-parameters--primitives-are-black-holes--cap-tag-and-ratchet) | Dark-matter params & open primitives are black holes — cap, tag, ratchet on exceptions | **Confirmed + Plot Twist** | [Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md) |
 | [**H-06**](#h-06--three-spaces-oop--asm--binary-show-c--modern-c-std-is-prism-compression) | Three Spaces (`OOP → ASM → Binary`) show `C → Modern C++ std::` is Prism compression & explain UB | **Confirmed** (`-16%` binary, BND `12.9%→0%`) | [Note 13](../notes/13-cpp-asm-binary-case-study.md), [`lab/cpp_study.py`](../lab/cpp_study.py) |
 | [**H-07**](#h-07--with-a-correct-map-swap-binary-functions-without-recompiling) | With the right binary map, swap functions & call graphs without recompiling | **Partially Right / Constrained** | [Note 13](../notes/13-cpp-asm-binary-case-study.md) |
-| [**H-08**](#h-08--compile-python-to-c-via-cython-for-gex) | Compile existing Python GEX directly to C++ binaries using Cython | **Nuanced / Trap Exposed** (`0.98×` untyped!) | [Note 13](../notes/13-cpp-asm-binary-case-study.md), [Benchmarks](cpp-and-benchmarks.md) |
-| [**H-09**](#h-09--bare-metal-c20--wasm-for-gex-compute-beats-scripting) | Move GEX compute to bare-metal C++20 + standalone WASM | **Confirmed for Batch, Corrected for Scalars** | [Benchmarks](cpp-and-benchmarks.md) |
+| [**H-08**](#h-08--compile-python-to-c-via-cython) | Compile existing Python kernels directly to C++ binaries using Cython | **Nuanced / Trap Exposed** (`0.98×` untyped!) | [Note 13](../notes/13-cpp-asm-binary-case-study.md), [Benchmarks](cpp-and-benchmarks.md) |
+| [**H-09**](#h-09--bare-metal-c20--wasm-compute-beats-scripting) | Move hot compute kernels to bare-metal C++20 + standalone WASM | **Confirmed for Batch, Corrected for Scalars** | [Benchmarks](cpp-and-benchmarks.md) |
 | [**H-10**](#h-10--tickets-as-a-compiled-functional-library-libticket-instead-of-prose) | Model tickets as a compiled functional DAG library with its own test suite (`libticket`) | **Confirmed (Pilot Green)** | [Agents & MCP](agents-and-mcp-architecture.md) |
 | [**H-11**](#h-11--semantic-buddy-inclusion-replaces-dead-end-skip-rules) | Overlapping semantic sets ("link or create the missing buddy") answer "when to skip" | **Ticketed (`PRISM-H11`, Hold for Sean)** | [`ROADMAP.md`](ROADMAP.md#prism-h11--semantic-buddy-inclusion--unpaired-majorminor-scaffolding-h-11), [`prism/bands.py`](../prism/bands.py) |
 | [**H-12**](#h-12--self-building--200-word-object-system-covers-the-programming-domain-not-the-problem-itself) | `< 200`-word self-relating objects + Prism cover the *programming domain*, not the *problem itself* | **Ticketed (`PRISM-H12`, Hold for Sean)** | [`ROADMAP.md`](ROADMAP.md#prism-h12---200-word-self-building-object-graph--programming-vs-problem-boundary-study-h-12) |
@@ -44,7 +44,7 @@ Every hypothesis below sits on one recurring axis:
 
 - **Sean's hypothesis:** Human rabbit holes mirror LLM hallucinations: both burn energy trying to prove widely-settled or inherently unbounded assumptions. Explicit finite requirements / acceptance criteria bound the set and stop the spiral.
 - **Verdict:** **Confirmed.**
-- **Where you were right:** Across `349` real GEX tickets (zero-leakage pre-build controls, [Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md)), target code boundary wall density (`code_bnd`) produced a **`3.28×` lift** separating clean work from multi-round rabbit holes. Clear `Done when:` charters cut multi-day drift in half.
+- **Where you were right:** Across `349` production tickets (zero-leakage pre-build controls, [Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md)), target code boundary wall density (`code_bnd`) produced a **`3.28×` lift** separating clean work from multi-round rabbit holes. Clear `Done when:` charters cut multi-day drift in half.
 - **Where it needed nuance:** Checking *mid-flight* phase delta (`compute_phase_delta`) revealed a real **length confounder** — longer documents drifted naturally unless length-normalized. Boundary walls (`code_bnd` + explicit `Done when:`) were far cleaner predictors than raw transcript drift.
 
 ---
@@ -104,30 +104,30 @@ Every hypothesis below sits on one recurring axis:
 
 - **Sean's hypothesis:** Scripting loses compression, and raw binary scripting causes undefined behavior — *but* if you have the right map of the compression and call graph, why recompile? Just sub out functions and connected graphs directly in binary.
 - **Verdict:** **Partially Right — Bounded by the Optimization–Linkability Conservation Law.**
-- **Where you were right:** Across **explicit, un-inlined ABI seams** (`extern "C"` C ABI boundaries, `.dylib`/`.so` symbol tables, standalone `.wasm` exports, or JIT dispatch tables), you *can* swap out individual compiled modules or recall pre-compiled kernels without recompiling the whole program! That is literally how our `native/libgex_*` libraries and standalone `.wasm` modules work.
+- **Where you were right:** Across **explicit, un-inlined ABI seams** (`extern "C"` C ABI boundaries, `.dylib`/`.so` symbol tables, standalone `.wasm` exports, or JIT dispatch tables), you *can* swap out individual compiled modules or recall pre-compiled kernels without recompiling the whole program! That is how standalone native libraries and `.wasm` modules work.
 - **Where it was wrong / bounded:** **The Optimization–Linkability Conservation Law ([Note 13](../notes/13-cpp-asm-binary-case-study.md)):** the reason `-O2` achieves its `16%` shrinkage and `100×` speedups is **cross-function inlining, register allocation, and dead-code elimination**, which *erases* internal function boundaries from Space 3. You face an inescapable trade-off:
   - Keep a seam linkable/swappable → pay an ABI boundary wall (blocking cross-boundary inlining).
   - Let `-O2` compress fully across calls → internal call-graph boundaries disappear from Space 3, so changing an inner helper requires recompiling that compilation unit.
 
 ---
 
-### H-08 — Compile Python to C++ via Cython for GEX
+### H-08 — Compile Python to C++ via Cython
 
-- **Sean's hypothesis:** Since Python can compile to C++ via Cython, can we compile existing GEX Python directly into binaries and use the 3-way deltas (`Python → Cython → C++20`) as a blueprint for a C++ rewrite?
+- **Hypothesis:** Since Python can compile to C++ via Cython, can we compile existing Python modules directly into binaries and use the 3-way deltas (`Python → Cython → C++20`) as a blueprint for a C++ rewrite?
 - **Verdict:** **Nuanced — Exposed a Huge Practical Trap, Validated the Delta Method.**
-- **Where you were right:** Comparing the 4 stages on GEX's `bid_control` (`100k` evals) *did* produce an exact roadmap of every Python dynamic-typing bottleneck (Cython `-a` yellow lines + Prism `P4` crystal peak). Once types were ratcheted (`cdef`), Cython jumped to **`376×`** (`1.77 ms`).
+- **Where you were right:** Comparing the 4 stages on a production rate-conversion kernel (`100k` evals) *did* produce an exact roadmap of every Python dynamic-typing bottleneck (Cython `-a` yellow lines + Prism `P4` crystal peak). Once types were ratcheted (`cdef`), Cython jumped to **`376×`** (`1.77 ms`).
 - **Where naive Cython broke:** **Untyped Cython was actually *slower* than pure Python (`677.1 ms` vs. `665.5 ms` = `0.98×`)** and bloated to **`77,960 B`** with **`P4 = 701.8×`** (`93/126` yellow lines of repetitive `PyObject*` refcounting and type checks!). Simply running Cython over untyped Python buys zero compression; **type ratcheting** is what does the work — and going all the way to native C++20 shrank the kernel another `20×` (`1,020 B`, `P4 = 7.56×`) while unlocking zero-import standalone `.wasm` and multi-core `std::thread`.
 
 ---
 
-### H-09 — Bare-Metal C++20 + WASM for GEX Compute Beats Scripting
+### H-09 — Bare-Metal C++20 + WASM Compute Beats Scripting
 
-- **Sean's hypothesis:** Moving GEX compute to bare metal (C++20 + WASM) gives us full-stack execution visibility, stronger types that expose rabbit holes, multithreading, and `std::` compression — whereas scripting separates abstraction from execution.
+- **Hypothesis:** Moving hot compute kernels to bare metal (C++20 + WASM) gives us full-stack execution visibility, stronger types that expose rabbit holes, multithreading, and `std::` compression — whereas scripting separates abstraction from execution.
 - **Verdict:** **Confirmed for Measured Batch Kernels; Corrected for Silent Scalar Wiring.**
-- **Where you were right:** Across 5 production GEX libraries (`libgex_billing`, `libgex_hours`, `libgex_gps`, `libgex_ap_match`, `libgex_gps_route` — `gemini/native-unwired` @ `9407867e74fc`, `PRE-GATE GREEN` `6,092 passed`), batch C++20 kernels hit **`100×–2,130×`** (`50,176×` on naive all-pairs AP), passed ASan/UBSan + TSan + 0-import standalone `.wasm` (`14.5–32.5 KB`), and stayed `0` drift after fixing every core edge case caught by Claude's 429,653-case differential.
-- **Where it was wrong / corrected by profiling & Claude's second read:**
+- **Where you were right:** Across 5 production libraries (`libkern_rates`, `libkern_shifts`, `libkern_geo`, `libkern_reconcile`, `libkern_route`), batch C++20 kernels hit **`100×–2,130×`** (`50,176×` on naive all-pairs matching), passed ASan/UBSan + TSan + 0-import standalone `.wasm` (`14.5–32.5 KB`), and stayed `0` drift after fixing every core edge case caught by a 429,653-case cross-family differential audit.
+- **Where it was wrong / corrected by profiling & cross-family review:**
   1. **Per-scalar FFI loses to Python:** Single-call `ctypes` made **8 of 17 scalar functions slower** than pure Python (`unit_key`, `round_quarter`, `point_in_polygon`, `haversine_m`, `roll_up`). Native wins require crossing the ABI once per **batch**.
-  2. **Silent default wiring in `gex/` is a footgun:** It broke GEX's pure-logic repo rule (`test_gex_does_no_io`), left an unsealed path root, and caused `shadow.py` (editing Python constants silently did nothing when the `.dylib` was loaded).
+  2. **Silent default wiring in pure-logic modules is a footgun:** It broke pure-logic repo rules (no I/O or env reads in core domain modules), left an unsealed path root, and caused silent shadowing (editing Python constants did nothing when the `.dylib` was loaded).
   3. **Not every module is worth porting:** `cProfile` proved `notation.py` was already `87.8%` LRU-cached + `73%` C `re.Pattern.search` — dropped immediately.
   4. **Resulting rule:** Land `native/` unwired first, profile before porting, and wire explicitly only at measured batch call sites with a fail-closed differential gate.
 
@@ -146,9 +146,9 @@ Every hypothesis below sits on one recurring axis:
 
 ### H-11 — Semantic Buddy Inclusion Replaces Dead-End "Skip" Rules
 
-- **Sean's hypothesis (2026-12-11):** The "Skip Prism when a file is small or untested" rule misses the deeper point: an artifact's **semantic meaning** determines its membership across several overlapping sets and fields. When something looks like *"this doesn't work here"*, you don't skip — you **draw the link to its semantic buddy** (or **create the missing buddy**) and keep moving. Especially powerful in **Golden Image** for automating startup in unfamiliar problem domains.
+- **Hypothesis (2026-12-11):** The "Skip Prism when a file is small or untested" rule misses the deeper point: an artifact's **semantic meaning** determines its membership across several overlapping sets and fields. When something looks like *"this doesn't work here"*, you don't skip — you **draw the link to its semantic buddy** (or **create the missing buddy**) and keep moving. Especially powerful when bootstrapping unfamiliar problem domains.
 - **Why it fits Prism directly:** Prism's `SE_MAJOR_MINOR_PAIRS` already pairs every implementation band (`MODEL`, `CONTROLLER`, `VIEW`, `ARCH`) with a structural buddy (`TYPES`, `CONTRACT`, `UNIT`, `DOMAIN`), and `mag_tru_deficit` already flags slices missing `MAG`/`TRU` walls. Turning that flag from *"don't compress"* into *"link or scaffold the missing buddy"* is a clean next design step.
-- **Falsifiable test to revisit:** On a real Golden Image bootstrap in an unfamiliar domain, measure whether auto-detecting unpaired Major/Minor buddies (e.g., code with no `TYPES` or `UNIT` oracle) reduces first-pass rabbit holes compared to plain prompt instructions.
+- **Falsifiable test to revisit:** On a real bootstrap in an unfamiliar domain, measure whether auto-detecting unpaired Major/Minor buddies (e.g., code with no `TYPES` or `UNIT` oracle) reduces first-pass rabbit holes compared to plain prompt instructions.
 
 ---
 
@@ -157,7 +157,7 @@ Every hypothesis below sits on one recurring axis:
 - **Sean's hypothesis (2026-12-11):** Build a system of atomic single objects (all `< 200` words) that trigger to build and relate themselves to other objects, then fire Prism with the semantic-buddy rule (H-11): you get a **self-building system covering the programming domain of the problem — not the problem itself**. Closing the gap to the real problem requires real semantic understanding, not merely computational semantics.
 - **Why this distinction is crucial:**
   - **What the self-building graph CAN close autonomously (*computational semantics*):** structural types, interfaces, ABI boundaries, call graphs, algebraic invariants, unit/property test harnesses, and compile-time completeness.
-  - **What it CANNOT close autonomously (*grounded / referential semantics*):** what a real-world business fact, physical excavation job, billing dispute, or human judgment *means* outside the formal symbol system (the exact boundary codified in GEX's `GEX-5048`: machines do the brute-force technical closure; humans hold ground truth in reality).
+  - **What it CANNOT close autonomously (*grounded / referential semantics*):** what a real-world business fact, physical field event, billing dispute, or human judgment *means* outside the formal symbol system (machines do the brute-force technical closure; humans hold ground truth in reality).
 - **Open lead to revisit:** Prototype a minimal `< 200`-word object kernel graph (each object declares its overlapping set tags + required buddy slots) and measure *where* autonomous closure stops cleanly and hands off a crisp, bounded question to the human owner.
 
 ---

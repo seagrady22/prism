@@ -27,7 +27,7 @@ def test_process_key_extracts_rules_defers_scars_and_supports_seat_ducking(tmp_p
         f"**One home per concept.** Never copy a rule or parser into a second module; import the first. {scar_pad}\n"
         f"**Run against real data.** Always run against real inputs before trusting synthetic unit fixtures. {scar_pad}\n\n"
         "## 2. Deploys and deletes\n\n"
-        f"**Sean signs off every delete.** Never delete shared rows, Dropbox files, or B2 objects without explicit OK. {scar_pad}\n"
+        f"**Maintainer sign-off for deletes.** Never delete shared rows, cloud archives, or object buckets without explicit OK. {scar_pad}\n"
         f"**Stage Fly secrets carefully.** Run `fly secrets list` before setting any production secret. {scar_pad}\n"
     )
     p = repo / "AGENTS.md"
@@ -70,18 +70,18 @@ def test_contract_key_classifies_commercial_clauses_in_contract_band(tmp_path: P
         "# Subcontractor Master Service Agreement\n\n"
         f"Section 1.1 Scope of Work. Subcontractor SHALL perform grading per drawings. {recital}\n\n"
         f"Section 2.1 Payment Terms. Contractor SHALL pay undisputed invoices within 30 days. {recital}\n\n"
-        f"Section 3.1 Fuel Escalation Clause. Price SHALL adjust when diesel index exceeds baseline by 10%. {recital}\n\n"
+        f"Section 3.1 Index Escalation Clause. Price SHALL adjust when benchmark index exceeds baseline by 10%. {recital}\n\n"
         f"Section 4.1 Indemnification. Subcontractor SHALL indemnify Contractor against third-party claims. {recital}\n\n"
         f"Section 5.1 Termination. Either party MUST give 14 days written notice before termination. {recital}\n"
     )
-    p = repo / "contracts" / "fuel_msa.md"
+    p = repo / "contracts" / "service_msa.md"
     p.write_text(contract_md, encoding="utf-8")
 
-    evs = extract_process_skeleton(contract_md, "contracts/fuel_msa.md")
+    evs = extract_process_skeleton(contract_md, "contracts/service_msa.md")
     rules = [e for e in evs if "::rule." in e.event_id]
     assert len(rules) == 5
     assert all(e.band == "CONTRACT" for e in rules)
-    assert any("Fuel Escalation" in r.signature for r in rules)
+    assert any("Index Escalation" in r.signature for r in rules)
 
 
 def test_ledger_key_jsonl_preserves_anomalies_and_compresses_balanced_fiber(tmp_path: Path) -> None:
@@ -104,9 +104,9 @@ def test_ledger_key_jsonl_preserves_anomalies_and_compresses_balanced_fiber(tmp_
         )
     # Inject 4 anomalies at distinct positions
     rows.insert(20, {**rows[5], "status": "open"})  # exact duplicate vendor+invoice_no!
-    rows.insert(55, {"date": "2026-11-12", "vendor": "Looker Hauling", "invoice_no": "3230", "job": "2005", "debit": 21354.75, "credit": 1567.50, "amount": 21354.75, "status": "open"})  # unbalanced + outlier!
-    rows.insert(90, {"date": "2026-11-18", "vendor": "Miles Sand", "invoice_no": "9910", "job": "", "debit": 480.0, "credit": 480.0, "amount": 480.0, "status": "disputed"})  # missing job + disputed!
-    rows.insert(110, {"date": "2026-11-22", "vendor": "Fuel Co", "invoice_no": "F-88", "job": "2001", "debit": -320.0, "credit": -320.0, "amount": -320.0, "status": "paid"})  # negative reversal!
+    rows.insert(55, {"date": "2026-11-12", "vendor": "Northwind Freight", "invoice_no": "8820", "job": "J-405", "debit": 18400.00, "credit": 1400.00, "amount": 18400.00, "status": "open"})  # unbalanced + outlier!
+    rows.insert(90, {"date": "2026-11-18", "vendor": "Summit Materials", "invoice_no": "9910", "job": "", "debit": 480.0, "credit": 480.0, "amount": 480.0, "status": "disputed"})  # missing job + disputed!
+    rows.insert(110, {"date": "2026-11-22", "vendor": "Utility Co", "invoice_no": "U-88", "job": "J-401", "debit": -320.0, "credit": -320.0, "amount": -320.0, "status": "paid"})  # negative reversal!
 
     jsonl_path = repo / "ledger" / "ap_reconcile.jsonl"
     jsonl_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
@@ -114,7 +114,7 @@ def test_ledger_key_jsonl_preserves_anomalies_and_compresses_balanced_fiber(tmp_
     evs = extract_ledger_skeleton(jsonl_path.read_text(encoding="utf-8"), "ledger/ap_reconcile.jsonl")
     anomalies = [e for e in evs if "::anomaly." in e.event_id]
     balanced = [e for e in evs if "::balanced." in e.event_id]
-    assert len(anomalies) == 5  # original + duplicate (2) + Looker (1) + Miles (1) + Fuel negative (1)
+    assert len(anomalies) == 5  # original + duplicate (2) + Northwind (1) + Summit (1) + Utility negative (1)
     assert len(balanced) >= 4
     assert any("UNBALANCED" in a.signature and "OUTLIER" in a.signature for a in anomalies)
     assert any("DUPLICATE" in a.signature for a in anomalies)
@@ -126,8 +126,8 @@ def test_ledger_key_jsonl_preserves_anomalies_and_compresses_balanced_fiber(tmp_
     assert sk["ok"] is True
     assert sk["compression_ratio"] >= 4.0
     assert "# LEDGER CONSERVATION:" in sk["skeleton"]
-    assert "NET_IMBALANCE=+19,787.25" in sk["skeleton"]
-    assert "Looker Hauling" in sk["skeleton"]
+    assert "NET_IMBALANCE=+17,000.00" in sk["skeleton"]
+    assert "Northwind Freight" in sk["skeleton"]
     assert "[BALANCED]" in sk["skeleton"]
 
     # Lossless hydration of a balanced chunk still returns exact raw JSONL rows
@@ -142,13 +142,13 @@ def test_ledger_key_plain_text_double_entry_and_json_array(tmp_path: Path) -> No
     lines = []
     for i in range(1, 31):
         lines.append(
-            f"2026-11-{i:02d} * Routine Fuel #{i}\n"
-            f"    Expenses:Fuel              $450.00\n"
+            f"2026-11-{i:02d} * Routine Cloud #{i}\n"
+            f"    Expenses:Compute           $450.00\n"
             f"    Assets:Checking           $-450.00\n"
         )
     lines.append(
         "2026-11-30 ! Broken Double Entry\n"
-        "    Expenses:Hauling          $1200.00\n"
+        "    Expenses:Shipping         $1200.00\n"
         "    Assets:Checking           $-900.00\n"
     )
     ledger_p = repo / "books.ledger"

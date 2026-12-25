@@ -1,4 +1,4 @@
-"""Unit, invariant, synthetic GEX importer, and Prism skeleton tests for lab.libagreement."""
+"""Unit, invariant, synthetic repo importer, and Prism skeleton tests for lab.libagreement."""
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
@@ -26,7 +26,7 @@ from lab.libagreement import (
     estimate_tokens,
     from_json,
     graduate_to_mechanical,
-    import_gex_governance,
+    import_repo_governance,
     link_seat,
     main,
     promotion_candidates,
@@ -216,20 +216,20 @@ def test_supersession_cycles_refused_and_acyclic_chains_allowed():
 
 
 def test_graduate_to_mechanical_drops_turn1_linked_tokens_to_zero():
-    g0 = _ok(add_rule(GovernanceGraph(), _scar("dropbox-ro", because="Writing to Dropbox corrupts office files.")))
+    g0 = _ok(add_rule(GovernanceGraph(), _scar("archive-ro", because="Writing to shared archive corrupts exported files.")))
     img0 = link_seat(g0, Seat.BUILDER)
     assert isinstance(img0, LinkedImage)
     assert len(img0.linked_rules) == 1
     assert img0.linked_tokens > 0
-    assert "rule::dropbox-ro" in img0.symtab
+    assert "rule::archive-ro" in img0.symtab
     assert img0.gc_eliminated == {}
 
-    g1 = _ok(graduate_to_mechanical(g0, "dropbox-ro", "2026-10-30", "tests/test_rules_bounds.py::test_no_dropbox_write"))
+    g1 = _ok(graduate_to_mechanical(g0, "archive-ro", "2026-10-30", "tests/test_rules_bounds.py::test_no_archive_write"))
     # Pure immutability: g0 unchanged
-    assert isinstance(g0.rules["dropbox-ro"].lifecycle, Active)
-    assert isinstance(g1.rules["dropbox-ro"].lifecycle, GraduatedToMechanical)
-    assert g1.rules["dropbox-ro"].enforcement is Enforcement.MECHANICAL_TEST
-    assert g1.rules["dropbox-ro"].verified_by == ("tests/test_rules_bounds.py::test_no_dropbox_write",)
+    assert isinstance(g0.rules["archive-ro"].lifecycle, Active)
+    assert isinstance(g1.rules["archive-ro"].lifecycle, GraduatedToMechanical)
+    assert g1.rules["archive-ro"].enforcement is Enforcement.MECHANICAL_TEST
+    assert g1.rules["archive-ro"].verified_by == ("tests/test_rules_bounds.py::test_no_archive_write",)
 
     # Turn-1 linked tokens drop strictly to 0!
     img1 = link_seat(g1, Seat.BUILDER)
@@ -239,12 +239,12 @@ def test_graduate_to_mechanical_drops_turn1_linked_tokens_to_zero():
     assert img1.linked_tokens == 0
     assert img1.raw_graph_tokens > 0
     assert img1.reduction_ratio == 1.0
-    assert img1.gc_eliminated["dropbox-ro"] == "mechanical_gc:tests/test_rules_bounds.py::test_no_dropbox_write"
+    assert img1.gc_eliminated["archive-ro"] == "mechanical_gc:tests/test_rules_bounds.py::test_no_archive_write"
 
     # include_mechanical=True surfaces it cleanly
     img_all = link_seat(g1, Seat.BUILDER, include_mechanical=True)
     assert len(img_all.linked_rules) == 1
-    assert "[MECH]" in img_all.symtab["rule::dropbox-ro"]
+    assert "[MECH]" in img_all.symtab["rule::archive-ro"]
 
 
 def test_supersede_rule_gcs_dead_rules_immediately_while_preserving_o1_deref():
@@ -389,15 +389,15 @@ def test_json_round_trip_determinism_and_tamper_rejection():
 
 
 # ---------------------------------------------------------------------------
-# 6. Synthetic Mini-GEX Importer & CLI (Zero Execution, Zero Host Paths)
+# 6. Synthetic Repo Governance Importer & CLI (Zero Execution, Zero Host Paths)
 # ---------------------------------------------------------------------------
 
 
-def test_import_gex_governance_on_synthetic_fixture_and_cli(tmp_path: Path, capsys):
+def test_import_repo_governance_on_synthetic_fixture_and_cli(tmp_path: Path, capsys):
     (tmp_path / "AGENTS.md").write_text(
         "# Working together\n\n"
-        "## Sean's order of 2026-12-08\n\n"
-        "**Sean's order of 2026-12-08 stands above every rule below: no work without his approval, no loop\n"
+        "## Standing order of 2026-12-08\n\n"
+        "**Standing order of 2026-12-08 stands above every rule below: no work without owner approval, no loop\n"
         "at a gate.** Read its story first.\n\n"
         "## 1. Every agent that changes a file\n\n"
         "- **Get your own worktree.** `bin/agent-worktree.sh new <name>` makes one named for its branch.\n"
@@ -411,36 +411,36 @@ def test_import_gex_governance_on_synthetic_fixture_and_cli(tmp_path: Path, caps
     (tmp_path / "CLAUDE.md").write_text(
         "# Codebase Knowledge\n\n"
         "## Start here\n\n"
-        "- **Keep the backlog moving** (Sean, 2026-09-24). Pick up adjacent entries.\n\n"
+        "- **Keep the backlog moving** (Owner, 2026-09-24). Pick up adjacent entries.\n\n"
         "## Data boundaries\n\n"
-        "- **Dropbox is read-only.** Never write inside Dropbox.\n"
-        "- **Foundation, the accounting system: no writes of any kind** (2026-09-24). Ask Sean before writing locally.\n\n"
-        "## Handwritten tickets\n\n"
-        "No OCR on handwritten tickets; null below 50% confidence.\n",
+        "- **Archive mirror is read-only.** Never write inside the shared archive mirror.\n"
+        "- **ERP ledger system: no writes of any kind** (2026-09-24). Ask the maintainer before writing locally.\n\n"
+        "## Scanned forms\n\n"
+        "No OCR on handwritten scanned forms; null below 50% confidence.\n",
         encoding="utf-8",
     )
     (tmp_path / "docs" / "codebase").mkdir(parents=True)
     (tmp_path / "docs" / "codebase" / "agreement.md").write_text(
         "# Stories\n\n"
-        "### Sean's order of 2026-12-08 stands above every rule below: no work without his approval, no loop at a gate\n\n"
-        "2026-12-08: 254.6M tokens burned polling a gate.\n\n"
+        "### Standing order of 2026-12-08 stands above every rule below: no work without owner approval, no loop at a gate\n\n"
+        "2026-12-08: runaway token burn polling a gate.\n\n"
         "**What this replaces.** On 2026-12-11 retired *Keep the backlog moving*.\n\n"
         "### Fail toward the visible error\n\n"
-        "**Fail toward the visible error.** An over-bill gets caught in reconciliation; a silent under-bill does not.\n",
+        "**Fail toward the visible error.** An over-report gets caught in reconciliation; a silent omission does not.\n",
         encoding="utf-8",
     )
     (tmp_path / "tests").mkdir()
     # Poison top-level raise proves AST parsing NEVER executes target repo code!
     (tmp_path / "tests" / "rule_registry.py").write_text(
-        "raise RuntimeError('import_gex_governance MUST NOT execute rule_registry.py!')\n"
+        "raise RuntimeError('import_repo_governance MUST NOT execute rule_registry.py!')\n"
         "RULES: dict[str, Held] = {\n"
-        "    'Dropbox is read-only.': Held(tests=('tests/test_bounds.py::test_no_dropbox_write',)),\n"
-        "    'Foundation, the accounting system: no writes of any kind': Held(\n"
+        "    'Archive mirror is read-only.': Held(tests=('tests/test_bounds.py::test_no_archive_write',)),\n"
+        "    'ERP ledger system: no writes of any kind': Held(\n"
         "        tests=('tests/test_bounds.py::test_only_select',),\n"
-        "        no_test='Partly. Asking Sean before local writes is human judgment.',\n"
+        "        no_test='Partly. Asking maintainer before local writes is human judgment.',\n"
         "    ),\n"
-        "    'Handwritten tickets': Held(\n"
-        "        tests=('tests/test_tickets.py::test_no_ocr',),\n"
+        "    'Scanned forms': Held(\n"
+        "        tests=('tests/test_forms.py::test_no_ocr',),\n"
         "        no_test='50% confidence call is reader judgment.',\n"
         "    ),\n"
         "    'SQLite ignores varchar width': Held(tests=('tests/test_rules_db.py::test_clamp',)),\n"
@@ -448,52 +448,52 @@ def test_import_gex_governance_on_synthetic_fixture_and_cli(tmp_path: Path, caps
         encoding="utf-8",
     )
 
-    graph = import_gex_governance(tmp_path)
+    graph = import_repo_governance(tmp_path)
     # 1 standing order + 4 AGENTS bullets + 4 CLAUDE entries + 1 extra pitfall = 10 rules
     assert len(graph.rules) == 10
 
     # Verify classifications
-    order = deref(graph, "rule::agents::seans-order-2026-12-08")
+    order = deref(graph, "rule::agents::standing-order-2026-12-08")
     assert isinstance(order, Rule) and "\n" not in order.title and set(order.seats) == set(Seat)
 
     wt = deref(graph, "agents::get-your-own-worktree")
     assert isinstance(wt, Rule) and wt.enforcement is Enforcement.CLI_RECIPE and wt.command == "bin/agent-worktree.sh new <name>"
 
-    dropbox = deref(graph, "claude::dropbox-is-read-only")
-    assert isinstance(dropbox, Rule) and isinstance(dropbox.lifecycle, GraduatedToMechanical)
-    assert dropbox.verified_by == ("tests/test_bounds.py::test_no_dropbox_write",)
+    archive = deref(graph, "claude::archive-mirror-is-read-only")
+    assert isinstance(archive, Rule) and isinstance(archive.lifecycle, GraduatedToMechanical)
+    assert archive.verified_by == ("tests/test_bounds.py::test_no_archive_write",)
 
-    foundation = deref(graph, "claude::foundation-the-accounting-system")
-    assert isinstance(foundation, Rule) and isinstance(foundation.lifecycle, Active)
-    assert foundation.verified_by == ("tests/test_bounds.py::test_only_select",)
-    assert "human judgment" in foundation.because
+    erp = deref(graph, "claude::erp-ledger-system-no-writes-of-a")
+    assert isinstance(erp, Rule) and isinstance(erp.lifecycle, Active)
+    assert erp.verified_by == ("tests/test_bounds.py::test_only_select",)
+    assert "human judgment" in erp.because
 
     retired = deref(graph, "claude::keep-the-backlog-moving")
     assert isinstance(retired, Rule) and isinstance(retired.lifecycle, Superseded)
 
-    # Link Seat.BUILDER: GCs mechanical (dropbox + pitfall), superseded (keep-the-backlog-moving), and non-builder seats (Parts 2, 5)
+    # Link Seat.BUILDER: GCs mechanical (archive + pitfall), superseded (keep-the-backlog-moving), and non-builder seats (Parts 2, 5)
     img = link_seat(graph, Seat.BUILDER)
     linked_ids = {r.id for r in img.linked_rules}
-    assert "agents::seans-order-2026-12-08" in linked_ids
+    assert "agents::standing-order-2026-12-08" in linked_ids
     assert "agents::get-your-own-worktree" in linked_ids
-    assert "claude::foundation-the-accounting-system" in linked_ids
-    assert "claude::dropbox-is-read-only" in img.gc_eliminated
+    assert "claude::erp-ledger-system-no-writes-of-a" in linked_ids
+    assert "claude::archive-mirror-is-read-only" in img.gc_eliminated
     assert "claude::keep-the-backlog-moving" in img.gc_eliminated
     assert "agents::claim-it-before-you-type" in img.gc_eliminated
     assert "agents::hold-the-bounds-by-hand" in img.gc_eliminated
     assert "pitfall::sqlite-ignores-varchar-width" in img.gc_eliminated
 
     # CLI --json and --deref work cleanly
-    assert main(["--gex-root", str(tmp_path), "--seat", "builder", "--json"]) == 0
+    assert main(["--repo-root", str(tmp_path), "--seat", "builder", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["total_rules"] == 10 and payload["linked_rules"] == len(img.linked_rules)
     assert payload["gc_by_reason"]["mechanical_gc"] == 2
     assert payload["gc_by_reason"]["superseded_by"] == 1
 
-    assert main(["--gex-root", str(tmp_path), "--deref", "rule::claude::dropbox-is-read-only"]) == 0
+    assert main(["--repo-root", str(tmp_path), "--deref", "rule::claude::archive-mirror-is-read-only"]) == 0
     deref_json = json.loads(capsys.readouterr().out)
-    assert deref_json["verified_by"] == ["tests/test_bounds.py::test_no_dropbox_write"]
-    assert main(["--gex-root", str(tmp_path), "--deref", "rule::does-not-exist"]) == 1
+    assert deref_json["verified_by"] == ["tests/test_bounds.py::test_no_archive_write"]
+    assert main(["--repo-root", str(tmp_path), "--deref", "rule::does-not-exist"]) == 1
 
 
 # ---------------------------------------------------------------------------

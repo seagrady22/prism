@@ -512,6 +512,27 @@ def test_materialize_git_snapshot_and_tarslip_defense(tmp_path: Path) -> None:
     assert not (ext_dir / "bad_hardlink").exists()
     assert len(res["skipped"]) == 5
 
+    # Refusing destructive overwrite onto source repo or its parent, plus Windows-drive TarSlip & WORKTREE self-copy guard
+    import pytest
+    from prism.security_gate import SecurityError
+
+    with pytest.raises(SecurityError, match="onto or above source repo"):
+        materialize_git_snapshot(repo, "HEAD", repo, overwrite=True)
+    with pytest.raises(SecurityError, match="onto or above source repo"):
+        materialize_git_snapshot(repo, "HEAD", repo.parent, overwrite=True)
+    # WORKTREE materialized inside repo must prune itself (no recursive self-copy)
+    nested_out = repo / "nested_snap_out"
+    w_res = materialize_git_snapshot(repo, "WORKTREE", nested_out, overwrite=True)
+    assert w_res["ok"] is True and not (nested_out / "nested_snap_out").exists()
+    # Cross-platform Windows drive path inside tar is skipped even on POSIX
+    buf_win = io.BytesIO()
+    with tarfile.open(fileobj=buf_win, mode="w:") as tf:
+        ti = tarfile.TarInfo(name="C:/evil/pwn.txt")
+        ti.size = 3
+        tf.addfile(ti, io.BytesIO(b"bad"))
+    win_res = extract_tar_bytes_safely(buf_win.getvalue(), tmp_path / "win_out")
+    assert win_res["files"] == 0 and len(win_res["skipped"]) == 1
+
 
 def test_staggered_spacetime_cell_single_and_double_hindsight_blind(tmp_path: Path, capsys) -> None:
     from prism.cli import main as cli_main

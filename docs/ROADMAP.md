@@ -63,10 +63,10 @@ Self-contained research tickets promoted from [**Sean's Hypotheses Ledger (`docs
 ### `PRISM-H11` — Semantic-Buddy Inclusion & Unpaired Major/Minor Scaffolding (`H-11`)
 
 - **Status:** Held — revisit with Sean
-- **Priority:** Research / Golden Image bridge
+- **Priority:** Research / Domain-bootstrap bridge
 - **Area:** `prism/bands.py`, `lab/knobs.py`, [`docs/hypotheses-ledger.md`](hypotheses-ledger.md#h-11--semantic-buddy-inclusion-replaces-dead-end-skip-rules)
 - **Why it matters:** Treating small (`< 200`-line) or untested files as dead-end "skip" cases ignores overlapping semantic set membership. Surfacing unpaired Major/Minor buddies across `SE_MAJOR_MINOR_PAIRS` turns *"this doesn't work here"* into a concrete link-or-scaffold action.
-- **Done when:** `lab.knobs risk` emits deterministic `missing_buddies` recommendations across `SE_MAJOR_MINOR_PAIRS` with unit tests in `lab/tests/test_knobs.py`, verified in a controlled Golden Image bootstrap A/B with Sean.
+- **Done when:** `lab.knobs risk` emits deterministic `missing_buddies` recommendations across `SE_MAJOR_MINOR_PAIRS` with unit tests in `lab/tests/test_knobs.py`, verified in a controlled domain-bootstrap A/B study.
 
 ### `PRISM-H12` — `< 200`-Word Self-Building Object Graph & Programming-vs-Problem Boundary Study (`H-12`)
 
@@ -85,6 +85,6 @@ Self-contained research tickets promoted from [**Sean's Hypotheses Ledger (`docs
 
 ---
 
-## Companion Track — GEX Native C++20 & Standalone WASM Refactor
+## Companion Track — Native C++20 & Standalone WASM Pilots
 
-Validated end-to-end across 5 production kernels (`libgex_billing`, `libgex_hours`, `libgex_gps`, `libgex_ap_match`, `libgex_gps_route` — `gemini/native-unwired` @ `9407867e74fc`, `PRE-GATE GREEN` `6,092 passed`, ASan/UBSan/TSan + 0-import standalone `.wasm` green) plus the standalone algebraic ticket & governance libraries (`lab/libticket.py`, `lab/libagreement.py`). See [**Why C++20 & Complete Benchmarks**](cpp-and-benchmarks.md) for full methodology, profiling gates, and numbers.
+Validated end-to-end across 5 production kernels (rates/unit conversion, shift/DST intervals, geofence indexing, batch AP matching, and polyline thinning — ASan/UBSan/TSan + 0-import standalone `.wasm` green) plus the standalone algebraic ticket & governance libraries (`lab/libticket.py`, `lab/libagreement.py`). See [**Why C++20 & Complete Benchmarks**](cpp-and-benchmarks.md) for full methodology, profiling gates, and numbers.

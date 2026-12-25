@@ -435,7 +435,7 @@ _DENY_MEMBERSHIP_RX = re.compile(
     r"|\b(?:FORBIDDEN|DENY|BLOCKED|BLACKLIST)_[A-Z0-9_]+\s*\.\s*(?:has|includes|match|search|test|contains)\s*\()",
 )
 _ALLOW_LIST_ENFORCE_RX = re.compile(r"\b(?:allowedSet|allow_?list|ALLOWED_[A-Z0-9_]+|not\s+in\s+allowed|!allowed)\b", re.IGNORECASE)
-_ANCHORED_REMOTE_RX = re.compile(r"/(?:\\/|[^/\n])*?(?:github|gitlab|bitbucket|seandgrady|seagrady)(?:\\/|[^/\n])*?\(\\\.git\)\?\$/")
+_ANCHORED_REMOTE_RX = re.compile(r"/(?:\\/|[^/\n])*?(?:github|gitlab|bitbucket)(?:\\/|[^/\n])*?\(\\\.git\)\?\$/")
 _ON_DATA_RX = re.compile(r"\.on\(\s*['\"]data['\"]")
 _STREAM_HALT_RX = re.compile(r"\.(?:pause|destroy)\s*\(")
 

@@ -10,7 +10,7 @@ ARM64 `.text` / WebAssembly binary section analyzers:
   Space 3 — Binary         (Object `.o` `.text` words/bytes, `.dylib`/`.so`, `.wasm` sections,
                             optional CPython bytecode `.pyc`)
 
-Designed as the single canonical driver (`python -m lab.gex_3space --lib-dir <path>`)
+Designed as the single canonical driver (`python -m lab.spectroscopy_3space --lib-dir <path>`)
 so downstream repos never duplicate report scripts or hardcode local checkout paths.
 Self-contained (no dependency on untracked lab scripts).
 """
@@ -685,7 +685,7 @@ def format_report(report: Mapping[str, Any]) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m lab.gex_3space",
+        prog="python -m lab.spectroscopy_3space",
         description="Unified Prism 3-Space Spectroscopy Driver (C/C++ Source -> ASM/WAT -> Native/WASM Binary).",
     )
     parser.add_argument("--lib-dir", required=True, type=Path, help="Path to native library directory.")

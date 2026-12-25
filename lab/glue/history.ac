@@ -1,0 +1,6 @@
+domain sensors
+law past
+    for a in [false, true]
+    for b in [false, true]
+    where a == b
+    expect accept = a

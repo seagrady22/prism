@@ -13,7 +13,7 @@ Covers:
      - Auto N-Lambdaphone focusing on `ReplayArm(use_prism=True)` with empty `prism_paths`
      - Accurate `prism_available` telemetry in `driver_trace` across Claude, Agy, and Codex parsers
   4. `prism.cli`:
-     - ADR-0017 `GuardLedger` auto-discovery (`<repo>/.prism_hub/guard_ledger.json`), explicit
+     - `GuardLedger` auto-discovery (`<repo>/.prism_hub/guard_ledger.json`), explicit
        `--guard-ledger`, and fail-visible corrupt ledger reporting in `run_repo_xray`
      - `prism focus` CLI subcommand (`--json` and human table)
 """
@@ -58,12 +58,12 @@ def _build_haystack_dir(root: Path, *, decoy_count: int = 23) -> Path:
             encoding="utf-8",
         )
     # Relevant targets deliberately placed at `z_*` (past alphabetical cutoff!)
-    (root / "z_fuel").mkdir(parents=True, exist_ok=True)
-    (root / "z_fuel" / "attribution.py").write_text(
-        '"""Per-truck-day diesel gallon attribution across split shift job fields."""\n'
-        "def attribute_truck_day_fuel(total_gallons: float, job_field: str) -> dict[str, float]:\n"
-        "    parts = [p.strip() for p in job_field.split('/') if p.strip()]\n"
-        "    share = total_gallons / max(1, len(parts))\n"
+    (root / "z_alloc").mkdir(parents=True, exist_ok=True)
+    (root / "z_alloc" / "attribution.py").write_text(
+        '"""Per-shift compute unit attribution across split project fields."""\n'
+        "def attribute_shift_units(total_units: float, project_field: str) -> dict[str, float]:\n"
+        "    parts = [p.strip() for p in project_field.split('/') if p.strip()]\n"
+        "    share = total_units / max(1, len(parts))\n"
         "    return {p: round(share, 4) for p in parts}\n",
         encoding="utf-8",
     )
@@ -93,7 +93,7 @@ def test_mcp_prism_packet_auto_focuses_directory_and_enforces_denylist(tmp_path:
     raw_schema = json.dumps(tlist, separators=(",", ":"), ensure_ascii=False)
     assert len(raw_schema) / 4.0 < 1000
 
-    task = "fix diesel gallon fuel attribution splits and overnight shift clock cutoff"
+    task = "fix compute unit attribution splits and overnight shift clock cutoff"
     res = srv.tool_prism_packet({"paths": ["."], "task": task, "budget_tokens": 2500})
     assert res["ok"] is True
     assert "lambdaphone" in res
@@ -105,9 +105,9 @@ def test_mcp_prism_packet_auto_focuses_directory_and_enforces_denylist(tmp_path:
 
     # Both late-alphabet targets must be isolated despite 23 earlier alphabetical decoys
     files_joined = " ".join(res["files"])
-    assert "z_fuel/attribution.py" in files_joined
+    assert "z_alloc/attribution.py" in files_joined
     assert "z_dispatch/shift_clock.py" in files_joined
-    assert "z_fuel/attribution.py" in res["packet"]
+    assert "z_alloc/attribution.py" in res["packet"]
     assert "z_dispatch/shift_clock.py" in res["packet"]
     assert "# focus: N-Lambdaphone" in res["packet"]
 
@@ -126,13 +126,13 @@ def test_mcp_prism_packet_focus_top_k_opt_in_opt_out_fallback_and_modes(tmp_path
         "a_sub_00/decoy_00.py",
         "a_sub_01/decoy_01.py",
         "a_sub_02/decoy_02.py",
-        "z_fuel/attribution.py",
+        "z_alloc/attribution.py",
         "z_dispatch/shift_clock.py",
     ]
     narrow = srv.tool_prism_packet(
         {
             "paths": explicit,
-            "task": "fuel attribution gallons and overnight shift clock cutoff",
+            "task": "compute unit attribution and overnight shift clock cutoff",
             "focus_top_k": 2,
             "budget_tokens": 2000,
         }
@@ -147,7 +147,7 @@ def test_mcp_prism_packet_focus_top_k_opt_in_opt_out_fallback_and_modes(tmp_path
     opt_out = srv.tool_prism_packet(
         {
             "paths": ["."],
-            "task": "fuel attribution gallons",
+            "task": "compute unit attribution",
             "focus_top_k": 0,
             "budget_tokens": 4000,
         }
@@ -172,7 +172,7 @@ def test_mcp_prism_packet_focus_top_k_opt_in_opt_out_fallback_and_modes(tmp_path
     gran = srv.tool_prism_packet(
         {
             "paths": ["."],
-            "task": "diesel gallon fuel attribution",
+            "task": "compute unit shift attribution",
             "mode": "granular",
             "focus_top_k": 2,
             "budget_tokens": 1200,
@@ -206,7 +206,7 @@ def test_mcp_prism_packet_focus_top_k_opt_in_opt_out_fallback_and_modes(tmp_path
 
 def test_tag_team_auto_focuses_large_directory_and_supports_opt_out(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = _build_haystack_dir(tmp_path / "tt_repo")
-    task = "fix diesel gallon fuel attribution and overnight shift clock cutoff"
+    task = "fix compute unit attribution and overnight shift clock cutoff"
 
     # Without N-Lambdaphone, max_files=4 on "." would only take a_sub_00..03!
     plan = plan_tag_team(repo, ["."], task, workers=2, max_files=4)
@@ -214,7 +214,7 @@ def test_tag_team_auto_focuses_large_directory_and_supports_opt_out(tmp_path: Pa
     assert plan.lambdaphone_focus["scanned_files"] == 25
     assert plan.total_files <= 4
     owned = {p for w in plan.workers for p in w.owned_paths}
-    assert any("z_fuel/attribution.py" in p for p in owned)
+    assert any("z_alloc/attribution.py" in p for p in owned)
     assert any("z_dispatch/shift_clock.py" in p for p in owned)
     assert "lambdaphone_focus" in plan.to_dict()
     assert "Focus:   N-Lambdaphone" in _format_plan_table(plan)
@@ -224,7 +224,7 @@ def test_tag_team_auto_focuses_large_directory_and_supports_opt_out(tmp_path: Pa
     assert plain.lambdaphone_focus == {}
     plain_owned = {p for w in plain.workers for p in w.owned_paths}
     assert any("a_sub_00/decoy_00.py" in p for p in plain_owned)
-    assert not any("z_fuel/attribution.py" in p for p in plain_owned)
+    assert not any("z_alloc/attribution.py" in p for p in plain_owned)
 
     # CLI exposes --focus / --no-focus cleanly
     rc = tag_team_main(["plan", "--root", str(repo), "--paths", ".", "--task", task, "--max-files", "4", "--json"])
@@ -377,7 +377,7 @@ def test_cli_xray_guard_ledger_wiring_and_prism_focus_subcommand(
         for s in dq_rep["scars"]["ast_defect_scars"]
     )
     rendered = format_xray_report(dq_rep)
-    assert "ADR-0017 Ledger" in rendered
+    assert "Guard Ledger" in rendered
     assert "data_filter_guard" in rendered
 
     # 3. Corrupt default ledger fails visibly instead of silently pretending it is absent
@@ -394,8 +394,8 @@ def test_cli_xray_guard_ledger_wiring_and_prism_focus_subcommand(
     assert focus_payload["hits"]
     assert focus_payload["hits"][0]["path"] == "z_dispatch/shift_clock.py"
 
-    rc_txt = cli_main(["focus", str(repo), "--task", "diesel gallon fuel attribution", "--top-k", "3", "--no-git"])
+    rc_txt = cli_main(["focus", str(repo), "--task", "compute unit shift attribution", "--top-k", "3", "--no-git"])
     assert rc_txt == 0
     txt_out = capsys.readouterr().out
     assert "PRISM FOCUS (N-Lambdaphone)" in txt_out
-    assert "z_fuel/attribution.py" in txt_out
+    assert "z_alloc/attribution.py" in txt_out

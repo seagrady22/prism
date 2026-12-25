@@ -3,7 +3,6 @@ message: "If you use Prism or reference its technical whitepaper or benchmarks, 
 type: software
 title: "Prism: Spectral Signal Processing, Physical Chemistry, and Density-Paged Periodic Prime Compression for Pre-LLM Code Intelligence"
 version: "0.21.0"
-date-released: "2026-12-18"
 authors:
   - family-names: "Grady"
     given-names: "Sean"

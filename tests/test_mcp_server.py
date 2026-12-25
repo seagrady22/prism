@@ -69,7 +69,7 @@ SAMPLE_CPP = '''#pragma once
 #include <cmath>
 #include <cstdint>
 
-namespace gex_demo {
+namespace geo_demo {
 
 struct Point2D {
     double x;
@@ -104,7 +104,7 @@ private:
     bool has_last_{false};
 };
 
-}  // namespace gex_demo
+}  // namespace geo_demo
 '''
 
 SAMPLE_MD = '''# Process & Architecture Overview
@@ -262,7 +262,7 @@ def test_subprocess_e2e_all_five_tools_and_protocol(tmp_path: Path) -> None:
                 "name": "prism_hydrate",
                 "arguments": {
                     "path": "include/route_core.hpp",
-                    "event_ids": ["include/route_core.hpp::gex_demo.RouteAccumulator.add_point"],
+                    "event_ids": ["include/route_core.hpp::geo_demo.RouteAccumulator.add_point"],
                 },
             },
         },
@@ -292,7 +292,7 @@ def test_subprocess_e2e_all_five_tools_and_protocol(tmp_path: Path) -> None:
                     "op": "delta",
                     "session_id": "sess_demo",
                     "hydrate_ids": ["src/pricing.py::compute_subtotal"],
-                    "focus_cue_ids": ["include/route_core.hpp::gex_demo.squared_distance"],
+                    "focus_cue_ids": ["include/route_core.hpp::geo_demo.squared_distance"],
                     "note": "Verify rounding before tax.",
                 },
             },
@@ -386,7 +386,7 @@ def test_subprocess_e2e_all_five_tools_and_protocol(tmp_path: Path) -> None:
     assert "## src/pricing.py" in skel_data["skeleton"]
     assert "::compute_invoice_total" in skel_data["skeleton"]
     assert "## include/route_core.hpp" in skel_data["skeleton"]
-    assert "::gex_demo.RouteAccumulator.add_point" in skel_data["skeleton"]
+    assert "::geo_demo.RouteAccumulator.add_point" in skel_data["skeleton"]
     assert "# PRISM SKELETON:" in skel_data["skeleton"]
 
     # 5. prism_hydrate Python — byte-exact check
@@ -1068,7 +1068,7 @@ def test_large_markdown_toc_and_default_max_tokens_cap(tmp_path: Path) -> None:
     for i in range(45):
         sections.append(
             f"## Section {i}: Vendor Audit Rule {i}\n\n"
-            + (f"Detailed AP reconciliation evidence line {i} covering Foundation invoices and tickets.\n" * 14)
+            + (f"Detailed AP reconciliation evidence line {i} covering ERP invoices and ledger entries.\n" * 14)
             + "\n"
         )
     big_md = repo / "docs" / "ap.md"
@@ -1141,7 +1141,7 @@ def test_prism_hydrate_cpp_short_names_missing_ids_and_large_container_guard(tmp
     (repo / "include").mkdir(parents=True)
     # Build a C++ namespace > 3,000 tokens with many child functions
     fn_blocks = [
-        "#pragma once\n#include <cstdint>\n\nnamespace gex::gps_route {\n\n",
+        "#pragma once\n#include <cstdint>\n\nnamespace geo::route_math {\n\n",
         "inline int find_silences(int n) noexcept {\n    return n * 2;\n}\n\n",
     ]
     for i in range(60):
@@ -1153,7 +1153,7 @@ def test_prism_hydrate_cpp_short_names_missing_ids_and_large_container_guard(tmp
             f"    return dlat * dlat + dlon * dlon;\n"
             f"}}\n\n"
         )
-    fn_blocks.append("}  // namespace gex::gps_route\n")
+    fn_blocks.append("}  // namespace geo::route_math\n")
     hpp_src = "".join(fn_blocks)
     (repo / "include" / "route_core.hpp").write_text(hpp_src, encoding="utf-8")
 
@@ -1163,25 +1163,25 @@ def test_prism_hydrate_cpp_short_names_missing_ids_and_large_container_guard(tmp
     res = srv.tool_prism_hydrate(
         {
             "path": "include/route_core.hpp",
-            "event_ids": ["find_silences", "gex.gps_route"],
+            "event_ids": ["find_silences", "geo.route_math"],
         }
     )
     assert res["ok"] is True and res["partial"] is False
     assert len(res["spans"]) == 1
-    assert res["spans"][0]["event_id"] == "include/route_core.hpp::gex.gps_route.find_silences"
+    assert res["spans"][0]["event_id"] == "include/route_core.hpp::geo.route_math.find_silences"
     assert "return n * 2;" in res["spans"][0]["source"]
     assert len(res["guarded_containers"]) == 1
     gc = res["guarded_containers"][0]
-    assert gc["event_id"] == "include/route_core.hpp::gex.gps_route"
+    assert gc["event_id"] == "include/route_core.hpp::geo.route_math"
     assert gc["tokens"] > LARGE_CONTAINER_TOKENS
     assert gc["child_count"] >= 60
-    assert "include/route_core.hpp::gex.gps_route.find_silences" in gc["child_event_ids"]
+    assert "include/route_core.hpp::geo.route_math.find_silences" in gc["child_event_ids"]
 
     # 2. allow_large=True explicitly hydrates the whole container byte-exact
     res_big = srv.tool_prism_hydrate(
         {
             "path": "include/route_core.hpp",
-            "event_ids": ["gex.gps_route"],
+            "event_ids": ["geo.route_math"],
             "allow_large": True,
         }
     )

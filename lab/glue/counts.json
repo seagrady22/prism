@@ -1,0 +1,147 @@
+{
+  "learned": {
+    "continuous": [
+      "max",
+      [
+        "-",
+        "b",
+        [
+          "+",
+          "a",
+          "1"
+        ]
+      ],
+      359
+    ],
+    "cuts": [
+      "sum",
+      [
+        "//",
+        [
+          "-",
+          "b",
+          [
+            "+",
+            "a",
+            "1"
+          ]
+        ],
+        "d"
+      ],
+      94279
+    ],
+    "post": [
+      [
+        "-",
+        "x",
+        [
+          "min",
+          "x",
+          [
+            "-",
+            "d",
+            "1"
+          ]
+        ]
+      ],
+      1072
+    ],
+    "total": [
+      "sum",
+      [
+        "-",
+        "b",
+        [
+          "+",
+          "a",
+          "1"
+        ]
+      ],
+      358
+    ],
+    "training": 1792
+  },
+  "sensors": {
+    "left": [
+      "either",
+      "second"
+    ],
+    "minimum": [
+      "q2",
+      "q3"
+    ],
+    "right": [
+      "both",
+      "either",
+      "first",
+      "second"
+    ]
+  },
+  "tables": {
+    "fixed_2_adaptive_2": 972,
+    "fixed_3_adaptive_2": 672,
+    "fixed_3_adaptive_3": 176
+  },
+  "windows": {
+    "endpoints": {
+      "cases": 96512,
+      "cost_changed": 36127,
+      "single_cost_changed": 645,
+      "single_or_empty": 3240,
+      "stop_changed": 20980
+    },
+    "shortest": {
+      "1": [
+        3,
+        [
+          1
+        ],
+        2
+      ],
+      "2": [
+        5,
+        [
+          1,
+          3
+        ],
+        3
+      ],
+      "3": [
+        7,
+        [
+          1,
+          3,
+          5
+        ],
+        4
+      ],
+      "4": [
+        9,
+        [
+          1,
+          3,
+          5,
+          7
+        ],
+        5
+      ],
+      "5": [
+        11,
+        [
+          1,
+          3,
+          5,
+          7,
+          9
+        ],
+        6
+      ]
+    },
+    "totals": {
+      "interior_cases": 901120,
+      "interior_nontrivial": 65488,
+      "interior_positive_budgets": 401372,
+      "window_cases": 1097724
+    }
+  }
+}

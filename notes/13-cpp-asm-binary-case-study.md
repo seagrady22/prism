@@ -8,7 +8,7 @@
 
 ## 1. Hypothesis & Experimental Setup
 
-Earlier Prism experiments (`Note 00`, `Note 06`, and GEX rabbit-hole analysis) showed that explicit boundary density (`BND`: types, contracts, schemas, limits) strongly stabilizes high-level code. C++ is the cleanest laboratory in computer science for testing what happens to those boundaries as a program lowers through **three distinct physical spaces**:
+Earlier Prism experiments (`Note 00`, `Note 06`, and rabbit-hole analysis) showed that explicit boundary density (`BND`: types, contracts, schemas, limits) strongly stabilizes high-level code. C++ is the cleanest laboratory in computer science for testing what happens to those boundaries as a program lowers through **three distinct physical spaces**:
 
 ```mermaid
 flowchart LR
@@ -137,7 +137,7 @@ Not all runtime bounds add cost. Because `std::string_view` carries an explicit 
 
 ## 5. Follow-Up Experiment: Real Python Kernel → Untyped Cython → Ratcheted Cython → Native C++20
 
-To test whether the same three-space compression holds when lowering an existing **real untyped Python billing kernel** (unit-conversion & Shewchuk `ExactSum` from GEX's `gex/billing/bid_control.py`, `100,000` calls, verified to `1e-12` numerical parity `1,625,000.00` across all 4 engines), we compiled the verbatim kernel through four stages on Apple Clang 17 (`arm64`, `-O2`):
+To test whether the same three-space compression holds when lowering an existing **real untyped Python rate-conversion kernel** (unit-conversion & Shewchuk `ExactSum`, `100,000` calls, verified to `1e-12` numerical parity `1,625,000.00` across all 4 engines), we compiled the verbatim kernel through four stages on Apple Clang 17 (`arm64`, `-O2`):
 
 | Stage | Src Bytes | Prism `BND%` | Cython Yellow Lines | Generated C++ | ARM64 ASM Insns | Binary `.text` | `H_byte` | ARM64 `P4` Peak | Time (`100k` calls) | Speedup |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -167,13 +167,13 @@ Two overarching architectural principles follow directly from these measurements
 
 ---
 
-## 7. Production Pilot Validation: 4-ISA Space-3 Ladder & Seam Granularity (`libgex_billing` & `libgex_hours`)
+## 7. Production Pilot Validation: 4-ISA Space-3 Ladder & Seam Granularity (`libkern_rates` & `libkern_shifts`)
 
-*Date: 2026-12-11 · Verified on real GEX production kernels (`gex/billing/bid_control.py`, `135/135` pytest oracle + `19,663` differential pairs; and `gex/billing/hours.py`, `194 passed, 15 xfailed` pytest oracle; Apple Clang `17.0.0`, Emscripten `7.0.5`, Node `v23.11.0`, ASan+UBSan+TSan clean).*
+*Date: 2026-12-11 · Verified on production rate-conversion (`135/135` pytest oracle + `19,663` differential pairs) and shift/DST (`194 passed, 15 xfailed` pytest oracle) kernels; Apple Clang `17.0.0`, Emscripten `7.0.5`, Node `v23.11.0`, ASan+UBSan+TSan clean.*
 
-Extending Section 5 from a single micro-benchmark to full production C++20 modules — compiling the **exact same `bid_control_cabi.cpp` translation unit** to both **Native ARM64** and **Standalone WebAssembly (`-sSTANDALONE_WASM=1 --no-entry`, zero JS glue)** — completes Prism's **4-ISA Space-3 ladder**:
+Extending Section 5 from a single micro-benchmark to full production C++20 modules — compiling the **exact same `rates_cabi.cpp` translation unit** to both **Native ARM64** and **Standalone WebAssembly (`-sSTANDALONE_WASM=1 --no-entry`, zero JS glue)** — completes Prism's **4-ISA Space-3 ladder**:
 
-| Space-3 Target (`bid_control` 100k workload, exact `1,625,000.00` parity) | Space-1 `BND%` | Space-2 `BND%` | Space-3 Bytes | Shannon `H_byte` | Period-4 Peak (`P4`) | 100k Time | Speedup vs. Python |
+| Space-3 Target (rate-conversion 100k workload, exact `1,625,000.00` parity) | Space-1 `BND%` | Space-2 `BND%` | Space-3 Bytes | Shannon `H_byte` | Period-4 Peak (`P4`) | 100k Time | Speedup vs. Python |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **1. CPython `.pyc` bytecode** *(Pure Python oracle)* | `5.5%` | — | `1,306 B` | `4.82 b/B` | `0.88×` *(2B wordcode)* | `248.02 ms` | `1.0×` |
 | **2. Standalone WASM `.wasm`** *(Emscripten `-O2`, Node V8)* | `18.0%` | `0.2%` *(WAT)* | `11,799 B` code (`13.4–14.5 KB` total) | `5.15 b/B` (`5.39` total) | **`0.76×`** *(`0.64×` total — LEB128)* | `16.25 ms` | **`15.3×`** |
@@ -186,8 +186,8 @@ Extending Section 5 from a single micro-benchmark to full production C++20 modul
 ### Three Validated Pilot Laws
 1. **ISA Crystal Dissolution (`60.56× → 0.64×`):** Compiling the exact same C++20 source from fixed 32-bit ARM64 words to variable-length LEB128 WebAssembly dissolves the period-4 crystal spike **`95×`** and lowers byte entropy (`6.33 → 5.15 b/B`) while preserving `BND` evaporation (`18.0% → 0.2% → 0.0%`) and `15.3×` speedup in JS with zero glue code.
 2. **Seam Granularity + Enum Ratcheting (`1.39× → 1,378×` from Python):** Never cross Python↔C inside a scalar `for`-loop. Passing pre-ratcheted `uint8_t` domain codes (`bytearray`) + `array.array('d')` buffers in **one** zero-copy `std::span` FFI call eliminates `99.9%` of marshaling overhead and achieves `0.180 ms` (8T) directly from Python without requiring Cython.
-3. **Second & Third Production Pilot Confirmations (`libgex_hours` & `libgex_gps`):**
-   - **`libgex_hours`** (`gex/billing/hours.py`, `194 passed / 15 xfailed`, Prism `lab.knobs` compressed reads `2.13×`: `18,301 → 8,576` tokens): `100,000` overlapping shifts cut from **`1,006.23 ms` (Pure Python) → `10.00 ms` (1T, `100.6×`) → `1.62 ms` (8T, `619.8×`, exact parity sum `850,003.75`)** with automatic pure-Python fallback.
-   - **`libgex_gps`** (`gex/gps/{polygon,geometry,mileage,fence_events}.py`, `344/344` pytest native + fallback): `100,000` GPS fixes × `20` geofences (`49,477` hits, checksum `6665288`) dropped from **`2,244.95 ms` (Pure Python) → `7.12 ms` (1T batch, `315.3×`) → `6.84 ms` (Standalone `31.7 KB` `.wasm` in V8, `328.3×`) → `1.054 ms` (8T batch, `2,129.9×`)**, reconfirming ARM64 crystal density (`H_byte = 6.56 b/B`, `P4 = 115.68×`) vs. WASM Code crystal dissolution (`H_byte = 5.13 b/B`, `P4 = 0.89×`, `130×` drop).
+3. **Second & Third Production Pilot Confirmations (`libkern_shifts` & `libkern_geo`):**
+   - **`libkern_shifts`** (`194 passed / 15 xfailed`, Prism `lab.knobs` compressed reads `2.13×`: `18,301 → 8,576` tokens): `100,000` overlapping shifts cut from **`1,006.23 ms` (Pure Python) → `10.00 ms` (1T, `100.6×`) → `1.62 ms` (8T, `619.8×`, exact parity sum `850,003.75`)** with automatic pure-Python fallback.
+   - **`libkern_geo`** (geofence polygon/geometry/mileage/events, `344/344` pytest native + fallback): `100,000` fixes × `20` geofences (`49,477` hits, checksum `6665288`) dropped from **`2,244.95 ms` (Pure Python) → `7.12 ms` (1T batch, `315.3×`) → `6.84 ms` (Standalone `31.7 KB` `.wasm` in V8, `328.3×`) → `1.054 ms` (8T batch, `2,129.9×`)**, reconfirming ARM64 crystal density (`H_byte = 6.56 b/B`, `P4 = 115.68×`) vs. WASM Code crystal dissolution (`H_byte = 5.13 b/B`, `P4 = 0.89×`, `130×` drop).
 
 

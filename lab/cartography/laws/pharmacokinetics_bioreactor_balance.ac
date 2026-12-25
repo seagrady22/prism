@@ -1,0 +1,72 @@
+# Clinical Pharmacokinetics, Receptor Occupancy (Hill/Langmuir), First-Pass Bioavailability,
+# Circadian PK Phase Circle, Infusion Pump Clamping, q6h Dosing Schedule & Therapeutic Index.
+# Grounded in Rowland & Tozer Clinical Pharmacokinetics & Mass-Action Receptor Binding —
+# pure exact-rational Q exercising ALL SIX conservation classes simultaneously (7th full-6-class domain):
+#   1. Product (Q×)     : f_hepatic * cl_total = cl_hep, f_renal * cl_total = cl_ren,
+#                         odds_ratio * inv_odds = 1, theta_free * odds_ratio = theta_bound,
+#                         one_plus_osc * k_phase = osc_sin
+#   2. Affine (Q)       : f_hepatic + f_renal = 1, cl_hep + cl_ren = cl_total,
+#                         theta_bound + theta_free = 1, dev_clamped + dev_excess = dev_in,
+#                         one_plus_osc - osc_cos = 1
+#   3. Quadratic (Q²)   : osc_cos^2 + osc_sin^2 = 1
+#   4. Euclidean (mq+r) : 6 * dose_cycle + hr_in_cycle = hr_out
+#   5. Lattice (Z)      : hr_out - half_hr - prev_half_hr = 1
+#   6. Partition (B)    : is_therapeutic + is_toxic = 1
+domain pharmacokinetics_bioreactor_balance
+
+law clearance_pathway_partition
+    # Total systemic clearance splits exactly across hepatic and renal pathways: f_h + f_r = 1
+    for cl_h in [1, 2, 3, 4, 5]
+    for cl_r in [1, 2, 3, 4]
+    expect cl_hep = cl_h
+    expect cl_ren = cl_r
+    expect cl_total = cl_h + cl_r
+    expect f_hepatic = cl_h / (cl_h + cl_r)
+    expect f_renal = cl_r / (cl_h + cl_r)
+
+law receptor_mass_action_binding
+    # Langmuir / Hill (n=1) receptor occupancy theta = c / (c + kd), free = kd / (c + kd):
+    # Discovers mass-action ratio law theta_free * odds_ratio = theta_bound & theta_bound + theta_free = 1!
+    for conc in [1, 2, 3, 4, 5]
+    for kd in [1, 2, 3, 4]
+    expect theta_bound = conc / (conc + kd)
+    expect theta_free = kd / (conc + kd)
+    expect odds_ratio = conc / kd
+    expect inv_odds = kd / conc
+
+law circadian_pk_phase_circle
+    # Rational half-angle parameterization k = tan(omega * t / 2) of circadian dosing phase on S^1
+    for k in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect k_phase = k
+    expect osc_cos = (1 - k * k) / (1 + k * k)
+    expect osc_sin = (2 * k) / (1 + k * k)
+    expect one_plus_osc = 2 / (1 + k * k)
+
+law dosing_q6h_schedule_lattice
+    # Every-6-hour (q6h) clinical dosing schedule (Euclidean 6*q + r = hr) + integer half-hour lattice (Z)
+    for hr in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    expect hr_out = hr
+    expect dose_cycle = hr // 6
+    expect hr_in_cycle = hr % 6
+    expect half_hr = hr // 2
+    expect prev_half_hr = (hr - 1) // 2
+
+law infusion_rate_deviation_clamp
+    # Smart infusion pump dose-rate deviation limiter on [-40, +40] (knees -40 and +40 sit in empty space!)
+    for dev in [-70, -60, -50, -25, -10, 0, 10, 25, 50, 60, 70]
+    expect dev_in = dev
+    expect dev_clamped = -40 if dev <= -40 else (40 if dev >= 40 else dev)
+    expect dev_excess = dev + 40 if dev <= -40 else (dev - 40 if dev >= 40 else 0)
+
+law therapeutic_index_partition
+    # Binary safety partition against maximum tolerated dose (MTD)
+    for mtd in [1, 2, 3, 4, 5]
+    for dose in [1, 2, 3, 4, 5]
+    expect is_therapeutic = dose <= mtd
+    expect is_toxic = dose > mtd
+
+law plasma_target_window
+    # Symmetric therapeutic concentration window |err_c| <= half_win
+    for half_win in [1, 2, 3, 4]
+    for err_c in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect in_target_window = err_c <= half_win and -err_c <= half_win

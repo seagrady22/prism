@@ -53,7 +53,7 @@ POLE_PAIRS_6: tuple[tuple[str, str], ...] = (
     ("TRU", "ERR"),
 )
 
-DEFAULT_SIZE_FLOOR = 400         # GEX-5078 unity passthrough floor (do not split <= 400 tok)
+DEFAULT_SIZE_FLOOR = 400         # Unity passthrough floor (do not split <= 400 tok)
 DEFAULT_FIXED_POINT_PCT = 85.0   # Stop splitting when >= 85% concentrates into 1 sub-bin (P(B) ~ B)
 MAX_MEMO_ENTRIES = 256
 

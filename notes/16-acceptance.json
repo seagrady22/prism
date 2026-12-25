@@ -12,11 +12,11 @@
       {"id": "unknown", "units": ["TCY"], "scales": false, "expect": "blank"}
     ],
     "binding": {
-      "entry": "gex.billing.load_qty.per_load_qty",
+      "entry": "billing.load_qty.per_unit_qty",
       "fixed": {"is_tt": false},
-      "inputs": {"unit": "line_uom", "yard_allowance": "solo_tcy_rate", "scales": "uses_vendor_scales", "material_quantity": "material_default", "per_load": "qty_per_load", "measured": "lt_units", "outlier_cap": "outlier_cap"},
+      "inputs": {"unit": "line_uom", "yard_allowance": "base_vol_rate", "scales": "uses_vendor_scales", "material_quantity": "material_default", "per_load": "qty_per_unit", "measured": "measured_units", "outlier_cap": "outlier_cap"},
       "observations": ["quantity", "basis"],
-      "basis": {"allowance": "solo_rate", "measurement": "lt_units", "outlier": "lt_units_outlier", "one": "per_load_line", "material": "material_default", "fixed": "qty_per_load", "blank": "unset"}
+      "basis": {"allowance": "base_rate", "measurement": "measured_units", "outlier": "measured_units_outlier", "one": "per_unit_line", "material": "material_default", "fixed": "qty_per_unit", "blank": "unset"}
     }
   },
   "source_excerpt": {

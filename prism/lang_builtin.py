@@ -2212,7 +2212,7 @@ def _cpp_try_tag_decl(
         k += 1
     k = _cpp_skip_attributes(toks, k, limit)
 
-    # Collect tag name tokens before `:`, `{`, `;` (handles `GEX_API Widget final`, `Box<T*>`)
+    # Collect tag name tokens before `:`, `{`, `;` (handles `API_EXPORT Widget final`, `Box<T*>`)
     name_parts: list[str] = []
     while k < limit:
         t = toks[k]
@@ -2243,7 +2243,7 @@ def _cpp_try_tag_decl(
             continue
         return None
 
-    # Handle `GEX_API Widget` export macro before class/struct name
+    # Handle `API_EXPORT Widget` export macro before class/struct name
     if len(name_parts) >= 2 and "." not in name_parts:
         clean_name = name_parts[-1]
     else:

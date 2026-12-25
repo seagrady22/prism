@@ -1,0 +1,89 @@
+# Materials Science, Metallurgy & Alloy Phase Thermodynamics:
+# Gibbs Phase Rule (F + P - C = 2), Binary Alloy Lever Rule, Voigt-Reuss Elastic Composite Bounds,
+# Hyperbolic Crystal Dislocation Elasticity (cosh^2 - sinh^2 = 1), Elastic-Plastic Yield Clamp,
+# and FCC {111}<110> 12-Slip-System Octahedral Lattice.
+# Grounded in Gibbs Phase Thermodynamics, Callister Materials Science & Voigt-Reuss-Hill Bounds —
+# pure exact-rational Q exercising ALL SIX conservation classes simultaneously (12th full-6-class domain):
+#   1. Product (Q×)     : e_voigt * e_reuss = e1_out * e2_out (AM*HM = GM^2 composite bound!),
+#                         phase_ratio * inv_phase_ratio = 1, w_beta * phase_ratio = w_alpha,
+#                         hyp_exp_pos * hyp_exp_neg = 1
+#   2. Affine (Q)       : deg_f_full + p_phases_out - c_comp_out = 2 (Gibbs Phase Rule!),
+#                         deg_f_full - deg_f_cond = 1,
+#                         w_alpha + w_beta = 1 (Alloy Lever Rule!),
+#                         hyp_cosh + hyp_sinh - hyp_exp_pos = 0,
+#                         hyp_cosh - hyp_sinh - hyp_exp_neg = 0,
+#                         sigma_elastic + sigma_plastic - sigma_applied = 0
+#   3. Quadratic (Q²)   : hyp_cosh^2 - hyp_sinh^2 = 1 (hyperbolic dislocation/Minkowski manifold!)
+#   4. Euclidean (mq+r) : 12 * slip_cycle + slip_system = step_out (12 FCC {111}<110> slip systems!)
+#   5. Lattice (Z)      : step_out - matrix_half - twin_half = 1
+#   6. Partition (B)    : is_ductile + is_brittle = 1
+domain materials_gibbs_lever_crystal
+
+law gibbs_phase_rule_degrees_of_freedom
+    # Gibbs Phase Rule: F = C - P + 2 (full T,P equilibrium) and F_cond = C - P + 1 (constant P)
+    for c_comp in [1, 2, 3, 4, 5]
+    for p_phases in [1, 2, 3, 4]
+    expect c_comp_out = c_comp
+    expect p_phases_out = p_phases
+    expect deg_f_full = c_comp - p_phases + 2
+    expect deg_f_cond = c_comp - p_phases + 1
+
+law binary_alloy_lever_rule
+    # Two-phase alloy mass fractions over tie-line lever arms (d_alpha, d_beta) > 0:
+    # w_alpha + w_beta = 1, phase_ratio * inv_phase_ratio = 1, w_beta * phase_ratio = w_alpha
+    for d_alpha in [1, 2, 3, 4, 5]
+    for d_beta in [1, 2, 3, 4]
+    expect w_alpha = d_alpha / (d_alpha + d_beta)
+    expect w_beta = d_beta / (d_alpha + d_beta)
+    expect phase_ratio = d_alpha / d_beta
+    expect inv_phase_ratio = d_beta / d_alpha
+
+law voigt_reuss_composite_bounds
+    # Iso-strain (Voigt AM) and iso-stress (Reuss HM) elastic moduli of a 50/50 two-phase composite:
+    # Exact product identity E_voigt * E_reuss = E1 * E2; unobserved pole at e1 + e2 = 0!
+    for e1 in [1, 2, 3, 4, 5]
+    for e2 in [1, 2, 3, 4, 5]
+    expect e1_out = e1
+    expect e2_out = e2
+    expect e_voigt = (e1 + e2) / 2
+    expect e_reuss = (2 * e1 * e2) / (e1 + e2)
+
+law hyperbolic_dislocation_manifold
+    # Exact rational hyperbolic parameterization s > 1 (cosh^2 - sinh^2 = 1):
+    # Unobserved singularity at s = 0 sits cleanly in empty space!
+    for s in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    expect hyp_exp_pos = s
+    expect hyp_exp_neg = 1 / s
+    expect hyp_cosh = (s * s + 1) / (2 * s)
+    expect hyp_sinh = (s * s - 1) / (2 * s)
+
+law elastic_plastic_yield_clamp
+    # Symmetric +/-200 MPa elastic-perfectly-plastic yield clamp (knees -200 and +200 sit in empty space!)
+    # Conserves elastic stress + plastic residual = applied stress.
+    for stress in [-360, -280, -240, -140, -60, 0, 60, 140, 240, 280, 360]
+    expect sigma_applied = stress
+    expect sigma_elastic = -200 if stress <= -200 else (200 if stress >= 200 else stress)
+    expect sigma_plastic = stress + 200 if stress <= -200 else (stress - 200 if stress >= 200 else 0)
+
+law fcc_twelve_slip_system_lattice
+    # Face-Centered Cubic (Cu, Al, Ni, Au) 12 octahedral {111}<110> slip systems (12*q + r = step)
+    # plus matrix/twin half-step parity lattice (Z).
+    for step in [0, 1, 5, 11, 12, 13, 17, 23, 24, 25, 29, 35, 36, 37, 41, 47]
+    expect step_out = step
+    expect slip_cycle = step // 12
+    expect slip_system = step % 12
+    expect matrix_half = step // 2
+    expect twin_half = (step - 1) // 2
+
+law ductile_brittle_transition_partition
+    # Binary ductile-to-brittle temperature transition (DBTT) partition
+    for t_dbtt in [1, 2, 3, 4, 5]
+    for t_serv in [1, 2, 3, 4, 5]
+    expect is_ductile = t_serv >= t_dbtt
+    expect is_brittle = t_serv < t_dbtt
+
+law astm_grain_tolerance_band
+    # Symmetric ASTM grain-size specification band |grain_err| <= grain_tol
+    for grain_tol in [1, 2, 3, 4]
+    for grain_err in [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+    expect within_astm_spec = grain_err <= grain_tol and -grain_err <= grain_tol

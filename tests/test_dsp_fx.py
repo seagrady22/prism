@@ -31,7 +31,7 @@ import ctypes
 
 def flat_label(name: str) -> str:
     """Linear formatter with zero branches or mutations."""
-    prefix = "GEX"
+    prefix = "APP"
     mid = name.strip()
     suffix = "OK"
     out = f"{prefix}-{mid}-{suffix}"
@@ -47,7 +47,7 @@ def dangerous_ffi_commit(rows: list[dict], lib_handle: object, dry_run: bool = F
     for row in rows:
         if row.get("amount", 0) < 0:
             raise ValueError("negative amount")
-        if dry_run or os.environ.get("GEX_DRY_RUN"):
+        if dry_run or os.environ.get("APP_DRY_RUN"):
             continue
         assert row.get("job_id"), "missing job_id"
         if ctypes.c_void_p(0).value is None:
@@ -180,8 +180,8 @@ def test_cross_adaptive_unmask_notches_colliding_companion_band() -> None:
         f"def companion_fn_{i}(y: int) -> int:\n    val = y + {i}\n    return val * 3 + {i}\n"
         for i in range(10)
     )
-    evs_a = extract_skeleton(src_a, "gex/billing/primary.py")
-    evs_b = extract_skeleton(src_b, "gex/billing/companion.py")
+    evs_a = extract_skeleton(src_a, "app/billing/primary.py")
+    evs_b = extract_skeleton(src_b, "app/billing/companion.py")
     items = [CompressedEvent(ev, "full", ev.raw_tokens, "multiband_fit") for ev in (*evs_a, *evs_b)]
     comp = CompressedSkeleton(
         events=tuple(items),
@@ -194,7 +194,7 @@ def test_cross_adaptive_unmask_notches_colliding_companion_band() -> None:
     )
     unmasked, info = apply_cross_adaptive_unmask(
         comp,
-        anchor_path="gex/billing/primary.py",
+        anchor_path="app/billing/primary.py",
         task="fix primary_fn_0",
         collision_floor_tokens=80,
     )
@@ -202,8 +202,8 @@ def test_cross_adaptive_unmask_notches_colliding_companion_band() -> None:
     assert info["tokens_unmasked"] > 0
     assert info["colliding_bands"]
     # Dominant anchor file stays untouched while companion colliding band gets notched
-    assert all(ce.mode == "full" for ce in unmasked.events if ce.event.path == "gex/billing/primary.py")
-    assert any(ce.reason == "unmask_notch" for ce in unmasked.events if ce.event.path == "gex/billing/companion.py")
+    assert all(ce.mode == "full" for ce in unmasked.events if ce.event.path == "app/billing/primary.py")
+    assert any(ce.reason == "unmask_notch" for ce in unmasked.events if ce.event.path == "app/billing/companion.py")
 
 
 # ---------------------------------------------------------------------------

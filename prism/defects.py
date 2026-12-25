@@ -378,7 +378,7 @@ def scan_python_defects(
 
     When `guard_ledger` (`prism.guard_tallies.GuardLedger`) is provided, any suppression
     rule marked disqualified (`contradicted > confirmed`) is refused so it cannot silence
-    findings (ADR-0017 fail-toward-visible-error invariant).
+    findings (fail-toward-visible-error invariant).
     """
     eligible = [
         (path, src)
@@ -430,11 +430,16 @@ def scan_python_defects(
     return out[:max_findings]
 
 
-def _extract_numeric_lit(expr: ast.expr) -> float | None:
+def _extract_numeric_lit(expr: ast.expr) -> int | Fraction | None:
     """Return an exact finite numeric literal value (excluding bool!) or None."""
-    if isinstance(expr, ast.Constant) and type(expr.value) in (int, float):
-        v = float(expr.value)
-        return v if v == v and abs(v) != float("inf") else None
+    from fractions import Fraction
+
+    if isinstance(expr, ast.Constant):
+        if type(expr.value) is int:
+            return expr.value
+        if type(expr.value) is float:
+            v = expr.value
+            return Fraction(v) if (v == v and abs(v) != float("inf")) else None
     if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.USub, ast.UAdd)):
         inner = _extract_numeric_lit(expr.operand)
         if inner is not None:
@@ -463,22 +468,163 @@ def _is_bool_lit(expr: ast.expr) -> bool:
     return isinstance(expr, ast.Constant) and type(expr.value) is bool
 
 
-def _single_var_bound(node: ast.Compare) -> tuple[str, str, float] | None:
-    """Extract `(var_dump, op_dir, bound)` for a simple 2-operand numeric comparison on one variable."""
+def _single_var_bound(node: ast.Compare) -> tuple[str, str, int | Any] | None:
+    """Extract `(var_dump, op_dir, bound)` for a simple 2-operand numeric comparison on one pure variable."""
     if len(node.ops) != 1 or len(node.comparators) != 1:
         return None
     lhs, op, rhs = node.left, node.ops[0], node.comparators[0]
     if not isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
         return None
     r_num = _extract_numeric_lit(rhs)
-    if r_num is not None and isinstance(lhs, (ast.Name, ast.Attribute)):
+    if r_num is not None and isinstance(lhs, (ast.Name, ast.Attribute)) and _is_pure_condition(lhs):
         tag = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}[type(op)]
         return ast.dump(lhs), tag, r_num
     l_num = _extract_numeric_lit(lhs)
-    if l_num is not None and isinstance(rhs, (ast.Name, ast.Attribute)):
+    if l_num is not None and isinstance(rhs, (ast.Name, ast.Attribute)) and _is_pure_condition(rhs):
         tag = {ast.Lt: ">", ast.LtE: ">=", ast.Gt: "<", ast.GtE: "<="}[type(op)]
         return ast.dump(rhs), tag, l_num
     return None
+
+
+def _is_pure_condition(expr: ast.expr) -> bool:
+    """Return True if a boolean guard expression contains no calls, walrus ops, awaits, or yields."""
+    for sub in ast.walk(expr):
+        if isinstance(sub, (ast.Call, ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)):
+            return False
+    return True
+
+
+def _walk_finally_escapes(stmts: Sequence[ast.stmt], *, in_loop: bool = False) -> list[tuple[int, str]]:
+    """Find `return`, or loop-escaping `break`/`continue`, directly inside a `finally:` block."""
+    escapes: list[tuple[int, str]] = []
+    for st in stmts:
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(st, ast.Return):
+            escapes.append((st.lineno, "return"))
+        elif isinstance(st, (ast.Break, ast.Continue)) and not in_loop:
+            escapes.append((st.lineno, "break" if isinstance(st, ast.Break) else "continue"))
+        elif isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
+            escapes.extend(_walk_finally_escapes(st.body, in_loop=True))
+            escapes.extend(_walk_finally_escapes(st.orelse, in_loop=in_loop))
+        elif isinstance(st, ast.If):
+            escapes.extend(_walk_finally_escapes(st.body, in_loop=in_loop))
+            escapes.extend(_walk_finally_escapes(st.orelse, in_loop=in_loop))
+        elif isinstance(st, (ast.With, ast.AsyncWith)):
+            escapes.extend(_walk_finally_escapes(st.body, in_loop=in_loop))
+        elif isinstance(st, ast.Try) or type(st).__name__ == "TryStar":
+            escapes.extend(_walk_finally_escapes(st.body, in_loop=in_loop))
+            for h in st.handlers:
+                escapes.extend(_walk_finally_escapes(h.body, in_loop=in_loop))
+            escapes.extend(_walk_finally_escapes(st.orelse, in_loop=in_loop))
+            escapes.extend(_walk_finally_escapes(st.finalbody, in_loop=in_loop))
+        elif hasattr(ast, "Match") and isinstance(st, ast.Match):
+            for c in st.cases:
+                escapes.extend(_walk_finally_escapes(c.body, in_loop=in_loop))
+    return escapes
+
+
+def _dotted_name(expr: ast.expr) -> str | None:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        base = _dotted_name(expr.value)
+        return f"{base}.{expr.attr}" if base else None
+    return None
+
+
+def _is_silent_handler_body(stmts: Sequence[ast.stmt]) -> bool:
+    for st in stmts:
+        if isinstance(st, ast.Pass):
+            continue
+        if isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant) and (
+            st.value.value is Ellipsis or isinstance(st.value.value, str)
+        ):
+            continue
+        return False
+    return True
+
+
+def _iter_direct_raises(stmts: Sequence[ast.stmt]) -> list[ast.Raise]:
+    out: list[ast.Raise] = []
+    stack: list[ast.stmt] = list(stmts)
+    while stack:
+        st = stack.pop()
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Try)) or type(st).__name__ == "TryStar":
+            continue
+        if isinstance(st, ast.Raise) and st.exc is not None:
+            out.append(st)
+        for ch in ast.iter_child_nodes(st):
+            if isinstance(ch, ast.stmt):
+                stack.append(ch)
+            elif hasattr(ast, "match_case") and isinstance(ch, ast.match_case):
+                stack.extend(ch.body)
+    return out
+
+
+def _is_provably_non_none(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Constant):
+        return expr.value is not None
+    if isinstance(expr, ast.Name):
+        return expr.id == "self"
+    return isinstance(
+        expr,
+        (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr, ast.Lambda,
+         ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
+    )
+
+
+def _walk_init_non_none_returns(stmts: Sequence[ast.stmt]) -> list[tuple[int, ast.expr]]:
+    bad: list[tuple[int, ast.expr]] = []
+    stack: list[ast.stmt] = list(stmts)
+    while stack:
+        st = stack.pop()
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(st, ast.Return) and st.value is not None and _is_provably_non_none(st.value):
+            bad.append((st.lineno, st.value))
+        for ch in ast.iter_child_nodes(st):
+            if isinstance(ch, ast.stmt):
+                stack.append(ch)
+            elif isinstance(ch, ast.ExceptHandler):
+                stack.extend(ch.body)
+            elif hasattr(ast, "match_case") and isinstance(ch, ast.match_case):
+                stack.extend(ch.body)
+    return bad
+
+
+_BUILTIN_EXC_ALIASES: dict[str, tuple[str, ...]] = {
+    "OSError": ("IOError", "EnvironmentError"),
+    "IOError": ("OSError", "EnvironmentError"),
+    "EnvironmentError": ("OSError", "IOError"),
+}
+
+
+def _exc_ancestors(
+    name: str,
+    local_bases: Mapping[str, Sequence[str]],
+    shadowed_names: set[str] | frozenset[str] = frozenset(),
+) -> set[str]:
+    import builtins as _builtins
+
+    out: set[str] = {name}
+    q: list[str] = [name]
+    while q:
+        cur = q.pop()
+        if cur not in shadowed_names:
+            bcls = getattr(_builtins, cur, None)
+            if isinstance(bcls, type) and issubclass(bcls, BaseException):
+                for base in bcls.__mro__:
+                    if issubclass(base, BaseException):
+                        for bname in (base.__name__, *_BUILTIN_EXC_ALIASES.get(base.__name__, ())):
+                            if bname not in out and bname not in shadowed_names:
+                                out.add(bname)
+                                q.append(bname)
+        for base_name in local_bases.get(cur, ()):
+            if base_name not in out:
+                out.add(base_name)
+                q.append(base_name)
+    return out
 
 
 def scan_boundary_defects(
@@ -487,11 +633,54 @@ def scan_boundary_defects(
     max_findings: int = 40,
     _ast_cache: dict[str, ast.Module | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Deterministic zero-false-positive AST scanner for numeric & sentinel boundary bugs."""
+    """Flag Python syntax that merits review at numeric and control-flow boundaries.
+
+    Findings are advisory. For example, a comparison with a boolean literal may
+    be intentional, and Python objects can customize their comparison behavior.
+
+    Distilled from Prism `.ac` empty-space probing and multi-language boundary audits.
+    Kept separate from Stage-3/Stage-4 native parity rules in `scan_python_defects`:
+      1. `nan_equality_or_order_comparison`: comparing against `float('nan')` / `math.nan`
+         (always False for ==/<=/</>=/> and always True for !=; use `math.isnan()`).
+      2. `bool_ordered_comparison`: ordered comparison (`<, <=, >, >=`) against literal
+         `True` or `False` (relies on `issubclass(bool, int)` coercion).
+      3. `inverted_numeric_clamp_or_range`: provably contradictory literal bounds in
+         `min(hi, max(lo, x))` (`lo > hi`), chained `lo <= x <= hi` (`lo > hi`),
+         conjunctive `x >= lo and x <= hi` (`lo > hi`), or dead allow-all `x < hi or x > lo` (`lo < hi`).
+      4. `shadowed_bool_after_int`: unreachable `elif isinstance(x, bool):` after unguarded
+         `if isinstance(x, int):` (because `issubclass(bool, int)` is True in Python).
+      5. `shadowed_except_handler`: unreachable `except SubError:` after an earlier broader
+         builtin/same-file exception class (`issubclass(sub, prev)`), duplicate exception name
+         in the same `except (E, E):` tuple, or bare `except:` in the same `try`.
+      6. `assert_always_true_tuple`: `assert (cond, msg)` with non-empty tuple and no message
+         (always truthy in Python; silently disables the assertion).
+      7. `duplicate_dict_literal_key`: duplicate constant literal keys in a dict literal
+         (including Python's `1 == True` / `0 == False` hash-collision trap; breaks map injectivity).
+      8. `is_literal_comparison`: `is` / `is not` identity comparison against non-bool/non-None
+         value literals (`int`, `float`, `str`, `bytes`); fails silently outside interning caches.
+      9. `return_or_break_in_finally`: `return`, `break`, or `continue` escaping a `finally:` block
+         silently swallows any active exception (PEP 765 exception-conservation violation).
+     10. `unraised_exception_instantiation`: standalone builtin `BaseException(...)` call as an
+         expression statement without `raise` silently drops the error guard.
+     11. `unreachable_duplicate_if_branch`: duplicate pure condition in an `if`/`elif` chain
+         creates a mathematically unreachable dead branch.
+     12. `identical_ternary_branches`: `a if cond else a` where both ternary branches have
+         identical ASTs (condition has zero effect on the result).
+     13. `literal_division_by_zero`: division or floor-division by literal `0` or `0.0`
+         (`x / 0`, `x // 0`; excludes `%` to avoid printf-style `fmt % 0` false positives).
+     14. `duplicate_boolop_operand`: duplicate pure side-effect-free operand inside the same
+         `and`/`or` expression (e.g. `a.x > 0 and a.x > 0` copy-paste guard omission).
+     15. `self_swallowed_raise_in_try`: raising an exception inside a multi-statement `try:` whose
+         first matching `except` handler is purely silent (`pass`/`...`) and catches it or a superclass.
+     16. `non_none_return_in_init`: returning `self` or a provably non-`None` literal/container
+         from `__init__` unconditionally raises `TypeError` at instantiation.
+     17. `irreflexive_self_comparison`: strict `x < x` or `x > x` on identical pure Name/Attribute
+         is `False` for ordinary numeric values (including IEEE-754 NaN).
+    """
     eligible = [
         (path, src)
         for path, src in sorted(sources_by_path.items())
-        if path.lower().endswith(SCANNED_SUFFIXES) and not _is_test_band(path)
+        if path.endswith(".py") and not _is_test_band(path)
     ]
     if not eligible or max_findings <= 0:
         return []
@@ -522,17 +711,50 @@ def scan_boundary_defects(
         else:
             try:
                 tree = ast.parse(src, filename=path)
-            except (SyntaxError, ValueError, RecursionError, MemoryError):
+            except (SyntaxError, ValueError):
                 if _ast_cache is not None:
                     _ast_cache[path] = None
                 continue
             if _ast_cache is not None:
                 _ast_cache[path] = tree
         lines = split_source_lines(src)
+        local_exc_bases: dict[str, list[str]] = {}
+        shadowed_exc_names: set[str] = set()
+        for _cn in ast.walk(tree):
+            if isinstance(_cn, ast.ClassDef):
+                local_exc_bases[_cn.name] = [b for b in (_dotted_name(x) for x in _cn.bases) if b]
+                shadowed_exc_names.add(_cn.name)
+            elif isinstance(_cn, ast.ImportFrom) and _cn.module != "builtins":
+                for al in _cn.names:
+                    shadowed_exc_names.add(al.asname or al.name)
+            elif isinstance(_cn, ast.Import):
+                for al in _cn.names:
+                    if al.asname:
+                        shadowed_exc_names.add(al.asname)
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Compare):
                 operands = [node.left, *node.comparators]
+                # 17. Strictly irreflexive self-comparison (`x < x` or `x > x` on identical pure Name/Attribute)
+                for a, op, b in zip(operands, node.ops, operands[1:]):
+                    if (
+                        isinstance(op, (ast.Lt, ast.Gt))
+                        and isinstance(a, (ast.Name, ast.Attribute))
+                        and isinstance(b, (ast.Name, ast.Attribute))
+                        and _is_pure_condition(a)
+                        and ast.dump(a) == ast.dump(b)
+                    ):
+                        op_sym = "<" if isinstance(op, ast.Lt) else ">"
+                        _emit(
+                            "irreflexive_self_comparison",
+                            "high",
+                            path,
+                            lines,
+                            node.lineno,
+                            f"Strict self-comparison (`x {op_sym} x`) is always False for ordered types and NaN (likely copy-paste bug)",
+                        )
+                        break
+                # 1. Explicit NaN comparison (`x == float('nan')`, `x < math.nan`, etc.)
                 if any(isinstance(op, (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in node.ops):
                     if any(_is_nan_expr(e) for e in operands):
                         _emit(
@@ -543,6 +765,7 @@ def scan_boundary_defects(
                             node.lineno,
                             "Comparison against NaN literal (`float('nan')` / `math.nan`) never matches; use `math.isnan()`",
                         )
+                # 2. Ordered comparison against boolean literal (`x < True`, `False <= y`)
                 for a, op, b in zip(operands, node.ops, operands[1:]):
                     if isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) and (_is_bool_lit(a) or _is_bool_lit(b)):
                         _emit(
@@ -554,6 +777,24 @@ def scan_boundary_defects(
                             "Ordered comparison (`<, <=, >, >=`) against boolean literal relies on `bool` inheriting `int`",
                         )
                         break
+                # 8. Identity comparison (`is` / `is not`) against value literal (`int`, `float`, `str`, `bytes`)
+                for a, op, b in zip(operands, node.ops, operands[1:]):
+                    if isinstance(op, (ast.Is, ast.IsNot)):
+                        lit_side = next(
+                            (s for s in (a, b) if isinstance(s, ast.Constant) and type(s.value) in (int, float, str, bytes)),
+                            None,
+                        )
+                        if lit_side is not None:
+                            _emit(
+                                "is_literal_comparison",
+                                "high",
+                                path,
+                                lines,
+                                node.lineno,
+                                f"Identity comparison (`is`/`is not`) against literal {lit_side.value!r} breaks outside interning caches; use `==`/`!=`",
+                            )
+                            break
+                # 3a. Chained literal range `lo <= x <= hi` (or `hi >= x >= lo`) with contradictory bounds
                 if len(node.ops) == 2:
                     op1, op2 = node.ops
                     v_left = _extract_numeric_lit(operands[0])
@@ -583,6 +824,25 @@ def scan_boundary_defects(
                                 )
 
             elif isinstance(node, ast.BoolOp) and len(node.values) >= 2:
+                # 14. Duplicate pure side-effect-free operand in the same `and`/`or` chain
+                seen_bool_ops: set[str] = set()
+                for part in node.values:
+                    if _is_pure_condition(part):
+                        dump_p = ast.dump(part)
+                        if dump_p in seen_bool_ops:
+                            op_name = "and" if isinstance(node.op, ast.And) else "or"
+                            _emit(
+                                "duplicate_boolop_operand",
+                                "high",
+                                path,
+                                lines,
+                                node.lineno,
+                                f"Duplicate pure operand inside `{op_name}` expression (likely copy-paste omission of second guard)",
+                            )
+                            break
+                        seen_bool_ops.add(dump_p)
+                # 3b/3c. Conjunctive unsatisfiable (`x >= lo and x <= hi` with lo > hi)
+                #        or disjunctive tautology (`x < hi or x > lo` with lo < hi) on same variable
                 bounds_by_var: dict[str, list[tuple[str, float]]] = {}
                 for part in node.values:
                     if isinstance(part, ast.Compare):
@@ -638,6 +898,7 @@ def scan_boundary_defects(
                 and len(node.args) == 2
                 and not node.keywords
             ):
+                # 3d. Nested constant clamp `min(hi, max(lo, x))` / `max(lo, min(hi, x))` with `lo > hi`
                 outer_op = node.func.id
                 inner_want = "max" if outer_op == "min" else "min"
                 outer_lit = None
@@ -670,6 +931,260 @@ def scan_boundary_defects(
                                 node.lineno,
                                 f"Inverted numeric clamp `{outer_op}(..., {inner_want}(...))` has lower bound {lo:g} > upper bound {hi:g} and collapses to constant {outer_lit:g}",
                             )
+
+            elif isinstance(node, ast.If):
+                # 4. Unreachable `elif isinstance(x, bool):` after unguarded `if isinstance(x, int):`
+                # 11. Unreachable duplicate pure condition in the same `if`/`elif` chain
+                chain: list[ast.If] = []
+                cur: ast.If | None = node
+                while cur is not None:
+                    chain.append(cur)
+                    cur = cur.orelse[0] if (len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If)) else None
+                if len(chain) >= 2:
+                    seen_int_vars: set[str] = set()
+                    seen_pure_conds: dict[str, int] = {}
+                    for br in chain:
+                        t = br.test
+                        if _is_pure_condition(t):
+                            dump_t = ast.dump(t)
+                            if dump_t in seen_pure_conds:
+                                _emit(
+                                    "unreachable_duplicate_if_branch",
+                                    "high",
+                                    path,
+                                    lines,
+                                    br.lineno,
+                                    f"Unreachable `elif` duplicates earlier pure branch condition from line {seen_pure_conds[dump_t]}",
+                                )
+                            else:
+                                seen_pure_conds[dump_t] = br.lineno
+                        if (
+                            isinstance(t, ast.Call)
+                            and isinstance(t.func, ast.Name)
+                            and t.func.id == "isinstance"
+                            and len(t.args) == 2
+                            and not t.keywords
+                        ):
+                            var_key = ast.dump(t.args[0])
+                            tp = t.args[1]
+                            tp_names: set[str] = set()
+                            if isinstance(tp, ast.Name):
+                                tp_names.add(tp.id)
+                            elif isinstance(tp, ast.Tuple):
+                                for elt in tp.elts:
+                                    if isinstance(elt, ast.Name):
+                                        tp_names.add(elt.id)
+                            if "bool" in tp_names and "int" not in tp_names and var_key in seen_int_vars:
+                                _emit(
+                                    "shadowed_bool_after_int",
+                                    "high",
+                                    path,
+                                    lines,
+                                    br.lineno,
+                                    "Unreachable `elif isinstance(..., bool)` after unguarded `isinstance(..., int)` (`issubclass(bool, int)` is True)",
+                                )
+                            if "int" in tp_names and "bool" not in tp_names:
+                                seen_int_vars.add(var_key)
+
+            elif isinstance(node, ast.Try) or type(node).__name__ == "TryStar":
+                # 5. Unreachable `except` handler shadowed by an earlier broader builtin/custom exception class or duplicate name
+                if node.handlers:
+                    seen_exc_names: list[str] = []
+                    for h in node.handlers:
+                        if h.type is None:
+                            if "BaseException" in seen_exc_names:
+                                _emit(
+                                    "shadowed_except_handler",
+                                    "high",
+                                    path,
+                                    lines,
+                                    h.lineno,
+                                    "Duplicate bare `except:` handler shadowed by an earlier `BaseException` / bare `except:`",
+                                )
+                            seen_exc_names.append("BaseException")
+                            continue
+                        h_nodes = list(h.type.elts) if isinstance(h.type, ast.Tuple) else [h.type]
+                        in_tuple_seen: set[str] = set()
+                        new_names: list[str] = []
+                        for hn in h_nodes:
+                            hname = _dotted_name(hn)
+                            if not hname:
+                                continue
+                            if hname in in_tuple_seen:
+                                _emit(
+                                    "shadowed_except_handler",
+                                    "high",
+                                    path,
+                                    lines,
+                                    hn.lineno,
+                                    f"Duplicate exception class `{hname}` in the same `except (...)` tuple",
+                                )
+                                continue
+                            in_tuple_seen.add(hname)
+                            anc = _exc_ancestors(hname, local_exc_bases, shadowed_exc_names)
+                            shadower = next((pname for pname in seen_exc_names if pname in anc), None)
+                            if shadower is not None:
+                                _emit(
+                                    "shadowed_except_handler",
+                                    "high",
+                                    path,
+                                    lines,
+                                    h.lineno,
+                                    f"Unreachable `except {hname}` is already shadowed by earlier `except {shadower}`",
+                                )
+                            new_names.append(hname)
+                        seen_exc_names.extend(new_names)
+                # 15. Self-swallowed `raise Exc(...)` inside multi-statement `try:` (without `else:`) with silent `except:` (`pass`/`...`)
+                is_single_dummy_raise = len(node.body) == 1 and isinstance(node.body[0], ast.Raise)
+                if node.handlers and not is_single_dummy_raise and not node.orelse:
+                    for rnode in _iter_direct_raises(node.body):
+                        exc_name = _dotted_name(rnode.exc.func) if isinstance(rnode.exc, ast.Call) else _dotted_name(rnode.exc)
+                        if not exc_name:
+                            continue
+                        anc = _exc_ancestors(exc_name, local_exc_bases, shadowed_exc_names)
+                        for h in node.handlers:
+                            if h.type is None:
+                                matched = True
+                                h_label = "except:"
+                            elif isinstance(h.type, ast.Tuple):
+                                hnames = {nm for e in h.type.elts if (nm := _dotted_name(e))}
+                                matched = bool(anc & hnames)
+                                h_label = f"except ({', '.join(sorted(anc & hnames))}):"
+                            else:
+                                hnm = _dotted_name(h.type)
+                                matched = bool(hnm and hnm in anc)
+                                h_label = f"except {hnm}:"
+                            if matched:
+                                if _is_silent_handler_body(h.body):
+                                    _emit(
+                                        "self_swallowed_raise_in_try",
+                                        "high",
+                                        path,
+                                        lines,
+                                        rnode.lineno,
+                                        f"Explicit `raise {exc_name}` inside `try:` is silently swallowed by `{h_label}` on line {h.lineno}",
+                                    )
+                                break
+                # 9. `return`/`break`/`continue` escaping `finally:` silently swallows active exceptions (PEP 765)
+                if node.finalbody:
+                    for esc_line, esc_kw in _walk_finally_escapes(node.finalbody):
+                        _emit(
+                            "return_or_break_in_finally",
+                            "high",
+                            path,
+                            lines,
+                            esc_line,
+                            f"`{esc_kw}` inside `finally:` silently discards any active exception and overrides prior return values (PEP 765)",
+                        )
+
+            elif isinstance(node, ast.ClassDef):
+                # 16. Returning `self` or a provably non-None literal/container from `__init__` raises TypeError
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "__init__":
+                        for ret_line, _ret_val in _walk_init_non_none_returns(item.body):
+                            _emit(
+                                "non_none_return_in_init",
+                                "high",
+                                path,
+                                lines,
+                                ret_line,
+                                "`__init__` returning a non-None value unconditionally raises `TypeError` at instantiation",
+                            )
+
+            elif (
+                isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name)
+            ):
+                # 10. Standalone builtin exception instantiation without `raise`
+                import builtins as _builtins
+
+                exc_cls = getattr(_builtins, node.value.func.id, None)
+                if isinstance(exc_cls, type) and issubclass(exc_cls, BaseException):
+                    _emit(
+                        "unraised_exception_instantiation",
+                        "high",
+                        path,
+                        lines,
+                        node.lineno,
+                        f"Standalone `{node.value.func.id}(...)` expression is instantiated and discarded; missing `raise`?",
+                    )
+
+            elif (
+                isinstance(node, ast.Assert)
+                and node.msg is None
+                and isinstance(node.test, ast.Tuple)
+                and len(node.test.elts) >= 1
+            ):
+                # 6. Always-true tuple assertion: `assert (cond, "message")`
+                _emit(
+                    "assert_always_true_tuple",
+                    "high",
+                    path,
+                    lines,
+                    node.lineno,
+                    "Tuple assertion `assert (cond, msg)` is always truthy; drop parentheses (`assert cond, msg`) or raise explicitly",
+                )
+
+            elif isinstance(node, ast.Dict) and len(node.keys) >= 2:
+                # 7. Duplicate constant dict literal keys (including `1 == True` / `0 == False` collisions)
+                seen_keys: list[tuple[Any, int]] = []
+                for k_node in node.keys:
+                    if isinstance(k_node, ast.Constant) and isinstance(
+                        k_node.value, (str, bytes, int, float, bool, type(None))
+                    ):
+                        kv = k_node.value
+                        if isinstance(kv, float) and kv != kv:
+                            continue
+                        matched_line = None
+                        for prev_v, prev_line in seen_keys:
+                            if (type(kv) is type(prev_v) and kv == prev_v) or (
+                                isinstance(kv, (int, float, bool))
+                                and isinstance(prev_v, (int, float, bool))
+                                and kv == prev_v
+                            ):
+                                matched_line = prev_line
+                                break
+                        if matched_line is not None:
+                            _emit(
+                                "duplicate_dict_literal_key",
+                                "high",
+                                path,
+                                lines,
+                                k_node.lineno,
+                                f"Duplicate dict literal key {kv!r} silently overwrites earlier entry on line {matched_line}",
+                            )
+                        else:
+                            seen_keys.append((kv, k_node.lineno))
+
+            elif isinstance(node, ast.IfExp) and ast.dump(node.body) == ast.dump(node.orelse):
+                # 12. Ternary expression `a if cond else a` with identical True/False branches
+                _emit(
+                    "identical_ternary_branches",
+                    "high",
+                    path,
+                    lines,
+                    node.lineno,
+                    "Ternary expression `a if cond else a` has identical True and False branches; condition has no effect",
+                )
+
+            elif (
+                isinstance(node, ast.BinOp)
+                and isinstance(node.op, (ast.Div, ast.FloorDiv))
+                and isinstance(node.right, ast.Constant)
+                and type(node.right.value) in (int, float)
+                and node.right.value == 0
+            ):
+                # 13. Guaranteed rational pole: literal division or floor-division by 0 / 0.0
+                op_sym = "//" if isinstance(node.op, ast.FloorDiv) else "/"
+                _emit(
+                    "literal_division_by_zero",
+                    "high",
+                    path,
+                    lines,
+                    node.lineno,
+                    f"Literal division by zero (`{op_sym} {node.right.value!r}`) unconditionally raises ZeroDivisionError",
+                )
 
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     findings.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))

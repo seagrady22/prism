@@ -31,5 +31,5 @@ Prism `0.20.0` unites **exact-rational symbolic discovery (`prism.ac`)**, **4-ag
 ```bash
 prism ac audit lab/cartography/laws/robotics_kinematics_projective.ac
 prism ac diff lab/cartography/laws/wave_acoustics_and_standing.ac lab/cartography/laws/game_theory_nash_shapley.ac
-prism double-helix recurse --root .
+prism double-helix recurse .
 ```
