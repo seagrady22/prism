@@ -494,13 +494,27 @@ def _agy_settings_allows_prism(run_dir: Path) -> bool:
     return any("mcp(prism" in str(a) for a in allow)
 
 
+_PRISM_SHORT_TOOL_ALIASES: Mapping[str, str] = {
+    "skeleton": "prism_skeleton",
+    "hydrate": "prism_hydrate",
+    "packet": "prism_packet",
+    "spectrum": "prism_spectrum",
+    "session": "prism_session",
+    "log": "prism_log",
+    "binary": "prism_binary",
+}
+
+
 def _extract_agy_direct_prism_tool(tool_name: str) -> str | None:
-    """Return bare Prism tool name when `agy` emits direct-bound `mcp_prism_<tool>` or `mcp__prism__<tool>`."""
+    """Return canonical `prism_<tool>` name when `agy` emits direct-bound `mcp_prism_<tool>` or `mcp__prism__<tool>`."""
+    tail: str | None = None
     if tool_name.startswith("mcp__prism__") and len(tool_name) > len("mcp__prism__"):
-        return tool_name[len("mcp__prism__") :]
-    if tool_name.startswith("mcp_prism_") and len(tool_name) > len("mcp_prism_"):
-        return tool_name[len("mcp_prism_") :]
-    return None
+        tail = tool_name[len("mcp__prism__") :]
+    elif tool_name.startswith("mcp_prism_") and len(tool_name) > len("mcp_prism_"):
+        tail = tool_name[len("mcp_prism_") :]
+    if tail is None:
+        return None
+    return _PRISM_SHORT_TOOL_ALIASES.get(tail.lower(), tail)
 
 
 def _map_agy_tool_call(
@@ -516,7 +530,8 @@ def _map_agy_tool_call(
         tn = str(params.get("ToolName") or "")
         args = dict(params["Arguments"]) if isinstance(params.get("Arguments"), Mapping) else {}
         if srv == "prism" and tn:
-            return f"mcp__prism__{tn}", args, "prism"
+            canon_tn = _PRISM_SHORT_TOOL_ALIASES.get(tn.lower(), tn)
+            return f"mcp__prism__{canon_tn}", args, "prism"
         return f"mcp__{srv}__{tn}", args, "other"
     direct_prism_tool = _extract_agy_direct_prism_tool(tool_name)
     if direct_prism_tool is not None:

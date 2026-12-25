@@ -809,3 +809,188 @@ def test_wave2_verdict_pipe_headers_conflict_fail_closed_and_spl_security_harden
                 relay.stop()
         finally:
             _shutil.rmtree(short_dir, ignore_errors=True)
+
+
+def test_v024_wave3_spl_verdict_parser_security_loop_and_transport_fixes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v0.24.0 Deliverable 3: tightened template echo rx, bool frame v, dummy-prefix key smuggling, loop exhaustion/artifact check, and StreamProxyTransport hardening."""
+    import io
+
+    # 1. Tightened _TEMPLATE_ECHO_SEG_RX: pipe/slash annotations after FAULT/DRIFT must NOT fail open to HOLDS/UNSPECIFIED
+    pv_reason = parse_agent_verdict("verdict: FAULT | reason: broken\ngoalpost_integrity: DRIFT | detail: law weakened\n")
+    assert pv_reason["verdict"] == "FAULT"
+    assert pv_reason["goalpost_integrity"] == "DRIFT"
+
+    pv_conflict_note = parse_agent_verdict("verdict: HOLDS\nverdict: FAULT | note: real defect at L137\n")
+    assert pv_conflict_note["verdict"] == "FAULT"
+
+    pv_slash_note = parse_agent_verdict("verdict: FAULT / missing bool check\n")
+    assert pv_slash_note["verdict"] == "FAULT"
+
+    # Genuine template echoes MUST still be rejected
+    for tpl in (
+        "verdict: HOLDS|FAULT\n",
+        "verdict: HOLDS / FAULT\n",
+        "goalpost_integrity: INTACT|DRIFT\n",
+        "motion: CODE_BURN_DOWN|AC_EXPANDING\n",
+    ):
+        assert parse_agent_verdict(tpl)["verdict"] == "UNSPECIFIED"
+        assert parse_agent_verdict(tpl)["goalpost_integrity"] == "UNSPECIFIED"
+        assert parse_agent_verdict(tpl)["motion"] == "UNSPECIFIED"
+
+    # 2. validate_proxy_frame explicitly rejects bool (True == 1 in Python!) and float 1.0
+    dummy = f"{DUMMY_KEY_PREFIX}W3_unit01"
+    for bad_v in (True, False, 1.0, "1", None):
+        with pytest.raises(SecurityError, match="Unsupported proxy frame version"):
+            validate_proxy_frame(
+                {"v": bad_v, "provider": "anthropic", "path": "/v1/messages", "headers": {"x-api-key": dummy}}
+            )
+
+    # 3. assert_zero_real_keys_in_env & validate_proxy_frame block real keys smuggled behind DUMMY_KEY_PREFIX
+    for smuggled in (
+        f"{DUMMY_KEY_PREFIX}sk-ant-api03-abcdefghijklmnopqrstuvwx",
+        f"{DUMMY_KEY_PREFIX}S0_sk-proj-1234567890abcdefghijklmnop",
+        f"{DUMMY_KEY_PREFIX}AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123",
+    ):
+        with pytest.raises(SecurityError, match="zero-key invariant"):
+            assert_zero_real_keys_in_env({"SPL_UNIT_DUMMY_KEY": smuggled})
+        with pytest.raises(SecurityError, match="smuggled"):
+            validate_proxy_frame(
+                {"v": 1, "provider": "anthropic", "path": "/v1/messages", "headers": {"x-api-key": smuggled}}
+            )
+
+    # 4. run_spl_agent_loop invalidates stale intermediate final_text on max_turns & max_tool_calls exhaustion, and checks write_artifact status
+    repo = _make_sample_repo(tmp_path)
+
+    class _AlwaysToolCallTransport:
+        def send(self, provider, path, headers, body):
+            return {
+                "status": 200,
+                "body": {
+                    "content": [
+                        {"type": "text", "text": "motion: CODE_BURN_DOWN\ngoalpost_integrity: INTACT\nverdict: HOLDS"},
+                        {"type": "tool_use", "id": "tc1", "name": "list_files", "input": {}},
+                    ]
+                },
+            }
+
+    rep_turns = run_spl_agent_loop(
+        provider="anthropic",
+        model="anthropic-default",
+        dummy_key=dummy,
+        brief="Check",
+        repo_root=repo,
+        out_dir=tmp_path / "out_turns",
+        transport=_AlwaysToolCallTransport(),
+        max_turns=2,
+        max_tool_calls=10,
+        check_guest_env=False,
+    )
+    assert rep_turns["ok"] is False
+    assert rep_turns["exhausted"] == "max_turns"
+    assert rep_turns["verdict"]["verdict"] == "UNSPECIFIED"
+
+    rep_calls = run_spl_agent_loop(
+        provider="anthropic",
+        model="anthropic-default",
+        dummy_key=dummy,
+        brief="Check",
+        repo_root=repo,
+        out_dir=tmp_path / "out_calls",
+        transport=_AlwaysToolCallTransport(),
+        max_turns=5,
+        max_tool_calls=1,
+        check_guest_env=False,
+    )
+    assert rep_calls["ok"] is False
+    assert rep_calls["exhausted"] == "max_tool_calls"
+    assert rep_calls["verdict"]["verdict"] == "UNSPECIFIED"
+
+    class _ImmediateHoldsTransport:
+        def send(self, provider, path, headers, body):
+            return {
+                "status": 200,
+                "body": {
+                    "content": [
+                        {"type": "text", "text": "motion: CODE_BURN_DOWN\ngoalpost_integrity: INTACT\nverdict: HOLDS"}
+                    ]
+                },
+            }
+
+    orig_exec = SPLGuestToolbox.execute
+
+    def _fail_write_artifact(self, name, args=None):
+        if name == "write_artifact":
+            return {"ok": False, "error": "disk full"}
+        return orig_exec(self, name, args)
+
+    monkeypatch.setattr(SPLGuestToolbox, "execute", _fail_write_artifact)
+    rep_art_fail = run_spl_agent_loop(
+        provider="anthropic",
+        model="anthropic-default",
+        dummy_key=dummy,
+        brief="Check",
+        repo_root=repo,
+        out_dir=tmp_path / "out_art",
+        transport=_ImmediateHoldsTransport(),
+        check_guest_env=False,
+    )
+    assert rep_art_fail["ok"] is False
+    assert "disk full" in rep_art_fail["artifact_error"]
+
+    # 5. StreamProxyTransport.send: partial short-write loop + response id verification (+ POSIX FIFO timeout)
+    class _ShortWriteDevice:
+        def __init__(self, resp_id: str) -> None:
+            self.written = bytearray()
+            self.write_calls = 0
+            self.resp_id = resp_id
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def write(self, data) -> int:
+            self.write_calls += 1
+            chunk = bytes(data)[:7]  # simulate 7-byte short writes on virtio-serial chardev
+            self.written.extend(chunk)
+            return len(chunk)
+
+        def readline(self, limit: int = -1) -> bytes:
+            return (json.dumps({"v": 1, "id": self.resp_id, "status": 200, "body": {"ok": True}}) + "\n").encode("utf-8")
+
+    fake_dev_path = tmp_path / "vport_fake"
+    fake_dev_path.write_bytes(b"")
+    dev_ok = _ShortWriteDevice("req-1")
+    monkeypatch.setattr(Path, "open", lambda self, *a, **kw: dev_ok if self == fake_dev_path else io.open(self, *a, **kw))
+    tr = StreamProxyTransport(fake_dev_path, timeout_s=2.0)
+    resp_ok = tr.send("anthropic", "/v1/messages", {"x-api-key": dummy}, {"m": 1})
+    assert resp_ok["status"] == 200 and resp_ok["id"] == "req-1"
+    assert dev_ok.write_calls > 3
+    sent_frame = json.loads(dev_ok.written.decode("utf-8"))
+    assert sent_frame["id"] == "req-1" and sent_frame["provider"] == "anthropic"
+
+    # Response id mismatch MUST raise ValueError
+    dev_bad_id = _ShortWriteDevice("req-999")
+    monkeypatch.setattr(Path, "open", lambda self, *a, **kw: dev_bad_id if self == fake_dev_path else io.open(self, *a, **kw))
+    with pytest.raises(ValueError, match="id mismatch"):
+        tr.send("anthropic", "/v1/messages", {"x-api-key": dummy}, {"m": 1})
+
+    # POSIX character-device (PTY slave, matching /dev/vport0p1 S_ISCHR) timeout_s enforcement on stalling read
+    if os.name != "nt":
+        monkeypatch.undo()
+        import pty as _pty
+        import tty as _tty
+
+        m_fd, s_fd = _pty.openpty()
+        try:
+            _tty.setraw(s_fd)
+            slave_path = os.ttyname(s_fd)
+            tr_to = StreamProxyTransport(slave_path, timeout_s=0.15)
+            with pytest.raises(TimeoutError):
+                tr_to.send("anthropic", "/v1/messages", {"x-api-key": dummy}, {"m": 1})
+        finally:
+            os.close(m_fd)
+            os.close(s_fd)

@@ -994,3 +994,38 @@ def test_build_agy_argv_and_parse_agy_jsonl_detects_denied_actions_fail_closed(
     assert deny_run["ok"] is False
     assert deny_run["results"][0]["ok"] is False
     assert deny_run["results"][0]["agy_telemetry"]["is_error"] is True
+
+    # v0.24.0: run_swarm(runner="agy", readonly=True) injects the sandbox rule + git context into the saved brief & -p prompt (idempotently!)
+    saved_brief = (tmp_path / "agy_ok" / f"{plan.workers[0].worker_id}.brief.md").read_text(encoding="utf-8")
+    assert saved_brief.count("# AGY READ-ONLY SANDBOX:") == 1
+    assert "do NOT call Bash/shell or write plan files" in saved_brief
+    assert "# GIT CONTEXT (pre-resolved; do NOT run git/shell): branch=" in saved_brief
+
+    # v0.24.0: workers=1, readonly=True with explicit small <=4 files skips IMD splitting into sequential stages,
+    # whereas readonly=False still preserves IMD splitting on high-slew pairs.
+    imd_repo = tmp_path / "imd_ro_repo"
+    imd_repo.mkdir()
+    shared_ops = "\n".join(
+        f"def mutate_state_{i}(cfg: dict, key: str, val: int) -> dict:\n"
+        f"    if not key or val < 0:\n"
+        f"        raise ValueError('bad')\n"
+        f"    cfg[key] = val + {i}\n"
+        f"    return cfg\n"
+        for i in range(14)
+    )
+    (imd_repo / "alpha.py").write_text(shared_ops, encoding="utf-8")
+    (imd_repo / "beta.py").write_text(shared_ops.replace("mutate_state_", "update_state_"), encoding="utf-8")
+    ro_plan = plan_swarm(
+        root=imd_repo,
+        targets=["alpha.py", "beta.py"],
+        task="Read-only audit alpha and beta",
+        workers=1,
+        budget_per_worker=1400,
+        readonly=True,
+        runner="agy",
+    )
+    assert ro_plan.imd_splits_applied == 0
+    assert len(ro_plan.workers) == 1
+    assert ro_plan.workers[0].stage == 1
+    assert set(ro_plan.workers[0].owned_paths) == {"alpha.py", "beta.py"}
+    assert ro_plan.workers[0].brief_text.count("# AGY READ-ONLY SANDBOX:") == 1

@@ -124,6 +124,7 @@ from prism.skeleton import (
     CompressedSkeleton,
     FrozenPrefixSession,
     SkeletonEvent,
+    _select_call_edge_targets,
     compress_skeleton,
     estimate_tokens,
     extract_ast_seam_edges,
@@ -160,7 +161,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.23.0"
+SERVER_VERSION = "0.24.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -809,6 +810,7 @@ def _demote_compressed_to_budget(
         "fm_modulator": 5,
         "focus": 4,
         "anti_alias": 4,
+        "callee_edge": 4,
         "neighbor_guard": 3,
         "reverb_1hop": 3,
         "synergy_fuse": 3,
@@ -854,7 +856,7 @@ def _demote_compressed_to_budget(
     # even if their band limiter pushed them down to `addr`, so irrelevant constants demote/drop first.
     if task.strip() and preserve_per_file:
         for i, ce in enumerate(items):
-            if ce.mode == "addr" and (rel_sym[i] > 0.0 or (is_substantive[i] and rel_path[i] > 0.0)) and orig_reason[i] != "synergy_duck":
+            if ce.mode == "addr" and (rel_sym[i] > 0.0 or (is_substantive[i] and rel_path[i] > 0.0)) and orig_reason[i] not in ("synergy_duck", "callee_edge"):
                 items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, ce.reason)
 
     # Pre-estimate compact rendered tokens per entry (matching suppress_repeat_headers=True) in O(N)
@@ -914,7 +916,7 @@ def _demote_compressed_to_budget(
     keep_flags = [True] * len(items)
     file_counts = Counter(ce.event.path for ce in items)
     _protected_reasons = frozenset(
-        {"sidechain_key", "fm_modulator", "focus", "anti_alias", "synergy_fuse", "parallel_upward", "neighbor_guard", "reverb_1hop"}
+        {"sidechain_key", "fm_modulator", "focus", "anti_alias", "callee_edge", "synergy_fuse", "parallel_upward", "neighbor_guard", "reverb_1hop"}
     )
     peak_rel = max(rel_sym, default=0.0)
     gate_thresh = min(0.18, 0.25 * peak_rel) if peak_rel > 0.0 else 0.0
@@ -1226,6 +1228,94 @@ def _packed_value(events: Sequence[SkeletonEvent], text: str, floor: int | None)
     if any("\n" in name for name in names) or sum(len(k.encode()) + 1 for k in names) >= len(text.encode()):
         return text
     return names
+
+
+_SYMBOL_BOUNDARY_KINDS: frozenset[str] = frozenset({"func", "async_func", "method", "class", "heading"})
+
+
+def _resolved_path_fields(
+    fingerprints: Sequence[_FileFingerprint],
+    allowed_roots: Sequence[str],
+) -> dict[str, Any]:
+    """Return canonical resolved-path metadata (`resolved_path` and `resolved_paths`) for non-blind responses."""
+    if not fingerprints:
+        return {}
+    resolved_map = {fp.label: fp.real_path for fp in fingerprints}
+    if len(fingerprints) == 1:
+        resolved_single = fingerprints[0].real_path
+    else:
+        try:
+            resolved_single = os.path.commonpath([fp.real_path for fp in fingerprints])
+        except ValueError:
+            resolved_single = allowed_roots[0] if allowed_roots else fingerprints[0].real_path
+    return {"resolved_path": resolved_single, "resolved_paths": resolved_map}
+
+
+def _effective_symbol_bounds(events: Sequence[SkeletonEvent]) -> list[tuple[SkeletonEvent, int, int]]:
+    """Return `(event, start_line, full_end_line)` for symbol boundaries (functions, methods, classes, headings)."""
+    out: list[tuple[SkeletonEvent, int, int]] = []
+    for ev in events:
+        if ev.kind not in _SYMBOL_BOUNDARY_KINDS:
+            continue
+        end = ev.end_line
+        if ev.kind == "class" or ev.container_end_line > end:
+            end = max(
+                [end, ev.container_end_line]
+                + [m.end_line for m in events if m.path == ev.path and m.event_id.startswith(ev.event_id + ".")]
+            )
+        if ev.start_line >= 1 and end >= ev.start_line:
+            out.append((ev, ev.start_line, end))
+    return out
+
+
+def _detect_cut_symbols(
+    s_ln: int,
+    e_ln: int,
+    sym_bounds: Sequence[tuple[SkeletonEvent, int, int]],
+) -> list[tuple[SkeletonEvent, int, int]]:
+    """Return symbols intersected and cut mid-body by `[s_ln, e_ln]`, preferring inner methods over enclosing classes."""
+    overlapping = [(ev, a, b) for ev, a, b in sym_bounds if s_ln <= b and e_ln >= a]
+    if not overlapping:
+        return []
+    cut_inner = [
+        (ev, a, b)
+        for ev, a, b in overlapping
+        if ev.kind != "class" and (a < s_ln or b > e_ln)
+    ]
+    if cut_inner:
+        return cut_inner
+    covered_inner = [
+        (ev, a, b)
+        for ev, a, b in overlapping
+        if ev.kind != "class" and a >= s_ln and b <= e_ln
+    ]
+    cut_classes: list[tuple[SkeletonEvent, int, int]] = []
+    for ev, a, b in overlapping:
+        if ev.kind != "class" or not (a < s_ln or b > e_ln):
+            continue
+        # Selecting a complete method (or contiguous complete methods) strictly inside a class
+        # below the class header is symbol-aligned, not a mid-symbol truncation.
+        has_covered_child = any(
+            m_ev.event_id.startswith(ev.event_id + ".")
+            for m_ev, _, _ in covered_inner
+        )
+        if has_covered_child and s_ln > ev.end_line:
+            continue
+        cut_classes.append((ev, a, b))
+    return cut_classes
+
+
+def _primary_symbol_bounds(
+    s_ln: int,
+    e_ln: int,
+    cut_syms: Sequence[tuple[SkeletonEvent, int, int]],
+) -> dict[str, Any]:
+    """Select the primary cut symbol (largest line overlap with `[s_ln, e_ln]`) as `{id, start_line, end_line}`."""
+    best_ev, best_a, best_b = max(
+        cut_syms,
+        key=lambda item: (min(e_ln, item[2]) - max(s_ln, item[1]) + 1, -item[1], -(item[2] - item[1])),
+    )
+    return {"id": best_ev.event_id, "start_line": best_a, "end_line": best_b}
 
 
 def _extract_directed_call_edges(
@@ -2163,6 +2253,8 @@ class PrismMCPServer:
             fingerprints,
         ) = self._load_paths_detailed(raw_paths, left_out)
 
+        resolved_meta = {} if blind_mode else _resolved_path_fields(fingerprints, self.allowed_roots)
+
         if "pack" in arguments:
             packing = arguments["pack"]
             if packing not in ("fast", "dense", "lossless"):
@@ -2193,6 +2285,7 @@ class PrismMCPServer:
             return {
                 "ok": True, "mode": "packed_ids", "files": files, "packed_ids": packet,
                 "counts": [0 if p in fallbacks else len(records[p][1]) for p in files], "tokens": tokens,
+                **resolved_meta,
                 **({"fallback_files": fallbacks} if packing == "lossless" else {}),
             }
 
@@ -2204,6 +2297,7 @@ class PrismMCPServer:
                 "mode": "granular",
                 "task": task,
                 "files": files,
+                **resolved_meta,
                 "files_hit": gc["files_hit"],
                 "raw_tokens": gc["raw_tokens"],
                 "packet_tokens": gc["cloud_tokens"],
@@ -2230,6 +2324,7 @@ class PrismMCPServer:
                 "mode": "mid_side",
                 "task": task,
                 "files": files,
+                **resolved_meta,
                 "budget_tokens": max_tokens,
                 **ms,
             }
@@ -2245,6 +2340,7 @@ class PrismMCPServer:
                 "mode": "ambisonic",
                 "task": task,
                 "files": files,
+                **resolved_meta,
                 "budget_tokens": max_tokens,
                 **amb,
             }
@@ -2279,6 +2375,7 @@ class PrismMCPServer:
                 "mode": "vocoder",
                 "task": task,
                 "files": files,
+                **resolved_meta,
                 "budget_tokens": max_tokens,
                 **voc,
             }
@@ -2333,6 +2430,7 @@ class PrismMCPServer:
                 "ok": True,
                 "mode": "raw_passthrough",
                 "files": files,
+                **resolved_meta,
                 "raw_passthrough_files": passthrough_files,
                 "raw_tokens": raw_total,
                 "skeleton_tokens": skel_tokens,
@@ -2364,6 +2462,7 @@ class PrismMCPServer:
                 "ok": True,
                 "mode": "mixed" if passthrough_files else "skeleton",
                 "files": files,
+                **resolved_meta,
                 "raw_passthrough_files": passthrough_files,
                 "raw_tokens": raw_total,
                 "skeleton_tokens": skel_tokens,
@@ -2473,6 +2572,7 @@ class PrismMCPServer:
             "ok": True,
             "mode": "mixed" if passthrough_files else "skeleton",
             "files": files,
+            **resolved_meta,
             "raw_passthrough_files": passthrough_files,
             "raw_tokens": raw_total,
             "skeleton_tokens": skel_tokens,
@@ -2539,6 +2639,10 @@ class PrismMCPServer:
         if not isinstance(line_numbers, bool):
             raise ValueError("'line_numbers' must be a boolean.")
 
+        expand_symbol = arguments.get("expand_symbol", False)
+        if not isinstance(expand_symbol, bool):
+            raise ValueError("'expand_symbol' must be a boolean.")
+
         label, compact_label, text, _, fp = self._read_safe_file_meta(raw_path)
         with self._lock:
             prev_sha = self._neg_file_shas.get(compact_label)
@@ -2569,6 +2673,7 @@ class PrismMCPServer:
                     raise ValueError("Packed fallback does not match the source")
                 if not raw_lines and not raw_ids:
                     res = _fallback_span(label, value, allow_large)
+                    res["resolved_path"] = fp.real_path
                     if line_numbers:
                         for sp_d in res.get("spans", ()):
                             numbered = _format_numbered_source(
@@ -2591,7 +2696,7 @@ class PrismMCPServer:
                 if names != value:
                     raise ValueError("Packed identifier list changed. Repack the file.")
                 if not raw_ids:
-                    res = {"ok": True, "path": label, "event_ids": list(names)}
+                    res = {"ok": True, "path": label, "resolved_path": fp.real_path, "event_ids": list(names)}
                     if charset_note:
                         res["note"] = charset_note
                     return res
@@ -2664,6 +2769,11 @@ class PrismMCPServer:
                             "tokens": sp.tokens,
                             "child_count": len(children),
                             "child_event_ids": children[:40],
+                            "symbol_bounds": {
+                                "id": sp.event_id,
+                                "start_line": sp.start_line,
+                                "end_line": sp.end_line,
+                            },
                             "hint": (
                                 f"Container exceeds {LARGE_CONTAINER_TOKENS:,} tok; "
                                 "hydrate specific child_event_ids or re-call with allow_large=true."
@@ -2689,6 +2799,7 @@ class PrismMCPServer:
             from prism.skeleton import split_source_lines
             src_lines = split_source_lines(text, keepends=True)
             total_lines = len(src_lines)
+            sym_bounds = _effective_symbol_bounds(events) if events else []
             for spec in raw_lines:
                 m = _LINE_RANGE_RX.match(spec)
                 if not m:
@@ -2701,40 +2812,63 @@ class PrismMCPServer:
                     missing_ids.append(f"L{s_ln}-L{e_ln}")
                     continue
                 e_clamped = min(e_ln, total_lines)
+                orig_s, orig_e = s_ln, e_clamped
+                cut_syms = _detect_cut_symbols(s_ln, e_clamped, sym_bounds) if sym_bounds else []
+                primary_bounds = _primary_symbol_bounds(orig_s, orig_e, cut_syms) if cut_syms else None
+                did_expand = False
+                if expand_symbol and cut_syms:
+                    s_ln = max(1, min(s_ln, *(a for _, a, _ in cut_syms)))
+                    e_clamped = min(total_lines, max(e_clamped, *(b for _, _, b in cut_syms)))
+                    did_expand = (s_ln != orig_s) or (e_clamped != orig_e)
+                post_cut = _detect_cut_symbols(s_ln, e_clamped, sym_bounds) if (did_expand and sym_bounds) else cut_syms
                 chunk = "".join(src_lines[s_ln - 1 : e_clamped])
                 tok = estimate_tokens(chunk)
                 if tok > LARGE_CONTAINER_TOKENS and not allow_large:
-                    guarded_containers.append(
-                        {
-                            "event_id": f"{compact_label}#L{s_ln}-L{e_clamped}",
-                            "start_line": s_ln,
-                            "end_line": e_clamped,
-                            "tokens": tok,
-                            "hint": (
-                                f"Line range exceeds {LARGE_CONTAINER_TOKENS:,} tok; "
-                                "narrow range or re-call with allow_large=true."
-                            ),
-                        }
-                    )
+                    guard_rec: dict[str, Any] = {
+                        "event_id": f"{compact_label}#L{s_ln}-L{e_clamped}",
+                        "start_line": s_ln,
+                        "end_line": e_clamped,
+                        "tokens": tok,
+                        "hint": (
+                            f"Line range exceeds {LARGE_CONTAINER_TOKENS:,} tok; "
+                            "narrow range or re-call with allow_large=true."
+                        ),
+                    }
+                    if post_cut:
+                        guard_rec["truncated_mid_symbol"] = True
+                        guard_rec["symbol_bounds"] = _primary_symbol_bounds(s_ln, e_clamped, post_cut)
+                    elif primary_bounds is not None:
+                        guard_rec["symbol_bounds"] = primary_bounds
+                    guarded_containers.append(guard_rec)
                     continue
                 chunk_out = _format_numbered_source(chunk, s_ln, e_clamped) if line_numbers else chunk
                 tok_out = estimate_tokens(chunk_out) if line_numbers else tok
-                span_dicts.append(
-                    {
-                        "event_id": f"{compact_label}#L{s_ln}-L{e_clamped}",
-                        "path": compact_label,
-                        "start_line": s_ln,
-                        "end_line": e_clamped,
-                        "tokens": tok_out,
-                        "source": chunk_out,
-                    }
-                )
+                span_rec: dict[str, Any] = {
+                    "event_id": f"{compact_label}#L{s_ln}-L{e_clamped}",
+                    "path": compact_label,
+                    "start_line": s_ln,
+                    "end_line": e_clamped,
+                    "tokens": tok_out,
+                    "source": chunk_out,
+                }
+                if did_expand:
+                    span_rec["expanded_symbol"] = True
+                    if primary_bounds is not None:
+                        span_rec["symbol_bounds"] = primary_bounds
+                    if post_cut:
+                        span_rec["truncated_mid_symbol"] = True
+                        span_rec["symbol_bounds"] = _primary_symbol_bounds(s_ln, e_clamped, post_cut)
+                elif cut_syms and primary_bounds is not None:
+                    span_rec["truncated_mid_symbol"] = True
+                    span_rec["symbol_bounds"] = primary_bounds
+                span_dicts.append(span_rec)
 
         if not span_dicts and not guarded_containers:
             err_res: dict[str, Any] = {
                 "ok": False,
                 "error": "None of the requested event_ids/lines/constants matched.",
                 "path": label,
+                "resolved_path": fp.real_path,
                 "spans": [],
                 "missing_ids": missing_ids,
                 "total_tokens": 0,
@@ -2752,6 +2886,7 @@ class PrismMCPServer:
             "ok": True,
             "partial": partial,
             "path": label,
+            "resolved_path": fp.real_path,
             "spans": span_dicts,
             "missing_ids": missing_ids,
             "total_tokens": sum(int(sp["tokens"]) for sp in span_dicts),
@@ -3354,6 +3489,8 @@ class PrismMCPServer:
 
             return _walk(payload)
 
+        resolved_meta_pkt = {} if blind_mode else _resolved_path_fields(fingerprints, self.allowed_roots)
+
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under budget_tokens
         if packet_mode == "granular":
             gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=budget_tokens, blind=blind_mode)
@@ -3362,6 +3499,7 @@ class PrismMCPServer:
                 "mode": "granular",
                 "task": task,
                 "files": files,
+                **resolved_meta_pkt,
                 "files_hit": gc["files_hit"],
                 "raw_tokens": gc["raw_tokens"],
                 "packet_tokens": gc["cloud_tokens"],
@@ -3390,6 +3528,7 @@ class PrismMCPServer:
                 "mode": "mid_side",
                 "task": task,
                 "files": files,
+                **resolved_meta_pkt,
                 "budget_tokens": budget_tokens,
                 **ms,
             }
@@ -3408,6 +3547,7 @@ class PrismMCPServer:
                 "mode": "ambisonic",
                 "task": task,
                 "files": files,
+                **resolved_meta_pkt,
                 "budget_tokens": budget_tokens,
                 **amb,
             }
@@ -3445,6 +3585,7 @@ class PrismMCPServer:
                 "mode": "vocoder",
                 "task": task,
                 "files": files,
+                **resolved_meta_pkt,
                 "budget_tokens": budget_tokens,
                 **voc,
             }
@@ -3588,7 +3729,7 @@ class PrismMCPServer:
         req_preset = str(arguments.get("preset", "") or "").strip().upper()
         compact_response = bool(arguments.get("compact", False))
         pkt_cache_key = (
-            tuple((fp.label, fp.sha256) for fp in fingerprints),
+            tuple((fp.label, fp.real_path, fp.sha256) for fp in fingerprints),
             task,
             tuple(raw_keys),
             passthrough_floor,
@@ -3819,6 +3960,11 @@ class PrismMCPServer:
                 direct_level = direct_tok / max(1.0, float(skel_body_budget))
                 duck_gain = max(0.0, 1.0 - (direct_level / 0.95) ** 2)
                 reverb_cap = int(reverb_headroom * min(1.0, 0.30 + 0.70 * duck_gain)) if reverb_headroom > 0 else 0
+                if not blind_mode and directed_call_edges and reverb_headroom >= 160:
+                    # Reserve a rendered-token pocket for Stage [7b] compact [BAND:addr] callee closure
+                    # and scale `reverb_cap` for stub+edge rendering overhead so halo doesn't starve [7b].
+                    callee_pocket = min(280, max(180, int(reverb_headroom * 0.65)))
+                    reverb_cap = max(0, min(reverb_cap, int((reverb_headroom - callee_pocket) * 0.50)))
                 comp, halo_counts = apply_reverb_halo(
                     comp,
                     skel_events,
@@ -3829,97 +3975,206 @@ class PrismMCPServer:
                     call_edges=shared_call_edges,
                 )
 
-            # [7b] Direct Call-Edge Closure Backfill: when unused budget headroom remains, promote/rescue
-            # direct callable callees of visible [full]/[stub] dispatchers to compact 1-line [stub]/[addr]s
-            # so private helpers on the live call chain (e.g. `_materialize_skel_batch`) never vanish into gaps.
+            # [7b] Direct Call-Edge Closure Backfill: promote elided 1-hop callees referenced in
+            # rendered `-> ...` call-edge lists (across full/stub/addr callers) into compact 1-line
+            # `[BAND:addr]` entries first, then upgrade existing `addr` callees to `stub` if generous
+            # headroom remains — strictly bounded inside `skel_body_budget` (zero `[clipped to budget]`).
             if not blind_mode and directed_call_edges and comp.events:
                 ev_by_id_all = {ev.event_id: ev for ev in skel_events}
+                kind_by_id_all = {ev.event_id: ev.kind for ev in skel_events}
                 orig_pos_7b = {ev.event_id: pos for pos, ev in enumerate(skel_events)}
+                rel_sym_7b = (
+                    dict(zip((ev.event_id for ev in skel_events), score_task_relevance(skel_events, task, include_path_terms=False)))
+                    if task.strip()
+                    else {}
+                )
+                rel_path_7b = (
+                    dict(zip((ev.event_id for ev in skel_events), score_task_relevance(skel_events, task, include_path_terms=True)))
+                    if task.strip()
+                    else {}
+                )
                 _primary_reasons_7b = frozenset(
                     {"sidechain_key", "fm_modulator", "focus", "neighbor_guard", "reverb_1hop", "task", "synergy_fuse"}
                 )
                 for _round_7b in range(2):
                     has_vis_7b = any(ce.mode in ("full", "stub") for ce in comp.events)
                     cg_7b = bool(arguments.get("collapse_gaps", (truncated or preset_name in ("M", "L")) and has_vis_7b))
-                    curr_tok_7b = estimate_tokens(
-                        render_skeleton(
-                            comp,
-                            skel_sources,
-                            collapse_gaps=cg_7b,
-                            all_events_by_path=ev_by_skel_lbl,
-                            position_independent=position_independent,
-                            call_edges=pkt_call_edges,
+
+                    def _render_tok_7b(cand_comp: CompressedSkeleton) -> int:
+                        return estimate_tokens(
+                            render_skeleton(
+                                cand_comp,
+                                skel_sources,
+                                collapse_gaps=cg_7b,
+                                all_events_by_path=ev_by_skel_lbl,
+                                position_independent=position_independent,
+                                call_edges=pkt_call_edges,
+                            )
                         )
-                    )
-                    callee_headroom = skel_body_budget - curr_tok_7b - 48
-                    if callee_headroom < 20:
+
+                    curr_tok_7b = _render_tok_7b(comp)
+                    max_tok_7b = skel_body_budget - 16
+                    callee_headroom = max_tok_7b - curr_tok_7b
+                    if callee_headroom < 14:
                         break
                     comp_idx_by_id = {ce.event.event_id: idx for idx, ce in enumerate(comp.events)}
-                    visible_callers = [ce for ce in comp.events if ce.mode in ("full", "stub")]
-                    visible_set = {ce.event.event_id for ce in visible_callers}
+                    visible_id_set = set(comp_idx_by_id.keys())
+                    rendered_edge_hits: Counter[str] = Counter()
                     callee_hits: Counter[str] = Counter()
                     primary_callee_hits: Counter[str] = Counter()
-                    for ce_c in visible_callers:
+                    caller_rel_sum: dict[str, float] = {}
+                    for ce_c in comp.events:
                         cid = ce_c.event.event_id
                         is_pri = ce_c.reason in _primary_reasons_7b
-                        for tgt in directed_call_edges.get(cid, ()):
-                            if tgt == cid or tgt in visible_set:
+                        c_rel = rel_sym_7b.get(cid, 0.0)
+                        all_out = directed_call_edges.get(cid, ())
+                        if not all_out:
+                            continue
+                        shown_out = (
+                            set(all_out)
+                            if ce_c.mode == "full"
+                            else set(_select_call_edge_targets(ce_c.event, directed_call_edges, kind_by_id_all))
+                        )
+                        for tgt in all_out:
+                            if tgt == cid:
                                 continue
                             ev_t = ev_by_id_all.get(tgt)
-                            if ev_t is not None and ev_t.kind in ("func", "async_func", "method"):
-                                callee_hits[tgt] += 1
-                                if is_pri:
-                                    primary_callee_hits[tgt] += 1
-                    if not callee_hits:
-                        break
-                    ranked_callees = sorted(
-                        callee_hits.keys(),
-                        key=lambda eid: (
-                            -primary_callee_hits[eid],
-                            -callee_hits[eid],
-                            0 if eid in comp_idx_by_id else 1,
-                            -ev_by_id_all[eid].raw_tokens,
-                            eid,
-                        ),
-                    )
+                            if ev_t is None or ev_t.kind not in ("func", "async_func", "method"):
+                                continue
+                            callee_hits[tgt] += 1
+                            if c_rel > 0.0:
+                                caller_rel_sum[tgt] = caller_rel_sum.get(tgt, 0.0) + c_rel
+                            if tgt in shown_out:
+                                rendered_edge_hits[tgt] += 1
+                            if is_pri:
+                                primary_callee_hits[tgt] += 1
+                    # Also include omitted task-relevant cross-file callers of visible hubs
+                    # (e.g. a helper in file A that directly calls a visible native/dispatch entry in file B).
+                    omitted_set: set[str] = {eid for eid in callee_hits if eid not in visible_id_set}
+                    cross_call_hits: Counter[str] = Counter()
+                    bridge_hits: Counter[str] = Counter()
+                    for src_eid, dsts in directed_call_edges.items():
+                        if src_eid in visible_id_set:
+                            continue
+                        ev_s = ev_by_id_all.get(src_eid)
+                        if ev_s is None or ev_s.kind not in ("func", "async_func", "method"):
+                            continue
+                        vis_dsts = [d for d in dsts if d != src_eid and d in visible_id_set]
+                        if not vis_dsts:
+                            continue
+                        x_cnt = sum(1 for d in vis_dsts if ev_by_id_all[d].path != ev_s.path)
+                        if src_eid in omitted_set or (x_cnt > 0 and rel_sym_7b.get(src_eid, 0.0) > 0.0):
+                            omitted_set.add(src_eid)
+                            bridge_hits[src_eid] = len(vis_dsts)
+                            if x_cnt > 0:
+                                cross_call_hits[src_eid] = x_cnt
+                    omitted_candidates = sorted(omitted_set)
                     items_7b = list(comp.events)
-                    rescued_ids: set[str] = set()
+                    rescued_list: list[str] = []
                     added_7b = 0
                     changed_7b = False
-                    for eid in ranked_callees:
-                        ev_t = ev_by_id_all[eid]
-                        if eid in comp_idx_by_id:
+
+                    # Pass A: Rescue omitted 1-hop callees & task-matched cross-file callers as compact `[BAND:addr]`
+                    if omitted_candidates:
+                        ranked_omitted = sorted(
+                            omitted_candidates,
+                            key=lambda eid: (
+                                -(
+                                    1
+                                    if (
+                                        rendered_edge_hits[eid] > 0
+                                        or (cross_call_hits[eid] > 0 and rel_sym_7b.get(eid, 0.0) > 0.0)
+                                    )
+                                    else 0
+                                ),
+                                -round(
+                                    rel_sym_7b.get(eid, 0.0)
+                                    + 0.65 * caller_rel_sum.get(eid, 0.0)
+                                    + 3.0 * min(3, rendered_edge_hits[eid])
+                                    + 5.0
+                                    * min(2, cross_call_hits[eid])
+                                    * (1.0 if rel_sym_7b.get(eid, 0.0) > 0.0 else 0.25)
+                                    + 1.5 * min(2, bridge_hits[eid])
+                                    + 0.5 * math.log2(max(1, ev_by_id_all[eid].raw_tokens // 64)),
+                                    4,
+                                ),
+                                -primary_callee_hits[eid],
+                                -callee_hits[eid],
+                                ev_by_id_all[eid].addr_tokens,
+                                eid,
+                            ),
+                        )
+                        for eid in ranked_omitted:
+                            ev_t = ev_by_id_all[eid]
+                            edge_extra = 8 if directed_call_edges.get(eid) else 0
+                            addr_need = max(8, (ev_t.addr_tokens // 2) + edge_extra)
+                            if added_7b + addr_need > callee_headroom:
+                                continue
+                            items_7b.append(CompressedEvent(ev_t, "addr", ev_t.addr_tokens, "callee_edge"))
+                            rescued_list.append(eid)
+                            added_7b += addr_need
+                            changed_7b = True
+
+                    # Pass B: Only when no omitted rendered-edge callees remain and generous headroom exists,
+                    # upgrade existing `addr` callees of `[full]/[stub]` callers to `[stub]`.
+                    if not changed_7b and callee_headroom >= 64:
+                        stub_caller_targets = [
+                            eid
+                            for eid in callee_hits
+                            if eid in comp_idx_by_id and items_7b[comp_idx_by_id[eid]].mode == "addr"
+                        ]
+                        stub_caller_targets.sort(
+                            key=lambda eid: (
+                                -primary_callee_hits[eid],
+                                -rendered_edge_hits[eid],
+                                -callee_hits[eid],
+                                -ev_by_id_all[eid].raw_tokens,
+                                eid,
+                            )
+                        )
+                        for eid in stub_caller_targets:
+                            ev_t = ev_by_id_all[eid]
                             idx_c = comp_idx_by_id[eid]
-                            if items_7b[idx_c].mode == "addr":
-                                est_need = max(8, ev_t.stub_tokens - items_7b[idx_c].tokens_used)
-                                if added_7b + est_need > callee_headroom:
-                                    continue
-                                items_7b[idx_c] = CompressedEvent(ev_t, "stub", ev_t.stub_tokens, "reverb_1hop")
-                                added_7b += est_need
-                                changed_7b = True
-                        else:
-                            edge_extra = 12 if directed_call_edges.get(eid) else 0
-                            stub_need = max(16, ev_t.stub_tokens + edge_extra)
-                            addr_need = max(12, ev_t.addr_tokens + edge_extra)
-                            if added_7b + stub_need <= callee_headroom:
-                                items_7b.append(CompressedEvent(ev_t, "stub", ev_t.stub_tokens, "reverb_1hop"))
-                                rescued_ids.add(eid)
-                                added_7b += stub_need
-                                changed_7b = True
-                            elif added_7b + addr_need <= callee_headroom:
-                                items_7b.append(CompressedEvent(ev_t, "addr", ev_t.addr_tokens, "reverb_1hop"))
-                                rescued_ids.add(eid)
-                                added_7b += addr_need
-                                changed_7b = True
+                            est_need = max(8, ev_t.stub_tokens - items_7b[idx_c].tokens_used)
+                            if added_7b + est_need > callee_headroom:
+                                continue
+                            items_7b[idx_c] = CompressedEvent(ev_t, "stub", ev_t.stub_tokens, "reverb_1hop")
+                            added_7b += est_need
+                            changed_7b = True
+
                     if not changed_7b:
                         break
-                    # Restore source order within each file before Phaser
-                    items_7b.sort(key=lambda ce: orig_pos_7b.get(ce.event.event_id, 10**9))
-                    comp = _rebuild_compressed(comp, items_7b)
-                    if rescued_ids:
-                        omitted_ids = [oid for oid in omitted_ids if oid not in rescued_ids]
-                        gated_ids = [gid for gid in gated_ids if gid not in rescued_ids]
-                        truncated = bool(omitted_ids)
+                    # Restore source order and verify exact rendered tokens fit inside `max_tok_7b`
+                    if rescued_list:
+                        kept_rescued = list(rescued_list)
+                        base_items = list(comp.events)
+                        while kept_rescued:
+                            trial_items = [
+                                *base_items,
+                                *(
+                                    CompressedEvent(ev_by_id_all[eid], "addr", ev_by_id_all[eid].addr_tokens, "callee_edge")
+                                    for eid in kept_rescued
+                                ),
+                            ]
+                            trial_items.sort(key=lambda ce: orig_pos_7b.get(ce.event.event_id, 10**9))
+                            trial_comp = _rebuild_compressed(comp, trial_items)
+                            if _render_tok_7b(trial_comp) <= max_tok_7b:
+                                comp = trial_comp
+                                rescued_set = set(kept_rescued)
+                                omitted_ids = [oid for oid in omitted_ids if oid not in rescued_set]
+                                gated_ids = [gid for gid in gated_ids if gid not in rescued_set]
+                                truncated = bool(omitted_ids)
+                                break
+                            kept_rescued.pop()
+                        else:
+                            break
+                    else:
+                        items_7b.sort(key=lambda ce: orig_pos_7b.get(ce.event.event_id, 10**9))
+                        trial_comp = _rebuild_compressed(comp, items_7b)
+                        if _render_tok_7b(trial_comp) <= max_tok_7b:
+                            comp = trial_comp
+                        else:
+                            break
 
             # [8] Anti-starvation floor (Blender conservative fallback / NIR assert_not_starved):
             # If the budget limiter demoted every event to `addr`, promote top task-ranked events
@@ -4306,6 +4561,7 @@ class PrismMCPServer:
             "preset": preset_name,
             "task": task,
             "files": files,
+            **resolved_meta_pkt,
             "raw_passthrough_files": passthrough_files,
             "raw_tokens": raw_total,
             "packet_tokens": pkt_tokens,
@@ -4323,6 +4579,7 @@ class PrismMCPServer:
             out_cmp: dict[str, Any] = {
                 "ok": True,
                 "mode": mode,
+                **resolved_meta_pkt,
                 "raw_tokens": raw_total,
                 "packet_tokens": pkt_tokens,
                 "budget_tokens": budget_tokens,
@@ -4764,7 +5021,7 @@ _SESSION_ANNOTATIONS: dict[str, Any] = {
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "prism_skeleton",
-        "description": "Map files to symbol outlines (paths=[...]).",
+        "description": "Map files to outlines (paths=[...]).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4795,6 +5052,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "include_constants": {"type": "boolean"},
                 "allow_large": {"type": "boolean"},
                 "line_numbers": {"type": "boolean"},
+                "expand_symbol": {"type": "boolean"},
             },
             "required": ["path"],
             "additionalProperties": False,
@@ -4803,7 +5061,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_session",
-        "description": "Manage frozen KV-cache prefix sessions.",
+        "description": "Manage frozen KV-cache sessions.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4823,7 +5081,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_spectrum",
-        "description": "Measure tokens, risk R, or xray/llm audit.",
+        "description": "Measure tokens, risk R, or audit.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4839,7 +5097,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_packet",
-        "description": "Build a budgeted task packet (paths, task).",
+        "description": "Build budgeted task packet (paths, task).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4860,7 +5118,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_log",
-        "description": "Compress build/test logs keeping errors.",
+        "description": "Compress logs keeping errors.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4875,7 +5133,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_binary",
-        "description": "Inspect .wasm/.dylib/.so/.o binaries (SSA DAG).",
+        "description": "Inspect .wasm/.dylib/.so/.o binaries.",
         "inputSchema": {
             "type": "object",
             "properties": {

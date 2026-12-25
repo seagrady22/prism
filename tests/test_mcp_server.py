@@ -2014,7 +2014,7 @@ def test_prism_packet_ast_call_edges_eliminate_lexical_collisions_and_keep_nonpy
     )
     assert py_pkt["ok"] is True
     txt = py_pkt["packet"]
-    assert "-> PackedBytesArena" in txt
+    assert "-> arena.py::PackedBytesArena@L1" in txt
     assert not re.search(r"->[^\n]*PackedBytesArena\.add", txt)
     assert not re.search(r"->[^\n]*FilesByName\.module", txt)
 
@@ -2100,3 +2100,140 @@ def test_prism_hydrate_optional_line_numbers_preserves_lossless_default(tmp_path
     # Non-boolean line_numbers fails closed
     with pytest.raises(ValueError, match="line_numbers"):
         srv.tool_prism_hydrate({"path": "calc.py", "lines": ["1-2"], "line_numbers": "yes"})
+
+
+def test_v024_t4_packet4k_crossfile_edges_callee_promotion_and_resolved_path() -> None:
+    """v0.24.0 Deliverable 1: t4_packet4k qualifies cross-file edges, eliminates cli.py::main -> main, and promotes key callees <= 4k tok."""
+    repo_root = Path(__file__).resolve().parents[1]
+    srv = PrismMCPServer(allowed_roots=[str(repo_root)])
+    paths = ["prism/cli.py", "prism/eidophone.py", "prism/skeleton.py", "prism/_native_loader.py"]
+    task = (
+        "Trace how native C++20 acceleration dispatches across run_repo_xray "
+        "(_init_xray_fused -> skeleton -> eidophone) and where fallback happens"
+    )
+    res = srv.tool_prism_packet({"paths": paths, "task": task, "budget_tokens": 4000})
+    assert res["ok"] is True
+    assert res["packet_tokens"] <= 4000
+    pkt = res["packet"]
+    assert "[clipped to budget]" not in pkt
+    # 0 swallowed addr events
+    vis_full = len(re.findall(r"^\[[A-Z_]+:full\] ", pkt, re.M))
+    vis_stub = len(re.findall(r"^\[[A-Z_]+:stub\] ", pkt, re.M))
+    vis_addr = len(re.findall(r"^\[[A-Z_]+:addr\] ", pkt, re.M))
+    assert vis_full + vis_stub + vis_addr == res["included_events"]
+    assert vis_addr == res["frame_stats"]["addr_kept"]
+    # Cross-file qualification eliminates Wave 3's bare `cli.py::main -> main` self-loop
+    main_line = next(ln for ln in pkt.splitlines() if ln.startswith("[CONTROLLER:addr] ::main ("))
+    assert re.search(r"->[^\n]*skeleton\.py::main@L\d+", main_line), f"Expected qualified skeleton.py::main@L..., got: {main_line}"
+    assert "-> main," not in main_line and not main_line.endswith("-> main")
+    # Cross-file file::sym@Lstart annotations on dispatch chain
+    assert re.search(r"eidophone\.py::_extract_py_imports_from_fused@L\d+", pkt)
+    assert re.search(r"_native_loader\.py::get_stage4_lib@L\d+", pkt)
+    # Task-aware 1-hop callee promotion rescues key dispatch/fallback/eigensolver helpers
+    for sym in ("_load_once", "_jacobi_eigh", "_tridiag_ql_eigh", "solve_laplacian_modes"):
+        assert f"::{sym} (" in pkt, f"Expected promoted callee {sym} in 4k packet"
+    # Canonical resolved_path / resolved_paths echoed cleanly
+    assert res["resolved_path"] == os.path.realpath(str(repo_root / "prism"))
+    assert res["resolved_paths"]["prism/cli.py"] == os.path.realpath(str(repo_root / "prism/cli.py"))
+
+    # Blind mode MUST NOT leak resolved_path / resolved_paths
+    blind_res = srv.tool_prism_packet({"paths": paths[:2], "task": task, "budget_tokens": 2000, "blind": True})
+    assert blind_res["ok"] is True
+    assert "resolved_path" not in blind_res
+    assert "resolved_paths" not in blind_res
+
+
+def test_v024_hydrate_symbol_boundary_notice_expand_symbol_and_resolved_path(tmp_path: Path) -> None:
+    """v0.24.0 Deliverable 2: truncated_mid_symbol + symbol_bounds, optional expand_symbol auto-snap with LARGE_CONTAINER_TOKENS guard, and resolved_path."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    src = (
+        "CONST_A = 1\n"
+        "\n"
+        "def alpha(x: int) -> int:\n"
+        "    a = x + 1\n"
+        "    b = a * 2\n"
+        "    return b\n"
+        "\n"
+        "class Engine:\n"
+        "    def run(self, n: int) -> int:\n"
+        "        acc = n\n"
+        "        acc += 10\n"
+        "        return acc\n"
+        "\n"
+        "    def stop(self) -> None:\n"
+        "        return None\n"
+    )
+    (repo / "mod.py").write_text(src, encoding="utf-8")
+    # Huge function exceeding LARGE_CONTAINER_TOKENS (~3,000 tok) to verify expand_symbol respects guard
+    big_body = "\n".join(f"    val_{i} = x + {i} * 1234567890" for i in range(420))
+    (repo / "huge.py").write_text(f"def giant_fn(x: int) -> int:\n{big_body}\n    return x\n", encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    real_mod = os.path.realpath(str(repo / "mod.py"))
+
+    # 1. resolved_path echoed across prism_skeleton, prism_packet, and prism_hydrate
+    sk = srv.tool_prism_skeleton({"paths": ["mod.py"]})
+    assert sk["resolved_path"] == real_mod
+    assert sk["resolved_paths"] == {"mod.py": real_mod}
+    sk_blind = srv.tool_prism_skeleton({"paths": ["mod.py"], "blind": True})
+    assert "resolved_path" not in sk_blind and "resolved_paths" not in sk_blind
+
+    # 2. Mid-function slice with default expand_symbol=False preserves exact lines AND flags truncated_mid_symbol
+    mid = srv.tool_prism_hydrate({"path": "mod.py", "lines": ["3-4"]})
+    assert mid["ok"] is True
+    assert mid["resolved_path"] == real_mod
+    sp = mid["spans"][0]
+    assert (sp["start_line"], sp["end_line"]) == (3, 4)
+    assert sp["source"] == "def alpha(x: int) -> int:\n    a = x + 1\n"
+    assert sp["truncated_mid_symbol"] is True
+    assert sp["symbol_bounds"] == {"id": "mod.py::alpha", "start_line": 3, "end_line": 6}
+
+    # 3. expand_symbol=True snaps mid-function slice to full symbol [3, 6]
+    snapped = srv.tool_prism_hydrate({"path": "mod.py", "lines": ["3-4"], "expand_symbol": True})
+    assert snapped["ok"] is True
+    sp_snap = snapped["spans"][0]
+    assert (sp_snap["start_line"], sp_snap["end_line"]) == (3, 6)
+    assert sp_snap["expanded_symbol"] is True
+    assert "truncated_mid_symbol" not in sp_snap
+    assert sp_snap["source"].endswith("return b\n")
+
+    # 4. Complete method inside class is NOT falsely flagged as truncated_mid_symbol; cut method snaps to method (not whole class)
+    exact_m = srv.tool_prism_hydrate({"path": "mod.py", "lines": ["9-12"]})
+    assert "truncated_mid_symbol" not in exact_m["spans"][0]
+    cut_m = srv.tool_prism_hydrate({"path": "mod.py", "lines": ["9-10"]})
+    assert cut_m["spans"][0]["truncated_mid_symbol"] is True
+    assert cut_m["spans"][0]["symbol_bounds"] == {"id": "mod.py::Engine.run", "start_line": 9, "end_line": 12}
+    snap_m = srv.tool_prism_hydrate({"path": "mod.py", "lines": ["9-10"], "expand_symbol": True})
+    assert (snap_m["spans"][0]["start_line"], snap_m["spans"][0]["end_line"]) == (9, 12)
+
+    # 5. expand_symbol=True enforces LARGE_CONTAINER_TOKENS safety guard unless allow_large=True
+    guarded = srv.tool_prism_hydrate({"path": "huge.py", "lines": ["1-5"], "expand_symbol": True})
+    assert guarded["ok"] is True
+    assert guarded["spans"] == []
+    assert len(guarded["guarded_containers"]) == 1
+    assert guarded["guarded_containers"][0]["symbol_bounds"]["id"] == "huge.py::giant_fn"
+    allowed = srv.tool_prism_hydrate({"path": "huge.py", "lines": ["1-5"], "expand_symbol": True, "allow_large": True})
+    assert allowed["ok"] is True and len(allowed["spans"]) == 1
+    assert allowed["spans"][0]["end_line"] == 422
+
+    # 6. Non-boolean expand_symbol fails closed; tools/list stays strictly < 1,000 tok (<= 3,960 B)
+    with pytest.raises(ValueError, match="expand_symbol"):
+        srv.tool_prism_hydrate({"path": "mod.py", "lines": ["3-4"], "expand_symbol": "yes"})
+    tlist = srv.handle_message({"jsonrpc": "2.0", "id": 7, "method": "tools/list"})
+    assert tlist is not None
+    raw_rpc = json.dumps(tlist, separators=(",", ":"), ensure_ascii=False)
+    assert len(raw_rpc) <= 3960 and len(raw_rpc) / 4.0 < 990.0
+    hyd_schema = next(t for t in TOOL_DEFINITIONS if t["name"] == "prism_hydrate")
+    assert hyd_schema["inputSchema"]["properties"]["expand_symbol"] == {"type": "boolean"}
+
+    # 7. Real-repo check: prism/cli.py `_init_xray_fused` mid-cut extends cleanly to its full end line
+    repo_root = Path(__file__).resolve().parents[1]
+    srv_repo = PrismMCPServer(allowed_roots=[str(repo_root)])
+    cli_cut = srv_repo.tool_prism_hydrate({"path": "prism/cli.py", "lines": ["445-500"]})
+    assert cli_cut["spans"][0]["truncated_mid_symbol"] is True
+    bounds = cli_cut["spans"][0]["symbol_bounds"]
+    assert bounds["id"].endswith("::_init_xray_fused") and bounds["start_line"] == 445 and bounds["end_line"] >= 600
+    cli_snap = srv_repo.tool_prism_hydrate({"path": "prism/cli.py", "lines": ["445-500"], "expand_symbol": True})
+    assert cli_snap["spans"][0]["end_line"] == bounds["end_line"]
+    assert cli_snap["resolved_path"] == os.path.realpath(str(repo_root / "prism/cli.py"))

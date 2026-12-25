@@ -956,3 +956,59 @@ def test_double_helix_triad_preserves_distinct_per_strand_briefs(tmp_path: Path)
     sep = abs((sb["angle_deg"] - sa["angle_deg"]) % 360.0)
     assert abs(sep - 180.0) < 1e-3
     assert "result" in sa and "result" in sb
+
+
+def test_v024_helix_agy_readonly_brief_guard_and_no_imd_split_on_small_explicit_paths(tmp_path: Path) -> None:
+    """v0.24.0 Deliverable 4: helix --partner agy readonly embeds branch/head_sha + sandbox rule and keeps <=4 explicit files in Stage 1."""
+    from prism.helix import run_helix
+    from prism.tag_team import plan_tag_team
+
+    repo = _make_demo_git_repo(tmp_path)
+    res = run_helix(
+        repo,
+        partner="agy",
+        paths=["pitch.py", "pitch.ac"],
+        task="Audit pitch.py and pitch.ac",
+        include_working_tree=False,
+    )
+    assert res["ok"] is True
+    tt = res["tag_team"]["result"]
+    assert len(tt["workers"]) == 1
+    assert tt["workers"][0]["stage"] == 1
+    assert set(tt["workers"][0]["owned_paths"]) == {"pitch.py", "pitch.ac"}
+
+    # Verify plan_tag_team with runner="agy", readonly=True embeds resolved branch + head_sha + sandbox rule
+    plan = plan_tag_team(
+        root=repo,
+        targets=["pitch.py", "pitch.ac"],
+        task="Audit pitch.py and pitch.ac",
+        workers=1,
+        budget_per_worker=1200,
+        readonly=True,
+        runner="agy",
+    )
+    assert plan.imd_splits_applied == 0
+    assert len(plan.workers) == 1
+    brief = plan.workers[0].brief_text
+    assert "# AGY READ-ONLY SANDBOX:" in brief
+    assert "do NOT call Bash/shell or write plan files" in brief
+    assert "# GIT CONTEXT (pre-resolved; do NOT run git/shell): branch=" in brief
+    assert "head_sha=" in brief
+    assert "head_sha=unknown" not in brief
+
+    # Real-repo check: prism/spl_agent.py + prism/helix_spl.py with workers=1, readonly=True stay in ONE Stage-1 worker!
+    repo_root = Path(__file__).resolve().parents[1]
+    real_plan = plan_tag_team(
+        root=repo_root,
+        targets=["prism/spl_agent.py", "prism/helix_spl.py"],
+        task="Audit SPL agent and helix SPL gate",
+        workers=1,
+        budget_per_worker=1800,
+        readonly=True,
+        runner="agy",
+    )
+    assert real_plan.imd_splits_applied == 0
+    assert len(real_plan.workers) == 1
+    assert real_plan.workers[0].stage == 1
+    assert set(real_plan.workers[0].owned_paths) == {"prism/spl_agent.py", "prism/helix_spl.py"}
+    assert "# AGY READ-ONLY SANDBOX:" in real_plan.workers[0].brief_text

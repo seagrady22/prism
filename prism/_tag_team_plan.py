@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import subprocess
 from typing import Any, Mapping, Sequence
 
 from prism._safe_io import text_of, walk_folders
@@ -26,6 +27,8 @@ __all__ = [
     "_ROLE_SPECS",
     "_is_eligible_target_name",
     "_norm_rel_path",
+    "_resolve_git_branch_and_head",
+    "_inject_agy_readonly_brief_guard",
     "discover_target_paths",
     "render_worker_brief",
     "plan_tag_team",
@@ -167,6 +170,61 @@ def _classify_file_axis(ring_entry: Mapping[str, Any], path: str) -> str:
     return "core-domain"
 
 
+_AGY_READONLY_SANDBOX_RULE = (
+    "Read-only headless `agy`: do NOT call Bash/shell or write plan files; "
+    "use only read/MCP tools and reply directly"
+)
+
+
+def _resolve_git_branch_and_head(root: str | Path) -> tuple[str, str]:
+    """Resolve `(branch, short_head_sha)` for `root` without ever failing on non-git dirs."""
+    branch = ""
+    head_sha = ""
+    try:
+        br_p = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+        if br_p.returncode == 0:
+            branch = br_p.stdout.strip()
+        sha_p = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+        if sha_p.returncode == 0:
+            head_sha = sha_p.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return branch, head_sha
+
+
+def _inject_agy_readonly_brief_guard(
+    brief_text: str,
+    *,
+    git_branch: str = "",
+    head_sha: str = "",
+) -> str:
+    """Idempotently embed pre-resolved git context + headless read-only sandbox rule into an `agy` worker brief."""
+    if "# AGY READ-ONLY SANDBOX:" in brief_text:
+        return brief_text
+    br_s = git_branch or "detached"
+    sha_s = head_sha or "unknown"
+    guard_block = (
+        f"# AGY READ-ONLY SANDBOX: {_AGY_READONLY_SANDBOX_RULE}\n"
+        f"# GIT CONTEXT (pre-resolved; do NOT run git/shell): branch={br_s} | head_sha={sha_s}\n"
+    )
+    head, sep, tail = brief_text.rpartition("# TAG-TEAM HANDOFF")
+    if sep:
+        return head + guard_block + sep + tail
+    return brief_text.rstrip() + "\n\n" + guard_block
+
+
 def render_worker_brief(
     worker_id: str,
     role: str,
@@ -179,6 +237,10 @@ def render_worker_brief(
     *,
     max_rounds: int = 2,
     imd_note: str = "",
+    runner: str | None = None,
+    readonly: bool = False,
+    git_branch: str = "",
+    head_sha: str = "",
 ) -> str:
     """Build a shared-first (`__constant` KV-cache-warm) stateless kernel Tag-Team brief.
 
@@ -190,7 +252,7 @@ def render_worker_brief(
     dep_line = f" | depends_on={','.join(depends_on)}" if depends_on else ""
     owned_s = ", ".join(p.replace("\r", "\\r").replace("\n", "\\n") for p in owned_paths)
     imd_line = f"\n# IMD GUARD: {imd_note}" if imd_note else ""
-    return (
+    brief = (
         f"# PRISM TAG-TEAM SHARED PREFIX (__constant | CL_MEM_READ_ONLY)\n"
         f"# TASK: {task}\n"
         f"# PRISM-MCP: use mcp__prism__prism_hydrate / prism_packet / prism_log before raw reads | max_rounds={max_rounds}\n"
@@ -202,6 +264,9 @@ def render_worker_brief(
         f"# TAG-TEAM HANDOFF (report ONCE when landed/held/stuck):\n"
         f"# return: branch, head_sha, diff_stat, oracle_cmd+exit, unchecked, verdict(HOLDS|FAULT)\n"
     )
+    if runner == "agy" and readonly:
+        brief = _inject_agy_readonly_brief_guard(brief, git_branch=git_branch, head_sha=head_sha)
+    return brief
 
 
 def _select_tag_team_files(
@@ -316,6 +381,8 @@ def plan_tag_team(
     max_files: int = 20,
     focus: bool | None = None,
     focus_scan_limit: int = 600,
+    readonly: bool = False,
+    runner: str | None = None,
 ) -> TagTeamPlan:
     """Spatially partition target files into orthogonal, IMD-isolated Tag-Team shards."""
     if not task or not task.strip():
@@ -326,6 +393,16 @@ def plan_tag_team(
         raise ValueError("'budget_per_worker' must be between 256 and 16,000.")
 
     real_root = os.path.realpath(os.path.expanduser(str(root)))
+    has_dir_target = any(
+        os.path.isdir(
+            os.path.realpath(
+                cleaned if os.path.isabs(cleaned) else os.path.join(real_root, cleaned)
+            )
+        )
+        for raw in targets
+        for cleaned in (str(raw).strip(),)
+        if cleaned
+    )
     files, lambdaphone_focus = _select_tag_team_files(
         real_root,
         targets,
@@ -411,10 +488,14 @@ def plan_tag_team(
         )
 
     # Step 3: Ch. 7 IMD Cross-Talk Isolation Gate (Eq. 7.12-7.15)
+    # For single-worker read-only audits over explicit small file sets (<= 4 files), keep all
+    # explicit target files together in Stage 1 instead of IMD-splitting across sequential stages
+    # (preventing Stage-1 FAULT verdicts from silently skipping sibling target files).
+    skip_imd_split = bool(readonly and workers == 1 and not has_dir_target and len(canon_files) <= 4)
     imd_splits = 0
     final_shards: list[dict[str, Any]] = []
     for sh in shards:
-        if len(sh["files"]) >= 2:
+        if not skip_imd_split and len(sh["files"]) >= 2:
             sh_evs = [ev for f in sh["files"] for ev in ev_by_ev_lbl[f]]
             sh_srcs = {f: sources_by_ev[f] for f in sh["files"]}
             imd = measure_imd_crosstalk(sh_evs, sh_srcs)
@@ -451,6 +532,9 @@ def plan_tag_team(
     seen_owned: set[str] = set()
     worker_plans: list[TagTeamWorkerPlan] = []
     raw_total = sum(estimate_tokens(t) for t in sources_by_ev.values())
+    agy_git_branch, agy_head_sha = (
+        _resolve_git_branch_and_head(real_root) if (runner == "agy" and readonly) else ("", "")
+    )
 
     for idx, sh in enumerate(final_shards, start=1):
         wid = sh.get("_preset_id") or f"w{idx}-{sh['role']}"
@@ -499,6 +583,10 @@ def plan_tag_team(
             packet_text=pkt_txt,
             max_rounds=max_rounds,
             imd_note=sh_imd.get("warning", ""),
+            runner=runner,
+            readonly=readonly,
+            git_branch=agy_git_branch,
+            head_sha=agy_head_sha,
         )
         brief_tok = estimate_tokens(brief)
         ratio = round(sh_raw / max(1, brief_tok), 2) if sh_raw else 1.0

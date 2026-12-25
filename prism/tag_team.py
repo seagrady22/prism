@@ -98,8 +98,10 @@ from prism._tag_team_plan import (
     _ROLE_SPECS,
     _SKIP_DIR_NAMES,
     _format_plan_table,
+    _inject_agy_readonly_brief_guard,
     _is_eligible_target_name,
     _norm_rel_path,
+    _resolve_git_branch_and_head,
     discover_target_paths,
     plan_swarm,
     plan_tag_team,
@@ -624,6 +626,14 @@ def run_tag_team(
         eff_skip_git = bool(skip_git_repo_check) or (
             w_runner == "codex" and eff_readonly and not _is_inside_git_repo(cwd)
         )
+        effective_brief = w.brief_text
+        if w_runner == "agy" and eff_readonly:
+            agy_branch, agy_sha = _resolve_git_branch_and_head(cwd)
+            effective_brief = _inject_agy_readonly_brief_guard(
+                effective_brief,
+                git_branch=agy_branch,
+                head_sha=agy_sha,
+            )
         worker_argv = _resolve_runner_argv(
             w_runner,
             cmd_template=cmd_template,
@@ -641,11 +651,11 @@ def run_tag_team(
             output_schema_path=output_schema_path,
             skip_git_repo_check=eff_skip_git,
             audit_log=audit_log_path if w_runner == "codex" else None,
-            prompt=w.brief_text if (w_runner == "agy" and len(w.brief_text) <= 60_000) else None,
+            prompt=effective_brief if (w_runner == "agy" and len(effective_brief) <= 60_000) else None,
             timeout_seconds=timeout_seconds,
         )
 
-        (base_state / f"{w.worker_id}.brief.md").write_text(w.brief_text, encoding="utf-8")
+        (base_state / f"{w.worker_id}.brief.md").write_text(effective_brief, encoding="utf-8")
         _append_board(board_path, {"ts": time.time(), "event": "worker_start", "worker_id": w.worker_id, "runner": w_runner, "cwd": cwd})
 
         worker_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8:replace"}
@@ -662,7 +672,7 @@ def run_tag_team(
             )
             try:
                 # When agy already received the brief via `-p <prompt>`, don't pipe it a second time on stdin!
-                stdin_payload = None if (w_runner == "agy" and len(w.brief_text) <= 60_000) else w.brief_text
+                stdin_payload = None if (w_runner == "agy" and len(effective_brief) <= 60_000) else effective_brief
                 stdout_txt, stderr_txt = proc.communicate(input=stdin_payload, timeout=timeout_seconds)
             except subprocess.TimeoutExpired as exc:
                 # Kill everything it started too, so a prism-mcp grandchild never holds the pipes open
@@ -965,6 +975,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(st, indent=2))
             return 0
 
+        plan_readonly = (
+            (bool(args.readonly) or (args.worktree_base is None and args.permission_mode in (None, "plan", "dontAsk")))
+            if args.subcmd == "run"
+            else False
+        )
+        plan_runner = args.runner if args.subcmd == "run" else None
         plan = plan_tag_team(
             root=args.root,
             targets=args.paths,
@@ -974,6 +990,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_rounds=args.max_rounds,
             max_files=args.max_files,
             focus=args.focus,
+            readonly=plan_readonly,
+            runner=plan_runner,
         )
         if args.subcmd == "plan":
             payload = plan.to_dict(include_briefs=False)

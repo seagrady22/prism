@@ -31,6 +31,7 @@ import math
 import os
 from pathlib import Path
 import re
+import select
 import socket
 import stat
 import sys
@@ -77,9 +78,9 @@ ALLOWED_PROVIDERS: Mapping[str, tuple[str, ...]] = {
 }
 
 _REAL_KEY_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bsk-ant-[A-Za-z0-9_-]{16,}"),
-    re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}"),
 )
 _FORBIDDEN_PATH_TOKENS: tuple[str, ...] = ("..", "%2e", "%2f", "%5c", "%00", "%25", "\\", "\x00", "\r", "\n")
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
@@ -121,8 +122,7 @@ def assert_zero_real_keys_in_env(env: Mapping[str, str] | None = None) -> None:
     for k, v in target.items():
         if not isinstance(v, str) or not v:
             continue
-        if v.startswith(DUMMY_KEY_PREFIX):
-            continue
+        # Always scan even DUMMY_KEY_PREFIX* values so a real key cannot be smuggled behind the prefix.
         for rx in _REAL_KEY_PATTERNS:
             if rx.search(v):
                 raise SecurityError(
@@ -134,8 +134,9 @@ def validate_proxy_frame(frame: Mapping[str, Any]) -> tuple[str, str, str, dict[
     """Validate an incoming `SPL-PROXY-FRAME-V1` request strictly before forwarding to `spl_secret_proxy`."""
     if not isinstance(frame, Mapping):
         raise SecurityError("Proxy frame must be a JSON object.")
-    if frame.get("v") != PROXY_FRAME_VERSION:
-        raise SecurityError(f"Unsupported proxy frame version: {frame.get('v')!r}")
+    v = frame.get("v")
+    if isinstance(v, bool) or not isinstance(v, int) or v != PROXY_FRAME_VERSION:
+        raise SecurityError(f"Unsupported proxy frame version: {v!r}")
     provider = str(frame.get("provider", "")).strip().lower()
     if provider not in ALLOWED_PROVIDERS:
         raise SecurityError(f"Disallowed provider {provider!r}; allowed: {', '.join(sorted(ALLOWED_PROVIDERS))}")
@@ -169,6 +170,8 @@ def validate_proxy_frame(frame: Mapping[str, Any]) -> tuple[str, str, str, dict[
             token_val = sv[7:].strip() if (lk == "authorization" and sv.lower().startswith("bearer ")) else sv
             if not token_val.startswith(DUMMY_KEY_PREFIX):
                 raise SecurityError("Guest proxy requests must carry a revocable SPL dummy capability token.")
+            if any(rx.search(token_val) for rx in _REAL_KEY_PATTERNS):
+                raise SecurityError("Real API key pattern smuggled inside SPL dummy capability token.")
             has_dummy = True
         headers[raw_k] = sv
     if not has_dummy:
@@ -388,11 +391,28 @@ class StreamProxyTransport:
         self.timeout_s = float(timeout_s)
         self._seq = 0
 
+    def _wait_fd_ready(self, fd: int | None, *, mode: str, deadline: float) -> None:
+        if fd is None or os.name == "nt":
+            return
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError(f"SPL secret proxy transport timed out after {self.timeout_s}s.")
+        try:
+            if mode == "w":
+                _, ready, _ = select.select([], [fd], [], rem)
+            else:
+                ready, _, _ = select.select([fd], [], [], rem)
+        except (OSError, ValueError):
+            return
+        if not ready:
+            raise TimeoutError(f"SPL secret proxy transport timed out after {self.timeout_s}s.")
+
     def send(self, provider: str, path: str, headers: Mapping[str, str], body: Mapping[str, Any]) -> dict[str, Any]:
         self._seq += 1
+        req_id = f"req-{self._seq}"
         frame = {
             "v": PROXY_FRAME_VERSION,
-            "id": f"req-{self._seq}",
+            "id": req_id,
             "provider": provider,
             "method": "POST",
             "path": path,
@@ -413,14 +433,61 @@ class StreamProxyTransport:
                 with s.makefile("rb", buffering=0) as r:
                     raw = r.readline(MAX_FRAME_BYTES + 1)
         else:
+            deadline = time.monotonic() + self.timeout_s
             with self.endpoint.open("r+b", buffering=0) as dev:
-                dev.write(payload)
-                raw = dev.readline(MAX_FRAME_BYTES + 1)
+                dev_fd: int | None = None
+                is_reg = False
+                try:
+                    cand_fd = dev.fileno()
+                    if isinstance(cand_fd, int) and cand_fd >= 0:
+                        dev_fd = cand_fd
+                        is_reg = stat.S_ISREG(os.fstat(dev_fd).st_mode)
+                except (AttributeError, OSError, ValueError):
+                    dev_fd = None
+                view = memoryview(payload)
+                written = 0
+                while written < len(payload):
+                    self._wait_fd_ready(dev_fd, mode="w", deadline=deadline)
+                    n = dev.write(view[written:])
+                    if n is None:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(f"SPL secret proxy transport timed out after {self.timeout_s}s.")
+                        time.sleep(0.005)
+                        continue
+                    if n <= 0:
+                        raise OSError("Short write (0 bytes) on SPL secret proxy transport.")
+                    written += n
+                if dev_fd is not None and not is_reg and os.name != "nt":
+                    buf = bytearray()
+                    while len(buf) <= MAX_FRAME_BYTES:
+                        self._wait_fd_ready(dev_fd, mode="r", deadline=deadline)
+                        ch = dev.read(1)
+                        if ch is None:
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError(f"SPL secret proxy transport timed out after {self.timeout_s}s.")
+                            time.sleep(0.005)
+                            continue
+                        if not ch:
+                            break
+                        buf.extend(ch)
+                        if ch == b"\n":
+                            break
+                    raw = bytes(buf)
+                else:
+                    self._wait_fd_ready(dev_fd, mode="r", deadline=deadline)
+                    raw = dev.readline(MAX_FRAME_BYTES + 1)
         if not raw:
             raise OSError("Empty response from SPL secret proxy transport.")
         if len(raw) > MAX_FRAME_BYTES:
             raise ValueError("Inbound proxy frame exceeds 2 MiB cap.")
-        return json.loads(raw.decode("utf-8"))
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError("SPL secret proxy response must be a JSON object.")
+        if parsed.get("id") != req_id:
+            raise ValueError(
+                f"SPL secret proxy frame id mismatch: expected {req_id!r}, got {parsed.get('id')!r}."
+            )
+        return parsed
 
 
 class HTTPProxyTransport:
@@ -1101,7 +1168,9 @@ def _build_field_rx(field_name: str, values_pat: str) -> re.Pattern[str]:
         + field_name
         + r"(?:\*{1,2}|`)?\s*(?:[:=](?:\*{1,2}|`)?\s*(?:\*{1,2}|`)?("
         + values_pat
-        + r")\b(?:\*{1,2}|`)?(?!\s*[|/])|\(\s*(?:\*{1,2}|`)?("
+        + r")\b(?:\*{1,2}|`)?(?!\s*[|/]\s*(?:\*{1,2}|`)?(?:"
+        + values_pat
+        + r")\b)|\(\s*(?:\*{1,2}|`)?("
         + values_pat
         + r")(?:\*{1,2}|`)?\s*\))",
         re.IGNORECASE | re.MULTILINE,
@@ -1119,13 +1188,16 @@ _PIPE_FIELD_SPLIT_AT_RX = re.compile(
 )
 _TEMPLATE_ECHO_SEG_RX = re.compile(
     _LINE_LEAD
-    + r"(?:motion|goalpost_integrity|verdict)(?:\*{1,2}|`)?\s*[:=(](?:\*{1,2}|`)?\s*(?:\*{1,2}|`)?(?:"
-    + _MOTION_VALS
-    + "|"
-    + _GOALPOST_VALS
-    + "|"
-    + _VERDICT_VALS
-    + r")\b(?:\*{1,2}|`)?\s*[|/]",
+    + "(?:"
+    + "|".join(
+        rf"(?:{fname}(?:\*{{1,2}}|` )?\s*[:=(](?:\*{{1,2}}|` )?\s*(?:\*{{1,2}}|` )?(?:{vals})\b(?:\*{{1,2}}|` )?\s*[|/]\s*(?:\*{{1,2}}|` )?(?:{vals})\b)".replace("` )", "`)")
+        for fname, vals in (
+            ("motion", _MOTION_VALS),
+            ("goalpost_integrity", _GOALPOST_VALS),
+            ("verdict", _VERDICT_VALS),
+        )
+    )
+    + ")",
     re.IGNORECASE,
 )
 _FENCE_OPEN_RX = re.compile(r"^\s*(`{3,}|~{3,})")
@@ -1400,8 +1472,12 @@ def run_spl_agent_loop(
     messages: list[dict[str, Any]] = [{"role": "user", "content": brief}]
     tool_trace: list[dict[str, Any]] = []
     final_text = ""
+    completed = False
+    exhausted_reason: str | None = None
+    turns_executed = 0
 
     for turn in range(1, max(1, max_turns) + 1):
+        turns_executed = turn
         text, calls = _provider_request_and_parse(
             transport,
             provider=provider,
@@ -1411,14 +1487,19 @@ def run_spl_agent_loop(
             messages=messages,
             tool_specs=toolbox.tool_specs(),
         )
-        if text:
-            final_text = text
         if not calls:
+            final_text = text
+            completed = True
             break
-        if len(tool_trace) + len(calls) > max_tool_calls:
-            calls = calls[: max(0, max_tool_calls - len(tool_trace))]
-            if not calls:
-                break
+        # Intermediate turn with pending tool calls: never let pre-tool chatter stand as a final verdict
+        final_text = ""
+        remaining_calls = max(0, max_tool_calls - len(tool_trace))
+        if remaining_calls <= 0:
+            exhausted_reason = "max_tool_calls"
+            break
+        truncated_calls = len(calls) > remaining_calls
+        if truncated_calls:
+            calls = calls[:remaining_calls]
 
         if provider == "anthropic":
             assistant_blocks: list[dict[str, Any]] = []
@@ -1456,21 +1537,38 @@ def run_spl_agent_loop(
             messages.append({"role": "assistant", "content": text or "(tool_call)"})
             messages.append({"role": "user", "content": "\n".join(summaries)})
 
+        if truncated_calls:
+            exhausted_reason = "max_tool_calls"
+            break
+
+    if not completed:
+        final_text = ""
+        if exhausted_reason is None:
+            exhausted_reason = "max_turns"
+
     verdict = parse_agent_verdict(final_text, cited_paths=toolbox.cited_paths)
-    # Fail closed: require explicit HOLDS and explicitly verified INTACT goalpost integrity
-    verdict_ok = (verdict["verdict"] == "HOLDS") and (verdict["goalpost_integrity"] == "INTACT")
-    report = {
+    # Fail closed: require loop completion, explicit HOLDS, and explicitly verified INTACT goalpost integrity
+    verdict_ok = completed and (verdict["verdict"] == "HOLDS") and (verdict["goalpost_integrity"] == "INTACT")
+    report: dict[str, Any] = {
         "ok": verdict_ok,
         "slot_id": slot_id,
         "provider": provider,
         "model": model,
-        "turns": min(max_turns, len({t["turn"] for t in tool_trace}) + 1),
+        "turns": turns_executed,
         "tool_calls": len(tool_trace),
         "tool_trace": tool_trace,
         "cited_paths": toolbox.cited_paths,
         "verdict": verdict,
     }
-    toolbox.execute("write_artifact", {"name": f"{slot_id}_verdict.json", "content": json.dumps(report, indent=2) + "\n"})
+    if exhausted_reason is not None:
+        report["exhausted"] = exhausted_reason
+    artifact_res = toolbox.execute(
+        "write_artifact",
+        {"name": f"{slot_id}_verdict.json", "content": json.dumps(report, indent=2) + "\n"},
+    )
+    if not artifact_res.get("ok"):
+        report["ok"] = False
+        report["artifact_error"] = str(artifact_res.get("error") or "write_artifact failed")
     return report
 
 
