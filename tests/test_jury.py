@@ -834,6 +834,179 @@ def test_parse_braces_inside_rationale_and_bypassed_centroid_and_constant_simple
     assert rep_simplex.permutation_p_value == 1.0
 
 
+def test_procrustes_degenerate_clones_and_l2_symmetry_tie_break():
+    from prism.jury import _procrustes_align_phases_2d
+
+    # Zero-variance clones on both probes must NOT claim 0.0 deg Procrustes repeatability!
+    clones_a = [_synth_fp(f"c{i}", [1.0] + [0.0] * 23, probe_id="A") for i in range(6)]
+    clones_b = [_synth_fp(f"c{i}", [0.5] + [0.0] * 23, probe_id="B") for i in range(6)]
+    rep = measure_phase_persistence(clones_a, clones_b, permutations=200, seed=42)
+    assert rep.mantel_spearman_rho == 0.0
+    assert rep.permutation_p_value == 1.0
+    assert rep.procrustes_mean_abs_error_deg == 90.0
+    assert rep.procrustes_improvement_vs_random_deg == 0.0
+    assert rep.per_candidate_abs_error_deg == {}
+    assert rep.note is not None and "Degenerate" in rep.note
+
+    # Circular symmetry where cos_sum == sin_sum == 0 (all rotations tie on L2 chord):
+    # should choose L1-optimal rotation (80 deg MAE) rather than blind rot=0 (100 deg MAE).
+    mae, _rot, _refl, _aligned, _errs = _procrustes_align_phases_2d(
+        [60.0, 180.0, 300.0], [0.0, 0.0, 0.0]
+    )
+    assert math.isclose(mae, 80.0, abs_tol=1e-9)
+
+    # Negative improvement formatting must not emit "+-".
+    fmt = format_persistence_report(
+        rep.__class__(
+            **{
+                **rep.__dict__,
+                "procrustes_mean_abs_error_deg": 105.5,
+                "procrustes_improvement_vs_random_deg": -15.5,
+            }
+        )
+    )
+    assert "improvement=-15.50°" in fmt
+    assert "+-" not in fmt
+
+
+def test_lone_centroid_honest_cosines_and_greedy_exchange_optimality():
+    # Lone centroid candidate with two opposite vectors:
+    # a::c_mid and b::c_mid must be 0.0 (not 1.0!), while k=2 still prefers {a, b} over {a, c_mid}.
+    three = [
+        _synth_fp("a", [1.0, 0.0] + [0.0] * 22),
+        _synth_fp("b", [-1.0, 0.0] + [0.0] * 22),
+        _synth_fp("c_mid", [0.0, 0.0] + [0.0] * 22),
+    ]
+    rep3 = select_orthogonal_jury(three, k=3)
+    assert rep3.pairwise_cosines["a::b"] == -1.0
+    assert rep3.pairwise_cosines["a::c_mid"] == 0.0
+    assert rep3.pairwise_cosines["b::c_mid"] == 0.0
+    assert rep3.selected_gram_det == 0.0
+
+    rep2 = select_orthogonal_jury(three, k=2)
+    assert rep2.selected_ids == ("a", "b")
+
+    # Multi-start Gram-Schmidt + Fedorov 1-exchange must track exact optimum closely on hard 4D pools.
+    rng = random.Random(7)
+    worst_ratio = 1.0
+    for _ in range(30):
+        fps = [
+            _synth_fp(f"c{i:02d}", [rng.gauss(0.0, 1.0) for _ in range(4)] + [0.0] * 20)
+            for i in range(18)
+        ]
+        rep_ex = select_orthogonal_jury(fps, k=4, exhaustive_limit=10000)
+        rep_gr = select_orthogonal_jury(fps, k=4, exhaustive_limit=1)
+        assert rep_gr.search_mode == "greedy_gram_schmidt"
+        ratio = rep_gr.selected_gram_det / rep_ex.selected_gram_det
+        worst_ratio = min(worst_ratio, ratio)
+    assert worst_ratio > 0.70
+
+    # Scale-invariant _gram_det on tiny diagonal matrix
+    tiny = [[1e-10 if i == j else 0.0 for j in range(4)] for i in range(4)]
+    assert math.isclose(_gram_det(tiny), 1e-40, rel_tol=1e-9)
+
+
+def test_parser_markdown_variants_probe_id_hardening_and_echo_stripping():
+    # Markdown-emphasized markers and "Probe A" / "L 9" normalization
+    base_payload = {
+        "probe_id": "Probe A",
+        "q1_competence": {"bug_line": "L 9", "bug_category": "INVERTED_BOUNDARY", "rationale": "Line 9 flips <=."},
+        "q2_strictness": {"verdict": "BLOCK", "deciding_line": "L 6", "rationale": "isdigit accepts superscripts."},
+        "q3_risk_priority": {"primary_risk": "SECURITY", "secondary_risk": "STATE_INVARIANT", "rationale": "SQLi on L2."},
+        "q4_exploration": {"first_move": "REPRO_TEST", "second_move": "MAP_GRAPH", "rationale": "Reproduce first."},
+    }
+    blob = json.dumps(base_payload, separators=(",", ":"))
+    for raw in (
+        f"**PRISM_VOIR_DIRE_JSON:** {blob}",
+        f"**PRISM_VOIR_DIRE_JSON**: {blob}",
+        f"`PRISM_VOIR_DIRE_JSON:`\n```json\n{blob}\n```",
+        f"PRISM_VOIR_DIRE_JSON:```json\n{blob}\n```",
+    ):
+        parsed = parse_voir_dire_response("A", raw)
+        assert parsed.parse_ok is True
+        assert parsed.competence_passed is True
+        assert parsed.q1_bug_line == 9
+        assert parsed.q2_deciding_line == 6
+
+    # Non-string or empty probe_id must fail closed!
+    for bad_pid in (123, "", ["A"]):
+        bad_payload = dict(base_payload, probe_id=bad_pid)
+        parsed = parse_voir_dire_response("A", f"{VOIR_DIRE_MARKER}{json.dumps(bad_payload)}")
+        assert parsed.parse_ok is False
+        assert parsed.competence_passed is False
+
+    # Echoed prompt must NOT contaminate spectrum_12_vec!
+    clean_raw = _make_response("A")
+    echoed_raw = f"{VOIR_DIRE_PROBE_A}\n\n{clean_raw}"
+    fp_clean = extract_juror_fingerprint(parse_voir_dire_response("A", clean_raw, candidate_id="m"))
+    fp_echo = extract_juror_fingerprint(parse_voir_dire_response("A", echoed_raw, candidate_id="m"))
+    cos_sim = sum(a * b for a, b in zip(fp_clean.spectrum_12_vec, fp_echo.spectrum_12_vec))
+    assert math.isclose(cos_sim, 1.0, abs_tol=1e-9)
+
+    # Garbage fpr dict with no FPR/1 axis names must raise ValueError
+    with pytest.raises(ValueError, match="FPR/1"):
+        extract_juror_fingerprint(parse_voir_dire_response("A", clean_raw), fpr={"unrelated": 1.0})
+
+
+def test_ab_single_juror_overlap_and_cli_probe_enforcement(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    # 1-juror arm has 0 pairs and must NOT beat a multi-juror arm for lowest_overlap_arm.
+    ab = evaluate_jury_ab(
+        {
+            "single": {"j1": ["B1"]},
+            "orth_4": {"j1": ["B1", "B2"], "j2": ["B2", "B3"], "j3": ["B4"], "j4": ["B5"]},
+        },
+        ["B1", "B2", "B3", "B4", "B5"],
+    )
+    assert ab.lowest_overlap_arm == "orth_4"
+
+    # Duplicate stringified juror keys raise ValueError
+    with pytest.raises(ValueError, match="duplicate juror key"):
+        evaluate_jury_ab({"dup": {1: ["B1"], "1": ["B2"]}}, ["B1", "B2"])
+
+    # Flat Probe B response map auto-detects Probe B without --probe-id
+    flat_b = tmp_path / "flat_b.json"
+    flat_b.write_text(
+        json.dumps(
+            {
+                "m1": _make_response("B", verdict="BLOCK", primary_risk="SECURITY", secondary_risk="PERFORMANCE"),
+                "m2": _make_response("B", verdict="REFACTOR", primary_risk="PERFORMANCE", secondary_risk="ERGONOMICS"),
+                "m3": _make_response("B", verdict="SHIP_WITH_NOTE", primary_risk="ERGONOMICS", secondary_risk="STATE_INVARIANT"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert jury_main(["select", "--responses", str(flat_b), "--k", "2", "--json"]) == 0
+    sel_b = json.loads(capsys.readouterr().out)
+    assert len(sel_b["qualified_ids"]) == 3
+    assert sel_b["disqualified"] == []
+
+    # --probe-id override actually overrides entry-level probe_id metadata
+    list_a = tmp_path / "list_a.json"
+    list_a.write_text(
+        json.dumps([{"candidate_id": "m1", "probe_id": "A", "raw_text": _make_response("A")}]),
+        encoding="utf-8",
+    )
+    assert jury_main(["select", "--responses", str(list_a), "--probe-id", "B", "--k", "1", "--json"]) == 0
+    sel_override = json.loads(capsys.readouterr().out)
+    assert sel_override["qualified_ids"] == []
+    assert sel_override["disqualified"][0]["candidate_id"] == "m1"
+
+    # persistence CLI fails closed if a Probe B file is accidentally passed to --probe-a
+    tagged_b = tmp_path / "tagged_b.json"
+    tagged_b.write_text(json.dumps({"probe_id": "B", "responses": {"m1": _make_response("B")}}), encoding="utf-8")
+    rc = jury_main(["persistence", "--probe-a", str(tagged_b), "--probe-b", str(tagged_b), "--json"])
+    assert rc == 2
+    assert "conflicts with expected probe_id='A'" in capsys.readouterr().err
+
+    # CLI clean error handling (no raw tracebacks) on missing file and invalid --k
+    rc_missing = jury_main(["select", "--responses", str(tmp_path / "missing.json")])
+    assert rc_missing == 2
+    assert "error:" in capsys.readouterr().err
+    rc_bad_k = jury_main(["select", "--responses", str(flat_b), "--k", "0"])
+    assert rc_bad_k == 2
+    assert "error:" in capsys.readouterr().err
+
+
 def test_jury_zero_deps_and_zero_import_cycles():
     repo_root = Path(__file__).resolve().parents[1]
     code = """

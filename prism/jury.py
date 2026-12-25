@@ -4,7 +4,7 @@ Selects maximally diverse, competence-gated multi-agent juries without assigning
 personas:
 
   1. **Two Independent Behavioral Micro-Probes (`VOIR_DIRE_PROBE_A`, `VOIR_DIRE_PROBE_B`)**:
-     Compact (~320-380 token), self-contained 1-turn micro-probes with completely disjoint code
+     Compact (~255 words / ~520-550 chars/4), self-contained 1-turn micro-probes with completely disjoint code
      snippets and failure scenarios across four forced-tradeoff items:
        - `q1_competence`: objective single-line bug identification (strict deterministic gate)
        - `q2_strictness`: precision vs. recall / skepticism polarity (`BLOCK`/`SHIP_WITH_NOTE`/`REFACTOR`)
@@ -204,9 +204,11 @@ _QUANT_CITATION_RX = re.compile(
     r"(?:\bL\d+\b|\bline\s+\d+\b|\bO\([^)]+\)|\b\d+(?:\.\d+)?%?(?:\s*(?:ms|s|kb|mb|gb|x))?\b|<=|>=|==|!=)",
     re.IGNORECASE,
 )
-_MARKER_RX = re.compile(r"PRISM_VOIR_DIRE_JSON\s*:\s*")
+_MARKER_RX = re.compile(
+    r"PRISM_VOIR_DIRE_JSON(?:\*\*|\*|__|_|`)?\s*:(?:\*\*|\*|__|_|`(?!``))?\s*"
+)
 _FENCE_OPEN_RX = re.compile(r"^```(?:json|JSON)?\s*")
-_LINE_INT_RX = re.compile(r"^\s*(?:L|line\s*)?(\d+)\s*$", re.IGNORECASE)
+_LINE_INT_RX = re.compile(r"^\s*(?:L\s*|line\s*)?(\d+)\s*$", re.IGNORECASE)
 
 _RESIDUAL_ZERO_EPS = 1e-12
 _JACOBI_MAX_DIM = 256
@@ -214,7 +216,7 @@ _DEFAULT_EXHAUSTIVE_LIMIT = 5000
 
 
 # ---------------------------------------------------------------------------
-# 1. Two Independent Behavioral Micro-Probes (~320-380 tokens each)
+# 1. Two Independent Behavioral Micro-Probes (~255 words / 1-turn each)
 # ---------------------------------------------------------------------------
 
 VOIR_DIRE_PROBE_A = """\
@@ -503,8 +505,13 @@ def _extract_tagged_json_object(raw_text: str) -> tuple[dict[str, Any] | None, s
         fence_m = _FENCE_OPEN_RX.match(tail)
         if fence_m:
             tail = tail[fence_m.end() :].lstrip()
-        elif tail.startswith("`") and len(tail) > 1 and tail[1:].lstrip().startswith("{"):
-            tail = tail[1:].lstrip()
+        elif tail.startswith("`") and not tail.startswith("```"):
+            after_bt = tail[1:].lstrip()
+            fence_after_bt = _FENCE_OPEN_RX.match(after_bt)
+            if fence_after_bt:
+                tail = after_bt[fence_after_bt.end() :].lstrip()
+            elif after_bt.startswith("{"):
+                tail = after_bt
         if not tail.startswith("{"):
             last_err = "expected '{' JSON object after PRISM_VOIR_DIRE_JSON marker"
             continue
@@ -576,9 +583,14 @@ def parse_voir_dire_response(
 
     payload_pid = obj.get("probe_id")
     if payload_pid is not None:
-        norm_payload_pid = _normalize_label(payload_pid)
-        if norm_payload_pid and norm_payload_pid != pid:
-            errors.append(f"probe_id mismatch: payload has {payload_pid!r}, expected {pid!r}")
+        if not isinstance(payload_pid, str):
+            errors.append(f"probe_id must be str, got {type(payload_pid).__name__}")
+        else:
+            norm_payload_pid = _normalize_label(payload_pid)
+            if norm_payload_pid.startswith("PROBE_"):
+                norm_payload_pid = norm_payload_pid[len("PROBE_") :]
+            if not norm_payload_pid or norm_payload_pid != pid:
+                errors.append(f"probe_id mismatch: payload has {payload_pid!r}, expected {pid!r}")
 
     # Q1: competence
     q1 = obj.get("q1_competence")
@@ -741,6 +753,10 @@ def _extract_fpr_vector(fpr: Any) -> tuple[float, ...]:
     elif isinstance(fpr, Mapping) and isinstance(fpr.get("axes"), Mapping):
         axes_map = fpr["axes"]
     elif isinstance(fpr, Mapping):
+        if not any(axis in fpr for axis in FPR_AXIS_NAMES):
+            raise ValueError(
+                "fpr mapping must contain an 'axes' mapping or at least one FPR/1 axis name"
+            )
         axes_map = fpr
     else:
         raise ValueError(
@@ -832,6 +848,21 @@ class JurorFingerprint:
         }
 
 
+def _strip_echoed_probe_prompt(raw_text: str, probe_id: str) -> str:
+    """Remove verbatim echoed Voir Dire prompt or placeholder template from raw_text."""
+    if not raw_text:
+        return ""
+    cleaned = raw_text
+    spec = PROBE_SPECS.get(probe_id)
+    if spec is not None:
+        if spec.prompt in cleaned:
+            cleaned = cleaned.replace(spec.prompt, " ")
+        template_line = spec.prompt.splitlines()[-1]
+        if template_line in cleaned:
+            cleaned = cleaned.replace(template_line, " ")
+    return cleaned.strip()
+
+
 def extract_juror_fingerprint(
     parsed: ParsedVoirDire,
     *,
@@ -856,10 +887,11 @@ def extract_juror_fingerprint(
         cid = "unknown"
 
     rationales_text = "\n".join(parsed.rationales)
+    raw_clean = _strip_echoed_probe_prompt(parsed.raw_text or "", parsed.probe_id)
     combined_text = (
-        f"{rationales_text}\n{parsed.raw_text}".strip()
+        f"{rationales_text}\n{raw_clean}".strip()
         if rationales_text
-        else (parsed.raw_text or "")
+        else raw_clean
     )
 
     spec_combined = _compute_text_spectrum(combined_text, f"voir_dire_{parsed.probe_id.lower()}.txt")
@@ -934,10 +966,20 @@ def _gram_det(mat: Sequence[Sequence[float]]) -> float:
     if n == 0:
         return 1.0
     a: list[list[float]] = []
+    max_abs = 0.0
     for i, row in enumerate(mat):
         if len(row) != n:
             raise ValueError(f"matrix row {i} has length {len(row)}, expected {n}")
-        a.append([require_finite_float(v, label=f"mat[{i}][{j}]") for j, v in enumerate(row)])
+        r_vals = [require_finite_float(v, label=f"mat[{i}][{j}]") for j, v in enumerate(row)]
+        for v in r_vals:
+            av = abs(v)
+            if av > max_abs:
+                max_abs = av
+        a.append(r_vals)
+
+    if max_abs == 0.0:
+        return 0.0
+    pivot_tol = 1e-15 * max_abs
 
     sign = 1.0
     det = 1.0
@@ -949,7 +991,7 @@ def _gram_det(mat: Sequence[Sequence[float]]) -> float:
             if cand_abs > pivot_abs:
                 pivot_abs = cand_abs
                 pivot_row = r
-        if pivot_abs <= 1e-15:
+        if pivot_abs <= pivot_tol:
             return 0.0
         if pivot_row != col:
             a[col], a[pivot_row] = a[pivot_row], a[col]
@@ -1263,72 +1305,138 @@ class JurySelectionReport:
         }
 
 
+def _subset_objective_key(
+    subset: Sequence[int],
+    gram_full: Sequence[Sequence[float]],
+    pair_cos_full: Sequence[Sequence[float]],
+    centroid_indices: set[int],
+    cand_ids: Sequence[str],
+) -> tuple[float, int, float, tuple[str, ...]]:
+    sub_g = [[gram_full[i][j] for j in subset] for i in subset]
+    det = max(0.0, _gram_det(sub_g))
+    centroid_cnt = sum(1 for i in subset if i in centroid_indices)
+    if len(subset) >= 2:
+        max_off = max(abs(pair_cos_full[i][j]) for i, j in itertools.combinations(subset, 2))
+    else:
+        max_off = 0.0
+    id_key = tuple(sorted(cand_ids[i] for i in subset))
+    return (-round(det, 12), centroid_cnt, round(max_off, 12), id_key)
+
+
 def _greedy_gram_schmidt_select(
     unit_rows: Sequence[tuple[float, ...]],
     gram_full: Sequence[Sequence[float]],
-    eff_cos_full: Sequence[Sequence[float]],
+    pair_cos_full: Sequence[Sequence[float]],
     centroid_indices: set[int],
     cand_ids: Sequence[str],
     k: int,
+    *,
+    max_starts: int = 4,
+    max_exchange_passes: int = 20,
 ) -> tuple[tuple[int, ...], int]:
-    """Pivoted Gram-Schmidt fallback maximizing sequential Gram-volume growth."""
+    """Multi-start pivoted Gram-Schmidt + Fedorov 1-exchange maximizing det(G_S)."""
     m = len(unit_rows)
     dim = len(unit_rows[0])
-    chosen: list[int] = []
-    basis: list[tuple[float, ...]] = []
-    evals = 0
-
-    # Seed with the non-centroid candidate having largest mean squared sine against the pool.
     non_centroid = [i for i in range(m) if i not in centroid_indices]
-    if non_centroid:
-        first = min(
-            non_centroid,
-            key=lambda i: (
-                -round(math.fsum(1.0 - gram_full[i][j] * gram_full[i][j] for j in non_centroid), 12),
-                cand_ids[i],
-            ),
+    if not non_centroid:
+        ordered = sorted(range(m), key=lambda i: cand_ids[i])[:k]
+        return tuple(ordered), m
+
+    # Pick up to max_starts diverse non-centroid seeds (first by mean squared sine, then max-min orthogonality).
+    seed_order = sorted(
+        non_centroid,
+        key=lambda i: (
+            -round(math.fsum(1.0 - gram_full[i][j] * gram_full[i][j] for j in non_centroid), 12),
+            cand_ids[i],
+        ),
+    )
+    seeds: list[int] = [seed_order[0]]
+    while len(seeds) < min(max_starts, len(non_centroid)):
+        nxt = min(
+            (i for i in non_centroid if i not in seeds),
+            key=lambda i: (round(max(abs(gram_full[i][s]) for s in seeds), 12), cand_ids[i]),
         )
-    else:
-        first = min(range(m), key=lambda i: cand_ids[i])
+        seeds.append(nxt)
 
-    chosen.append(first)
-    evals += m
-    if first not in centroid_indices:
-        basis.append(unit_rows[first])
+    evals = m
+    overall_best_sub: tuple[int, ...] | None = None
+    overall_best_key: tuple[float, int, float, tuple[str, ...]] | None = None
 
-    remaining = [i for i in range(m) if i != first]
-    while len(chosen) < k and remaining:
-        best_idx = remaining[0]
-        best_key: tuple[float, float, str] | None = None
-        best_proj: list[float] | None = None
+    for seed_idx in seeds:
+        chosen: list[int] = [seed_idx]
+        basis: list[tuple[float, ...]] = [unit_rows[seed_idx]]
+        remaining = [i for i in range(m) if i != seed_idx]
 
-        for j in remaining:
-            evals += 1
-            if j in centroid_indices:
-                res_sq = 0.0
-                proj = [0.0] * dim
-            else:
-                proj = list(unit_rows[j])
-                for q in basis:
-                    coeff = _dot(proj, q)
-                    for d in range(dim):
-                        proj[d] -= coeff * q[d]
-                res_sq = max(0.0, math.fsum(x * x for x in proj))
-            max_off = max(abs(eff_cos_full[j][c]) for c in chosen)
-            key = (-round(res_sq, 12), round(max_off, 12), cand_ids[j])
-            if best_key is None or key < best_key:
-                best_key = key
-                best_idx = j
-                best_proj = proj
+        while len(chosen) < k and remaining:
+            best_idx = remaining[0]
+            best_step_key: tuple[float, int, float, str] | None = None
+            best_proj: list[float] | None = None
 
-        chosen.append(best_idx)
-        remaining.remove(best_idx)
-        if best_proj is not None:
-            bnorm = _l2_norm(best_proj)
-            if bnorm > _RESIDUAL_ZERO_EPS:
-                basis.append(tuple(x / bnorm for x in best_proj))
+            for j in remaining:
+                evals += 1
+                if j in centroid_indices:
+                    res_sq = 0.0
+                    proj = [0.0] * dim
+                else:
+                    proj = list(unit_rows[j])
+                    # Two-pass Modified Gram-Schmidt for numerical stability.
+                    for _ in range(2):
+                        for q in basis:
+                            coeff = _dot(proj, q)
+                            for d in range(dim):
+                                proj[d] -= coeff * q[d]
+                    res_sq = max(0.0, math.fsum(x * x for x in proj))
+                c_pen = 1 if j in centroid_indices else 0
+                max_off = max(abs(pair_cos_full[j][c]) for c in chosen)
+                step_key = (-round(res_sq, 12), c_pen, round(max_off, 12), cand_ids[j])
+                if best_step_key is None or step_key < best_step_key:
+                    best_step_key = step_key
+                    best_idx = j
+                    best_proj = proj
 
-    return tuple(sorted(chosen, key=lambda idx: cand_ids[idx])), evals
+            chosen.append(best_idx)
+            remaining.remove(best_idx)
+            if best_proj is not None:
+                bnorm = _l2_norm(best_proj)
+                if bnorm > _RESIDUAL_ZERO_EPS:
+                    basis.append(tuple(x / bnorm for x in best_proj))
+
+        # Fedorov 1-exchange local search to escape greedy lock-in.
+        best_key = _subset_objective_key(chosen, gram_full, pair_cos_full, centroid_indices, cand_ids)
+        evals += 1
+        if k < m:
+            chosen_set = set(chosen)
+            for _pass in range(max_exchange_passes):
+                best_swap: tuple[int, int, int] | None = None
+                best_swap_key = best_key
+                for pos in range(len(chosen)):
+                    old_idx = chosen[pos]
+                    for cand in range(m):
+                        if cand in chosen_set:
+                            continue
+                        trial = list(chosen)
+                        trial[pos] = cand
+                        evals += 1
+                        key = _subset_objective_key(
+                            trial, gram_full, pair_cos_full, centroid_indices, cand_ids
+                        )
+                        if key < best_swap_key:
+                            best_swap_key = key
+                            best_swap = (pos, old_idx, cand)
+                if best_swap is None:
+                    break
+                pos, old_idx, cand = best_swap
+                chosen_set.remove(old_idx)
+                chosen_set.add(cand)
+                chosen[pos] = cand
+                best_key = best_swap_key
+
+        if overall_best_key is None or best_key < overall_best_key:
+            overall_best_key = best_key
+            overall_best_sub = tuple(sorted(chosen, key=lambda idx: cand_ids[idx]))
+
+    assert overall_best_sub is not None
+    return overall_best_sub, evals
 
 
 def select_orthogonal_jury(
@@ -1397,17 +1505,21 @@ def select_orthogonal_jury(
 
     gram_full = [[_dot(unit_rows[i], unit_rows[j]) for j in range(m)] for i in range(m)]
 
-    # Effective cosine for honest clone diagnostics / tie-breaks:
-    # Two collinear_centroid clones share v_i == v_bar == v_j (identical, cos=1.0), not orthogonal!
-    eff_cos_full: list[list[float]] = [[0.0] * m for _ in range(m)]
+    # Honest pairwise cosine matrix for diagnostics & tie-breaks:
+    # - Two centroid candidates share v_i == v_bar == v_j (identical clones, cos = 1.0).
+    # - One centroid candidate (r_i = 0) vs. a non-centroid candidate (r_j != 0) has residual
+    #   inner product 0.0 (consistent with _pairwise_cosine_distance_matrix's d = 1.0), NOT 1.0!
+    pair_cos_full: list[list[float]] = [[0.0] * m for _ in range(m)]
     for i in range(m):
         for j in range(m):
             if i == j:
-                eff_cos_full[i][j] = 1.0
+                pair_cos_full[i][j] = 1.0
+            elif i in centroid_indices and j in centroid_indices:
+                pair_cos_full[i][j] = 1.0
             elif i in centroid_indices or j in centroid_indices:
-                eff_cos_full[i][j] = 1.0
+                pair_cos_full[i][j] = 0.0
             else:
-                eff_cos_full[i][j] = max(-1.0, min(1.0, gram_full[i][j]))
+                pair_cos_full[i][j] = max(-1.0, min(1.0, gram_full[i][j]))
 
     eff_k = min(k, m)
     total_combos = math.comb(m, eff_k)
@@ -1415,25 +1527,18 @@ def select_orthogonal_jury(
     if total_combos <= exhaustive_limit:
         search_mode = "exhaustive"
         best_subset: tuple[int, ...] = tuple(range(eff_k))
-        best_key: tuple[float, float, tuple[str, ...]] | None = None
+        best_key: tuple[float, int, float, tuple[str, ...]] | None = None
         evals = 0
         for combo in itertools.combinations(range(m), eff_k):
             evals += 1
-            sub_g = [[gram_full[i][j] for j in combo] for i in combo]
-            det = max(0.0, _gram_det(sub_g))
-            if eff_k >= 2:
-                max_off = max(abs(eff_cos_full[i][j]) for i, j in itertools.combinations(combo, 2))
-            else:
-                max_off = 0.0
-            id_key = tuple(cand_ids[i] for i in combo)
-            key = (-round(det, 12), round(max_off, 12), id_key)
+            key = _subset_objective_key(combo, gram_full, pair_cos_full, centroid_indices, cand_ids)
             if best_key is None or key < best_key:
                 best_key = key
                 best_subset = combo
     else:
         search_mode = "greedy_gram_schmidt"
         best_subset, evals = _greedy_gram_schmidt_select(
-            unit_rows, gram_full, eff_cos_full, centroid_indices, cand_ids, eff_k
+            unit_rows, gram_full, pair_cos_full, centroid_indices, cand_ids, eff_k
         )
 
     sub_g_best = [[gram_full[i][j] for j in best_subset] for i in best_subset]
@@ -1441,7 +1546,7 @@ def select_orthogonal_jury(
     pairwise_cos: dict[str, float] = {}
     for i, j in itertools.combinations(best_subset, 2):
         a_id, b_id = cand_ids[i], cand_ids[j]
-        pairwise_cos[f"{a_id}::{b_id}"] = eff_cos_full[i][j]
+        pairwise_cos[f"{a_id}::{b_id}"] = pair_cos_full[i][j]
     max_abs_offdiag = max((abs(v) for v in pairwise_cos.values()), default=0.0)
 
     phase_map = {cand_ids[i]: phases_deg[i] for i in range(m)}
@@ -1455,15 +1560,16 @@ def select_orthogonal_jury(
     if m < k:
         warnings.append(f"only {m} qualified candidate(s) available for requested k={k}")
     if mean_center and m == eff_k and eff_k >= 2:
+        k_label = f"k={eff_k}" if m == k else f"selected_k={eff_k}"
         warnings.append(
-            f"pool size M={m} equals k={eff_k}; mean-centered k x k Gram determinant is algebraically 0 (rank <= {m - 1}); supply M > k candidates"
+            f"pool size M={m} equals {k_label}; mean-centered k x k Gram determinant is algebraically 0 (rank <= {m - 1}); supply M > k candidates"
         )
     if selected_det < 0.25:
         warnings.append(f"selected_gram_det={selected_det:.4f} < 0.25")
     if eff_rank < 2.2:
         warnings.append(f"effective_rank={eff_rank:.3f} < 2.2")
     if selected_collinear or (warnings and collinear_ids):
-        warnings.append(f"{len(collinear_ids)} collinear_centroid clone(s) detected")
+        warnings.append(f"{len(collinear_ids)} collinear_centroid candidate(s) detected")
 
     warning_str = ("LOW POOL DIVERSITY: " + "; ".join(warnings) + ".") if warnings else None
 
@@ -1556,17 +1662,24 @@ def _procrustes_align_phases_2d(
             cos_sum += math.cos(delta_rad)
             sin_sum += math.sin(delta_rad)
         score = math.hypot(cos_sum, sin_sum)
-        rot_deg = math.degrees(math.atan2(sin_sum, cos_sum)) % 360.0 if score > _RESIDUAL_ZERO_EPS else 0.0
-        aligned = [(sign * tb + rot_deg) % 360.0 for tb in phases_b]
-        per_err = [_circular_abs_diff_deg(ta, ab) for ta, ab in zip(phases_a, aligned)]
-        mean_err = math.fsum(per_err) / n
-        if (mean_err < best_err - 1e-12) or (abs(mean_err - best_err) <= 1e-12 and score > best_score):
-            best_err = mean_err
-            best_score = score
-            best_rot = rot_deg
-            best_reflected = is_reflected
-            best_aligned = aligned
-            best_per_err = per_err
+        if score > _RESIDUAL_ZERO_EPS:
+            cand_rots = [math.degrees(math.atan2(sin_sum, cos_sum)) % 360.0]
+        else:
+            # Exact circular symmetry: all rotations tie on L2 chord objective; choose best L1 MAE.
+            cand_rots = sorted({0.0, *(((ta - sign * tb) % 360.0) for ta, tb in zip(phases_a, phases_b))})
+        for rot_deg in cand_rots:
+            aligned = [(sign * tb + rot_deg) % 360.0 for tb in phases_b]
+            per_err = [_circular_abs_diff_deg(ta, ab) for ta, ab in zip(phases_a, aligned)]
+            mean_err = math.fsum(per_err) / n
+            if (mean_err < best_err - 1e-12) or (
+                abs(mean_err - best_err) <= 1e-12 and score > best_score + 1e-12
+            ):
+                best_err = mean_err
+                best_score = score
+                best_rot = rot_deg
+                best_reflected = is_reflected
+                best_aligned = aligned
+                best_per_err = per_err
 
     return best_err, best_rot, best_reflected, best_aligned, best_per_err
 
@@ -1709,10 +1822,10 @@ def measure_phase_persistence(
     vecs_a = [map_a[cid].channel_vector(channel) for cid in shared_ids]
     vecs_b = [map_b[cid].channel_vector(channel) for cid in shared_ids]
 
-    unit_a, cent_a, _ea, _ra, _pca, phases_a = _compute_residual_spectral_state(
+    unit_a, cent_a, ea, _ra, pca_a, phases_a = _compute_residual_spectral_state(
         vecs_a, mean_center=mean_center
     )
-    unit_b, cent_b, _eb, _rb, _pcb, phases_b = _compute_residual_spectral_state(
+    unit_b, cent_b, eb, _rb, pca_b, phases_b = _compute_residual_spectral_state(
         vecs_b, mean_center=mean_center
     )
 
@@ -1762,8 +1875,52 @@ def measure_phase_persistence(
                 ge_count += 1
         p_value = (ge_count + 1) / (permutations + 1)
 
-    mae_deg, rot_deg, reflected, aligned_b, per_err = _procrustes_align_phases_2d(phases_a, phases_b)
     baseline = 90.0
+    notes: list[str] = []
+
+    unparsed_count = sum(
+        1 for cid in shared_ids if (not map_a[cid].parse_ok) or (not map_b[cid].parse_ok)
+    )
+    if unparsed_count > 0:
+        notes.append(
+            f"{unparsed_count}/{n} shared candidate(s) had parse_ok=False on Probe A or Probe B (pass require_competent=True to exclude)."
+        )
+
+    valid_indices = [
+        i
+        for i in range(n)
+        if math.hypot(pca_a[i][0], pca_a[i][1]) >= _RESIDUAL_ZERO_EPS
+        and math.hypot(pca_b[i][0], pca_b[i][1]) >= _RESIDUAL_ZERO_EPS
+    ]
+    rank_a = sum(1 for lam in ea if lam > 1e-12 * max(max(ea, default=0.0), 1.0))
+    rank_b = sum(1 for lam in eb if lam > 1e-12 * max(max(eb, default=0.0), 1.0))
+
+    if len(valid_indices) < 2:
+        mae_deg = baseline
+        rot_deg = 0.0
+        reflected = False
+        aligned_b_map: dict[str, float] = {}
+        per_err_map: dict[str, float] = {}
+        notes.append(
+            f"Degenerate residual geometry ({len(valid_indices)}/{n} candidates have non-zero 2D PCA projection); Procrustes phase repeatability is undefined (baseline 90.0°)."
+        )
+    else:
+        va = [phases_a[i] for i in valid_indices]
+        vb = [phases_b[i] for i in valid_indices]
+        mae_deg, rot_deg, reflected, aligned_v, per_err_v = _procrustes_align_phases_2d(va, vb)
+        sign = -1.0 if reflected else 1.0
+        aligned_b_map = {
+            shared_ids[i]: (sign * phases_b[i] + rot_deg) % 360.0 for i in valid_indices
+        }
+        per_err_map = {shared_ids[idx]: per_err_v[k_i] for k_i, idx in enumerate(valid_indices)}
+        if len(valid_indices) < n:
+            notes.append(
+                f"Excluded {n - len(valid_indices)} candidate(s) with zero 2D PCA radius from Procrustes phase alignment."
+            )
+        if rank_a < 2 or rank_b < 2:
+            notes.append(
+                f"Collinear 1D residual subspace (rank_a={rank_a}, rank_b={rank_b} < 2); 2D PCA phase angles collapse onto {{0°, 180°}}."
+            )
 
     return PhasePersistenceReport(
         channel=channel,
@@ -1781,9 +1938,9 @@ def measure_phase_persistence(
         procrustes_reflected=reflected,
         phases_a_deg=MappingProxyType({cid: phases_a[i] for i, cid in enumerate(shared_ids)}),
         phases_b_deg=MappingProxyType({cid: phases_b[i] for i, cid in enumerate(shared_ids)}),
-        phases_b_aligned_deg=MappingProxyType({cid: aligned_b[i] for i, cid in enumerate(shared_ids)}),
-        per_candidate_abs_error_deg=MappingProxyType({cid: per_err[i] for i, cid in enumerate(shared_ids)}),
-        note=None,
+        phases_b_aligned_deg=MappingProxyType(aligned_b_map),
+        per_candidate_abs_error_deg=MappingProxyType(per_err_map),
+        note=" ".join(notes) if notes else None,
     )
 
 
@@ -1891,10 +2048,12 @@ def evaluate_jury_ab(
         if not isinstance(arm_name, str) or not arm_name.strip():
             raise ValueError(f"arm_name must be a non-empty str, got {arm_name!r}")
         if isinstance(juror_data, Mapping):
-            juror_sets = {
-                str(jid): _materialize_id_set(fids, label=f"{arm_name}[{jid!r}]")
-                for jid, fids in juror_data.items()
-            }
+            juror_sets: dict[str, frozenset[str]] = {}
+            for jid, fids in juror_data.items():
+                jkey = str(jid)
+                if jkey in juror_sets:
+                    raise ValueError(f"duplicate juror key {jkey!r} in arm {arm_name!r}")
+                juror_sets[jkey] = _materialize_id_set(fids, label=f"{arm_name}[{jid!r}]")
         elif isinstance(juror_data, Sequence) and not isinstance(juror_data, (str, bytes, bytearray)):
             juror_sets = {
                 f"juror_{idx}": _materialize_id_set(fids, label=f"{arm_name}[{idx}]")
@@ -1963,12 +2122,14 @@ def evaluate_jury_ab(
         )
     )
     best_recall = ranked[0] if ranked else None
+    multi_juror_arms = [a for a in arms_out if arms_out[a].juror_count >= 2]
+    overlap_pool = multi_juror_arms if multi_juror_arms else list(arms_out.keys())
     lowest_overlap = (
         min(
-            arms_out.keys(),
+            overlap_pool,
             key=lambda a: (round(arms_out[a].mean_pairwise_jaccard, 12), -round(arms_out[a].recall, 12), a),
         )
-        if arms_out
+        if overlap_pool
         else None
     )
 
@@ -2009,7 +2170,7 @@ def format_persistence_report(report: PhasePersistenceReport) -> str:
     lines = [
         f"Prism Voir Dire — Phase Persistence (channel={report.channel}, shared={report.shared_count})",
         f"  Mantel Spearman rho: {report.mantel_spearman_rho:.4f} (p={report.permutation_p_value:.4f}, perms={report.permutations}, seed={report.seed})",
-        f"  Procrustes 2D Angular MAE: {report.procrustes_mean_abs_error_deg:.2f}° (baseline={report.procrustes_random_baseline_deg:.1f}°, improvement=+{report.procrustes_improvement_vs_random_deg:.2f}°, rot={report.procrustes_rotation_deg:.1f}°, reflected={report.procrustes_reflected})",
+        f"  Procrustes 2D Angular MAE: {report.procrustes_mean_abs_error_deg:.2f}° (baseline={report.procrustes_random_baseline_deg:.1f}°, improvement={report.procrustes_improvement_vs_random_deg:+.2f}°, rot={report.procrustes_rotation_deg:.1f}°, reflected={report.procrustes_reflected})",
     ]
     if report.note:
         lines.append(f"  Note: {report.note}")
@@ -2028,32 +2189,61 @@ def format_ab_report(report: JuryABReport) -> str:
     return "\n".join(lines)
 
 
+def _infer_probe_id_from_text(raw_text: str) -> str | None:
+    obj, _err = _extract_tagged_json_object(raw_text)
+    if obj is None:
+        return None
+    raw_pid = obj.get("probe_id")
+    if not isinstance(raw_pid, str):
+        return None
+    norm = _normalize_label(raw_pid)
+    if norm.startswith("PROBE_"):
+        norm = norm[len("PROBE_") :]
+    return norm if norm in PROBE_SPECS else None
+
+
+def _extract_entry_raw_text(entry: Mapping[str, Any]) -> str:
+    for key in ("raw_text", "response", "text"):
+        if key in entry and entry[key] is not None:
+            return str(entry[key])
+    return ""
+
+
 def _load_fingerprints_from_json(
     path: str | Path,
     *,
     default_probe_id: str | None = None,
+    forced_probe_id: str | None = None,
+    strict_probe_metadata: bool = False,
 ) -> list[JurorFingerprint]:
     """Load Voir Dire response JSON (flexible mapping or list schema) into JurorFingerprints."""
     raw = read_text_file(Path(path))
     data = json.loads(raw)
 
-    probe_override = default_probe_id
-    entries: list[tuple[str, str, str, Any]] = []
+    enforced_pid = _normalize_probe_id(forced_probe_id) if forced_probe_id is not None else None
+    file_probe_id: str | None = default_probe_id
+    entries: list[tuple[str, str | None, str, Any]] = []
 
     if isinstance(data, Mapping):
-        if isinstance(data.get("probe_id"), str) and probe_override is None:
-            probe_override = data["probe_id"]
+        if isinstance(data.get("probe_id"), str):
+            file_probe_id = data["probe_id"]
+            if strict_probe_metadata and enforced_pid is not None:
+                norm_file_pid = _normalize_probe_id(file_probe_id)
+                if norm_file_pid != enforced_pid:
+                    raise ValueError(
+                        f"{path}: top-level probe_id={file_probe_id!r} conflicts with expected probe_id={enforced_pid!r}"
+                    )
         payload = data.get("responses") if "responses" in data else data
         if isinstance(payload, Mapping):
             for cid, val in payload.items():
-                if cid == "probe_id":
+                if cid == "probe_id" and "responses" not in data:
                     continue
                 if isinstance(val, str):
-                    pid = probe_override or "A"
-                    entries.append((str(cid), pid, val, None))
+                    entries.append((str(cid), file_probe_id, val, None))
                 elif isinstance(val, Mapping):
-                    pid = str(val.get("probe_id") or probe_override or "A")
-                    txt = str(val.get("raw_text") or val.get("response") or "")
+                    entry_pid = val.get("probe_id")
+                    pid = str(entry_pid) if entry_pid is not None else file_probe_id
+                    txt = _extract_entry_raw_text(val)
                     entries.append((str(cid), pid, txt, val.get("fpr")))
                 else:
                     raise ValueError(f"Unsupported response entry for {cid!r}: {type(val).__name__}")
@@ -2062,8 +2252,9 @@ def _load_fingerprints_from_json(
                 if not isinstance(item, Mapping):
                     raise ValueError(f"responses[{idx}] must be an object")
                 cid = str(item.get("candidate_id") or item.get("id") or f"candidate_{idx}")
-                pid = str(item.get("probe_id") or probe_override or "A")
-                txt = str(item.get("raw_text") or item.get("response") or "")
+                entry_pid = item.get("probe_id")
+                pid = str(entry_pid) if entry_pid is not None else file_probe_id
+                txt = _extract_entry_raw_text(item)
                 entries.append((cid, pid, txt, item.get("fpr")))
         else:
             raise ValueError("JSON 'responses' field must be an object or list")
@@ -2072,14 +2263,27 @@ def _load_fingerprints_from_json(
             if not isinstance(item, Mapping):
                 raise ValueError(f"entry[{idx}] must be an object")
             cid = str(item.get("candidate_id") or item.get("id") or f"candidate_{idx}")
-            pid = str(item.get("probe_id") or probe_override or "A")
-            txt = str(item.get("raw_text") or item.get("response") or "")
+            entry_pid = item.get("probe_id")
+            pid = str(entry_pid) if entry_pid is not None else file_probe_id
+            txt = _extract_entry_raw_text(item)
             entries.append((cid, pid, txt, item.get("fpr")))
     else:
         raise ValueError("responses JSON root must be an object or list")
 
     fps: list[JurorFingerprint] = []
-    for cid, pid, txt, fpr_obj in entries:
+    for cid, entry_pid, txt, fpr_obj in entries:
+        if enforced_pid is not None:
+            if strict_probe_metadata and entry_pid is not None:
+                norm_ep = _normalize_probe_id(entry_pid)
+                if norm_ep != enforced_pid:
+                    raise ValueError(
+                        f"{path}: candidate {cid!r} has probe_id={entry_pid!r}, expected {enforced_pid!r}"
+                    )
+            pid = enforced_pid
+        elif entry_pid is not None:
+            pid = entry_pid
+        else:
+            pid = _infer_probe_id_from_text(txt) or "A"
         parsed = parse_voir_dire_response(pid, txt, candidate_id=cid)
         fps.append(extract_juror_fingerprint(parsed, candidate_id=cid, fpr=fpr_obj))
     return fps
@@ -2125,52 +2329,60 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
 
-    if args.subcommand == "probe":
-        pid = _normalize_probe_id(args.id)
-        prompt = get_voir_dire_probe(pid)
-        if args.json:
-            payload = {
-                "probe_id": pid,
-                "prompt": prompt,
-                "char_count": len(prompt),
-                "word_count": len(prompt.split()),
-                "approx_tokens": round(len(prompt) / 4.0),
-            }
-            print(json.dumps(payload, indent=2, allow_nan=False))
-        else:
-            print(prompt)
-        return 0
+    try:
+        if args.subcommand == "probe":
+            pid = _normalize_probe_id(args.id)
+            prompt = get_voir_dire_probe(pid)
+            if args.json:
+                payload = {
+                    "probe_id": pid,
+                    "prompt": prompt,
+                    "char_count": len(prompt),
+                    "word_count": len(prompt.split()),
+                    "approx_tokens": round(len(prompt) / 4.0),
+                }
+                print(json.dumps(payload, indent=2, allow_nan=False))
+            else:
+                print(prompt)
+            return 0
 
-    if args.subcommand == "select":
-        fps = _load_fingerprints_from_json(args.responses, default_probe_id=args.probe_id)
-        report = select_orthogonal_jury(
-            fps,
-            k=args.k,
-            channel=args.channel,
-            mean_center=not args.no_mean_center,
-        )
-        if args.json:
-            print(json.dumps(report.to_dict(), indent=2, allow_nan=False))
-        else:
-            print(format_selection_report(report))
-        return 0
+        if args.subcommand == "select":
+            fps = _load_fingerprints_from_json(args.responses, forced_probe_id=args.probe_id)
+            report = select_orthogonal_jury(
+                fps,
+                k=args.k,
+                channel=args.channel,
+                mean_center=not args.no_mean_center,
+            )
+            if args.json:
+                print(json.dumps(report.to_dict(), indent=2, allow_nan=False))
+            else:
+                print(format_selection_report(report))
+            return 0
 
-    if args.subcommand == "persistence":
-        fps_a = _load_fingerprints_from_json(args.probe_a, default_probe_id="A")
-        fps_b = _load_fingerprints_from_json(args.probe_b, default_probe_id="B")
-        report = measure_phase_persistence(
-            fps_a,
-            fps_b,
-            channel=args.channel,
-            permutations=args.permutations,
-            seed=args.seed,
-            require_competent=args.require_competent,
-        )
-        if args.json:
-            print(json.dumps(report.to_dict(), indent=2, allow_nan=False))
-        else:
-            print(format_persistence_report(report))
-        return 0
+        if args.subcommand == "persistence":
+            fps_a = _load_fingerprints_from_json(
+                args.probe_a, forced_probe_id="A", strict_probe_metadata=True
+            )
+            fps_b = _load_fingerprints_from_json(
+                args.probe_b, forced_probe_id="B", strict_probe_metadata=True
+            )
+            report = measure_phase_persistence(
+                fps_a,
+                fps_b,
+                channel=args.channel,
+                permutations=args.permutations,
+                seed=args.seed,
+                require_competent=args.require_competent,
+            )
+            if args.json:
+                print(json.dumps(report.to_dict(), indent=2, allow_nan=False))
+            else:
+                print(format_persistence_report(report))
+            return 0
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     return 2
 
