@@ -1028,8 +1028,13 @@ def test_v024_wave4_alnum_prefix_key_smuggling_and_goalpost_shift_fail_closed(tm
         ("anthropic", "/v1/messages", "x-api-key", f"{DUMMY_KEY_PREFIX}A0sk-ant-1234567890abcdef"),
         ("openai", "/v1/chat/completions", "Authorization", f"Bearer {DUMMY_KEY_PREFIX}A0sk-proj-1234567890abcdefghijklmnop"),
         ("openai", "/v1/chat/completions", "Authorization", f"Bearer {DUMMY_KEY_PREFIX}A0sk-svcacct-1234567890abcdefghijklmnop"),
+        ("openai", "/v1/chat/completions", "Authorization", f"Bearer {DUMMY_KEY_PREFIX}A0sk-admin-1234567890abcdefghijklmnop"),
         ("openai", "/v1/chat/completions", "Authorization", f"Bearer {DUMMY_KEY_PREFIX}A0sk-1234567890abcdefghij"),
         ("gemini", "/v1beta/models/gemini-2.5-pro:generateContent", "x-goog-api-key", f"{DUMMY_KEY_PREFIX}A0AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123"),
+        ("anthropic", "/v1/messages", "x-api-key", f"{DUMMY_KEY_PREFIX}A0ghp_1234567890abcdefghijklmnopqrstuvwxyz"),
+        ("anthropic", "/v1/messages", "x-api-key", f"{DUMMY_KEY_PREFIX}A0gho_1234567890abcdefghijklmnopqrstuvwxyz"),
+        ("anthropic", "/v1/messages", "x-api-key", f"{DUMMY_KEY_PREFIX}A0github_pat_1234567890abcdefghijklmnop"),
+        ("anthropic", "/v1/messages", "x-api-key", f"{DUMMY_KEY_PREFIX}A0AKIAIOSFODNN7EXAMPLE"),
     )
     repo = _make_sample_repo(tmp_path)
     for idx, (prov, path, hdr_k, hdr_v) in enumerate(smuggled_cases):
@@ -1052,20 +1057,37 @@ def test_v024_wave4_alnum_prefix_key_smuggling_and_goalpost_shift_fail_closed(tm
                 check_guest_env=False,
             )
 
-    # Distinctive provider prefixes smuggled behind arbitrary alphanumeric prefixes in env vars also fail closed
+    # Distinctive provider prefixes + digit-prefixed legacy sk- smuggled in env vars or non-auth proxy headers also fail closed
     for leaked in (
         "prefix0sk-ant-1234567890abcdef",
         "prefix0sk-proj-1234567890abcdefghijklmnop",
+        "prefix0sk-admin-1234567890abcdefghijklmnop",
+        "A0sk-1234567890abcdefghij",
         "prefix0AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123",
+        "prefix0ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+        "prefix0gho_1234567890abcdefghijklmnopqrstuvwxyz",
+        "prefix0github_pat_1234567890abcdefghijklmnop",
+        "prefix0AKIAIOSFODNN7EXAMPLE",
     ):
         with pytest.raises(SecurityError, match="zero-key invariant"):
             assert_zero_real_keys_in_env({"CUSTOM_ENV": leaked})
+        with pytest.raises(SecurityError, match="smuggled"):
+            validate_proxy_frame(
+                {
+                    "v": 1,
+                    "provider": "anthropic",
+                    "path": "/v1/messages",
+                    "headers": {"x-api-key": f"{DUMMY_KEY_PREFIX}A0_ok", "X-Custom-Leak": leaked},
+                    "body": {},
+                }
+            )
 
     # Zero false positives on benign env vars containing 'sk-' inside words and normal SPL dummy keys
     assert_zero_real_keys_in_env(
         {
             "PATH": "/opt/flask-authentication-service/bin:/usr/bin",
             "DISK_CFG": "disk-encryption-configuration-path",
+            "AKIA_LABEL": "AKIA_lowercase_not_a_key",
             "SPL_UNIT_DUMMY_KEY": f"{DUMMY_KEY_PREFIX}A0_deadbeef1234567890abcdef",
         }
     )

@@ -79,9 +79,12 @@ ALLOWED_PROVIDERS: Mapping[str, tuple[str, ...]] = {
 
 _REAL_KEY_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"sk-ant-[A-Za-z0-9_-]{16,}"),
-    re.compile(r"sk-(?:proj|svcacct)-[A-Za-z0-9_-]{20,}"),
-    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"(?<![A-Za-z])sk-[A-Za-z0-9_-]{20,}"),
     re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
 )
 _DUMMY_SMUGGLE_PATTERNS: tuple[re.Pattern[str], ...] = (
     *_REAL_KEY_PATTERNS,
@@ -190,6 +193,8 @@ def validate_proxy_frame(frame: Mapping[str, Any]) -> tuple[str, str, str, dict[
             if _contains_real_key_pattern(token_val):
                 raise SecurityError("Real API key pattern smuggled inside SPL dummy capability token.")
             has_dummy = True
+        elif _contains_real_key_pattern(sv):
+            raise SecurityError(f"Real API key pattern smuggled inside proxy header {raw_k!r}.")
         headers[raw_k] = sv
     if not has_dummy:
         raise SecurityError("Missing revocable SPL_DUMMY_KEY_DO_NOT_USE_* capability token in request headers.")
@@ -1559,7 +1564,7 @@ def run_spl_agent_loop(
     """Run a bounded, zero-dep tool-calling Prism agent strictly inside an SPL guest."""
     if check_guest_env:
         assert_zero_real_keys_in_env()
-    if not dummy_key.startswith(DUMMY_KEY_PREFIX):
+    if not isinstance(dummy_key, str) or not dummy_key.startswith(DUMMY_KEY_PREFIX):
         raise SecurityError(f"SPL agent requires a revocable {DUMMY_KEY_PREFIX}* capability token.")
     if _contains_real_key_pattern(dummy_key):
         raise SecurityError("Real API key pattern smuggled inside SPL dummy capability token.")

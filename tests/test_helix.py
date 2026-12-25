@@ -1067,7 +1067,7 @@ def test_v024_wave4_helix_spl_hardening_findings(tmp_path: Path, monkeypatch: py
             with pytest.raises(SecurityError, match="strictly outside --root"):
                 build_spl_helix_spec(repo, ac_paths=["pitch.ac"], code_paths=["pitch.py"], pkg_lock=bad_lock)
 
-    # Also verify darwin normcase/lower enforcement cross-platform (including Linux CI)
+    # Also verify darwin normcase/lower + APFS NFC/NFD enforcement cross-platform (including Linux/Windows CI)
     with monkeypatch.context() as mp:
         mp.setattr(helix_spl_mod.sys, "platform", "darwin")
         with pytest.raises(SecurityError, match="strictly outside --root"):
@@ -1076,6 +1076,11 @@ def test_v024_wave4_helix_spl_hardening_findings(tmp_path: Path, monkeypatch: py
                 ac_paths=["pitch.ac"],
                 code_paths=["pitch.py"],
                 pkg_lock=upper_nested_lock,
+            )
+        with pytest.raises(SecurityError, match="strictly outside --root"):
+            helix_spl_mod._validate_pkg_lock_outside_root(
+                tmp_path / "cafe\u0301_future" / "nonexistent.json",
+                tmp_path / "caf\u00e9_future",
             )
 
     # Legitimate sibling directory with shared prefix remains allowed
@@ -1155,6 +1160,58 @@ def test_v024_wave4_helix_spl_hardening_findings(tmp_path: Path, monkeypatch: py
     assert not (snap_root / "safe_from_aws" / "credentials").exists()
     assert not (snap_root / "safe_from_aws" / "plain.txt").exists()
     assert not (snap_root.parent / "escape").exists()
+
+    # _path_or_component_denied directly denies credential dirs without caller-side /_probe hacks
+    assert helix_spl_mod._path_or_component_denied(".aws") is True
+    assert helix_spl_mod._path_or_component_denied("nested/.ssh") is True
+    assert helix_spl_mod._path_or_component_denied(".helix_future/ok.diff") is False
+
+    # POSIX FIFO must not hang _read_regular_file_bounded (O_NONBLOCK returns None immediately)
+    if hasattr(os, "mkfifo"):
+        fifo_p = tmp_path / "nonblock_test.fifo"
+        os.mkfifo(fifo_p)
+        assert helix_spl_mod._read_regular_file_bounded(fifo_p, 1024) is None
+
+    # Destination symlink inside slot_root (both file symlink -> sibling & dir symlink -> .aws) MUST NOT be followed
+    sym_src = tmp_path / "extra_sym_dst"
+    sym_src.mkdir()
+    (sym_src / "payload.txt").write_bytes(b"OVERWRITE_ATTEMPT")
+    orig_materialize = helix_spl_mod.materialize_git_snapshot
+    planted_syms = False
+
+    def _materialize_with_dst_symlinks(repo_dir, rev, dest_dir, *, overwrite=False):
+        nonlocal planted_syms
+        res = orig_materialize(repo_dir, rev, dest_dir, overwrite=overwrite)
+        d_root = Path(res["dest"])
+        hf = d_root / ".helix_future"
+        hf.mkdir(parents=True, exist_ok=True)
+        victim = hf / "victim.txt"
+        victim.write_bytes(b"ORIGINAL_VICTIM")
+        aws_dir = d_root / ".aws"
+        aws_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            (hf / "payload.txt").symlink_to(victim)
+            (d_root / "innocent_link").symlink_to(aws_dir, target_is_directory=True)
+            planted_syms = True
+        except OSError:
+            planted_syms = False
+        return res
+
+    with monkeypatch.context() as mp:
+        mp.setattr(helix_spl_mod, "materialize_git_snapshot", _materialize_with_dst_symlinks)
+        pool_sym = build_per_agent_spl_specs(
+            repo,
+            slot,
+            state_dir=tmp_path / "st_dst_sym",
+            materialize_snapshots=True,
+            extra_copy_dirs={".helix_future": sym_src, "innocent_link": sym_src},
+        )
+    if planted_syms:
+        sym_snap = Path(pool_sym["units"][0]["snapshot_root"])
+        assert (sym_snap / ".helix_future" / "victim.txt").read_bytes() == b"ORIGINAL_VICTIM"
+        assert not (sym_snap / ".aws" / "payload.txt").exists()
+        assert ".helix_future/payload.txt" not in pool_sym["units"][0]["spl"]["mounted_code_paths"]
+        assert "innocent_link/payload.txt" not in pool_sym["units"][0]["spl"]["mounted_code_paths"]
 
     # Cap checks: max files, per-file bytes, and total bytes all fail closed with SecurityError
     many_dir = tmp_path / "extra_many"
@@ -1240,3 +1297,26 @@ def test_v024_wave4_helix_spl_hardening_findings(tmp_path: Path, monkeypatch: py
     assert r_pre_fault["ok"] is False
     assert r_pre_fault["temporal_regression"] is False
     assert r_pre_fault["consensus"] == "STRAND_DIVERGENCE"
+
+    # Case/whitespace-normalized snapshot_role preserves temporal regression; whitespace-only partner falls back safely
+    r_case_role = reconcile_helix_verdicts(
+        [
+            {"slot_id": "A0", "partner": "Claude", "snapshot_role": " BEFORE ", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1a", "partner": "claude", "snapshot_role": "AFTER", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1b", "partner": "claude", "snapshot_role": " after ", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+        ]
+    )
+    assert r_case_role["ok"] is False
+    assert r_case_role["temporal_regression"] is True
+    assert r_case_role["consensus"] == "TEMPORAL_REGRESSION"
+
+    r_ws_partner = reconcile_helix_verdicts(
+        [
+            {"slot_id": "A0", "partner": "   ", "snapshot_role": "before", "verdict": "HOLDS", "goalpost_integrity": "INTACT"},
+            {"slot_id": "B0", "partner": "   ", "snapshot_role": "before", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+            {"slot_id": "A1", "partner": "   ", "snapshot_role": "after", "verdict": "FAULT", "goalpost_integrity": "INTACT"},
+        ]
+    )
+    assert r_ws_partner["ok"] is False
+    assert r_ws_partner["temporal_regression"] is False
+    assert r_ws_partner["consensus"] == "STRAND_DIVERGENCE"
