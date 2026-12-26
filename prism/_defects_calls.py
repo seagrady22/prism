@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import ast
+import io
 import re
+import tokenize
 from typing import Any
 
 from prism import _tree_walk
@@ -38,6 +40,44 @@ def _is_os_close_call(call_node: ast.AST) -> str | None:
     ):
         return call_node.args[0].id
     return None
+
+
+def _has_unintended_regex_backspace(src: str, pat_expr: ast.Constant) -> bool:
+    """Return True if *pat_expr* produces ``\\x08`` via ``\\b`` or a raw 0x08 byte."""
+    seg = ast.get_source_segment(src, pat_expr)
+    if seg is None:
+        return True
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(f"({seg})", newline=None).readline))
+    except (tokenize.TokenError, IndentationError):
+        return True
+    found_string = False
+    for tok in tokens:
+        if tok.type != tokenize.STRING:
+            continue
+        found_string = True
+        raw_tok = tok.string
+        q_idx = min((i for i in (raw_tok.find("'"), raw_tok.find('"')) if i >= 0), default=-1)
+        if q_idx < 0:
+            return True
+        prefix = raw_tok[:q_idx].lower()
+        q3 = raw_tok[q_idx : q_idx + 3]
+        q_len = 3 if q3 in ("'''", '"""') else 1
+        body = raw_tok[q_idx + q_len : -q_len]
+        if "\x08" in body:
+            return True
+        if "r" in prefix:
+            continue
+        i = 0
+        n = len(body)
+        while i < n:
+            if body[i] == "\\":
+                if i + 1 < n and body[i + 1] == "b":
+                    return True
+                i += 2
+            else:
+                i += 1
+    return not found_string
 
 
 def _is_int_lit(expr: ast.expr, expected: int) -> bool:
@@ -392,16 +432,14 @@ def _check_call_regex_and_str(node: ast.Call, flow: _PythonFlowState) -> None:
         pat_expr = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "pattern"), None)
         if isinstance(pat_expr, ast.Constant) and isinstance(pat_expr.value, str):
             pat_val = pat_expr.value
-            if "\x08" in pat_val:
-                lt = flow.line_text(node.lineno)
-                if "\\u0008" not in lt and "\\x08" not in lt:
-                    flow.add(
-                        "nonraw_regex_backspace_escape",
-                        "high",
-                        node.lineno,
-                        "Non-raw string literal in regex contains `\\b` parsed as ASCII backspace `\\x08` instead of word boundary `r'\\b'`",
-                        "isolated_hook_and_boundary_tests",
-                    )
+            if "\x08" in pat_val and _has_unintended_regex_backspace(flow.src, pat_expr):
+                flow.add(
+                    "nonraw_regex_backspace_escape",
+                    "high",
+                    node.lineno,
+                    "Non-raw string literal in regex contains `\\b` parsed as ASCII backspace `\\x08` instead of word boundary `r'\\b'`",
+                    "isolated_hook_and_boundary_tests",
+                )
             if _has_nested_quantifier_redos(pat_val) and not (
                 fn.attr in _UNANCHORED_RE_FUNCS and _is_tailfree_single_atomic_group(pat_val)
             ):

@@ -138,6 +138,16 @@ def test_scan_python_defects_false_positive_guards() -> None:
                 "        return 'a'",
                 "def explicit_backspace_regex(s):",
                 "    return re.sub('\\u0008', '', s)",
+                "def multiline_explicit_backspace_regex():",
+                "    return re.compile(",
+                "        '[\\x00-\\x08\\x0b]'",
+                "        '[\\u0000-\\u0008\\U00000008\\010\\N{BACKSPACE}]'",
+                "    )",
+                "def comment_backslash_b_with_explicit_hex():",
+                "    return re.compile(",
+                "        '[\\x00-\\x08]'  # intentionally not \\b",
+                "        'a'",
+                "    )",
                 "def punctuation_charset_rstrip(s):",
                 "    return s.rstrip('.:—–-')",
                 "def valid_tuple_and_reraise(mode):",
@@ -153,6 +163,57 @@ def test_scan_python_defects_false_positive_guards() -> None:
         "tests/test_bad.py": "import yaml\ndef test_x(): yaml.load('a: 1')\n",
     }
     assert scan_python_defects(clean_sources) == []
+
+
+def test_nonraw_regex_backspace_multiline_and_mixed_escapes() -> None:
+    """Distinguish explicit 0x08 escapes from unintended \\b or raw 0x08 bytes across multiline literals."""
+    clean = {
+        "app/clean_rx.py": (
+            "import re\n"
+            "P1 = re.compile(\n"
+            "    '[\\x00-\\x08\\x0b]'\n"
+            "    '\\u200b-\\u200f'\n"
+            ")\n"
+            "P2 = re.compile(\n"
+            "        '[\\u0000-\\u0008]'\n"
+            "    '[\\U00000008\\010\\N{BACKSPACE}]'\n"
+            ")\n"
+            "P3 = re.compile(\n"
+            "    '\\x08'  # comment mentioning \\b\n"
+            "    '\\\\b'\n"
+            ")\n"
+            "P4 = '日本語'; P5 = re.compile('[\\x00-\\x08]')\n"
+            "P6 = re.compile('\\x08' \\\r\n 'a')\r\n"
+        ),
+        "app/clean_cr.py": (
+            "import re\r"
+            "C1 = re.compile('\\x08' # r'\\b'\rr'\\b')\r"
+            "C2 = re.compile('\\x08' \\\r 'a')\r"
+        ),
+    }
+    assert scan_python_defects(clean) == []
+
+    buggy = {
+        "app/buggy_rx.py": (
+            "import re\n"
+            "B1 = re.compile(  # strip \\x08\n"
+            "    '\\bword\\b'\n"
+            ")\n"
+            "B2 = re.compile(\n"
+            "    '[\\x00-\\x08]'\n"
+            "    '\\bword'\n"
+            ")\n"
+            "B3 = re.compile('[\\x00-\\x08]\\bword')\n"
+            "B4 = re.compile('\\\\\\bword')\n"
+            "B5 = re.compile(r'sao\x08')\n"
+        )
+    }
+    hits = [
+        f
+        for f in scan_python_defects(buggy, max_findings=20)
+        if f["scar_type"] == "nonraw_regex_backspace_escape"
+    ]
+    assert [h["line"] for h in hits] == [2, 5, 9, 10, 11]
 
 
 def test_assess_security_posture_ranks_security_repo_above_hotspot_repo() -> None:
