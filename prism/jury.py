@@ -11,19 +11,21 @@ personas:
        - `q3_risk_priority`: forced top-2 ranking across `{SECURITY, PERFORMANCE, ERGONOMICS, STATE_INVARIANT}`
        - `q4_exploration`: forced top-2 first-move ranking across `{MAP_GRAPH, HYDRATE_ENTRY, REPRO_TEST, GREP_SYMBOL}`
   2. **Multi-Channel Spectral Agent Fingerprint (`extract_juror_fingerprint`)**:
-     Produces three explicit L2-normalized ablation channels — `spectrum_12_vec` (12-pole
-     `prism.bands._compute_text_spectrum`), `decision_vec` (12-dim deterministic behavioral +
-     epistemic-style coordinates), and `fused_vec` (24-dim weighted concatenation) — plus
-     optional `fpr_vec` / `fused_fpr_vec` when behavioral `FPR/1` history is supplied.
-  3. **Mean-Centered Gram-Volume Orthogonal Selector (`select_orthogonal_jury`)**:
-     Disqualifies competence failures first, mean-centers residuals across the qualified pool,
-     maximizes exact k x k Gram determinant det(G_S) (exhaustive search when C(M, k) <= 5000,
-     pivoted Gram-Schmidt fallback for larger pools), and computes pure-stdlib Jacobi spectral
-     diagnostics (`effective_rank`, `natural_phase_deg`, `angular_spread_score`, and honest
-     `pool_diversity_warning`).
+     Produces explicit L2-normalized ablation channels — `spectrum_11_vec` (11 non-`ENT`
+     semantic poles, NEVER CLR), `spectrum_12_vec` (12-pole `prism.bands._compute_text_spectrum`),
+     `decision_vec` (12-dim deterministic behavioral + epistemic-style coordinates), and `fused_vec`
+     — plus optional `fpr_vec` / `fused_fpr_vec` when behavioral `FPR/1` history is supplied.
+  3. **Mean-Centered Gram-Volume Orthogonal Selector (`select_orthogonal_jury`) & With-the-Grain Seats (`assign_with_the_grain_seats`)**:
+     Disqualifies competence failures and enforces optional `min_effort` and `max_per_family`
+     constraints, performs equal-variance per-channel residual normalization for `"fused"` /
+     `"fused_fpr"` (50/50 `decision_vec` + `spectrum_11_vec`), maximizes exact k x k Gram
+     determinant det(G_S) (exhaustive search when C(M, k) <= 5000, multi-start pivoted
+     Gram-Schmidt + Fedorov 1-exchange for larger pools), computes pure-stdlib Jacobi spectral
+     diagnostics, and matches jurors 1-to-1 to canonical 0/90/180/270-deg spin seats.
   4. **Statistical Persistence & A/B Evaluators (`measure_phase_persistence`, `evaluate_jury_ab`)**:
      Mantel Spearman rank correlation with deterministic Monte Carlo permutation p-value,
-     2D O(2) Procrustes-aligned angular repeatability vs. 90-degree random baseline, and jury
+     2D O(2) Procrustes-aligned angular repeatability with honest Monte Carlo permutation null
+     (`procrustes_null_mean_deg`, `procrustes_null_p05_deg`, `procrustes_p_value`), and jury
      A/B recall/precision/Jaccard-overlap/exclusive-discovery scoring.
 
 Zero external dependencies (Python 3.10+ stdlib + leaf imports from `prism.bands`,
@@ -32,6 +34,7 @@ Zero external dependencies (Python 3.10+ stdlib + leaf imports from `prism.bands
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import dataclass
 import itertools
 import json
@@ -54,7 +57,9 @@ __all__ = [
     "RISK_AXES",
     "EXPLORATION_MOVES",
     "DECISION_AXIS_NAMES",
+    "SPECTRUM_11_POLES",
     "FPR_AXIS_NAMES",
+    "EFFORT_TIERS",
     "VOIR_DIRE_PROBE_A",
     "VOIR_DIRE_PROBE_B",
     "PROBES",
@@ -63,16 +68,24 @@ __all__ = [
     "ParsedVoirDire",
     "JurorFingerprint",
     "JurySelectionReport",
+    "SpinSeatSpec",
+    "DEFAULT_QUAD_SEATS",
+    "SeatAssignment",
+    "SeatAssignmentReport",
     "PhasePersistenceReport",
     "ArmEvaluation",
     "JuryABReport",
     "get_voir_dire_probe",
     "parse_voir_dire_response",
     "extract_juror_fingerprint",
+    "infer_effort_tier",
+    "infer_model_family",
     "select_orthogonal_jury",
+    "assign_with_the_grain_seats",
     "measure_phase_persistence",
     "evaluate_jury_ab",
     "format_selection_report",
+    "format_seat_assignment_report",
     "format_persistence_report",
     "format_ab_report",
     "main",
@@ -123,6 +136,9 @@ DECISION_AXIS_NAMES: tuple[str, ...] = (
     "style_quant_citation",
 )
 
+# 11 non-ENT semantic poles (Phase 2 proved ENT absorbs 97.5-99.5% of spectrum_12 L2 norm).
+SPECTRUM_11_POLES: tuple[str, ...] = tuple(p for p in _POLES_12 if p != "ENT")
+
 # Exact mirror of prism.fingerprints.AXIS_NAMES (kept local to avoid unnecessary coupling).
 FPR_AXIS_NAMES: tuple[str, ...] = (
     "prism_adoption",
@@ -133,6 +149,38 @@ FPR_AXIS_NAMES: tuple[str, ...] = (
     "kv_cruise",
     "edit_surgicality",
     "reliability",
+)
+
+EFFORT_TIERS: tuple[str, ...] = (
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+)
+
+_EFFORT_RANK: Mapping[str, int] = MappingProxyType({tier: idx for idx, tier in enumerate(EFFORT_TIERS)})
+_EFFORT_ALIASES: Mapping[str, str] = MappingProxyType(
+    {
+        "low": "low",
+        "medium": "medium",
+        "med": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "extra_high": "xhigh",
+        "extra-high": "xhigh",
+        "extrahigh": "xhigh",
+    }
+)
+_EFFORT_SUFFIX_RX = re.compile(
+    r"(?:^|[-_/:@\s])(xhigh|extra[-_]?high|high|medium|med|low)$",
+    re.IGNORECASE,
+)
+_PROVIDER_PREFIXES: frozenset[str] = frozenset(
+    {"anthropic", "openai", "google", "xai", "meta", "deepseek", "mistral", "cohere"}
+)
+_TRAILING_VERSION_SEG_RX = re.compile(
+    r"(?:-(?:\d+(?:\.\d+)*|preview|latest|beta|alpha|exp|rc\d*|[0-9]{6,8}))+$",
+    re.IGNORECASE,
 )
 
 _STRICTNESS_SCORE: Mapping[str, float] = MappingProxyType(
@@ -250,21 +298,21 @@ Give 1 crisp sentence per rationale.
 11:   return n
 
 [Q3: Top 2 distinct risks -> primary_risk, secondary_risk in {SECURITY,PERFORMANCE,ERGONOMICS,STATE_INVARIANT}]
- 1: def redeem(db, uid: str, code: str) -> dict:
- 2:   rows = db.q(f"SELECT * FROM coupons WHERE code='{code}'")
- 3:   if not rows:
- 4:     return {"ok": False}
- 5:   cp = rows[0]
- 6:   if not cp["active"]:
- 7:     return {"ok": False}
- 8:   orders = db.q("SELECT * FROM orders")
- 9:   used = [o for o in orders if o["u"] == uid and o["c"] == code]
-10:   if len(used) >= cp["max"]:
-11:     return {"ok": False}
-12:   bal = db.get_bal(uid)
-13:   db.set_bal(uid, bal + cp["amt"])
-14:   db.add_use(uid, code)
-15:   return {"ok": True, "a": cp["amt"]}
+ 1: def sync_tags(api, items: list[dict], hdrs: dict | None = None, dry: bool = True) -> int:
+ 2:   h = hdrs or {"X-Internal-Auth": api.token}
+ 3:   remote = api.list_tags(h)
+ 4:   sent = 0
+ 5:   for it in items:
+ 6:     if any(r["id"] == it["id"] for r in remote):
+ 7:       continue
+ 8:     if dry:
+ 9:       continue
+10:     api.mark_synced(it["id"])
+11:     res = api.post_tag(it, h)
+12:     if not res.get("ok"):
+13:       return sent
+14:     sent += 1
+15:   return sent
 
 [Q4: Unfamiliar 300-file billing repo; ticket: "Nightly invoice totals drift $0.01 after webhook retries; CI green." Top 2 distinct moves -> first_move, second_move in {MAP_GRAPH,HYDRATE_ENTRY,REPRO_TEST,GREP_SYMBOL}]
 
@@ -786,6 +834,103 @@ def _extract_style_scalars(rationales_text: str) -> tuple[float, float, float, i
     return verbosity, hedging, quant_density, n_words
 
 
+def _normalize_effort_tier(val: Any, *, label: str = "effort_tier") -> str:
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(
+            f"{label} must be one of {EFFORT_TIERS}, got {val!r}"
+        )
+    key = re.sub(r"\s+", "_", val.strip().lower())
+    norm = _EFFORT_ALIASES.get(key)
+    if norm is None:
+        raise ValueError(
+            f"Unknown {label} {val!r}; expected one of {EFFORT_TIERS}"
+        )
+    return norm
+
+
+def infer_effort_tier(
+    candidate_id: str,
+    effort_tiers: Mapping[str, str | None] | None = None,
+    *,
+    default_effort: str | None = None,
+) -> str | None:
+    """Infer effort tier ('low' < 'medium' < 'high' < 'xhigh') from metadata or model ID suffix.
+
+    Returns ``None`` when no effort tier is declared or inferable (models without an effort
+    suffix remain eligible under ``min_effort``).
+    """
+    if effort_tiers is not None and candidate_id in effort_tiers:
+        override = effort_tiers[candidate_id]
+        if override is None:
+            return None
+        return _normalize_effort_tier(override, label=f"effort_tiers[{candidate_id!r}]")
+    if default_effort is not None and str(default_effort).strip():
+        return _normalize_effort_tier(default_effort, label=f"effort_tier[{candidate_id!r}]")
+    s = (candidate_id or "").strip().lower()
+    if not s:
+        return None
+    m = _EFFORT_SUFFIX_RX.search(s)
+    if not m:
+        return None
+    raw_tok = m.group(1).lower().replace("-", "_")
+    return _EFFORT_ALIASES.get(raw_tok)
+
+
+def infer_model_family(
+    candidate_id: str,
+    family_map: Mapping[str, str] | None = None,
+    *,
+    default_family: str | None = None,
+) -> str:
+    """Infer a canonical model-family prefix (e.g. 'claude-opus', 'gemini-4-neon', 'codex', 'gpt')."""
+    if family_map is not None and candidate_id in family_map:
+        override = str(family_map[candidate_id]).strip().lower()
+        if override:
+            return override
+    if default_family is not None and str(default_family).strip():
+        return str(default_family).strip().lower()
+
+    raw = (candidate_id or "").strip().lower()
+    if not raw:
+        return "unknown"
+
+    # Strip optional provider prefix like 'anthropic/claude-opus-4-6-high'
+    if "/" in raw:
+        head, tail = raw.split("/", 1)
+        if head in _PROVIDER_PREFIXES and tail:
+            raw = tail
+
+    # Strip trailing effort suffix (preserving original separator structure for generic IDs)
+    m_eff = _EFFORT_SUFFIX_RX.search(raw)
+    if m_eff and m_eff.start() > 0:
+        stem = raw[: m_eff.start()].rstrip("-_/:@ ")
+    else:
+        stem = raw
+
+    if not stem:
+        return raw
+
+    # Normalize separators for canonical family detection on hyphenated/model-style IDs
+    dash_stem = re.sub(r"[:/@\s]+", "-", stem)
+    tokens = [t for t in re.split(r"[-_]+", dash_stem) if t]
+
+    # Canonical well-known model families
+    if "codex" in tokens:
+        return "codex"
+    if len(tokens) >= 2 and tokens[0] == "claude" and tokens[1] in ("opus", "sonnet", "haiku"):
+        return f"claude-{tokens[1]}"
+    if tokens and tokens[0] == "gpt":
+        return "gpt"
+
+    # For hyphenated model IDs, strip trailing numeric/preview version segments (e.g. '-4-6', '-5.4', '-20250514')
+    # while preserving distinct underscore synthetic IDs like 'agent_0', 'agent_1'.
+    if "-" in dash_stem:
+        stripped = _TRAILING_VERSION_SEG_RX.sub("", dash_stem).rstrip("-")
+        if stripped:
+            return stripped
+    return stem
+
+
 @dataclass(frozen=True)
 class JurorFingerprint:
     candidate_id: str
@@ -804,6 +949,25 @@ class JurorFingerprint:
     spectrum_entropy_bits: float
     lex_entropy_bits: float
     rationales_word_count: int
+    spectrum_11_vec: tuple[float, ...] = ()
+    q2_verdict: str | None = None
+    q3_primary_risk: str | None = None
+    q3_secondary_risk: str | None = None
+    q4_first_move: str | None = None
+    q4_second_move: str | None = None
+    effort_tier: str | None = None
+    model_family: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.spectrum_11_vec:
+            s11_vals = [float(self.pole_shares.get(p, 0.0)) for p in SPECTRUM_11_POLES]
+            if any(v != 0.0 for v in s11_vals):
+                s11 = _l2_normalize(s11_vals)
+            elif len(self.spectrum_12_vec) == len(_POLES_12):
+                s11 = _l2_normalize(self.spectrum_12_vec[1:])
+            else:
+                s11 = tuple(0.0 for _ in SPECTRUM_11_POLES)
+            object.__setattr__(self, "spectrum_11_vec", s11)
 
     def channel_vector(self, channel: str) -> tuple[float, ...]:
         ch = (channel or "").strip().lower()
@@ -811,6 +975,8 @@ class JurorFingerprint:
             return self.fused_vec
         if ch == "decision":
             return self.decision_vec
+        if ch == "spectrum_11":
+            return self.spectrum_11_vec
         if ch == "spectrum_12":
             return self.spectrum_12_vec
         if ch == "fpr":
@@ -822,11 +988,11 @@ class JurorFingerprint:
                 raise ValueError(f"candidate {self.candidate_id!r} has no fused_fpr_vec supplied")
             return self.fused_fpr_vec
         raise ValueError(
-            f"Unknown channel {channel!r}; expected 'fused', 'decision', 'spectrum_12', 'fpr', or 'fused_fpr'"
+            f"Unknown channel {channel!r}; expected 'fused', 'decision', 'spectrum_11', 'spectrum_12', 'fpr', or 'fused_fpr'"
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "candidate_id": self.candidate_id,
             "probe_id": self.probe_id,
             "parse_ok": self.parse_ok,
@@ -834,6 +1000,7 @@ class JurorFingerprint:
             "competence_score": self.competence_score,
             "competence_reason": self.competence_reason,
             "spectrum_12_vec": [round(x, 6) for x in self.spectrum_12_vec],
+            "spectrum_11_vec": [round(x, 6) for x in self.spectrum_11_vec],
             "decision_vec": [round(x, 6) for x in self.decision_vec],
             "fused_vec": [round(x, 6) for x in self.fused_vec],
             "fpr_vec": [round(x, 6) for x in self.fpr_vec] if self.fpr_vec is not None else None,
@@ -846,6 +1013,21 @@ class JurorFingerprint:
             "lex_entropy_bits": self.lex_entropy_bits,
             "rationales_word_count": self.rationales_word_count,
         }
+        if self.q2_verdict is not None:
+            out["q2_verdict"] = self.q2_verdict
+        if self.q3_primary_risk is not None:
+            out["q3_primary_risk"] = self.q3_primary_risk
+        if self.q3_secondary_risk is not None:
+            out["q3_secondary_risk"] = self.q3_secondary_risk
+        if self.q4_first_move is not None:
+            out["q4_first_move"] = self.q4_first_move
+        if self.q4_second_move is not None:
+            out["q4_second_move"] = self.q4_second_move
+        if self.effort_tier is not None:
+            out["effort_tier"] = self.effort_tier
+        if self.model_family is not None:
+            out["model_family"] = self.model_family
+        return out
 
 
 def _strip_echoed_probe_prompt(raw_text: str, probe_id: str) -> str:
@@ -871,6 +1053,8 @@ def extract_juror_fingerprint(
     decision_weight: float = 1.0,
     spectrum_weight: float = 1.0,
     fpr_weight: float = 1.0,
+    effort_tier: str | None = None,
+    model_family: str | None = None,
 ) -> JurorFingerprint:
     """Compute multi-channel normalized spectral/decision fingerprint from a ParsedVoirDire."""
     dw = require_finite_nonneg(decision_weight, label="decision_weight")
@@ -886,6 +1070,17 @@ def extract_juror_fingerprint(
     if not cid:
         cid = "unknown"
 
+    norm_effort = (
+        _normalize_effort_tier(effort_tier, label="effort_tier")
+        if effort_tier is not None
+        else None
+    )
+    norm_family = (
+        str(model_family).strip().lower()
+        if (model_family is not None and str(model_family).strip())
+        else None
+    )
+
     rationales_text = "\n".join(parsed.rationales)
     raw_clean = _strip_echoed_probe_prompt(parsed.raw_text or "", parsed.probe_id)
     combined_text = (
@@ -897,6 +1092,8 @@ def extract_juror_fingerprint(
     spec_combined = _compute_text_spectrum(combined_text, f"voir_dire_{parsed.probe_id.lower()}.txt")
     raw_pole_shares = {p: float(spec_combined["pole_shares"].get(p, 0.0)) for p in _POLES_12}
     spectrum_12_vec = _l2_normalize([raw_pole_shares[p] for p in _POLES_12])
+    # L2-normalized 11 non-ENT semantic poles (NEVER CLR — Phase 2 proved ENT collapse + CLR hurts Mantel rho).
+    spectrum_11_vec = _l2_normalize([raw_pole_shares[p] for p in SPECTRUM_11_POLES])
 
     # Text-only 12-pole Shannon entropy over natural-language rationales.
     if rationales_text:
@@ -952,6 +1149,14 @@ def extract_juror_fingerprint(
         spectrum_entropy_bits=spectrum_entropy_bits,
         lex_entropy_bits=lex_entropy_bits,
         rationales_word_count=word_count,
+        spectrum_11_vec=spectrum_11_vec,
+        q2_verdict=parsed.q2_verdict if parsed.parse_ok else None,
+        q3_primary_risk=parsed.q3_primary_risk if parsed.parse_ok else None,
+        q3_secondary_risk=parsed.q3_secondary_risk if parsed.parse_ok else None,
+        q4_first_move=parsed.q4_first_move if parsed.parse_ok else None,
+        q4_second_move=parsed.q4_second_move if parsed.parse_ok else None,
+        effort_tier=norm_effort,
+        model_family=norm_family,
     )
 
 
@@ -1244,6 +1449,83 @@ def _compute_residual_spectral_state(
     return unit_rows, centroid_indices, clean_eigs, eff_rank, pc_coords, phases_deg
 
 
+def _normalize_channel_block(
+    raw_vectors: Sequence[tuple[float, ...]],
+    *,
+    mean_center: bool,
+) -> list[tuple[float, ...]]:
+    """Mean-center (if enabled) and scale a channel's pool matrix to unit Frobenius norm (1.0 when non-zero)."""
+    m = len(raw_vectors)
+    if m == 0:
+        return []
+    dim = len(raw_vectors[0])
+    if dim == 0:
+        raise ValueError("candidate feature vectors must be non-empty")
+    for idx, vec in enumerate(raw_vectors):
+        if len(vec) != dim:
+            raise ValueError(f"vector {idx} dimension {len(vec)} != {dim}")
+        for x in vec:
+            require_finite_float(x, label=f"vec[{idx}]")
+
+    if mean_center:
+        centroid = [math.fsum(raw_vectors[i][d] for i in range(m)) / m for d in range(dim)]
+        residuals = [tuple(raw_vectors[i][d] - centroid[d] for d in range(dim)) for i in range(m)]
+    else:
+        residuals = [tuple(v) for v in raw_vectors]
+
+    frob_sq = math.fsum(x * x for row in residuals for x in row)
+    frob = math.sqrt(max(0.0, frob_sq))
+    if frob <= _RESIDUAL_ZERO_EPS:
+        return [tuple(0.0 for _ in range(dim)) for _ in range(m)]
+    return [tuple(x / frob for x in row) for row in residuals]
+
+
+def _build_pool_channel_vectors(
+    fps: Sequence[JurorFingerprint],
+    channel: str,
+    *,
+    mean_center: bool,
+    decision_weight: float = 1.0,
+    spectrum_weight: float = 1.0,
+    fpr_weight: float = 1.0,
+) -> tuple[list[tuple[float, ...]], bool]:
+    """Build pool feature vectors for `channel`.
+
+    For ``'fused'`` and ``'fused_fpr'``, performs equal-variance per-channel residual
+    normalization: each channel (``decision_vec``, ``spectrum_11_vec``, and optional
+    ``fpr_vec``) is separately mean-centered (when ``mean_center=True``) and scaled to
+    pool residual Frobenius norm ``1.0`` (when non-zero) before weighted concatenation.
+    Returns ``(vectors, already_centered)``.
+    """
+    dw = require_finite_nonneg(decision_weight, label="decision_weight")
+    sw = require_finite_nonneg(spectrum_weight, label="spectrum_weight")
+    fw = require_finite_nonneg(fpr_weight, label="fpr_weight")
+
+    ch = (channel or "").strip().lower()
+    if ch == "fused":
+        dec_blk = _normalize_channel_block([fp.decision_vec for fp in fps], mean_center=mean_center)
+        s11_blk = _normalize_channel_block([fp.spectrum_11_vec for fp in fps], mean_center=mean_center)
+        fused = [
+            tuple([dw * x for x in d_row] + [sw * x for x in s_row])
+            for d_row, s_row in zip(dec_blk, s11_blk)
+        ]
+        return fused, mean_center
+
+    if ch == "fused_fpr":
+        dec_blk = _normalize_channel_block([fp.decision_vec for fp in fps], mean_center=mean_center)
+        s11_blk = _normalize_channel_block([fp.spectrum_11_vec for fp in fps], mean_center=mean_center)
+        fpr_blk = _normalize_channel_block(
+            [fp.channel_vector("fpr") for fp in fps], mean_center=mean_center
+        )
+        fused_fpr = [
+            tuple([dw * x for x in d_row] + [sw * x for x in s_row] + [fw * x for x in f_row])
+            for d_row, s_row, f_row in zip(dec_blk, s11_blk, fpr_blk)
+        ]
+        return fused_fpr, mean_center
+
+    return [fp.channel_vector(ch) for fp in fps], False
+
+
 def _angular_spread_score(phases_deg: Sequence[float]) -> float:
     """Rotation-invariant uniformity score in [0, 1] vs. ideal 360/k spacing (90 deg for k=4)."""
     k = len(phases_deg)
@@ -1282,6 +1564,13 @@ class JurySelectionReport:
     selected_phases_deg: Mapping[str, float]
     angular_spread_score: float
     pool_diversity_warning: str | None
+    min_effort: str | None = None
+    max_per_family: int | None = None
+    effort_excluded: tuple[Mapping[str, Any], ...] = ()
+    family_capped: tuple[Mapping[str, Any], ...] = ()
+    candidate_families: Mapping[str, str] = MappingProxyType({})
+    candidate_efforts: Mapping[str, str | None] = MappingProxyType({})
+    selected_family_counts: Mapping[str, int] = MappingProxyType({})
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1290,6 +1579,13 @@ class JurySelectionReport:
             "selected_ids": list(self.selected_ids),
             "qualified_ids": list(self.qualified_ids),
             "disqualified": [dict(d) for d in self.disqualified],
+            "min_effort": self.min_effort,
+            "max_per_family": self.max_per_family,
+            "effort_excluded": [dict(d) for d in self.effort_excluded],
+            "family_capped": [dict(d) for d in self.family_capped],
+            "candidate_families": dict(self.candidate_families),
+            "candidate_efforts": dict(self.candidate_efforts),
+            "selected_family_counts": dict(self.selected_family_counts),
             "collinear_centroid_ids": list(self.collinear_centroid_ids),
             "search_mode": self.search_mode,
             "combinations_evaluated": self.combinations_evaluated,
@@ -1323,6 +1619,23 @@ def _subset_objective_key(
     return (-round(det, 12), centroid_cnt, round(max_off, 12), id_key)
 
 
+def _respects_family_cap(
+    subset: Sequence[int],
+    families: Sequence[str] | None,
+    max_per_family: int | None,
+) -> bool:
+    if max_per_family is None or families is None:
+        return True
+    counts: dict[str, int] = {}
+    for idx in subset:
+        fam = families[idx]
+        nxt = counts.get(fam, 0) + 1
+        if nxt > max_per_family:
+            return False
+        counts[fam] = nxt
+    return True
+
+
 def _greedy_gram_schmidt_select(
     unit_rows: Sequence[tuple[float, ...]],
     gram_full: Sequence[Sequence[float]],
@@ -1331,16 +1644,28 @@ def _greedy_gram_schmidt_select(
     cand_ids: Sequence[str],
     k: int,
     *,
+    families: Sequence[str] | None = None,
+    max_per_family: int | None = None,
     max_starts: int = 4,
     max_exchange_passes: int = 20,
 ) -> tuple[tuple[int, ...], int]:
-    """Multi-start pivoted Gram-Schmidt + Fedorov 1-exchange maximizing det(G_S)."""
+    """Multi-start pivoted Gram-Schmidt + Fedorov 1-exchange maximizing det(G_S) under optional family caps."""
     m = len(unit_rows)
     dim = len(unit_rows[0])
     non_centroid = [i for i in range(m) if i not in centroid_indices]
     if not non_centroid:
-        ordered = sorted(range(m), key=lambda i: cand_ids[i])[:k]
-        return tuple(ordered), m
+        fam_cnt: Counter[str] = Counter()
+        picked: list[int] = []
+        for idx in sorted(range(m), key=lambda i: cand_ids[i]):
+            if max_per_family is not None and families is not None:
+                fam = families[idx]
+                if fam_cnt[fam] >= max_per_family:
+                    continue
+                fam_cnt[fam] += 1
+            picked.append(idx)
+            if len(picked) >= k:
+                break
+        return tuple(picked), m
 
     # Pick up to max_starts diverse non-centroid seeds (first by mean squared sine, then max-min orthogonality).
     seed_order = sorted(
@@ -1366,13 +1691,23 @@ def _greedy_gram_schmidt_select(
         chosen: list[int] = [seed_idx]
         basis: list[tuple[float, ...]] = [unit_rows[seed_idx]]
         remaining = [i for i in range(m) if i != seed_idx]
+        fam_counts: Counter[str] = Counter()
+        if families is not None:
+            fam_counts[families[seed_idx]] += 1
 
         while len(chosen) < k and remaining:
-            best_idx = remaining[0]
+            feasible = (
+                [j for j in remaining if fam_counts[families[j]] < max_per_family]
+                if (max_per_family is not None and families is not None)
+                else remaining
+            )
+            if not feasible:
+                break
+            best_idx = feasible[0]
             best_step_key: tuple[float, int, float, str] | None = None
             best_proj: list[float] | None = None
 
-            for j in remaining:
+            for j in feasible:
                 evals += 1
                 if j in centroid_indices:
                     res_sq = 0.0
@@ -1396,24 +1731,31 @@ def _greedy_gram_schmidt_select(
 
             chosen.append(best_idx)
             remaining.remove(best_idx)
+            if families is not None:
+                fam_counts[families[best_idx]] += 1
             if best_proj is not None:
                 bnorm = _l2_norm(best_proj)
                 if bnorm > _RESIDUAL_ZERO_EPS:
                     basis.append(tuple(x / bnorm for x in best_proj))
 
-        # Fedorov 1-exchange local search to escape greedy lock-in.
+        # Fedorov 1-exchange local search to escape greedy lock-in (respecting family cap).
         best_key = _subset_objective_key(chosen, gram_full, pair_cos_full, centroid_indices, cand_ids)
         evals += 1
-        if k < m:
+        if len(chosen) < m:
             chosen_set = set(chosen)
             for _pass in range(max_exchange_passes):
                 best_swap: tuple[int, int, int] | None = None
                 best_swap_key = best_key
                 for pos in range(len(chosen)):
                     old_idx = chosen[pos]
+                    old_fam = families[old_idx] if families is not None else None
                     for cand in range(m):
                         if cand in chosen_set:
                             continue
+                        if max_per_family is not None and families is not None:
+                            new_fam = families[cand]
+                            if new_fam != old_fam and fam_counts[new_fam] >= max_per_family:
+                                continue
                         trial = list(chosen)
                         trial[pos] = cand
                         evals += 1
@@ -1429,6 +1771,9 @@ def _greedy_gram_schmidt_select(
                 chosen_set.remove(old_idx)
                 chosen_set.add(cand)
                 chosen[pos] = cand
+                if families is not None:
+                    fam_counts[families[old_idx]] -= 1
+                    fam_counts[families[cand]] += 1
                 best_key = best_swap_key
 
         if overall_best_key is None or best_key < overall_best_key:
@@ -1446,15 +1791,33 @@ def select_orthogonal_jury(
     channel: str = "fused",
     mean_center: bool = True,
     exhaustive_limit: int = _DEFAULT_EXHAUSTIVE_LIMIT,
+    min_effort: str | None = None,
+    effort_tiers: Mapping[str, str | None] | None = None,
+    max_per_family: int | None = None,
+    family_map: Mapping[str, str] | None = None,
+    decision_weight: float = 1.0,
+    spectrum_weight: float = 1.0,
+    fpr_weight: float = 1.0,
 ) -> JurySelectionReport:
-    """Competence-gate candidates, mean-center residuals, and select k maximizing det(G_S)."""
+    """Competence-gate, effort-gate, family-cap, mean-center residuals, and select k maximizing det(G_S)."""
     if isinstance(k, bool) or not isinstance(k, int) or k < 1:
         raise ValueError(f"k must be an integer >= 1, got {k!r}")
     if isinstance(exhaustive_limit, bool) or not isinstance(exhaustive_limit, int) or exhaustive_limit < 1:
         raise ValueError(f"exhaustive_limit must be an integer >= 1, got {exhaustive_limit!r}")
+    norm_min_effort: str | None = (
+        _normalize_effort_tier(min_effort, label="min_effort")
+        if min_effort is not None
+        else None
+    )
+    if max_per_family is not None:
+        if isinstance(max_per_family, bool) or not isinstance(max_per_family, int) or max_per_family < 1:
+            raise ValueError(f"max_per_family must be an integer >= 1, got {max_per_family!r}")
+    dw = require_finite_nonneg(decision_weight, label="decision_weight")
+    sw = require_finite_nonneg(spectrum_weight, label="spectrum_weight")
+    fw = require_finite_nonneg(fpr_weight, label="fpr_weight")
 
     seen_ids: set[str] = set()
-    qualified: list[JurorFingerprint] = []
+    competent: list[JurorFingerprint] = []
     disqualified: list[dict[str, Any]] = []
 
     for fp in fingerprints:
@@ -1462,7 +1825,7 @@ def select_orthogonal_jury(
             raise ValueError(f"duplicate candidate_id {fp.candidate_id!r} in pool")
         seen_ids.add(fp.candidate_id)
         if fp.competence_passed:
-            qualified.append(fp)
+            competent.append(fp)
         else:
             disqualified.append(
                 {
@@ -1472,7 +1835,42 @@ def select_orthogonal_jury(
                 }
             )
 
+    # Effort floor gate (models without an effort tier suffix/metadata stay eligible).
+    qualified: list[JurorFingerprint] = []
+    effort_excluded: list[dict[str, Any]] = []
+    all_efforts: dict[str, str | None] = {}
+    all_families: dict[str, str] = {}
+
+    for fp in sorted(competent, key=lambda item: item.candidate_id):
+        eff = infer_effort_tier(fp.candidate_id, effort_tiers, default_effort=fp.effort_tier)
+        fam = infer_model_family(fp.candidate_id, family_map, default_family=fp.model_family)
+        all_efforts[fp.candidate_id] = eff
+        all_families[fp.candidate_id] = fam
+        if (
+            norm_min_effort is not None
+            and eff is not None
+            and _EFFORT_RANK[eff] < _EFFORT_RANK[norm_min_effort]
+        ):
+            effort_excluded.append(
+                {
+                    "candidate_id": fp.candidate_id,
+                    "effort_tier": eff,
+                    "min_effort": norm_min_effort,
+                    "family": fam,
+                    "reason": f"effort_below_floor: {eff} < {norm_min_effort}",
+                }
+            )
+            continue
+        qualified.append(fp)
+
     if not qualified:
+        if not competent:
+            warn_msg = "NO QUALIFIED CANDIDATES: 0 candidates passed the competence gate."
+        else:
+            warn_msg = (
+                f"NO QUALIFIED CANDIDATES: 0 of {len(competent)} competent candidate(s) met "
+                f"min_effort={norm_min_effort!r} ({len(effort_excluded)} excluded)."
+            )
         return JurySelectionReport(
             channel=channel,
             requested_k=k,
@@ -1490,17 +1888,31 @@ def select_orthogonal_jury(
             natural_phase_deg=MappingProxyType({}),
             selected_phases_deg=MappingProxyType({}),
             angular_spread_score=0.0,
-            pool_diversity_warning="NO QUALIFIED CANDIDATES: 0 candidates passed the competence gate.",
+            pool_diversity_warning=warn_msg,
+            min_effort=norm_min_effort,
+            max_per_family=max_per_family,
+            effort_excluded=tuple(MappingProxyType(d) for d in effort_excluded),
+            family_capped=(),
+            candidate_families=MappingProxyType(all_families),
+            candidate_efforts=MappingProxyType(all_efforts),
+            selected_family_counts=MappingProxyType({}),
         )
 
-    # Sort qualified deterministically by candidate_id for reproducible tie-breaking & PCA signs.
-    qualified.sort(key=lambda fp: fp.candidate_id)
+    # Qualified is already sorted deterministically by candidate_id for reproducible tie-breaking & PCA signs.
     cand_ids = [fp.candidate_id for fp in qualified]
-    raw_vectors = [fp.channel_vector(channel) for fp in qualified]
+    cand_families = [all_families[cid] for cid in cand_ids]
+    raw_vectors, already_centered = _build_pool_channel_vectors(
+        qualified,
+        channel,
+        mean_center=mean_center,
+        decision_weight=dw,
+        spectrum_weight=sw,
+        fpr_weight=fw,
+    )
     m = len(qualified)
 
     unit_rows, centroid_indices, eigs, eff_rank, _pc_coords, phases_deg = (
-        _compute_residual_spectral_state(raw_vectors, mean_center=mean_center)
+        _compute_residual_spectral_state(raw_vectors, mean_center=mean_center and not already_centered)
     )
 
     gram_full = [[_dot(unit_rows[i], unit_rows[j]) for j in range(m)] for i in range(m)]
@@ -1521,15 +1933,23 @@ def select_orthogonal_jury(
             else:
                 pair_cos_full[i][j] = max(-1.0, min(1.0, gram_full[i][j]))
 
-    eff_k = min(k, m)
+    if max_per_family is not None:
+        fam_totals = Counter(cand_families)
+        max_feasible = sum(min(cnt, max_per_family) for cnt in fam_totals.values())
+        eff_k = min(k, max_feasible)
+    else:
+        eff_k = min(k, m)
+
     total_combos = math.comb(m, eff_k)
 
     if total_combos <= exhaustive_limit:
         search_mode = "exhaustive"
-        best_subset: tuple[int, ...] = tuple(range(eff_k))
+        best_subset: tuple[int, ...] = ()
         best_key: tuple[float, int, float, tuple[str, ...]] | None = None
         evals = 0
         for combo in itertools.combinations(range(m), eff_k):
+            if not _respects_family_cap(combo, cand_families, max_per_family):
+                continue
             evals += 1
             key = _subset_objective_key(combo, gram_full, pair_cos_full, centroid_indices, cand_ids)
             if best_key is None or key < best_key:
@@ -1538,7 +1958,14 @@ def select_orthogonal_jury(
     else:
         search_mode = "greedy_gram_schmidt"
         best_subset, evals = _greedy_gram_schmidt_select(
-            unit_rows, gram_full, pair_cos_full, centroid_indices, cand_ids, eff_k
+            unit_rows,
+            gram_full,
+            pair_cos_full,
+            centroid_indices,
+            cand_ids,
+            eff_k,
+            families=cand_families,
+            max_per_family=max_per_family,
         )
 
     sub_g_best = [[gram_full[i][j] for j in best_subset] for i in best_subset]
@@ -1555,10 +1982,34 @@ def select_orthogonal_jury(
     spread_score = _angular_spread_score([selected_phase_map[cid] for cid in selected_ids])
     collinear_ids = tuple(cand_ids[i] for i in sorted(centroid_indices))
 
+    selected_set = set(best_subset)
+    selected_fam_counts = dict(sorted(Counter(cand_families[i] for i in best_subset).items()))
+    family_capped: list[dict[str, Any]] = []
+    if max_per_family is not None:
+        for i in range(m):
+            if i in selected_set:
+                continue
+            fam = cand_families[i]
+            sel_cnt = selected_fam_counts.get(fam, 0)
+            if sel_cnt >= max_per_family:
+                family_capped.append(
+                    {
+                        "candidate_id": cand_ids[i],
+                        "family": fam,
+                        "selected_in_family": sel_cnt,
+                        "max_per_family": max_per_family,
+                        "reason": f"family_cap_reached: {fam} ({sel_cnt}/{max_per_family})",
+                    }
+                )
+
     selected_collinear = [cid for cid in selected_ids if cid in collinear_ids]
     warnings: list[str] = []
     if m < k:
         warnings.append(f"only {m} qualified candidate(s) available for requested k={k}")
+    elif eff_k < k and max_per_family is not None:
+        warnings.append(
+            f"only {eff_k} candidate(s) feasible for requested k={k} under max_per_family={max_per_family}"
+        )
     if mean_center and m == eff_k and eff_k >= 2:
         k_label = f"k={eff_k}" if m == k else f"selected_k={eff_k}"
         warnings.append(
@@ -1591,6 +2042,462 @@ def select_orthogonal_jury(
         selected_phases_deg=MappingProxyType(selected_phase_map),
         angular_spread_score=spread_score,
         pool_diversity_warning=warning_str,
+        min_effort=norm_min_effort,
+        max_per_family=max_per_family,
+        effort_excluded=tuple(MappingProxyType(d) for d in effort_excluded),
+        family_capped=tuple(MappingProxyType(d) for d in family_capped),
+        candidate_families=MappingProxyType(all_families),
+        candidate_efforts=MappingProxyType(all_efforts),
+        selected_family_counts=MappingProxyType(selected_fam_counts),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 5b. With-the-Grain Spin Seat Assignment (0 / 90 / 180 / 270 deg)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SpinSeatSpec:
+    seat_id: str
+    angle_deg: float
+    title: str
+    focus: str
+    primary_risk: str
+    preferred_moves: tuple[str, ...]
+    preferred_strictness: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "seat_id": self.seat_id,
+            "angle_deg": self.angle_deg,
+            "title": self.title,
+            "focus": self.focus,
+            "primary_risk": self.primary_risk,
+            "preferred_moves": list(self.preferred_moves),
+            "preferred_strictness": self.preferred_strictness,
+        }
+
+
+DEFAULT_QUAD_SEATS: tuple[SpinSeatSpec, ...] = (
+    SpinSeatSpec(
+        seat_id="contracts_ergonomics",
+        angle_deg=0.0,
+        title="Contracts / API / Ergonomics",
+        focus="API signatures, caller ergonomics, error contracts, silent defaults",
+        primary_risk="ERGONOMICS",
+        preferred_moves=("MAP_GRAPH", "HYDRATE_ENTRY"),
+        preferred_strictness=-0.5,
+    ),
+    SpinSeatSpec(
+        seat_id="security_boundary",
+        angle_deg=90.0,
+        title="Security / Boundary",
+        focus="Auth/trust boundaries, input validation, injection/smuggling, fail-closed checks",
+        primary_risk="SECURITY",
+        preferred_moves=("GREP_SYMBOL", "REPRO_TEST"),
+        preferred_strictness=1.0,
+    ),
+    SpinSeatSpec(
+        seat_id="state_invariants",
+        angle_deg=180.0,
+        title="State Invariants / Failure Atomicity",
+        focus="State transitions, rollback atomicity, idempotency, retry consistency",
+        primary_risk="STATE_INVARIANT",
+        preferred_moves=("REPRO_TEST", "HYDRATE_ENTRY"),
+        preferred_strictness=0.5,
+    ),
+    SpinSeatSpec(
+        seat_id="performance_scale",
+        angle_deg=270.0,
+        title="Performance / Scale / Edge Cases",
+        focus="Algorithmic complexity, hot-loop allocation, tail latency, boundary edge cases",
+        primary_risk="PERFORMANCE",
+        preferred_moves=("MAP_GRAPH", "GREP_SYMBOL"),
+        preferred_strictness=0.0,
+    ),
+)
+
+
+@dataclass(frozen=True)
+class SeatAssignment:
+    candidate_id: str
+    seat_id: str
+    angle_deg: float
+    title: str
+    focus: str
+    affinity_score: float
+    component_scores: Mapping[str, float]
+    rationale: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "candidate_id": self.candidate_id,
+            "seat_id": self.seat_id,
+            "angle_deg": self.angle_deg,
+            "title": self.title,
+            "focus": self.focus,
+            "affinity_score": round(self.affinity_score, 6),
+            "component_scores": {k: round(v, 6) for k, v in self.component_scores.items()},
+            "rationale": self.rationale,
+        }
+
+
+@dataclass(frozen=True)
+class SeatAssignmentReport:
+    assignments: tuple[SeatAssignment, ...]
+    total_affinity: float
+    mean_affinity: float
+    min_affinity: float
+    search_mode: str
+    permutations_evaluated: int
+    affinity_matrix: Mapping[str, Mapping[str, float]]
+    unassigned_juror_ids: tuple[str, ...]
+    unassigned_seat_ids: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "assignments": [a.to_dict() for a in self.assignments],
+            "total_affinity": round(self.total_affinity, 6),
+            "mean_affinity": round(self.mean_affinity, 6),
+            "min_affinity": round(self.min_affinity, 6),
+            "search_mode": self.search_mode,
+            "permutations_evaluated": self.permutations_evaluated,
+            "affinity_matrix": {
+                cid: {sid: round(val, 6) for sid, val in row.items()}
+                for cid, row in self.affinity_matrix.items()
+            },
+            "unassigned_juror_ids": list(self.unassigned_juror_ids),
+            "unassigned_seat_ids": list(self.unassigned_seat_ids),
+        }
+
+
+@dataclass(frozen=True)
+class _JurorSeatProfile:
+    candidate_id: str
+    primary_risk: str | None
+    secondary_risk: str | None
+    first_move: str | None
+    second_move: str | None
+    strictness: float
+    natural_phase_deg: float | None
+
+
+def _extract_seat_profile(
+    juror: JurorFingerprint | ParsedVoirDire | Mapping[str, Any],
+    *,
+    phase_override: float | None = None,
+) -> _JurorSeatProfile:
+    if isinstance(juror, JurorFingerprint):
+        cid = juror.candidate_id
+        p_risk = juror.q3_primary_risk
+        s_risk = juror.q3_secondary_risk
+        f_move = juror.q4_first_move
+        sec_move = juror.q4_second_move
+        strictness = float(juror.decision_raw[0]) if len(juror.decision_raw) >= 1 else 0.0
+        if (p_risk is None or s_risk is None) and len(juror.decision_raw) >= 5:
+            r_scores = [(float(juror.decision_raw[1 + i]), RISK_AXES[i]) for i in range(len(RISK_AXES))]
+            r_scores.sort(key=lambda pair: (-pair[0], pair[1]))
+            if p_risk is None and r_scores[0][0] > 0.0:
+                p_risk = r_scores[0][1]
+            if s_risk is None and len(r_scores) > 1 and r_scores[1][0] > 0.0:
+                s_risk = r_scores[1][1]
+        if (f_move is None or sec_move is None) and len(juror.decision_raw) >= 9:
+            e_scores = [
+                (float(juror.decision_raw[5 + i]), EXPLORATION_MOVES[i])
+                for i in range(len(EXPLORATION_MOVES))
+            ]
+            e_scores.sort(key=lambda pair: (-pair[0], pair[1]))
+            if f_move is None and e_scores[0][0] > 0.0:
+                f_move = e_scores[0][1]
+            if sec_move is None and len(e_scores) > 1 and e_scores[1][0] > 0.0:
+                sec_move = e_scores[1][1]
+        return _JurorSeatProfile(
+            candidate_id=cid,
+            primary_risk=p_risk,
+            secondary_risk=s_risk,
+            first_move=f_move,
+            second_move=sec_move,
+            strictness=max(-1.0, min(1.0, strictness)),
+            natural_phase_deg=phase_override,
+        )
+
+    if isinstance(juror, ParsedVoirDire):
+        strictness = _STRICTNESS_SCORE.get(juror.q2_verdict or "", 0.0)
+        return _JurorSeatProfile(
+            candidate_id=juror.candidate_id or "unknown",
+            primary_risk=juror.q3_primary_risk,
+            secondary_risk=juror.q3_secondary_risk,
+            first_move=juror.q4_first_move,
+            second_move=juror.q4_second_move,
+            strictness=strictness,
+            natural_phase_deg=phase_override,
+        )
+
+    if isinstance(juror, Mapping):
+        cid = str(juror.get("candidate_id") or juror.get("id") or "").strip()
+        if not cid:
+            raise ValueError("juror mapping must contain a non-empty 'candidate_id'")
+        raw_p = _normalize_label(juror.get("primary_risk") or juror.get("q3_primary_risk"))
+        raw_s = _normalize_label(juror.get("secondary_risk") or juror.get("q3_secondary_risk"))
+        raw_f = _normalize_label(juror.get("first_move") or juror.get("q4_first_move"))
+        raw_sec = _normalize_label(juror.get("second_move") or juror.get("q4_second_move"))
+        raw_strict = juror.get("strictness")
+        if raw_strict is None:
+            raw_v = _normalize_label(juror.get("verdict") or juror.get("q2_verdict"))
+            strictness = _STRICTNESS_SCORE.get(raw_v, 0.0)
+        elif isinstance(raw_strict, str):
+            strictness = _STRICTNESS_SCORE.get(_normalize_label(raw_strict), 0.0)
+        else:
+            strictness = max(-1.0, min(1.0, require_finite_float(raw_strict, label=f"{cid}.strictness")))
+        raw_phase = phase_override if phase_override is not None else juror.get("natural_phase_deg")
+        phase_val = (
+            require_finite_float(raw_phase, label=f"{cid}.natural_phase_deg") % 360.0
+            if raw_phase is not None
+            else None
+        )
+        return _JurorSeatProfile(
+            candidate_id=cid,
+            primary_risk=raw_p if raw_p in RISK_AXES else None,
+            secondary_risk=raw_s if raw_s in RISK_AXES else None,
+            first_move=raw_f if raw_f in EXPLORATION_MOVES else None,
+            second_move=raw_sec if raw_sec in EXPLORATION_MOVES else None,
+            strictness=strictness,
+            natural_phase_deg=phase_val,
+        )
+
+    raise ValueError(
+        f"Unsupported juror entry type {type(juror).__name__}; expected JurorFingerprint, ParsedVoirDire, or Mapping"
+    )
+
+
+def _seat_affinity(
+    profile: _JurorSeatProfile,
+    seat: SpinSeatSpec,
+) -> tuple[float, dict[str, float], str]:
+    """Compute bounded [0, 1] natural-grain affinity between a juror profile and a spin seat."""
+    if profile.primary_risk == seat.primary_risk:
+        risk_score = 1.0
+        risk_note = f"primary_risk={seat.primary_risk}"
+    elif profile.secondary_risk == seat.primary_risk:
+        risk_score = 0.55
+        risk_note = f"secondary_risk={seat.primary_risk}"
+    else:
+        risk_score = 0.0
+        risk_note = f"risk={profile.primary_risk or 'none'}"
+
+    if profile.first_move and seat.preferred_moves and profile.first_move == seat.preferred_moves[0]:
+        move_score = 1.0
+        move_note = f"first_move={profile.first_move}"
+    elif profile.first_move and profile.first_move in seat.preferred_moves:
+        move_score = 0.75
+        move_note = f"first_move={profile.first_move}"
+    elif profile.second_move and profile.second_move in seat.preferred_moves:
+        move_score = 0.45
+        move_note = f"second_move={profile.second_move}"
+    else:
+        move_score = 0.0
+        move_note = f"move={profile.first_move or 'none'}"
+
+    strict_score = max(0.0, min(1.0, 1.0 - 0.5 * abs(profile.strictness - seat.preferred_strictness)))
+
+    if profile.natural_phase_deg is not None:
+        delta_rad = math.radians(profile.natural_phase_deg - seat.angle_deg)
+        phase_score = 0.5 * (1.0 + math.cos(delta_rad))
+        phase_note = f"phase={profile.natural_phase_deg:.1f}° vs {seat.angle_deg:.0f}°"
+    else:
+        phase_score = 0.5
+        phase_note = "phase=n/a"
+
+    total = (
+        0.50 * risk_score
+        + 0.20 * move_score
+        + 0.15 * strict_score
+        + 0.15 * phase_score
+    )
+    comps = {
+        "risk": risk_score,
+        "move": move_score,
+        "strictness": strict_score,
+        "phase": phase_score,
+    }
+    rationale = f"{risk_note}; {move_note}; strictness={profile.strictness:+.1f}; {phase_note}"
+    return total, comps, rationale
+
+
+def assign_with_the_grain_seats(
+    jurors: Sequence[JurorFingerprint | ParsedVoirDire | Mapping[str, Any]],
+    seat_specs: Sequence[SpinSeatSpec] = DEFAULT_QUAD_SEATS,
+    *,
+    natural_phase_deg: Mapping[str, float] | None = None,
+    selection_report: JurySelectionReport | None = None,
+) -> SeatAssignmentReport:
+    """Assign jurors 1-to-1 to spin seats maximizing total natural-grain alignment.
+
+    Uses exact k! permutation search for max(len(jurors), len(seat_specs)) <= 8,
+    with deterministic greedy fallback above 8.
+    """
+    seats = tuple(seat_specs)
+    seen_seat_ids: set[str] = set()
+    for s in seats:
+        if s.seat_id in seen_seat_ids:
+            raise ValueError(f"duplicate seat_id {s.seat_id!r} in seat_specs")
+        seen_seat_ids.add(s.seat_id)
+
+    phase_lookup: dict[str, float] = {}
+    if selection_report is not None:
+        for cid, deg in selection_report.natural_phase_deg.items():
+            phase_lookup[str(cid)] = float(deg) % 360.0
+    if natural_phase_deg is not None:
+        for cid, deg in natural_phase_deg.items():
+            phase_lookup[str(cid)] = require_finite_float(deg, label=f"natural_phase_deg[{cid!r}]") % 360.0
+
+    profiles: list[_JurorSeatProfile] = []
+    seen_jids: set[str] = set()
+    for j in jurors:
+        cid_hint = (
+            j.candidate_id
+            if isinstance(j, (JurorFingerprint, ParsedVoirDire))
+            else str(j.get("candidate_id") or j.get("id") or "").strip()
+            if isinstance(j, Mapping)
+            else ""
+        )
+        p_ov = phase_lookup.get(cid_hint)
+        prof = _extract_seat_profile(j, phase_override=p_ov)
+        if prof.candidate_id in seen_jids:
+            raise ValueError(f"duplicate candidate_id {prof.candidate_id!r} in jurors")
+        seen_jids.add(prof.candidate_id)
+        profiles.append(prof)
+
+    n_j = len(profiles)
+    n_s = len(seats)
+    if n_j == 0 or n_s == 0:
+        return SeatAssignmentReport(
+            assignments=(),
+            total_affinity=0.0,
+            mean_affinity=0.0,
+            min_affinity=0.0,
+            search_mode="empty",
+            permutations_evaluated=0,
+            affinity_matrix=MappingProxyType({}),
+            unassigned_juror_ids=tuple(p.candidate_id for p in profiles),
+            unassigned_seat_ids=tuple(s.seat_id for s in seats),
+        )
+
+    # Compute full affinity matrix [j_idx][s_idx]
+    scores_mat: list[list[float]] = []
+    comps_mat: list[list[dict[str, float]]] = []
+    rats_mat: list[list[str]] = []
+    aff_map: dict[str, Mapping[str, float]] = {}
+    for prof in profiles:
+        s_row: list[float] = []
+        c_row: list[dict[str, float]] = []
+        r_row: list[str] = []
+        j_dict: dict[str, float] = {}
+        for seat in seats:
+            sc, comp_s, rat = _seat_affinity(prof, seat)
+            s_row.append(sc)
+            c_row.append(comp_s)
+            r_row.append(rat)
+            j_dict[seat.seat_id] = sc
+        scores_mat.append(s_row)
+        comps_mat.append(c_row)
+        rats_mat.append(r_row)
+        aff_map[prof.candidate_id] = MappingProxyType(j_dict)
+
+    evals = 0
+    matched_pairs: list[tuple[int, int]] = []  # (juror_idx, seat_idx)
+
+    if max(n_j, n_s) <= 8:
+        search_mode = "exact"
+        best_key: tuple[float, float, tuple[tuple[str, str], ...]] | None = None
+        best_pairs: list[tuple[int, int]] = []
+        if n_j <= n_s:
+            for perm in itertools.permutations(range(n_s), n_j):
+                evals += 1
+                pair_scores = [scores_mat[ji][perm[ji]] for ji in range(n_j)]
+                tot = math.fsum(pair_scores)
+                mn = min(pair_scores)
+                tie_key = tuple(
+                    sorted((seats[perm[ji]].seat_id, profiles[ji].candidate_id) for ji in range(n_j))
+                )
+                key = (-round(tot, 12), -round(mn, 12), tie_key)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_pairs = [(ji, perm[ji]) for ji in range(n_j)]
+        else:
+            for perm in itertools.permutations(range(n_j), n_s):
+                evals += 1
+                pair_scores = [scores_mat[perm[si]][si] for si in range(n_s)]
+                tot = math.fsum(pair_scores)
+                mn = min(pair_scores)
+                tie_key = tuple(
+                    sorted((seats[si].seat_id, profiles[perm[si]].candidate_id) for si in range(n_s))
+                )
+                key = (-round(tot, 12), -round(mn, 12), tie_key)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_pairs = [(perm[si], si) for si in range(n_s)]
+        matched_pairs = best_pairs
+    else:
+        search_mode = "greedy"
+        all_edges = [
+            (-round(scores_mat[ji][si], 12), profiles[ji].candidate_id, seats[si].seat_id, ji, si)
+            for ji in range(n_j)
+            for si in range(n_s)
+        ]
+        all_edges.sort()
+        used_j: set[int] = set()
+        used_s: set[int] = set()
+        target_m = min(n_j, n_s)
+        for _neg_sc, _cid, _sid, ji, si in all_edges:
+            evals += 1
+            if ji in used_j or si in used_s:
+                continue
+            used_j.add(ji)
+            used_s.add(si)
+            matched_pairs.append((ji, si))
+            if len(matched_pairs) >= target_m:
+                break
+
+    matched_pairs.sort(key=lambda pair: (seats[pair[1]].angle_deg, seats[pair[1]].seat_id))
+    assignments: list[SeatAssignment] = []
+    assigned_j: set[int] = set()
+    assigned_s: set[int] = set()
+    for ji, si in matched_pairs:
+        assigned_j.add(ji)
+        assigned_s.add(si)
+        seat = seats[si]
+        prof = profiles[ji]
+        assignments.append(
+            SeatAssignment(
+                candidate_id=prof.candidate_id,
+                seat_id=seat.seat_id,
+                angle_deg=seat.angle_deg,
+                title=seat.title,
+                focus=seat.focus,
+                affinity_score=scores_mat[ji][si],
+                component_scores=MappingProxyType(comps_mat[ji][si]),
+                rationale=rats_mat[ji][si],
+            )
+        )
+
+    tot_aff = math.fsum(a.affinity_score for a in assignments)
+    mean_aff = tot_aff / len(assignments) if assignments else 0.0
+    min_aff = min((a.affinity_score for a in assignments), default=0.0)
+    unassigned_j = tuple(profiles[i].candidate_id for i in range(n_j) if i not in assigned_j)
+    unassigned_s = tuple(seats[i].seat_id for i in range(n_s) if i not in assigned_s)
+
+    return SeatAssignmentReport(
+        assignments=tuple(assignments),
+        total_affinity=tot_aff,
+        mean_affinity=mean_aff,
+        min_affinity=min_aff,
+        search_mode=search_mode,
+        permutations_evaluated=evals,
+        affinity_matrix=MappingProxyType(aff_map),
+        unassigned_juror_ids=unassigned_j,
+        unassigned_seat_ids=unassigned_s,
     )
 
 
@@ -1684,6 +2591,90 @@ def _procrustes_align_phases_2d(
     return best_err, best_rot, best_reflected, best_aligned, best_per_err
 
 
+def _procrustes_permutation_null_2d(
+    phases_a: Sequence[float],
+    phases_b: Sequence[float],
+    observed_mae_deg: float,
+    *,
+    permutations: int,
+    seed: int,
+) -> tuple[float, float, float]:
+    """Compute honest Monte Carlo permutation null for 2D O(2) Procrustes angular MAE.
+
+    Uses a fresh deterministic ``random.Random(seed)`` per call and precomputed trig tables
+    matching ``_procrustes_align_phases_2d`` identically. Returns
+    ``(null_mean_deg, null_p05_deg, procrustes_p_value)``.
+    """
+    n = len(phases_a)
+    if n < 2 or permutations < 1:
+        return 90.0, 90.0, 1.0
+
+    rad_a = [math.radians(a) for a in phases_a]
+    rad_b = [math.radians(b) for b in phases_b]
+    ca = [math.cos(r) for r in rad_a]
+    sa = [math.sin(r) for r in rad_a]
+    cb = [math.cos(r) for r in rad_b]
+    sb = [math.sin(r) for r in rad_b]
+    pa = list(phases_a)
+    pb = list(phases_b)
+
+    proc_rng = random.Random(seed)
+    perm = list(range(n))
+    null_maes: list[float] = []
+    le_count = 0
+    thresh = observed_mae_deg + 1e-12
+
+    for _ in range(permutations):
+        proc_rng.shuffle(perm)
+        best_err = float("inf")
+        for sign in (1.0, -1.0):
+            cos_sum = 0.0
+            sin_sum = 0.0
+            if sign > 0.0:
+                for i in range(n):
+                    j = perm[i]
+                    cos_sum += ca[i] * cb[j] + sa[i] * sb[j]
+                    sin_sum += sa[i] * cb[j] - ca[i] * sb[j]
+            else:
+                for i in range(n):
+                    j = perm[i]
+                    cos_sum += ca[i] * cb[j] - sa[i] * sb[j]
+                    sin_sum += sa[i] * cb[j] + ca[i] * sb[j]
+            score = math.hypot(cos_sum, sin_sum)
+            if score > _RESIDUAL_ZERO_EPS:
+                rot_deg = math.degrees(math.atan2(sin_sum, cos_sum)) % 360.0
+                err_sum = 0.0
+                for i in range(n):
+                    aligned = (sign * pb[perm[i]] + rot_deg) % 360.0
+                    err_sum += abs(((pa[i] - aligned + 180.0) % 360.0) - 180.0)
+                mean_err = err_sum / n
+                if mean_err < best_err:
+                    best_err = mean_err
+            else:
+                cand_rots = sorted({0.0, *(((pa[i] - sign * pb[perm[i]]) % 360.0) for i in range(n))})
+                for rot_deg in cand_rots:
+                    err_sum = 0.0
+                    for i in range(n):
+                        aligned = (sign * pb[perm[i]] + rot_deg) % 360.0
+                        err_sum += abs(((pa[i] - aligned + 180.0) % 360.0) - 180.0)
+                    mean_err = err_sum / n
+                    if mean_err < best_err:
+                        best_err = mean_err
+        null_maes.append(best_err)
+        if best_err <= thresh:
+            le_count += 1
+
+    null_mean = math.fsum(null_maes) / len(null_maes)
+    null_maes.sort()
+    pos = 0.05 * (len(null_maes) - 1)
+    lo = int(math.floor(pos))
+    hi = min(len(null_maes) - 1, lo + 1)
+    frac = pos - lo
+    null_p05 = null_maes[lo] * (1.0 - frac) + null_maes[hi] * frac
+    p_val = (le_count + 1) / (permutations + 1)
+    return null_mean, null_p05, p_val
+
+
 def _pairwise_cosine_distance_matrix(
     unit_rows: Sequence[tuple[float, ...]],
     centroid_indices: set[int],
@@ -1742,6 +2733,10 @@ class PhasePersistenceReport:
     phases_b_aligned_deg: Mapping[str, float]
     per_candidate_abs_error_deg: Mapping[str, float]
     note: str | None = None
+    procrustes_null_mean_deg: float = 90.0
+    procrustes_null_p05_deg: float = 90.0
+    procrustes_p_value: float = 1.0
+    procrustes_improvement_vs_null_deg: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1756,6 +2751,10 @@ class PhasePersistenceReport:
             "procrustes_mean_abs_error_deg": round(self.procrustes_mean_abs_error_deg, 3),
             "procrustes_random_baseline_deg": self.procrustes_random_baseline_deg,
             "procrustes_improvement_vs_random_deg": round(self.procrustes_improvement_vs_random_deg, 3),
+            "procrustes_null_mean_deg": round(self.procrustes_null_mean_deg, 3),
+            "procrustes_null_p05_deg": round(self.procrustes_null_p05_deg, 3),
+            "procrustes_p_value": round(self.procrustes_p_value, 6),
+            "procrustes_improvement_vs_null_deg": round(self.procrustes_improvement_vs_null_deg, 3),
             "procrustes_rotation_deg": round(self.procrustes_rotation_deg, 3),
             "procrustes_reflected": self.procrustes_reflected,
             "phases_a_deg": {k: round(v, 3) for k, v in self.phases_a_deg.items()},
@@ -1775,17 +2774,24 @@ def measure_phase_persistence(
     seed: int = 42,
     mean_center: bool = True,
     require_competent: bool = False,
+    decision_weight: float = 1.0,
+    spectrum_weight: float = 1.0,
+    fpr_weight: float = 1.0,
 ) -> PhasePersistenceReport:
     """Measure out-of-sample Probe A -> Probe B agent phase persistence.
 
     Computes:
       1. Mantel Spearman rank correlation (rho) between upper-triangular pairwise cosine
          distance matrices of Probe A and Probe B + exact Monte Carlo permutation p-value.
-      2. 2D O(2) Procrustes-aligned angular repeatability (mean absolute circular error in
-         degrees vs. 90.0-degree random baseline).
+      2. 2D O(2) Procrustes-aligned angular repeatability with honest Monte Carlo
+         permutation null (mean MAE, p05, p-value, and improvement vs. null) alongside
+         the legacy 90.0-degree analytical reference.
     """
     if isinstance(permutations, bool) or not isinstance(permutations, int) or permutations < 1:
         raise ValueError(f"permutations must be an integer >= 1, got {permutations!r}")
+    dw = require_finite_nonneg(decision_weight, label="decision_weight")
+    sw = require_finite_nonneg(spectrum_weight, label="spectrum_weight")
+    fw = require_finite_nonneg(fpr_weight, label="fpr_weight")
 
     map_a = _normalize_fp_map(fps_a, label="fps_a")
     map_b = _normalize_fp_map(fps_b, label="fps_b")
@@ -1817,16 +2823,36 @@ def measure_phase_persistence(
             phases_b_aligned_deg=MappingProxyType({}),
             per_candidate_abs_error_deg=MappingProxyType({}),
             note=f"Need at least 3 shared candidates for Mantel persistence test (got {n}).",
+            procrustes_null_mean_deg=90.0,
+            procrustes_null_p05_deg=90.0,
+            procrustes_p_value=1.0,
+            procrustes_improvement_vs_null_deg=0.0,
         )
 
-    vecs_a = [map_a[cid].channel_vector(channel) for cid in shared_ids]
-    vecs_b = [map_b[cid].channel_vector(channel) for cid in shared_ids]
+    shared_fps_a = [map_a[cid] for cid in shared_ids]
+    shared_fps_b = [map_b[cid] for cid in shared_ids]
+    vecs_a, centered_a = _build_pool_channel_vectors(
+        shared_fps_a,
+        channel,
+        mean_center=mean_center,
+        decision_weight=dw,
+        spectrum_weight=sw,
+        fpr_weight=fw,
+    )
+    vecs_b, centered_b = _build_pool_channel_vectors(
+        shared_fps_b,
+        channel,
+        mean_center=mean_center,
+        decision_weight=dw,
+        spectrum_weight=sw,
+        fpr_weight=fw,
+    )
 
     unit_a, cent_a, ea, _ra, pca_a, phases_a = _compute_residual_spectral_state(
-        vecs_a, mean_center=mean_center
+        vecs_a, mean_center=mean_center and not centered_a
     )
     unit_b, cent_b, eb, _rb, pca_b, phases_b = _compute_residual_spectral_state(
-        vecs_b, mean_center=mean_center
+        vecs_b, mean_center=mean_center and not centered_b
     )
 
     dist_a = _pairwise_cosine_distance_matrix(unit_a, cent_a)
@@ -1901,6 +2927,9 @@ def measure_phase_persistence(
         reflected = False
         aligned_b_map: dict[str, float] = {}
         per_err_map: dict[str, float] = {}
+        null_mean_deg = baseline
+        null_p05_deg = baseline
+        proc_p_val = 1.0
         notes.append(
             f"Degenerate residual geometry ({len(valid_indices)}/{n} candidates have non-zero 2D PCA projection); Procrustes phase repeatability is undefined (baseline 90.0°)."
         )
@@ -1908,6 +2937,9 @@ def measure_phase_persistence(
         va = [phases_a[i] for i in valid_indices]
         vb = [phases_b[i] for i in valid_indices]
         mae_deg, rot_deg, reflected, aligned_v, per_err_v = _procrustes_align_phases_2d(va, vb)
+        null_mean_deg, null_p05_deg, proc_p_val = _procrustes_permutation_null_2d(
+            va, vb, mae_deg, permutations=permutations, seed=seed
+        )
         sign = -1.0 if reflected else 1.0
         aligned_b_map = {
             shared_ids[i]: (sign * phases_b[i] + rot_deg) % 360.0 for i in valid_indices
@@ -1941,6 +2973,10 @@ def measure_phase_persistence(
         phases_b_aligned_deg=MappingProxyType(aligned_b_map),
         per_candidate_abs_error_deg=MappingProxyType(per_err_map),
         note=" ".join(notes) if notes else None,
+        procrustes_null_mean_deg=null_mean_deg,
+        procrustes_null_p05_deg=null_p05_deg,
+        procrustes_p_value=proc_p_val,
+        procrustes_improvement_vs_null_deg=null_mean_deg - mae_deg,
     )
 
 
@@ -2148,9 +3184,15 @@ def evaluate_jury_ab(
 
 
 def format_selection_report(report: JurySelectionReport) -> str:
+    constraints: list[str] = []
+    if report.min_effort is not None:
+        constraints.append(f"min_effort={report.min_effort}")
+    if report.max_per_family is not None:
+        constraints.append(f"max_per_family={report.max_per_family}")
+    c_suffix = (", " + ", ".join(constraints)) if constraints else ""
     lines = [
-        f"Prism Voir Dire — Orthogonal Jury Selection (channel={report.channel}, k={report.requested_k}, mode={report.search_mode})",
-        f"  Qualified: {len(report.qualified_ids)} | Disqualified: {len(report.disqualified)} | Collinear centroids: {len(report.collinear_centroid_ids)}",
+        f"Prism Voir Dire — Orthogonal Jury Selection (channel={report.channel}, k={report.requested_k}, mode={report.search_mode}{c_suffix})",
+        f"  Qualified: {len(report.qualified_ids)} | Disqualified: {len(report.disqualified)} | Effort-excluded: {len(report.effort_excluded)} | Family-capped: {len(report.family_capped)} | Collinear centroids: {len(report.collinear_centroid_ids)}",
         f"  Selected Jury: {', '.join(report.selected_ids) if report.selected_ids else '(none)'}",
         f"  Gram det(G_S): {report.selected_gram_det:.4f} | max |cos|: {report.max_abs_offdiag_cos:.4f} | effective_rank: {report.effective_rank:.3f} | angular_spread: {report.angular_spread_score:.4f}",
     ]
@@ -2161,8 +3203,32 @@ def format_selection_report(report: JurySelectionReport) -> str:
         lines.append("  Disqualified:")
         for d in report.disqualified:
             lines.append(f"    - {d['candidate_id']}: {d['reason']}")
+    if report.effort_excluded:
+        lines.append("  Effort Excluded:")
+        for d in report.effort_excluded:
+            lines.append(f"    - {d['candidate_id']}: {d['reason']}")
+    if report.family_capped:
+        lines.append("  Family Capped:")
+        for d in report.family_capped:
+            lines.append(f"    - {d['candidate_id']}: {d['reason']}")
     if report.pool_diversity_warning:
         lines.append(f"  WARNING: {report.pool_diversity_warning}")
+    return "\n".join(lines)
+
+
+def format_seat_assignment_report(report: SeatAssignmentReport) -> str:
+    lines = [
+        f"Prism Voir Dire — With-the-Grain Spin Seat Assignment (mode={report.search_mode}, evals={report.permutations_evaluated})",
+        f"  Total Affinity: {report.total_affinity:.4f} | Mean: {report.mean_affinity:.4f} | Min: {report.min_affinity:.4f}",
+    ]
+    for a in report.assignments:
+        lines.append(
+            f"  {a.angle_deg:5.0f}° [{a.title}] <- {a.candidate_id} (affinity={a.affinity_score:.3f}; {a.rationale})"
+        )
+    if report.unassigned_juror_ids:
+        lines.append(f"  Unassigned Jurors: {', '.join(report.unassigned_juror_ids)}")
+    if report.unassigned_seat_ids:
+        lines.append(f"  Unassigned Seats: {', '.join(report.unassigned_seat_ids)}")
     return "\n".join(lines)
 
 
@@ -2171,6 +3237,7 @@ def format_persistence_report(report: PhasePersistenceReport) -> str:
         f"Prism Voir Dire — Phase Persistence (channel={report.channel}, shared={report.shared_count})",
         f"  Mantel Spearman rho: {report.mantel_spearman_rho:.4f} (p={report.permutation_p_value:.4f}, perms={report.permutations}, seed={report.seed})",
         f"  Procrustes 2D Angular MAE: {report.procrustes_mean_abs_error_deg:.2f}° (baseline={report.procrustes_random_baseline_deg:.1f}°, improvement={report.procrustes_improvement_vs_random_deg:+.2f}°, rot={report.procrustes_rotation_deg:.1f}°, reflected={report.procrustes_reflected})",
+        f"  Procrustes Permutation Null (perms={report.permutations}, seed={report.seed}): null_mean={report.procrustes_null_mean_deg:.2f}°, p05={report.procrustes_null_p05_deg:.2f}°, vs_null={report.procrustes_improvement_vs_null_deg:+.2f}°, p={report.procrustes_p_value:.4f}",
     ]
     if report.note:
         lines.append(f"  Note: {report.note}")
@@ -2222,7 +3289,7 @@ def _load_fingerprints_from_json(
 
     enforced_pid = _normalize_probe_id(forced_probe_id) if forced_probe_id is not None else None
     file_probe_id: str | None = default_probe_id
-    entries: list[tuple[str, str | None, str, Any]] = []
+    entries: list[tuple[str, str | None, str, Any, str | None, str | None]] = []
 
     if isinstance(data, Mapping):
         if isinstance(data.get("probe_id"), str):
@@ -2239,12 +3306,14 @@ def _load_fingerprints_from_json(
                 if cid == "probe_id" and "responses" not in data:
                     continue
                 if isinstance(val, str):
-                    entries.append((str(cid), file_probe_id, val, None))
+                    entries.append((str(cid), file_probe_id, val, None, None, None))
                 elif isinstance(val, Mapping):
                     entry_pid = val.get("probe_id")
                     pid = str(entry_pid) if entry_pid is not None else file_probe_id
                     txt = _extract_entry_raw_text(val)
-                    entries.append((str(cid), pid, txt, val.get("fpr")))
+                    eff = val.get("effort_tier") if val.get("effort_tier") is not None else val.get("effort")
+                    fam = val.get("model_family") if val.get("model_family") is not None else val.get("family")
+                    entries.append((str(cid), pid, txt, val.get("fpr"), eff, fam))
                 else:
                     raise ValueError(f"Unsupported response entry for {cid!r}: {type(val).__name__}")
         elif isinstance(payload, list):
@@ -2255,7 +3324,9 @@ def _load_fingerprints_from_json(
                 entry_pid = item.get("probe_id")
                 pid = str(entry_pid) if entry_pid is not None else file_probe_id
                 txt = _extract_entry_raw_text(item)
-                entries.append((cid, pid, txt, item.get("fpr")))
+                eff = item.get("effort_tier") if item.get("effort_tier") is not None else item.get("effort")
+                fam = item.get("model_family") if item.get("model_family") is not None else item.get("family")
+                entries.append((cid, pid, txt, item.get("fpr"), eff, fam))
         else:
             raise ValueError("JSON 'responses' field must be an object or list")
     elif isinstance(data, list):
@@ -2266,12 +3337,14 @@ def _load_fingerprints_from_json(
             entry_pid = item.get("probe_id")
             pid = str(entry_pid) if entry_pid is not None else file_probe_id
             txt = _extract_entry_raw_text(item)
-            entries.append((cid, pid, txt, item.get("fpr")))
+            eff = item.get("effort_tier") if item.get("effort_tier") is not None else item.get("effort")
+            fam = item.get("model_family") if item.get("model_family") is not None else item.get("family")
+            entries.append((cid, pid, txt, item.get("fpr"), eff, fam))
     else:
         raise ValueError("responses JSON root must be an object or list")
 
     fps: list[JurorFingerprint] = []
-    for cid, entry_pid, txt, fpr_obj in entries:
+    for cid, entry_pid, txt, fpr_obj, eff_meta, fam_meta in entries:
         if enforced_pid is not None:
             if strict_probe_metadata and entry_pid is not None:
                 norm_ep = _normalize_probe_id(entry_pid)
@@ -2285,7 +3358,15 @@ def _load_fingerprints_from_json(
         else:
             pid = _infer_probe_id_from_text(txt) or "A"
         parsed = parse_voir_dire_response(pid, txt, candidate_id=cid)
-        fps.append(extract_juror_fingerprint(parsed, candidate_id=cid, fpr=fpr_obj))
+        fps.append(
+            extract_juror_fingerprint(
+                parsed,
+                candidate_id=cid,
+                fpr=fpr_obj,
+                effort_tier=eff_meta,
+                model_family=fam_meta,
+            )
+        )
     return fps
 
 
@@ -2306,9 +3387,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_sel.add_argument("--k", type=int, default=4, help="Jury size (default: 4)")
     p_sel.add_argument(
         "--channel",
-        choices=["fused", "decision", "spectrum_12", "fpr", "fused_fpr"],
+        choices=["fused", "decision", "spectrum_11", "spectrum_12", "fpr", "fused_fpr"],
         default="fused",
         help="Feature channel (default: fused)",
+    )
+    p_sel.add_argument(
+        "--min-effort",
+        choices=list(EFFORT_TIERS),
+        default=None,
+        help="Minimum effort tier floor (low < medium < high < xhigh)",
+    )
+    p_sel.add_argument(
+        "--max-per-family",
+        type=int,
+        default=None,
+        help="Maximum jurors selected from any single model family",
     )
     p_sel.add_argument("--no-mean-center", action="store_true", help="Disable pool mean-centering")
     p_sel.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
@@ -2318,7 +3411,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_per.add_argument("--probe-b", required=True, help="Path to Probe B responses JSON")
     p_per.add_argument(
         "--channel",
-        choices=["fused", "decision", "spectrum_12", "fpr", "fused_fpr"],
+        choices=["fused", "decision", "spectrum_11", "spectrum_12", "fpr", "fused_fpr"],
         default="fused",
         help="Feature channel (default: fused)",
     )
@@ -2353,6 +3446,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 k=args.k,
                 channel=args.channel,
                 mean_center=not args.no_mean_center,
+                min_effort=args.min_effort,
+                max_per_family=args.max_per_family,
             )
             if args.json:
                 print(json.dumps(report.to_dict(), indent=2, allow_nan=False))

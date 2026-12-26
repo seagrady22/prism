@@ -18,25 +18,34 @@ from prism.driver_lang import DriverManeuver, DriverTrip
 from prism.fingerprints import build_fingerprint
 from prism.jury import (
     DECISION_AXIS_NAMES,
+    DEFAULT_QUAD_SEATS,
+    EFFORT_TIERS,
     EXPLORATION_MOVES,
     FPR_AXIS_NAMES,
     PROBE_SPECS,
     RISK_AXES,
+    SPECTRUM_11_POLES,
     STRICTNESS_VERDICTS,
     VOIR_DIRE_MARKER,
     VOIR_DIRE_PROBE_A,
     VOIR_DIRE_PROBE_B,
     JurorFingerprint,
+    SpinSeatSpec,
     _angular_spread_score,
+    _build_pool_channel_vectors,
     _effective_rank,
     _gram_det,
     _jacobi_symmetric_eigen,
+    assign_with_the_grain_seats,
     evaluate_jury_ab,
     extract_juror_fingerprint,
     format_ab_report,
     format_persistence_report,
+    format_seat_assignment_report,
     format_selection_report,
     get_voir_dire_probe,
+    infer_effort_tier,
+    infer_model_family,
     main as jury_main,
     measure_phase_persistence,
     parse_voir_dire_response,
@@ -1060,4 +1069,367 @@ print('JURY_ZERO_DEP_OK')
                             adj[u].append(idx_map[alias.name])
     sccs = [c for c in tarjan_sccs(len(mod_list), adj) if len(c) > 1]
     assert sccs == [], f"Unexpected import cycles: {[[mod_list[i] for i in c] for c in sccs]}"
+
+
+# ---------------------------------------------------------------------------
+# 9. v0.25.0 Phase-2 Fixes: spectrum_11 Equal-Variance Fusion, Effort/Family
+#    Guards, With-the-Grain Spin Seats, Honest Procrustes Null, Probe A Q3
+# ---------------------------------------------------------------------------
+
+
+def test_spectrum_11_and_equal_variance_fused_channel_fix_ent_collapse(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    assert len(SPECTRUM_11_POLES) == 11
+    assert "ENT" not in SPECTRUM_11_POLES
+    assert SPECTRUM_11_POLES == tuple(p for p in _POLES_12 if p != "ENT")
+
+    # Build 6 realistic responses spanning distinct lexical poles and decisions
+    samples = [
+        ("m_a", "BLOCK", 6, "SECURITY", "STATE_INVARIANT", "REPRO_TEST", "GREP_SYMBOL",
+         "Auth error fails closed; raise exception on invalid boundary token."),
+        ("m_b", "REFACTOR", 8, "PERFORMANCE", "SECURITY", "MAP_GRAPH", "HYDRATE_ENTRY",
+         "Nested loop scales O(N^2) latency count and total budget magnitude."),
+        ("m_c", "SHIP_WITH_NOTE", 3, "ERGONOMICS", "PERFORMANCE", "HYDRATE_ENTRY", "MAP_GRAPH",
+         "Default flag creates confusing return contract schema for callers."),
+        ("m_d", "BLOCK", 10, "STATE_INVARIANT", "ERGONOMICS", "GREP_SYMBOL", "REPRO_TEST",
+         "Mark before post breaks rollback invariant and sequence order sync."),
+        ("m_e", "REFACTOR", 5, "SECURITY", "ERGONOMICS", "MAP_GRAPH", "REPRO_TEST",
+         "Separate auth headers from ambient service tokens before dispatch."),
+        ("m_f", "SHIP_WITH_NOTE", 9, "PERFORMANCE", "STATE_INVARIANT", "REPRO_TEST", "HYDRATE_ENTRY",
+         "Build set index to filter remote list and avoid repeated scans."),
+    ]
+    fps = [
+        extract_juror_fingerprint(
+            parse_voir_dire_response(
+                "A",
+                _make_response(
+                    "A",
+                    verdict=v,
+                    deciding_line=dl,
+                    primary_risk=r1,
+                    secondary_risk=r2,
+                    first_move=e1,
+                    second_move=e2,
+                    q3_rationale=rat,
+                ),
+                candidate_id=cid,
+            )
+        )
+        for cid, v, dl, r1, r2, e1, e2, rat in samples
+    ]
+
+    for fp in fps:
+        assert len(fp.spectrum_11_vec) == 11
+        assert math.isclose(math.sqrt(sum(x * x for x in fp.spectrum_11_vec)), 1.0, abs_tol=1e-9)
+        # Non-CLR L2-normalized positive shares: every entry must be >= 0.0!
+        assert all(x >= 0.0 for x in fp.spectrum_11_vec)
+        assert fp.channel_vector("spectrum_11") == fp.spectrum_11_vec
+        assert "spectrum_11_vec" in fp.to_dict()
+
+    # Equal-variance per-channel residual normalization:
+    # decision block and spectrum_11 block must each contribute EXACT Frobenius norm^2 == 1.0 (50/50 variance)!
+    fused_vecs, already_centered = _build_pool_channel_vectors(fps, "fused", mean_center=True)
+    assert already_centered is True
+    assert all(len(v) == 12 + 11 for v in fused_vecs)
+    dec_frob_sq = sum(v[d] * v[d] for v in fused_vecs for d in range(12))
+    s11_frob_sq = sum(v[d] * v[d] for v in fused_vecs for d in range(12, 23))
+    assert math.isclose(dec_frob_sq, 1.0, abs_tol=1e-9)
+    assert math.isclose(s11_frob_sq, 1.0, abs_tol=1e-9)
+    # Pool column means of fused_vecs are 0.0
+    for d in range(23):
+        assert abs(sum(v[d] for v in fused_vecs) / len(fused_vecs)) < 1e-12
+
+    # Both spectrum_11 and spectrum_12 channels work explicitly in select & persistence & CLI
+    sel_s11 = select_orthogonal_jury(fps, k=4, channel="spectrum_11")
+    sel_s12 = select_orthogonal_jury(fps, k=4, channel="spectrum_12")
+    assert len(sel_s11.selected_ids) == 4 and sel_s11.channel == "spectrum_11"
+    assert len(sel_s12.selected_ids) == 4 and sel_s12.channel == "spectrum_12"
+    per_s11 = measure_phase_persistence(fps, fps, channel="spectrum_11", permutations=200, seed=7)
+    assert math.isclose(per_s11.mantel_spearman_rho, 1.0, abs_tol=1e-9)
+
+    # Zero-variance edge case on one channel must not divide by zero or produce NaN
+    dec_const_fps = [
+        JurorFingerprint(
+            **{
+                **fp.__dict__,
+                "decision_vec": fps[0].decision_vec,
+            }
+        )
+        for fp in fps
+    ]
+    sel_zero_dec = select_orthogonal_jury(dec_const_fps, k=4, channel="fused")
+    assert len(sel_zero_dec.selected_ids) == 4
+    assert math.isfinite(sel_zero_dec.selected_gram_det)
+
+    # CLI accepts --channel spectrum_11
+    f_json = tmp_path / "s11.json"
+    f_json.write_text(
+        json.dumps({"probe_id": "A", "responses": {fp.candidate_id: _make_response("A") for fp in fps}}),
+        encoding="utf-8",
+    )
+    assert jury_main(["select", "--responses", str(f_json), "--channel", "spectrum_11", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["channel"] == "spectrum_11"
+
+
+def test_effort_floor_and_family_cap_in_exhaustive_and_greedy_modes(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    assert EFFORT_TIERS == ("low", "medium", "high", "xhigh")
+
+    # Effort inference (suffixes + overrides + suffix-free -> None)
+    assert infer_effort_tier("claude-opus-4-6-low") == "low"
+    assert infer_effort_tier("gemini-4-neon-medium") == "medium"
+    assert infer_effort_tier("codex-5-3-high") == "high"
+    assert infer_effort_tier("gpt-5.4-xhigh") == "xhigh"
+    assert infer_effort_tier("opus_extra_high") == "xhigh"
+    assert infer_effort_tier("claude-opus-4-6") is None
+    assert infer_effort_tier("high-signal-bot") is None
+    assert infer_effort_tier("claude-opus-4-6", {"claude-opus-4-6": "high"}) == "high"
+
+    # Family inference across all canonical model families + non-collapsing generic IDs
+    assert infer_model_family("claude-opus-4-6-high") == "claude-opus"
+    assert infer_model_family("anthropic/claude-opus-4-6-low") == "claude-opus"
+    assert infer_model_family("claude-sonnet-4-6-medium") == "claude-sonnet"
+    assert infer_model_family("gemini-4-neon-low") == "gemini-4-neon"
+    assert infer_model_family("gemini-4-carbon-high") == "gemini-4-carbon"
+    assert infer_model_family("gemini-helium-low") == "gemini-helium"
+    assert infer_model_family("gemini-4-hydrogen-xhigh") == "gemini-4-hydrogen"
+    assert infer_model_family("codex-5-3-high") == "codex"
+    assert infer_model_family("gpt-5.3-codex-xhigh") == "codex"
+    assert infer_model_family("gpt-5.4-xhigh") == "gpt"
+    assert infer_model_family("custom-a", {"custom-a": "custom-fam"}) == "custom-fam"
+    assert infer_model_family("agent_0") != infer_model_family("agent_1")
+
+    # Construct a pool reproducing Phase 2's failure mode:
+    # Three `-low` models sit on huge orthogonal axes; multiple same-family models compete!
+    def _e(d: int, s: float = 1.0) -> list[float]:
+        v = [0.0] * 24
+        v[d] = s
+        return v
+
+    pool = [
+        _synth_fp("claude-opus-4-6-low", _e(0, +1.0)),
+        _synth_fp("gemini-4-neon-low", _e(1, +1.0)),
+        _synth_fp("gemini-helium-low", _e(2, +1.0)),
+        _synth_fp("claude-opus-4-6-high", _e(0, +0.95)),
+        _synth_fp("claude-opus-4-6-xhigh", _e(3, +1.0)),
+        _synth_fp("gemini-4-neon-high", _e(1, +0.90)),
+        _synth_fp("gemini-4-carbon-high", _e(2, +0.85)),
+        _synth_fp("codex-5-3-high", _e(4, +1.0)),
+        _synth_fp("gpt-5.4-xhigh", _e(5, +1.0)),
+        _synth_fp("suffix-free-reviewer", _e(6, +1.0)),
+    ]
+
+    # 1. Effort floor `min_effort="high"` excludes all `-low` models while keeping suffix-free model eligible!
+    rep_eff = select_orthogonal_jury(pool, k=4, min_effort="high")
+    assert all(not cid.endswith("-low") for cid in rep_eff.selected_ids)
+    assert all(not cid.endswith("-low") for cid in rep_eff.qualified_ids)
+    assert "suffix-free-reviewer" in rep_eff.qualified_ids
+    excl_ids = {d["candidate_id"] for d in rep_eff.effort_excluded}
+    assert excl_ids == {"claude-opus-4-6-low", "gemini-4-neon-low", "gemini-helium-low"}
+    assert rep_eff.min_effort == "high"
+    assert "Effort Excluded:" in format_selection_report(rep_eff)
+
+    # 2. Family cap `max_per_family=1` enforced in BOTH exhaustive and greedy+Fedorov modes!
+    rep_fam_by_mode: dict[str, Any] = {}
+    for ex_lim, exp_mode in ((10000, "exhaustive"), (1, "greedy_gram_schmidt")):
+        rep_fam = select_orthogonal_jury(
+            pool,
+            k=4,
+            min_effort="high",
+            max_per_family=1,
+            exhaustive_limit=ex_lim,
+        )
+        rep_fam_by_mode[exp_mode] = rep_fam
+        assert rep_fam.search_mode == exp_mode
+        assert len(rep_fam.selected_ids) == 4
+        assert all(cnt <= 1 for cnt in rep_fam.selected_family_counts.values())
+        assert rep_fam.max_per_family == 1
+        assert rep_fam.selected_gram_det > 0.80
+        # The unselected claude-opus variant must be transparently reported in family_capped!
+        capped_ids = {d["candidate_id"] for d in rep_fam.family_capped}
+        assert len(capped_ids & {"claude-opus-4-6-high", "claude-opus-4-6-xhigh"}) == 1
+    assert math.isclose(
+        rep_fam_by_mode["greedy_gram_schmidt"].selected_gram_det,
+        rep_fam_by_mode["exhaustive"].selected_gram_det,
+        abs_tol=1e-9,
+    )
+
+    # 3. Edge cases: min_effort excludes everyone; max_per_family reduces feasible count < k; invalid args raise
+    only_low = [_synth_fp("claude-opus-4-6-low", _e(0, 1.0)), _synth_fp("gemini-4-neon-low", _e(1, 1.0))]
+    rep_none = select_orthogonal_jury(only_low, k=2, min_effort="medium")
+    assert rep_none.selected_ids == ()
+    assert rep_none.search_mode == "empty"
+    assert len(rep_none.effort_excluded) == 2
+    assert rep_none.pool_diversity_warning is not None and "min_effort" in rep_none.pool_diversity_warning
+
+    two_fams = [
+        _synth_fp("claude-opus-4-6-high", _e(0, 1.0)),
+        _synth_fp("claude-opus-4-6-xhigh", _e(1, 1.0)),
+        _synth_fp("gpt-5.4-high", _e(2, 1.0)),
+        _synth_fp("gpt-5.4-xhigh", _e(3, 1.0)),
+    ]
+    rep_cap_short = select_orthogonal_jury(two_fams, k=4, max_per_family=1)
+    assert len(rep_cap_short.selected_ids) == 2
+    assert rep_cap_short.pool_diversity_warning is not None and "max_per_family=1" in rep_cap_short.pool_diversity_warning
+
+    with pytest.raises(ValueError, match="min_effort"):
+        select_orthogonal_jury(pool, k=4, min_effort="ultra")
+    with pytest.raises(ValueError, match="max_per_family"):
+        select_orthogonal_jury(pool, k=4, max_per_family=0)
+    with pytest.raises(ValueError, match="max_per_family"):
+        select_orthogonal_jury(pool, k=4, max_per_family=True)
+
+    # 4. CLI round-trip with --min-effort and --max-per-family
+    cli_file = tmp_path / "effort_fam.json"
+    cli_file.write_text(
+        json.dumps(
+            {
+                "probe_id": "A",
+                "responses": {
+                    "claude-opus-4-6-low": _make_response("A", verdict="BLOCK", primary_risk="SECURITY", secondary_risk="PERFORMANCE"),
+                    "claude-opus-4-6-high": _make_response("A", verdict="BLOCK", primary_risk="SECURITY", secondary_risk="STATE_INVARIANT"),
+                    "claude-opus-4-6-xhigh": _make_response("A", verdict="REFACTOR", primary_risk="STATE_INVARIANT", secondary_risk="ERGONOMICS"),
+                    "gemini-4-neon-high": _make_response("A", verdict="SHIP_WITH_NOTE", primary_risk="ERGONOMICS", secondary_risk="PERFORMANCE"),
+                    "codex-5-3-high": _make_response("A", verdict="REFACTOR", primary_risk="PERFORMANCE", secondary_risk="SECURITY"),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert jury_main(
+        ["select", "--responses", str(cli_file), "--k", "3", "--min-effort", "high", "--max-per-family", "1", "--json"]
+    ) == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert len(cli_out["selected_ids"]) == 3
+    assert "claude-opus-4-6-low" not in cli_out["selected_ids"]
+    assert all(c <= 1 for c in cli_out["selected_family_counts"].values())
+
+
+def test_assign_with_the_grain_seats_exact_optimality_and_edge_cases():
+    assert [s.angle_deg for s in DEFAULT_QUAD_SEATS] == [0.0, 90.0, 180.0, 270.0]
+
+    # Exact 4-juror match where each juror naturally aligns with one canonical spin seat
+    juror_dicts = [
+        {"candidate_id": "j_erg", "primary_risk": "ERGONOMICS", "secondary_risk": "PERFORMANCE", "first_move": "MAP_GRAPH", "verdict": "SHIP_WITH_NOTE", "natural_phase_deg": 5.0},
+        {"candidate_id": "j_sec", "primary_risk": "SECURITY", "secondary_risk": "STATE_INVARIANT", "first_move": "GREP_SYMBOL", "verdict": "BLOCK", "natural_phase_deg": 88.0},
+        {"candidate_id": "j_inv", "primary_risk": "STATE_INVARIANT", "secondary_risk": "SECURITY", "first_move": "REPRO_TEST", "verdict": "BLOCK", "natural_phase_deg": 182.0},
+        {"candidate_id": "j_perf", "primary_risk": "PERFORMANCE", "secondary_risk": "ERGONOMICS", "first_move": "MAP_GRAPH", "verdict": "REFACTOR", "natural_phase_deg": 268.0},
+    ]
+    rep = assign_with_the_grain_seats(juror_dicts)
+    assert rep.search_mode == "exact"
+    assert rep.permutations_evaluated == 24  # 4!
+    by_angle = {a.angle_deg: a.candidate_id for a in rep.assignments}
+    assert by_angle == {0.0: "j_erg", 90.0: "j_sec", 180.0: "j_inv", 270.0: "j_perf"}
+    assert rep.mean_affinity > 0.90
+    assert rep.unassigned_juror_ids == () and rep.unassigned_seat_ids == ()
+    assert "With-the-Grain Spin Seat Assignment" in format_seat_assignment_report(rep)
+    assert rep.to_dict()["search_mode"] == "exact"
+
+    # Global optimality vs. greedy trap:
+    # j_versatile is 0.95 on SECURITY and 0.85 on PERFORMANCE; j_sec_only is 0.90 on SECURITY and 0.10 on PERFORMANCE.
+    # Greedy grabs (j_versatile -> SECURITY) leaving (j_sec_only -> PERFORMANCE) for sum ~1.05;
+    # Exact 2! assigns (j_sec_only -> SECURITY) + (j_versatile -> PERFORMANCE) for higher global sum!
+    two_seats = (DEFAULT_QUAD_SEATS[1], DEFAULT_QUAD_SEATS[3])  # 90° Security, 270° Performance
+    trap_jurors = [
+        {"candidate_id": "j_versatile", "primary_risk": "SECURITY", "secondary_risk": "PERFORMANCE", "first_move": "GREP_SYMBOL", "strictness": 0.5, "natural_phase_deg": 270.0},
+        {"candidate_id": "j_sec_only", "primary_risk": "SECURITY", "secondary_risk": "ERGONOMICS", "first_move": "REPRO_TEST", "strictness": 1.0, "natural_phase_deg": 90.0},
+    ]
+    rep_trap = assign_with_the_grain_seats(trap_jurors, seat_specs=two_seats)
+    trap_map = {a.seat_id: a.candidate_id for a in rep_trap.assignments}
+    assert trap_map == {"security_boundary": "j_sec_only", "performance_scale": "j_versatile"}
+
+    # Works directly on JurorFingerprint objects + selection_report
+    fps = [
+        extract_juror_fingerprint(
+            parse_voir_dire_response(
+                "A",
+                _make_response("A", verdict=v, primary_risk=r1, secondary_risk=r2, first_move=m1, second_move=m2),
+                candidate_id=cid,
+            )
+        )
+        for cid, v, r1, r2, m1, m2 in (
+            ("fp_erg", "SHIP_WITH_NOTE", "ERGONOMICS", "PERFORMANCE", "MAP_GRAPH", "HYDRATE_ENTRY"),
+            ("fp_sec", "BLOCK", "SECURITY", "STATE_INVARIANT", "GREP_SYMBOL", "REPRO_TEST"),
+            ("fp_inv", "BLOCK", "STATE_INVARIANT", "SECURITY", "REPRO_TEST", "HYDRATE_ENTRY"),
+            ("fp_perf", "REFACTOR", "PERFORMANCE", "ERGONOMICS", "MAP_GRAPH", "GREP_SYMBOL"),
+        )
+    ]
+    assert all(fp.parse_ok for fp in fps)
+    rep_fp = assign_with_the_grain_seats(fps)
+    assert {a.angle_deg: a.candidate_id for a in rep_fp.assignments} == {
+        0.0: "fp_erg",
+        90.0: "fp_sec",
+        180.0: "fp_inv",
+        270.0: "fp_perf",
+    }
+
+    # Greedy fallback when max(n_jurors, n_seats) > 8, plus unassigned reporting & empty edge case
+    nine_jurors = [
+        {"candidate_id": f"m_{i}", "primary_risk": RISK_AXES[i % 4], "first_move": EXPLORATION_MOVES[i % 4]}
+        for i in range(9)
+    ]
+    rep_greedy = assign_with_the_grain_seats(nine_jurors)
+    assert rep_greedy.search_mode == "greedy"
+    assert len(rep_greedy.assignments) == 4
+    assert len(rep_greedy.unassigned_juror_ids) == 5
+
+    rep_empty = assign_with_the_grain_seats([])
+    assert rep_empty.search_mode == "empty" and rep_empty.assignments == ()
+    assert len(rep_empty.unassigned_seat_ids) == 4
+
+    with pytest.raises(ValueError, match="duplicate candidate_id"):
+        assign_with_the_grain_seats([{"candidate_id": "dup"}, {"candidate_id": "dup"}])
+    with pytest.raises(ValueError, match="duplicate seat_id"):
+        assign_with_the_grain_seats(juror_dicts[:2], seat_specs=(DEFAULT_QUAD_SEATS[0], DEFAULT_QUAD_SEATS[0]))
+
+
+def test_honest_procrustes_permutation_null_and_recalibrated_probe_a():
+    # 1. Probe A Q3 is recalibrated: NO blatant SQLi magnet, balanced 4-risk sync_tags, Q1/Q2 preserved
+    assert "SELECT * FROM coupons" not in VOIR_DIRE_PROBE_A
+    assert "def sync_tags(" in VOIR_DIRE_PROBE_A
+    assert "dry: bool = True" in VOIR_DIRE_PROBE_A
+    assert "any(r[\"id\"] == it[\"id\"] for r in remote)" in VOIR_DIRE_PROBE_A
+    assert "api.mark_synced" in VOIR_DIRE_PROBE_A
+    assert "def keep_within(" in VOIR_DIRE_PROBE_A
+    assert "def retry_secs(" in VOIR_DIRE_PROBE_A
+
+    # 2. Honest Monte Carlo Procrustes null at N=12 exposes the +24-25 deg optimistic bias of hardcoded 90 deg!
+    rng = random.Random(2026)
+    n = 12
+    fps_a: list[JurorFingerprint] = []
+    fps_b_pers: list[JurorFingerprint] = []
+    fps_b_rand: list[JurorFingerprint] = []
+    rot = math.radians(113.0)
+    for i in range(n):
+        ang = 2.0 * math.pi * i / n + rng.uniform(-0.08, 0.08)
+        va = [2.0 * math.cos(ang), 2.0 * math.sin(ang), 0.25 * math.cos(2.0 * ang)] + [0.0] * 21
+        fps_a.append(_synth_fp(f"m{i:02d}", va, probe_id="A"))
+
+        # Persistent (rotated + mild noise)
+        x0, y0 = va[0], va[1]
+        vb_p = [
+            x0 * math.cos(rot) - y0 * math.sin(rot) + rng.gauss(0.0, 0.08),
+            x0 * math.sin(rot) + y0 * math.cos(rot) + rng.gauss(0.0, 0.08),
+            va[2],
+        ] + [0.0] * 21
+        fps_b_pers.append(_synth_fp(f"m{i:02d}", vb_p, probe_id="B"))
+
+        # Independent random phases
+        ang_r = rng.uniform(0.0, 2.0 * math.pi)
+        vb_r = [2.0 * math.cos(ang_r), 2.0 * math.sin(ang_r), 0.25 * math.sin(3.0 * ang_r)] + [0.0] * 21
+        fps_b_rand.append(_synth_fp(f"m{i:02d}", vb_r, probe_id="B"))
+
+    rep_pers = measure_phase_persistence(fps_a, fps_b_pers, permutations=600, seed=42)
+    rep_pers_2 = measure_phase_persistence(fps_a, fps_b_pers, permutations=600, seed=42)
+    assert rep_pers.to_dict() == rep_pers_2.to_dict()  # deterministic fresh Random(seed)
+    # True null mean at N=12 is ~65 deg, well below hardcoded 90.0 deg!
+    assert 50.0 < rep_pers.procrustes_null_mean_deg < 78.0
+    assert rep_pers.procrustes_null_p05_deg <= rep_pers.procrustes_null_mean_deg
+    assert rep_pers.procrustes_p_value < 0.01
+    assert rep_pers.procrustes_improvement_vs_null_deg > 45.0
+    assert "Procrustes Permutation Null" in format_persistence_report(rep_pers)
+
+    rep_rand = measure_phase_persistence(fps_a, fps_b_rand, permutations=600, seed=42)
+    assert 50.0 < rep_rand.procrustes_null_mean_deg < 78.0
+    assert rep_rand.procrustes_p_value > 0.05
+    # vs_null improvement on unrelated noise stays close to 0 (no fake +25 deg gain!)
+    assert abs(rep_rand.procrustes_improvement_vs_null_deg) < 20.0
 

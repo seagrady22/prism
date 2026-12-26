@@ -117,6 +117,7 @@ _CORE_EXPORTS: list[str] = [
     'extract_go_skeleton',
     'extract_zig_skeleton',
     'extract_call_edges',
+    'extract_branch_guards',
     'assign_relative_tiers',
     'score_task_relevance',
     'compress_skeleton',
@@ -2570,6 +2571,299 @@ def _format_call_edge_suffix(
     return " -> " + ", ".join(shown)
 
 
+def extract_branch_guards(
+    source: str,
+    events: Sequence[SkeletonEvent],
+    *,
+    max_per_event: int = 5,
+) -> dict[str, tuple[tuple[int, str], ...]]:
+    """Extract compact AST early-return / guard / except line digests per Python callable event.
+
+    Gracefully returns ``{}`` for non-Python files, empty inputs, or sources with syntax errors.
+    """
+    if max_per_event <= 0 or not source or not events:
+        return {}
+    callables = [ev for ev in events if ev.kind in ("func", "async_func", "method")]
+    if not callables:
+        return {}
+    sample_ext = Path(callables[0].path).suffix.lower()
+    if sample_ext and sample_ext not in (".py", ".pyw", ".pyi"):
+        return {}
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, TypeError):
+        return {}
+
+    high_terms = frozenset({
+        "lib", "fallback", "disabled", "native", "status", "st", "ok",
+        "err", "error", "abi", "prism_ok", "stage", "batch", "hasattr",
+        "none", "cached", "require", "required", "failed", "failure",
+    })
+    gen_terms = frozenset({
+        "not", "len", "empty", "valid", "exists", "is_file", "isfile",
+        "isinstance", "parse", "py", "items", "ptr", "value", "flag", "flags",
+    })
+    call_hints = (
+        "fallback", "free", "reset", "abort", "fail", "warn", "close",
+        "clear", "disable", "_py_", "py_", "pure", "skip", "drop",
+    )
+    try_types: tuple[type[ast.AST], ...] = (
+        (ast.Try, getattr(ast, "TryStar")) if hasattr(ast, "TryStar") else (ast.Try,)
+    )
+    match_type: type[ast.AST] | None = getattr(ast, "Match", None)
+    max_len = 28
+
+    def _compact(raw: str) -> str:
+        s = " ".join(raw.split()).strip()
+        if len(s) <= max_len:
+            return s
+        for sep in (" or ", " and "):
+            pos = s.find(sep)
+            if 4 <= pos <= max_len - len(sep) - 3:
+                return s[: pos + len(sep)] + "..."
+        return s[: max(1, max_len - 3)].rstrip() + "..."
+
+    def _is_sentinel(expr: ast.expr | None) -> bool:
+        if expr is None:
+            return True
+        if isinstance(expr, ast.Constant):
+            return expr.value in (None, False, 0, "", b"")
+        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub) and isinstance(expr.operand, ast.Constant):
+            return expr.operand.value == 1
+        if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+            return (not expr.elts) or any(isinstance(el, ast.Constant) and el.value is None for el in expr.elts)
+        if isinstance(expr, ast.Dict):
+            return not expr.keys
+        if isinstance(expr, ast.Call):
+            callee = _safe_unparse(expr.func).lower()
+            return any(h in callee for h in call_hints)
+        return False
+
+    def _cond_signal(test: ast.expr, cond_text: str) -> tuple[float, bool]:
+        low = cond_text.lower()
+        terms = set(re.findall(r"[a-z_][a-z0-9_]*", low))
+        h_hits = len(terms & high_terms)
+        g_hits = len(terms & gen_terms)
+        has_op = False
+        for sub in ast.walk(test):
+            if isinstance(sub, ast.Compare):
+                for op in sub.ops:
+                    if isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+                        has_op = True
+                        if isinstance(op, (ast.NotEq, ast.Is, ast.IsNot)):
+                            g_hits += 1
+            elif isinstance(sub, ast.UnaryOp) and isinstance(sub.op, ast.Not):
+                has_op = True
+                g_hits += 1
+            elif isinstance(sub, ast.Constant) and sub.value is None:
+                h_hits += 1
+                has_op = True
+        return min(3.6, 1.2 * h_hits) + min(1.8, 0.6 * g_hits), (h_hits > 0 or g_hits > 0 or has_op)
+
+    def _inspect_body(stmts: Sequence[ast.stmt]) -> tuple[str | None, float]:
+        best_kind: str | None = None
+        best_score = 0.0
+
+        def _visit(block: Sequence[ast.stmt], *, in_loop: bool) -> None:
+            nonlocal best_kind, best_score
+            for st in block:
+                if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if isinstance(st, ast.Return):
+                    if _is_sentinel(st.value):
+                        if 5.0 > best_score:
+                            best_kind, best_score = "return_sentinel", 5.0
+                    elif 4.0 > best_score:
+                        best_kind, best_score = "return", 4.0
+                    continue
+                if isinstance(st, ast.Raise):
+                    if 4.6 > best_score:
+                        best_kind, best_score = "raise", 4.6
+                    continue
+                if isinstance(st, (ast.Continue, ast.Break)):
+                    if not in_loop and 2.6 > best_score:
+                        best_kind, best_score = "loop_exit", 2.6
+                    continue
+                if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
+                    callee = _safe_unparse(st.value.func).lower()
+                    if any(h in callee for h in call_hints) and 3.8 > best_score:
+                        best_kind, best_score = "alt_call", 3.8
+                elif isinstance(st, ast.Assign):
+                    if isinstance(st.value, ast.Call):
+                        callee = _safe_unparse(st.value.func).lower()
+                        if any(h in callee for h in call_hints) and 3.8 > best_score:
+                            best_kind, best_score = "alt_call", 3.8
+                    elif _is_sentinel(st.value) and 3.0 > best_score:
+                        best_kind, best_score = "alt_assign", 3.0
+                elif isinstance(st, ast.If):
+                    _visit(st.body, in_loop=in_loop)
+                    _visit(st.orelse, in_loop=in_loop)
+                elif isinstance(st, (ast.With, ast.AsyncWith)):
+                    _visit(st.body, in_loop=in_loop)
+                elif isinstance(st, try_types):
+                    _visit(st.body, in_loop=in_loop)
+                    for h in st.handlers:
+                        _visit(h.body, in_loop=in_loop)
+                    _visit(st.orelse, in_loop=in_loop)
+                    _visit(st.finalbody, in_loop=in_loop)
+                elif isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
+                    _visit(st.body, in_loop=True)
+                    _visit(st.orelse, in_loop=in_loop)
+                elif match_type is not None and isinstance(st, match_type):
+                    for case in getattr(st, "cases", ()):
+                        _visit(case.body, in_loop=in_loop)
+
+        _visit(stmts, in_loop=False)
+        return best_kind, best_score
+
+    def _collect_fn(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[int, str], ...]:
+        candidates: list[tuple[float, int, str]] = []
+
+        def _walk_block(stmts: Sequence[ast.stmt], depth: int) -> None:
+            for st in stmts:
+                if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if isinstance(st, ast.If):
+                    raw_cond = " ".join(_safe_unparse(st.test).split()).strip()
+                    is_direct_exit = False
+                    if raw_cond and raw_cond != "TYPE_CHECKING" and not _is_main_guard(st.test):
+                        action_kind, action_score = _inspect_body(st.body)
+                        if action_kind is not None:
+                            cond_score, has_signal = _cond_signal(st.test, raw_cond)
+                            if (
+                                action_kind in ("return_sentinel", "return", "raise", "loop_exit")
+                                or (action_kind == "alt_call" and has_signal)
+                                or (action_kind == "alt_assign" and cond_score >= 1.8)
+                            ):
+                                depth_bonus = 1.0 if depth == 0 else (0.5 if depth == 1 else 0.0)
+                                compact = _compact(raw_cond)
+                                concise_bonus = 0.4 if len(raw_cond) <= max_len else 0.0
+                                candidates.append((action_score + cond_score + depth_bonus + concise_bonus, int(st.lineno), f"if {compact}"))
+                                if action_kind in ("return_sentinel", "raise") and isinstance(st.body[-1], (ast.Return, ast.Raise)):
+                                    is_direct_exit = True
+                    if not is_direct_exit and not (
+                        len(st.body) == 1 and isinstance(st.body[0], (ast.Return, ast.Raise, ast.Continue, ast.Break))
+                    ):
+                        _walk_block(st.body, depth + 1)
+                    if len(st.orelse) == 1 and isinstance(st.orelse[0], ast.If):
+                        _walk_block(st.orelse, depth)
+                    else:
+                        _walk_block(st.orelse, depth + 1)
+                elif isinstance(st, try_types):
+                    _walk_block(st.body, depth)
+                    for h in st.handlers:
+                        exc_lbl = (
+                            "except"
+                            if h.type is None
+                            else f"except {_compact(' '.join(_safe_unparse(h.type).split()).strip())}"
+                        )
+                        depth_bonus = 0.6 if depth == 0 else (0.3 if depth == 1 else 0.0)
+                        candidates.append((5.8 + depth_bonus, int(h.lineno), exc_lbl))
+                        _walk_block(h.body, depth + 1)
+                    _walk_block(st.orelse, depth + 1)
+                    _walk_block(st.finalbody, depth + 1)
+                elif isinstance(st, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
+                    _walk_block(st.body, depth + 1)
+                    if hasattr(st, "orelse"):
+                        _walk_block(st.orelse, depth + 1)
+                elif match_type is not None and isinstance(st, match_type):
+                    for case in getattr(st, "cases", ()):
+                        _walk_block(case.body, depth + 1)
+
+        _walk_block(fn_node.body, 0)
+        if not candidates:
+            return ()
+
+        by_line: dict[int, tuple[float, str]] = {}
+        for sc, ln, lbl in candidates:
+            prev = by_line.get(ln)
+            if prev is None or sc > prev[0] or (sc == prev[0] and lbl < prev[1]):
+                by_line[ln] = (sc, lbl)
+
+        ranked_raw = sorted(by_line.items(), key=lambda item: (-round(item[1][0], 6), item[0], item[1][1]))
+        seen_labels: set[str] = set()
+        top: list[tuple[int, tuple[float, str]]] = []
+        for item in ranked_raw:
+            lbl = item[1][1]
+            if lbl in seen_labels:
+                continue
+            seen_labels.add(lbl)
+            top.append(item)
+            if len(top) >= max_per_event:
+                break
+        top.sort(key=lambda item: (item[0], item[1][1]))
+        return tuple((ln, lbl) for ln, (_sc, lbl) in top)
+
+    fn_nodes: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+
+    def _collect_defs(stmts: Sequence[ast.stmt]) -> None:
+        for st in stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                fn_nodes.append(st)
+            elif isinstance(st, ast.ClassDef):
+                _collect_defs(st.body)
+            elif isinstance(st, ast.If):
+                _collect_defs(st.body)
+                _collect_defs(st.orelse)
+            elif isinstance(st, try_types):
+                _collect_defs(st.body)
+                for h in st.handlers:
+                    _collect_defs(h.body)
+                _collect_defs(st.orelse)
+                _collect_defs(st.finalbody)
+            elif isinstance(st, (ast.With, ast.AsyncWith)):
+                _collect_defs(st.body)
+
+    _collect_defs(tree.body)
+    if not fn_nodes:
+        return {}
+
+    out: dict[str, tuple[tuple[int, str], ...]] = {}
+    for ev in callables:
+        ev_short = _seam_short_name(ev).rsplit(".", 1)[-1]
+        matched_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        for node in fn_nodes:
+            end_ln = getattr(node, "end_lineno", None) or node.lineno
+            if ev.start_line <= node.lineno <= ev.end_line and end_ln <= ev.end_line:
+                if node.name == ev_short:
+                    if matched_node is None or node.lineno < matched_node.lineno:
+                        matched_node = node
+                elif matched_node is None:
+                    matched_node = node
+        if matched_node is None:
+            continue
+        guards = _collect_fn(matched_node)
+        if guards:
+            out[ev.event_id] = guards
+    return out
+
+
+def _format_branch_guard_suffix(
+    ev: SkeletonEvent,
+    branch_guards: Mapping[str, Sequence[tuple[int, str]]] | None,
+    *,
+    include_line: bool = True,
+) -> str:
+    """Format compact branch-guard annotations (` # guards: L472(if lib is None), ...`)."""
+    if not branch_guards or ev.kind not in ("func", "async_func", "method"):
+        return ""
+    guards = branch_guards.get(ev.event_id)
+    if not guards:
+        return ""
+    parts: list[str] = []
+    for ln, expr in guards:
+        clean = " ".join(str(expr).split()).strip()
+        if not clean:
+            continue
+        if include_line and ln > 0:
+            parts.append(f"L{ln}({clean})")
+        else:
+            parts.append(f"({clean})")
+    if not parts:
+        return ""
+    return " # guards: " + ", ".join(parts)
+
+
 def _render_entry(
     ce: CompressedEvent,
     sources_by_path: Mapping[str, str],
@@ -2580,6 +2874,7 @@ def _render_entry(
     kind_by_id: Mapping[str, str] | None = None,
     line_by_id: Mapping[str, int] | None = None,
     short_path_by_path: Mapping[str, str] | None = None,
+    branch_guards: Mapping[str, Sequence[tuple[int, str]]] | None = None,
 ) -> str:
     ev = ce.event
     if ce.mode == "full" and ev.path in sources_by_path:
@@ -2594,6 +2889,12 @@ def _render_entry(
             kind_by_id,
             line_by_id=line_by_id,
             short_path_by_path=short_path_by_path,
+            include_line=not position_independent,
+        )
+    if branch_guards and ce.mode in ("stub", "addr"):
+        entry += _format_branch_guard_suffix(
+            ev,
+            branch_guards,
             include_line=not position_independent,
         )
     if radiation_badges and ce.mode in ("stub", "addr") and ev.path in sources_by_path:
@@ -2662,6 +2963,7 @@ def _render_collapsed_body(
     kind_by_id: Mapping[str, str] | None = None,
     line_by_id: Mapping[str, int] | None = None,
     short_path_by_path: Mapping[str, str] | None = None,
+    branch_guards: Mapping[str, Sequence[tuple[int, str]]] | None = None,
 ) -> str:
     """Body lines for the opt-in compact rendering (gap markers and/or one path header per file run)."""
     by_path: dict[str, list[CompressedEvent]] = {}
@@ -2760,6 +3062,7 @@ def _render_collapsed_body(
             kind_by_id,
             line_by_id,
             short_path_by_path,
+            branch_guards,
         )
         if suppress_repeat_headers and ev.event_id.startswith(ev.path) and len(ev.event_id) > len(ev.path):
             if position_independent and ce.mode in ("stub", "addr"):
@@ -2786,6 +3089,7 @@ def render_skeleton(
     blind_path_order: Sequence[str] | None = None,
     radiation_badges: bool = False,
     call_edges: Mapping[str, Sequence[str]] | None = None,
+    branch_guards: Mapping[str, Sequence[tuple[int, str]]] | None = None,
 ) -> str:
     """The skeleton as text. Its header gives the files' tokens and the tokens of this text.
 
@@ -2794,6 +3098,10 @@ def render_skeleton(
 
     `call_edges` (optional, off by default): appends compact outgoing callable targets
     (` -> callee1, callee2`) to visible stub/addr declarations. Ignored in blind mode.
+
+    `branch_guards` (optional, off by default): appends compact early-return / fallback /
+    except guard annotations (` # guards: L471(if lib is None), ...`) to visible stub/addr
+    callable declarations. Ignored in blind mode and on `full` entries.
 
     `suppress_repeat_headers` (on by default): a `## path` line opens each contiguous run of
     entries of one file and the entries under it drop the repeated path (`::Class.method`
@@ -2865,6 +3173,7 @@ def render_skeleton(
             kind_by_id=kind_by_id,
             line_by_id=line_by_id,
             short_path_by_path=short_path_by_path,
+            branch_guards=branch_guards,
         )
     else:
         body = "\n".join(
@@ -2878,6 +3187,7 @@ def render_skeleton(
                 kind_by_id,
                 line_by_id,
                 short_path_by_path,
+                branch_guards,
             )
             for ce in compressed.events
         )

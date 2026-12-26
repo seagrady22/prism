@@ -1320,3 +1320,59 @@ def test_v024_wave4_helix_spl_hardening_findings(tmp_path: Path, monkeypatch: py
     assert r_ws_partner["ok"] is False
     assert r_ws_partner["temporal_regression"] is False
     assert r_ws_partner["consensus"] == "STRAND_DIVERGENCE"
+
+
+def test_measure_model_shot_angle_is_strictly_order_invariant() -> None:
+    """v0.25.0 Deliverable 2: measure_model_shot_angle canonicalizes cited_paths so reversing order cannot flip dipole Y -> -Y."""
+    src_a = (
+        "def authenticate_token(token: str, secret: str) -> bool:\n"
+        "    if not token or not secret:\n"
+        "        return False\n"
+        "    return token == secret\n"
+    )
+    src_b = (
+        "def aggregate_metrics(rows: list[dict[str, float]]) -> float:\n"
+        "    total = 0.0\n"
+        "    for r in rows:\n"
+        "        total += r.get('latency_ms', 0.0) * r.get('weight', 1.0)\n"
+        "    return total / max(1, len(rows))\n"
+    )
+    src_c = (
+        "def rollback_ledger(entries: list[str]) -> int:\n"
+        "    reverted = 0\n"
+        "    for e in reversed(entries):\n"
+        "        if e:\n"
+        "            reverted += 1\n"
+        "    return reverted\n"
+    )
+    sources = {"a.py": src_a, "b.py": src_b, "c.py": src_c}
+    events = {p: extract_skeleton(s, p) for p, s in sources.items()}
+
+    # 2-file order reversal must yield bit-for-bit identical observed angle & residual
+    ab = measure_model_shot_angle(["a.py", "b.py"], sources, events, planned_angle_deg=90.0, task="audit auth and metrics")
+    ba = measure_model_shot_angle(["b.py", "a.py"], sources, events, planned_angle_deg=90.0, task="audit auth and metrics")
+    assert ab["observed_angle_deg"] is not None
+    assert ab == ba
+    assert ab["matched_paths"] == ["a.py", "b.py"]
+    # Non-trivial off-axis angle confirms dipole Y is active (would previously flip 360 - theta on reversal)
+    assert abs(ab["observed_angle_deg"] - 0.0) > 1e-3 and abs(ab["observed_angle_deg"] - 180.0) > 1e-3
+
+    # 3-file arbitrary permutations + duplicates + unknown paths all match canonical sorted order
+    abc = measure_model_shot_angle(["a.py", "b.py", "c.py"], sources, events, planned_angle_deg=45.0)
+    for perm in (
+        ["c.py", "b.py", "a.py"],
+        ["b.py", "c.py", "a.py", "b.py", "missing.py"],
+        ["c.py", "a.py", "missing.py", "b.py", "a.py"],
+    ):
+        got = measure_model_shot_angle(perm, sources, events, planned_angle_deg=45.0)
+        assert got == abc
+        assert got["matched_paths"] == ["a.py", "b.py", "c.py"]
+
+    # Empty / unmatched cited_paths returns None cleanly
+    empty = measure_model_shot_angle(["nonexistent.py"], sources, events, planned_angle_deg=180.0)
+    assert empty == {
+        "planned_angle_deg": 180.0,
+        "observed_angle_deg": None,
+        "angular_residual_deg": None,
+        "matched_paths": [],
+    }

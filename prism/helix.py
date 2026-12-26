@@ -948,15 +948,16 @@ def measure_model_shot_angle(
     task: str = "",
 ) -> dict[str, Any]:
     """Measure the actual observed angle of a model's response/touched files vs. its planned angle."""
-    sub_sources = {p: sources_by_path[p] for p in cited_paths if p in sources_by_path}
-    if not sub_sources:
+    matched = sorted({p for p in cited_paths if p in sources_by_path})
+    if not matched:
         return {
             "planned_angle_deg": _wrap_360(planned_angle_deg),
             "observed_angle_deg": None,
             "angular_residual_deg": None,
             "matched_paths": [],
         }
-    sub_events = {p: events_by_path.get(p, ()) for p in sub_sources}
+    sub_sources = {p: sources_by_path[p] for p in matched}
+    sub_events = {p: events_by_path.get(p, ()) for p in matched}
     enc = ambisonic_bformat_encode(sub_sources, sub_events, task=task, budget_tokens=600, steer_azimuth_deg=0.0, steer_elevation_deg=0.0)
     bf = enc["bformat"]
     obs_az = _wrap_360(math.degrees(math.atan2(float(bf["Y"]), float(bf["X"]))))
@@ -964,7 +965,7 @@ def measure_model_shot_angle(
         "planned_angle_deg": _wrap_360(planned_angle_deg),
         "observed_angle_deg": obs_az,
         "angular_residual_deg": _angular_diff_signed(obs_az, planned_angle_deg),
-        "matched_paths": sorted(sub_sources),
+        "matched_paths": matched,
     }
 
 

@@ -124,10 +124,12 @@ from prism.skeleton import (
     CompressedSkeleton,
     FrozenPrefixSession,
     SkeletonEvent,
+    _format_branch_guard_suffix,
     _select_call_edge_targets,
     compress_skeleton,
     estimate_tokens,
     extract_ast_seam_edges,
+    extract_branch_guards,
     extract_call_edges,
     extract_cpp_skeleton,
     extract_skeleton,
@@ -763,6 +765,157 @@ def _apply_synergy_bus(
     return comp, synergy
 
 
+_BRANCH_GUARD_TASK_RX = re.compile(
+    r"\b(?:fallback|fallbacks|guard|guards|dispatch|dispatches|native|error|errors|"
+    r"exception|exceptions|fail|fails|failure|failures|audit|audits|abort|rollback|"
+    r"early[-_ ]?return)\b",
+    re.IGNORECASE,
+)
+
+
+def _select_packet_branch_guards(
+    skeleton_files: Sequence[str],
+    event_labels: Mapping[str, str],
+    skel_sources: Mapping[str, str],
+    events_by_canonical: Mapping[str, Sequence[SkeletonEvent]],
+    skel_events: Sequence[SkeletonEvent],
+    *,
+    task: str,
+    effective_keys: Sequence[str],
+    directed_call_edges: Mapping[str, Sequence[str]],
+    skel_body_budget: int,
+    position_independent: bool = False,
+) -> dict[str, tuple[tuple[int, str], ...]] | None:
+    """Extract and budget-bound high-signal AST branch guards for `tool_prism_packet`.
+
+    On small corpora where all guards fit within the guard budget share (~14% of
+    `skel_body_budget`), keeps every extracted callable guard. On large tightly budgeted
+    corpora, sidechains guards onto task-matched, sidechain-key, and 1-hop/2-hop
+    dispatch-chain callables so low-priority boilerplate never crowds out stubs or
+    promoted callees.
+    """
+    raw_guards: dict[str, tuple[tuple[int, str], ...]] = {}
+    for lbl in skeleton_files:
+        ev_lbl = event_labels[lbl]
+        src_g = skel_sources.get(ev_lbl, "")
+        evs_g = events_by_canonical.get(lbl, ())
+        if src_g and evs_g:
+            raw_guards.update(extract_branch_guards(src_g, evs_g, max_per_event=4))
+    if not raw_guards:
+        return None
+
+    ev_by_id = {ev.event_id: ev for ev in skel_events}
+    guard_tok_cap = max(180, int(skel_body_budget * 0.11))
+
+    def _guard_cost(eid: str, g_list: Sequence[tuple[int, str]]) -> int:
+        ev_o = ev_by_id.get(eid)
+        if ev_o is None:
+            return 0
+        suf = _format_branch_guard_suffix(ev_o, {eid: g_list}, include_line=not position_independent)
+        return estimate_tokens(suf)
+
+    total_raw_tok = sum(_guard_cost(eid, gs) for eid, gs in raw_guards.items())
+    if total_raw_tok <= guard_tok_cap:
+        return raw_guards
+
+    rel_sym = (
+        dict(zip((ev.event_id for ev in skel_events), score_task_relevance(skel_events, task, include_path_terms=False)))
+        if task.strip()
+        else {}
+    )
+    key_set = set(effective_keys)
+    # Identify 1-hop and 2-hop dispatch callees of direct task/key roots (e.g. _init_xray_fused -> get_stage4_lib -> _load_once)
+    direct_roots = {eid for eid in ev_by_id if eid in key_set or rel_sym.get(eid, 0.0) > 0.0}
+    hop1_callees: set[str] = set()
+    hop1_callers: set[str] = set()
+    for src_id, dsts in directed_call_edges.items():
+        if src_id in direct_roots:
+            for d in dsts:
+                if d != src_id and d in ev_by_id:
+                    hop1_callees.add(d)
+        for d in dsts:
+            if d in direct_roots and src_id != d and src_id in ev_by_id:
+                hop1_callers.add(src_id)
+    hop2_callees: set[str] = set()
+    for src_id in hop1_callees:
+        for d in directed_call_edges.get(src_id, ()):
+            if d != src_id and d in ev_by_id:
+                hop2_callees.add(d)
+
+    # Compute in-degree (and cross-file in-degree) from dispatch roots to prioritize shared fallback hubs
+    dispatch_in_deg: Counter[str] = Counter()
+    cross_in_deg: Counter[str] = Counter()
+    dispatch_sources = direct_roots | hop1_callees
+    for src_id in dispatch_sources:
+        src_ev = ev_by_id.get(src_id)
+        src_path = src_ev.path if src_ev is not None else ""
+        for d in directed_call_edges.get(src_id, ()):
+            if d != src_id and d in ev_by_id:
+                dispatch_in_deg[d] += 1
+                if src_path and ev_by_id[d].path != src_path:
+                    cross_in_deg[d] += 1
+
+    # Also track callees of cross-file dispatch hubs (e.g. get_stage4_lib -> _load_once)
+    cross_hub_callees: set[str] = set()
+    for hub_id, c_deg in cross_in_deg.items():
+        if c_deg > 0:
+            for d in directed_call_edges.get(hub_id, ()):
+                if d != hub_id and d in ev_by_id:
+                    cross_hub_callees.add(d)
+
+    max_rel = max(rel_sym.values(), default=0.0)
+    _sig_rx = re.compile(
+        r"\b(?:except|none|lib|disabled|fallback|err|error|status|st|ok|abi|prism_ok|fail|native|is_file|exists|hasattr)\b|!=",
+        re.IGNORECASE,
+    )
+
+    def _guard_signal_density(gs: Sequence[tuple[int, str]]) -> float:
+        if not gs:
+            return 0.0
+        hits = sum(1 for _ln, txt in gs if _sig_rx.search(txt))
+        return hits / len(gs)
+
+    # Prioritize callables with balanced unit-scaled [0..1] terms: task relevance, sidechain
+    # membership, dispatch-hub centrality, and guard-signal density (real failure/fallback/except
+    # guards outrank loop-counter checks).
+    def _rank_score(eid: str) -> float:
+        rel_norm = (rel_sym.get(eid, 0.0) / max_rel) if max_rel > 0.0 else 0.0
+        hub_norm = min(1.0, (dispatch_in_deg[eid] + 1.5 * cross_in_deg[eid]) / 6.0)
+        if eid in cross_hub_callees:
+            hub_norm = max(hub_norm, 0.85)
+        hop_norm = 1.0 if (eid in hop1_callees or eid in cross_hub_callees) else (0.7 if eid in hop2_callees else (0.3 if eid in hop1_callers else 0.0))
+        sig_norm = _guard_signal_density(raw_guards[eid])
+        return 2.4 * rel_norm + 3.0 * hub_norm + 3.0 * sig_norm + 1.4 * hop_norm
+
+    ranked_eids = sorted(
+        raw_guards.keys(),
+        key=lambda eid: (
+            -(1 if eid in key_set else 0),
+            -round(_rank_score(eid), 4),
+            -len(raw_guards[eid]),
+            eid,
+        ),
+    )
+
+    selected: dict[str, tuple[tuple[int, str], ...]] = {}
+    used_tok = 0
+    for eid in ranked_eids:
+        is_primary = eid in key_set or rel_sym.get(eid, 0.0) > 0.0
+        is_dispatch = eid in hop1_callees or eid in hop2_callees or eid in cross_hub_callees or dispatch_in_deg[eid] > 0
+        if not is_primary and not is_dispatch:
+            continue
+        cap_n = 4 if (is_primary or cross_in_deg[eid] > 0 or eid in cross_hub_callees or dispatch_in_deg[eid] >= 2) else 3
+        g_slice = tuple(raw_guards[eid][:cap_n])
+        cost = _guard_cost(eid, g_slice)
+        if used_tok + cost > guard_tok_cap and len(g_slice) > 2:
+            g_slice = g_slice[:2]
+            cost = _guard_cost(eid, g_slice)
+        if used_tok + cost <= guard_tok_cap:
+            selected[eid] = g_slice
+            used_tok += cost
+    return selected or None
+
+
 def _demote_compressed_to_budget(
     comp: CompressedSkeleton,
     sources_by_path: Mapping[str, str],
@@ -773,6 +926,7 @@ def _demote_compressed_to_budget(
     blind: bool = False,
     blind_path_order: Sequence[str] | None = None,
     call_edges: Mapping[str, Sequence[str]] | None = None,
+    branch_guards: Mapping[str, Sequence[tuple[int, str]]] | None = None,
     collapse_gaps: bool = False,
     all_events_by_path: Mapping[str, Sequence[SkeletonEvent | CompressedEvent]] | None = None,
     position_independent: bool = False,
@@ -799,6 +953,7 @@ def _demote_compressed_to_budget(
                 blind=blind,
                 blind_path_order=blind_path_order,
                 call_edges=call_edges,
+                branch_guards=branch_guards,
             )
         ) <= max_tokens
     ):
@@ -867,6 +1022,8 @@ def _demote_compressed_to_budget(
         head = _render_head(ev, mode)
         if ev.event_id.startswith(ev.path) and len(ev.event_id) > len(ev.path):
             head = head.replace(f"] {ev.event_id} (L", f"] {ev.event_id[len(ev.path):]} (L", 1)
+        if branch_guards and not blind:
+            head += _format_branch_guard_suffix(ev, branch_guards, include_line=not position_independent)
         return estimate_tokens(head)
 
     est_tokens = [_compact_entry_tokens(ce.event, ce.mode) for ce in items]
@@ -907,6 +1064,7 @@ def _demote_compressed_to_budget(
                     blind=blind,
                     blind_path_order=blind_path_order,
                     call_edges=call_edges,
+                    branch_guards=branch_guards,
                 )
             ) <= max_tokens
         ):
@@ -2255,6 +2413,14 @@ class PrismMCPServer:
         if not isinstance(blind_mode, bool):
             raise ValueError("'blind' must be a boolean.")
 
+        raw_branch_guards = arguments.get("branch_guards")
+        if raw_branch_guards is None:
+            branch_guards_enabled = bool(_BRANCH_GUARD_TASK_RX.search(task))
+        elif isinstance(raw_branch_guards, bool):
+            branch_guards_enabled = raw_branch_guards
+        else:
+            raise ValueError("'branch_guards' must be a boolean.")
+
         (
             files,
             event_labels,
@@ -3413,6 +3579,14 @@ class PrismMCPServer:
         if not isinstance(blind_mode, bool):
             raise ValueError("'blind' must be a boolean.")
 
+        raw_branch_guards = arguments.get("branch_guards")
+        if raw_branch_guards is None:
+            branch_guards_enabled = bool(_BRANCH_GUARD_TASK_RX.search(task))
+        elif isinstance(raw_branch_guards, bool):
+            branch_guards_enabled = raw_branch_guards
+        else:
+            raise ValueError("'branch_guards' must be a boolean.")
+
         raw_focus_top_k = arguments.get("focus_top_k", None)
         if raw_focus_top_k is not None:
             if isinstance(raw_focus_top_k, bool) or not isinstance(raw_focus_top_k, int):
@@ -3749,6 +3923,7 @@ class PrismMCPServer:
             include_event_ids,
             position_independent,
             blind_mode,
+            branch_guards_enabled,
             req_preset,
             bool(arguments.get("gut_feeling", True)),
             arguments.get("collapse_gaps"),
@@ -3910,6 +4085,22 @@ class PrismMCPServer:
 
             # [6] Final Budget Ceiling Limiter — hold back S/M/L reverb reserve so Halo isn't starved to 0!
             pkt_call_edges = directed_call_edges if not blind_mode else None
+            pkt_branch_guards = (
+                _select_packet_branch_guards(
+                    skeleton_files,
+                    event_labels,
+                    skel_sources,
+                    events_by_canonical,
+                    skel_events,
+                    task=task,
+                    effective_keys=effective_keys,
+                    directed_call_edges=directed_call_edges,
+                    skel_body_budget=skel_body_budget,
+                    position_independent=position_independent,
+                )
+                if (branch_guards_enabled and not blind_mode)
+                else None
+            )
             ev_by_skel_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in skeleton_files}
             cg_pre_6 = bool(
                 arguments.get(
@@ -3928,6 +4119,7 @@ class PrismMCPServer:
                 blind=blind_mode,
                 blind_path_order=display_files if blind_mode else None,
                 call_edges=pkt_call_edges,
+                branch_guards=pkt_branch_guards,
                 collapse_gaps=cg_pre_6,
                 all_events_by_path=ev_by_skel_lbl,
                 position_independent=position_independent,
@@ -3967,6 +4159,7 @@ class PrismMCPServer:
                         blind=blind_mode,
                         blind_path_order=display_files if blind_mode else None,
                         call_edges=pkt_call_edges,
+                        branch_guards=pkt_branch_guards,
                     )
                 )
                 reverb_headroom = max(0, skel_body_budget - direct_tok)
@@ -3975,9 +4168,13 @@ class PrismMCPServer:
                 reverb_cap = int(reverb_headroom * min(1.0, 0.30 + 0.70 * duck_gain)) if reverb_headroom > 0 else 0
                 if not blind_mode and directed_call_edges and reverb_headroom >= 160:
                     # Reserve a rendered-token pocket for Stage [7b] compact [BAND:addr] callee closure
-                    # and scale `reverb_cap` for stub+edge rendering overhead so halo doesn't starve [7b].
-                    callee_pocket = min(280, max(180, int(reverb_headroom * 0.65)))
-                    reverb_cap = max(0, min(reverb_cap, int((reverb_headroom - callee_pocket) * 0.50)))
+                    # and scale `reverb_cap` for stub+edge+guard rendering overhead so halo doesn't starve [7b].
+                    if pkt_branch_guards:
+                        callee_pocket = min(380, max(260, int(reverb_headroom * 0.72)))
+                        reverb_cap = max(0, min(reverb_cap, int((reverb_headroom - callee_pocket) * 0.35)))
+                    else:
+                        callee_pocket = min(280, max(180, int(reverb_headroom * 0.65)))
+                        reverb_cap = max(0, min(reverb_cap, int((reverb_headroom - callee_pocket) * 0.50)))
                 comp, halo_counts = apply_reverb_halo(
                     comp,
                     skel_events,
@@ -4017,6 +4214,7 @@ class PrismMCPServer:
                                 all_events_by_path=ev_by_skel_lbl,
                                 position_independent=position_independent,
                                 call_edges=pkt_call_edges,
+                                branch_guards=pkt_branch_guards,
                             )
                         )
 
@@ -4115,7 +4313,16 @@ class PrismMCPServer:
                         for eid in ranked_omitted:
                             ev_t = ev_by_id_all[eid]
                             edge_extra = 8 if directed_call_edges.get(eid) else 0
-                            addr_need = max(8, (ev_t.addr_tokens // 2) + edge_extra)
+                            guard_extra = (
+                                estimate_tokens(
+                                    _format_branch_guard_suffix(
+                                        ev_t, pkt_branch_guards, include_line=not position_independent
+                                    )
+                                )
+                                if pkt_branch_guards
+                                else 0
+                            )
+                            addr_need = max(8, (ev_t.addr_tokens // 2) + edge_extra + guard_extra)
                             if added_7b + addr_need > callee_headroom:
                                 continue
                             items_7b.append(CompressedEvent(ev_t, "addr", ev_t.addr_tokens, "callee_edge"))
@@ -4249,6 +4456,7 @@ class PrismMCPServer:
                         blind=blind_mode,
                         blind_path_order=display_files if blind_mode else None,
                         call_edges=pkt_call_edges,
+                        branch_guards=pkt_branch_guards,
                     )
                 )
                 promoted_f = 0
@@ -4415,6 +4623,7 @@ class PrismMCPServer:
                 blind=blind_mode,
                 blind_path_order=display_files if blind_mode else None,
                 call_edges=pkt_call_edges,
+                branch_guards=pkt_branch_guards,
             ).rstrip("\n")
             # Graceful post-reverb/post-phaser budget fit so call_edges/halo never trigger tail-chopping an entire file!
             if estimate_tokens(skel_body) > skel_body_budget:
@@ -4427,6 +4636,7 @@ class PrismMCPServer:
                     blind=blind_mode,
                     blind_path_order=display_files if blind_mode else None,
                     call_edges=pkt_call_edges,
+                    branch_guards=pkt_branch_guards,
                     collapse_gaps=use_gap_collapse,
                     all_events_by_path=ev_by_skel_lbl,
                     position_independent=position_independent,
@@ -4445,6 +4655,7 @@ class PrismMCPServer:
                     blind=blind_mode,
                     blind_path_order=display_files if blind_mode else None,
                     call_edges=pkt_call_edges,
+                    branch_guards=pkt_branch_guards,
                 ).rstrip("\n")
 
             # Audacity `FrameStats` (excludes unparsed 0-event files from effective ratio!)
@@ -5029,7 +5240,7 @@ _SESSION_ANNOTATIONS: dict[str, Any] = {
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "prism_skeleton",
-        "description": "Map files to outlines (paths=[...]).",
+        "description": "Map paths to outlines.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -5105,7 +5316,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_packet",
-        "description": "Build budgeted task packet (paths, task).",
+        "description": "Build budgeted task packet.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -5118,6 +5329,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "position_independent": {"type": "boolean"},
                 "focus_top_k": {"type": "integer"},
                 "blind": {"type": "boolean"},
+                "branch_guards": {"type": "boolean"},
             },
             "required": ["paths", "task"],
             "additionalProperties": False,

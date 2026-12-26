@@ -2321,3 +2321,130 @@ def test_v024_hydrate_symbol_boundary_notice_expand_symbol_and_resolved_path(tmp
         "a.py": "C:\\repo_a\\a.py",
         "b.py": "D:\\repo_b\\b.py",
     }
+
+
+def test_v025_packet_branch_guards_auto_explicit_blind_schema_and_t4_corpus(tmp_path: Path) -> None:
+    """v0.25.0 Deliverable 3: branch_guards auto-enables on fallback/dispatch tasks, supports explicit bool, stays <990 tok schema, and annotates t4_packet4k <= 4k."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    filler = "\n".join(f"    acc += {i}" for i in range(60))
+    (repo / "engine.py").write_text(
+        "PRISM_OK = 0\n\n"
+        "def run_native(lib, data: list[int]) -> int | None:\n"
+        "    if lib is None:\n"
+        "        return None\n"
+        "    if not data:\n"
+        "        return 0\n"
+        "    acc = 0\n"
+        f"{filler}\n"
+        "    try:\n"
+        "        st = lib.exec(data)\n"
+        "        if st != PRISM_OK:\n"
+        "            return None\n"
+        "    except RuntimeError:\n"
+        "        return None\n"
+        "    return acc\n\n"
+        "def helper_sum(xs: list[int]) -> int:\n"
+        "    acc = 0\n"
+        f"{filler}\n"
+        "    return acc + sum(xs)\n",
+        encoding="utf-8",
+    )
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+
+    # 1. Schema exposes branch_guards boolean on prism_packet while staying <= 3,960 B / < 990 est. tok
+    tlist = srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert tlist is not None
+    raw_rpc = json.dumps(tlist, separators=(",", ":"), ensure_ascii=False)
+    assert len(raw_rpc) <= 3960 and len(raw_rpc) / 4.0 < 990.0
+    pkt_schema = next(t for t in TOOL_DEFINITIONS if t["name"] == "prism_packet")
+    assert pkt_schema["inputSchema"]["properties"]["branch_guards"] == {"type": "boolean"}
+
+    # 2. Auto-enabled on dispatch/fallback task; off on generic summary task; explicit bool overrides & cache-safe
+    auto_on = srv.tool_prism_packet(
+        {
+            "paths": ["engine.py"],
+            "task": "Trace run_native fallback triggers",
+            "budget_tokens": 350,
+            "passthrough_below_tokens": 0,
+        }
+    )
+    assert auto_on["ok"] is True
+    assert "# guards: L4(if lib is None), L6(if not data)" in auto_on["packet"]
+    assert "except RuntimeError" in auto_on["packet"]
+
+    explicit_off = srv.tool_prism_packet(
+        {
+            "paths": ["engine.py"],
+            "task": "Trace run_native fallback triggers",
+            "budget_tokens": 350,
+            "passthrough_below_tokens": 0,
+            "branch_guards": False,
+        }
+    )
+    assert explicit_off["ok"] is True
+    assert "# guards:" not in explicit_off["packet"]
+
+    auto_off = srv.tool_prism_packet(
+        {
+            "paths": ["engine.py"],
+            "task": "Summarize helper_sum signature",
+            "budget_tokens": 350,
+            "passthrough_below_tokens": 0,
+        }
+    )
+    assert auto_off["ok"] is True
+    assert "# guards:" not in auto_off["packet"]
+
+    explicit_on = srv.tool_prism_packet(
+        {
+            "paths": ["engine.py"],
+            "task": "Summarize helper_sum signature",
+            "budget_tokens": 350,
+            "passthrough_below_tokens": 0,
+            "branch_guards": True,
+        }
+    )
+    assert explicit_on["ok"] is True
+    assert "# guards: L4(if lib is None)" in explicit_on["packet"]
+
+    # 3. Blind mode never leaks guard identifiers; non-boolean branch_guards fails closed
+    blind_pkt = srv.tool_prism_packet(
+        {
+            "paths": ["engine.py"],
+            "task": "Trace run_native fallback triggers",
+            "budget_tokens": 350,
+            "passthrough_below_tokens": 0,
+            "blind": True,
+            "branch_guards": True,
+        }
+    )
+    assert blind_pkt["ok"] is True
+    assert "# guards:" not in blind_pkt["packet"]
+    assert "PRISM_OK" not in blind_pkt["packet"]
+
+    with pytest.raises(ValueError, match="branch_guards"):
+        srv.tool_prism_packet(
+            {
+                "paths": ["engine.py"],
+                "task": "Trace fallback",
+                "branch_guards": "yes",
+            }
+        )
+
+    # 4. Real Wave 1-4 4-file corpus @ budget_tokens=4000 emits concrete `# guards: L...` on key dispatch/fallback functions
+    repo_root = Path(__file__).resolve().parents[1]
+    srv_repo = PrismMCPServer(allowed_roots=[str(repo_root)])
+    paths = ["prism/cli.py", "prism/eidophone.py", "prism/skeleton.py", "prism/_native_loader.py"]
+    task = (
+        "Trace how native C++20 acceleration dispatches across run_repo_xray "
+        "(_init_xray_fused -> skeleton -> eidophone) and where fallback happens"
+    )
+    res = srv_repo.tool_prism_packet({"paths": paths, "task": task, "budget_tokens": 4000})
+    assert res["ok"] is True
+    assert res["packet_tokens"] <= 4000
+    pkt = res["packet"]
+    assert "[clipped to budget]" not in pkt
+    for sym in ("_init_xray_fused", "_load_once", "get_stage4_lib", "_extract_python_skeletons_from_fused"):
+        ln = next((line for line in pkt.splitlines() if f"::{sym} (" in line), "")
+        assert "# guards: L" in ln, f"Expected `# guards: L...` on {sym}, got: {ln!r}"
