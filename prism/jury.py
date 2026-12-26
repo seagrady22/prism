@@ -179,8 +179,20 @@ _PROVIDER_PREFIXES: frozenset[str] = frozenset(
     {"anthropic", "openai", "google", "xai", "meta", "deepseek", "mistral", "cohere"}
 )
 _TRAILING_VERSION_SEG_RX = re.compile(
-    r"(?:-(?:\d+(?:\.\d+)*|preview|latest|beta|alpha|exp|rc\d*|[0-9]{6,8}))+$",
+    r"(?:-(?:v?\d+(?:\.\d+)*|preview|latest|beta|alpha|exp|rc\d*|[0-9]{6,8}))+$",
     re.IGNORECASE,
+)
+_VERSION_TOKEN_RX = re.compile(
+    r"^(?:v?\d+(?:\.\d+)*|preview|latest|beta|alpha|exp|rc\d*|[0-9]{6,8})$",
+    re.IGNORECASE,
+)
+_GEMINI_ELEMENT_FAMILIES: Mapping[str, str] = MappingProxyType(
+    {
+        "neon": "gemini-4-neon",
+        "carbon": "gemini-4-carbon",
+        "hydrogen": "gemini-4-hydrogen",
+        "helium": "gemini-helium",
+    }
 )
 
 _STRICTNESS_SCORE: Mapping[str, float] = MappingProxyType(
@@ -884,11 +896,18 @@ def infer_model_family(
 ) -> str:
     """Infer a canonical model-family prefix (e.g. 'claude-opus', 'gemini-4-neon', 'codex', 'gpt')."""
     if family_map is not None and candidate_id in family_map:
-        override = str(family_map[candidate_id]).strip().lower()
-        if override:
-            return override
-    if default_family is not None and str(default_family).strip():
-        return str(default_family).strip().lower()
+        raw_ov = family_map[candidate_id]
+        if not isinstance(raw_ov, str) or not raw_ov.strip():
+            raise ValueError(
+                f"family_map[{candidate_id!r}] must be a non-empty string, got {raw_ov!r}"
+            )
+        return raw_ov.strip().lower()
+    if default_family is not None:
+        if not isinstance(default_family, str) or not default_family.strip():
+            raise ValueError(
+                f"model_family[{candidate_id!r}] must be a non-empty string, got {default_family!r}"
+            )
+        return default_family.strip().lower()
 
     raw = (candidate_id or "").strip().lower()
     if not raw:
@@ -913,16 +932,26 @@ def infer_model_family(
     # Normalize separators for canonical family detection on hyphenated/model-style IDs
     dash_stem = re.sub(r"[:/@\s]+", "-", stem)
     tokens = [t for t in re.split(r"[-_]+", dash_stem) if t]
+    non_ver = [t for t in tokens if not _VERSION_TOKEN_RX.match(t)]
 
-    # Canonical well-known model families
+    # Canonical well-known model families (including Claude 3.x/4.x + shorthand aliases
+    # and Gemini element codenames like neon/carbon/helium/hydrogen).
     if "codex" in tokens:
         return "codex"
-    if len(tokens) >= 2 and tokens[0] == "claude" and tokens[1] in ("opus", "sonnet", "haiku"):
-        return f"claude-{tokens[1]}"
+    if tokens and tokens[0] == "claude":
+        for tier in ("opus", "sonnet", "haiku"):
+            if tier in tokens:
+                return f"claude-{tier}"
+    if len(non_ver) == 1 and non_ver[0] in ("opus", "sonnet", "haiku"):
+        return f"claude-{non_ver[0]}"
+    if len(non_ver) == 2 and non_ver[0] == "gemini" and non_ver[1] in _GEMINI_ELEMENT_FAMILIES:
+        return _GEMINI_ELEMENT_FAMILIES[non_ver[1]]
+    if len(non_ver) == 1 and non_ver[0] in _GEMINI_ELEMENT_FAMILIES:
+        return _GEMINI_ELEMENT_FAMILIES[non_ver[0]]
     if tokens and tokens[0] == "gpt":
         return "gpt"
 
-    # For hyphenated model IDs, strip trailing numeric/preview version segments (e.g. '-4-6', '-5.4', '-20250514')
+    # For hyphenated model IDs, strip trailing numeric/preview version segments (e.g. '-4-6', '-v2', '-5.4', '-20250514')
     # while preserving distinct underscore synthetic IDs like 'agent_0', 'agent_1'.
     if "-" in dash_stem:
         stripped = _TRAILING_VERSION_SEG_RX.sub("", dash_stem).rstrip("-")
@@ -964,7 +993,7 @@ class JurorFingerprint:
             if any(v != 0.0 for v in s11_vals):
                 s11 = _l2_normalize(s11_vals)
             elif len(self.spectrum_12_vec) == len(_POLES_12):
-                s11 = _l2_normalize(self.spectrum_12_vec[1:])
+                s11 = _l2_normalize([self.spectrum_12_vec[i] for i, p in enumerate(_POLES_12) if p != "ENT"])
             else:
                 s11 = tuple(0.0 for _ in SPECTRUM_11_POLES)
             object.__setattr__(self, "spectrum_11_vec", s11)
@@ -1075,11 +1104,12 @@ def extract_juror_fingerprint(
         if effort_tier is not None
         else None
     )
-    norm_family = (
-        str(model_family).strip().lower()
-        if (model_family is not None and str(model_family).strip())
-        else None
-    )
+    if model_family is None:
+        norm_family = None
+    elif not isinstance(model_family, str) or not model_family.strip():
+        raise ValueError(f"model_family must be a non-empty string, got {model_family!r}")
+    else:
+        norm_family = model_family.strip().lower()
 
     rationales_text = "\n".join(parsed.rationales)
     raw_clean = _strip_echoed_probe_prompt(parsed.raw_text or "", parsed.probe_id)
@@ -1676,12 +1706,19 @@ def _greedy_gram_schmidt_select(
         ),
     )
     seeds: list[int] = [seed_order[0]]
+    used_seed_fams: set[str] = {families[seed_order[0]]} if families is not None else set()
     while len(seeds) < min(max_starts, len(non_centroid)):
         nxt = min(
             (i for i in non_centroid if i not in seeds),
-            key=lambda i: (round(max(abs(gram_full[i][s]) for s in seeds), 12), cand_ids[i]),
+            key=lambda i: (
+                0 if (max_per_family is not None and families is not None and families[i] not in used_seed_fams) else 1,
+                round(max(abs(gram_full[i][s]) for s in seeds), 12),
+                cand_ids[i],
+            ),
         )
         seeds.append(nxt)
+        if families is not None:
+            used_seed_fams.add(families[nxt])
 
     evals = m
     overall_best_sub: tuple[int, ...] | None = None
@@ -2344,15 +2381,18 @@ def assign_with_the_grain_seats(
             raise ValueError(f"duplicate seat_id {s.seat_id!r} in seat_specs")
         seen_seat_ids.add(s.seat_id)
 
-    phase_lookup: dict[str, float] = {}
-    if selection_report is not None:
-        for cid, deg in selection_report.natural_phase_deg.items():
-            phase_lookup[str(cid)] = float(deg) % 360.0
+    explicit_phase_lookup: dict[str, float] = {}
     if natural_phase_deg is not None:
         for cid, deg in natural_phase_deg.items():
-            phase_lookup[str(cid)] = require_finite_float(deg, label=f"natural_phase_deg[{cid!r}]") % 360.0
+            explicit_phase_lookup[str(cid)] = require_finite_float(deg, label=f"natural_phase_deg[{cid!r}]") % 360.0
+
+    sel_phase_lookup: dict[str, float] = {}
+    if selection_report is not None:
+        for cid, deg in selection_report.natural_phase_deg.items():
+            sel_phase_lookup[str(cid)] = float(deg) % 360.0
 
     profiles: list[_JurorSeatProfile] = []
+    pca_phase_by_idx: dict[int, float] = {}
     seen_jids: set[str] = set()
     for j in jurors:
         cid_hint = (
@@ -2362,11 +2402,14 @@ def assign_with_the_grain_seats(
             if isinstance(j, Mapping)
             else ""
         )
-        p_ov = phase_lookup.get(cid_hint)
+        p_ov = explicit_phase_lookup.get(cid_hint)
         prof = _extract_seat_profile(j, phase_override=p_ov)
         if prof.candidate_id in seen_jids:
             raise ValueError(f"duplicate candidate_id {prof.candidate_id!r} in jurors")
         seen_jids.add(prof.candidate_id)
+        idx = len(profiles)
+        if prof.natural_phase_deg is None and prof.candidate_id in sel_phase_lookup:
+            pca_phase_by_idx[idx] = sel_phase_lookup[prof.candidate_id]
         profiles.append(prof)
 
     n_j = len(profiles)
@@ -2383,6 +2426,48 @@ def assign_with_the_grain_seats(
             unassigned_juror_ids=tuple(p.candidate_id for p in profiles),
             unassigned_seat_ids=tuple(s.seat_id for s in seats),
         )
+
+    # PCA eigenvectors in `selection_report.natural_phase_deg` are defined only up to an
+    # arbitrary global O(2) rotation/reflection. Gauge-fix them onto the canonical seat dial
+    # via 2D O(2) Procrustes alignment against each juror's behavioral anchor angle so seat
+    # assignment is strictly invariant to arbitrary PCA sign flips and rotations.
+    if pca_phase_by_idx:
+        anchor_indices: list[int] = []
+        anchor_degs: list[float] = []
+        pca_raw_degs: list[float] = []
+        for idx, raw_deg in pca_phase_by_idx.items():
+            vx = 0.0
+            vy = 0.0
+            for seat in seats:
+                _sc, comps, _rat = _seat_affinity(profiles[idx], seat)
+                beh = 0.50 * comps["risk"] + 0.20 * comps["move"] + 0.15 * comps["strictness"]
+                rad = math.radians(seat.angle_deg)
+                vx += beh * math.cos(rad)
+                vy += beh * math.sin(rad)
+            if math.hypot(vx, vy) > 1e-9:
+                anchor_indices.append(idx)
+                anchor_degs.append(math.degrees(math.atan2(vy, vx)) % 360.0)
+                pca_raw_degs.append(raw_deg)
+        if (
+            len(anchor_indices) >= 2
+            and max(_circular_abs_diff_deg(anchor_degs[0], a) for a in anchor_degs[1:]) > 1e-3
+            and max(_circular_abs_diff_deg(pca_raw_degs[0], p) for p in pca_raw_degs[1:]) > 1e-3
+        ):
+            _mae, rot_deg, reflected, _aligned, _errs = _procrustes_align_phases_2d(
+                anchor_degs, pca_raw_degs
+            )
+            sign = -1.0 if reflected else 1.0
+            for idx, raw_deg in pca_phase_by_idx.items():
+                p_old = profiles[idx]
+                profiles[idx] = _JurorSeatProfile(
+                    candidate_id=p_old.candidate_id,
+                    primary_risk=p_old.primary_risk,
+                    secondary_risk=p_old.secondary_risk,
+                    first_move=p_old.first_move,
+                    second_move=p_old.second_move,
+                    strictness=p_old.strictness,
+                    natural_phase_deg=(sign * raw_deg + rot_deg) % 360.0,
+                )
 
     # Compute full affinity matrix [j_idx][s_idx]
     scores_mat: list[list[float]] = []

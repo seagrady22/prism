@@ -2611,17 +2611,27 @@ def extract_branch_guards(
         (ast.Try, getattr(ast, "TryStar")) if hasattr(ast, "TryStar") else (ast.Try,)
     )
     match_type: type[ast.AST] | None = getattr(ast, "Match", None)
+    cf_types: tuple[type[ast.AST], ...] = (
+        ast.If,
+        ast.With,
+        ast.AsyncWith,
+        ast.For,
+        ast.AsyncFor,
+        ast.While,
+        *try_types,
+        *((match_type,) if match_type is not None else ()),
+    )
     max_len = 28
 
-    def _compact(raw: str) -> str:
+    def _compact(raw: str, *, limit: int = max_len) -> str:
         s = " ".join(raw.split()).strip()
-        if len(s) <= max_len:
+        if len(s) <= limit:
             return s
         for sep in (" or ", " and "):
             pos = s.find(sep)
-            if 4 <= pos <= max_len - len(sep) - 3:
+            if 4 <= pos <= limit - len(sep) - 3:
                 return s[: pos + len(sep)] + "..."
-        return s[: max(1, max_len - 3)].rstrip() + "..."
+        return s[: max(1, limit - 3)].rstrip() + "..."
 
     def _is_sentinel(expr: ast.expr | None) -> bool:
         if expr is None:
@@ -2660,61 +2670,85 @@ def extract_branch_guards(
                 has_op = True
         return min(3.6, 1.2 * h_hits) + min(1.8, 0.6 * g_hits), (h_hits > 0 or g_hits > 0 or has_op)
 
-    def _inspect_body(stmts: Sequence[ast.stmt]) -> tuple[str | None, float]:
+    def _inspect_body(
+        stmts: Sequence[ast.stmt],
+        *,
+        direct_only: bool = False,
+    ) -> tuple[str | None, float, ast.stmt | None]:
         best_kind: str | None = None
         best_score = 0.0
+        best_stmt: ast.stmt | None = None
 
-        def _visit(block: Sequence[ast.stmt], *, in_loop: bool) -> None:
-            nonlocal best_kind, best_score
+        def _visit(block: Sequence[ast.stmt], *, in_loop: bool, nested_branch: bool) -> None:
+            nonlocal best_kind, best_score, best_stmt
             for st in block:
                 if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     continue
                 if isinstance(st, ast.Return):
-                    if _is_sentinel(st.value):
-                        if 5.0 > best_score:
-                            best_kind, best_score = "return_sentinel", 5.0
-                    elif 4.0 > best_score:
-                        best_kind, best_score = "return", 4.0
+                    if not nested_branch:
+                        if _is_sentinel(st.value):
+                            if 5.0 > best_score:
+                                best_kind, best_score, best_stmt = "return_sentinel", 5.0, st
+                        elif 4.0 > best_score:
+                            best_kind, best_score, best_stmt = "return", 4.0, st
                     continue
                 if isinstance(st, ast.Raise):
-                    if 4.6 > best_score:
-                        best_kind, best_score = "raise", 4.6
+                    if not nested_branch and 4.6 > best_score:
+                        best_kind, best_score, best_stmt = "raise", 4.6, st
                     continue
                 if isinstance(st, (ast.Continue, ast.Break)):
-                    if not in_loop and 2.6 > best_score:
-                        best_kind, best_score = "loop_exit", 2.6
+                    if not in_loop and not nested_branch and 2.6 > best_score:
+                        best_kind, best_score, best_stmt = "loop_exit", 2.6, st
                     continue
                 if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
                     callee = _safe_unparse(st.value.func).lower()
                     if any(h in callee for h in call_hints) and 3.8 > best_score:
-                        best_kind, best_score = "alt_call", 3.8
+                        best_kind, best_score, best_stmt = "alt_call", 3.8, st
                 elif isinstance(st, ast.Assign):
                     if isinstance(st.value, ast.Call):
                         callee = _safe_unparse(st.value.func).lower()
                         if any(h in callee for h in call_hints) and 3.8 > best_score:
-                            best_kind, best_score = "alt_call", 3.8
-                    elif _is_sentinel(st.value) and 3.0 > best_score:
-                        best_kind, best_score = "alt_assign", 3.0
-                elif isinstance(st, ast.If):
-                    _visit(st.body, in_loop=in_loop)
-                    _visit(st.orelse, in_loop=in_loop)
+                            best_kind, best_score, best_stmt = "alt_call", 3.8, st
+                    elif not nested_branch and _is_sentinel(st.value) and 3.0 > best_score:
+                        best_kind, best_score, best_stmt = "alt_assign", 3.0, st
                 elif isinstance(st, (ast.With, ast.AsyncWith)):
-                    _visit(st.body, in_loop=in_loop)
-                elif isinstance(st, try_types):
-                    _visit(st.body, in_loop=in_loop)
-                    for h in st.handlers:
-                        _visit(h.body, in_loop=in_loop)
-                    _visit(st.orelse, in_loop=in_loop)
-                    _visit(st.finalbody, in_loop=in_loop)
-                elif isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
-                    _visit(st.body, in_loop=True)
-                    _visit(st.orelse, in_loop=in_loop)
-                elif match_type is not None and isinstance(st, match_type):
-                    for case in getattr(st, "cases", ()):
-                        _visit(case.body, in_loop=in_loop)
+                    _visit(st.body, in_loop=in_loop, nested_branch=nested_branch)
+                elif not direct_only:
+                    if isinstance(st, ast.If):
+                        _visit(st.body, in_loop=in_loop, nested_branch=True)
+                        _visit(st.orelse, in_loop=in_loop, nested_branch=True)
+                    elif isinstance(st, try_types):
+                        _visit(st.body, in_loop=in_loop, nested_branch=True)
+                        for h in st.handlers:
+                            _visit(h.body, in_loop=in_loop, nested_branch=True)
+                        _visit(st.orelse, in_loop=in_loop, nested_branch=True)
+                        _visit(st.finalbody, in_loop=in_loop, nested_branch=True)
+                    elif isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
+                        _visit(st.body, in_loop=True, nested_branch=True)
+                        _visit(st.orelse, in_loop=in_loop, nested_branch=True)
+                    elif match_type is not None and isinstance(st, match_type):
+                        for case in getattr(st, "cases", ()):
+                            _visit(case.body, in_loop=in_loop, nested_branch=True)
 
-        _visit(stmts, in_loop=False)
-        return best_kind, best_score
+        _visit(stmts, in_loop=False, nested_branch=False)
+        return best_kind, best_score, best_stmt
+
+    def _format_else_exit_label(exit_stmt: ast.stmt | None) -> str:
+        if isinstance(exit_stmt, ast.Return):
+            if exit_stmt.value is None:
+                return "else: return"
+            val_node = exit_stmt.value.func if isinstance(exit_stmt.value, ast.Call) else exit_stmt.value
+            val_txt = " ".join(_safe_unparse(val_node).split()).strip()
+            if isinstance(exit_stmt.value, ast.Call) and val_txt:
+                val_txt += "()"
+            return f"else: {_compact(f'return {val_txt}', limit=max_len - 6)}" if val_txt else "else: return"
+        if isinstance(exit_stmt, ast.Raise):
+            if exit_stmt.exc is None:
+                return "else: raise"
+            exc_node = exit_stmt.exc.func if isinstance(exit_stmt.exc, ast.Call) else exit_stmt.exc
+            exc_txt = " ".join(_safe_unparse(exc_node).split()).strip()
+            return f"else: {_compact(f'raise {exc_txt}', limit=max_len - 6)}" if exc_txt else "else: raise"
+        return "else: exit"
 
     def _collect_fn(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[int, str], ...]:
         candidates: list[tuple[float, int, str]] = []
@@ -2725,11 +2759,13 @@ def extract_branch_guards(
                     continue
                 if isinstance(st, ast.If):
                     raw_cond = " ".join(_safe_unparse(st.test).split()).strip()
-                    is_direct_exit = False
-                    if raw_cond and raw_cond != "TYPE_CHECKING" and not _is_main_guard(st.test):
-                        action_kind, action_score = _inspect_body(st.body)
+                    action_kind: str | None = None
+                    cond_score = 0.0
+                    is_guarded_if = bool(raw_cond and raw_cond != "TYPE_CHECKING" and not _is_main_guard(st.test))
+                    if is_guarded_if:
+                        action_kind, action_score, _ = _inspect_body(st.body)
+                        cond_score, has_signal = _cond_signal(st.test, raw_cond)
                         if action_kind is not None:
-                            cond_score, has_signal = _cond_signal(st.test, raw_cond)
                             if (
                                 action_kind in ("return_sentinel", "return", "raise", "loop_exit")
                                 or (action_kind == "alt_call" and has_signal)
@@ -2739,15 +2775,22 @@ def extract_branch_guards(
                                 compact = _compact(raw_cond)
                                 concise_bonus = 0.4 if len(raw_cond) <= max_len else 0.0
                                 candidates.append((action_score + cond_score + depth_bonus + concise_bonus, int(st.lineno), f"if {compact}"))
-                                if action_kind in ("return_sentinel", "raise") and isinstance(st.body[-1], (ast.Return, ast.Raise)):
-                                    is_direct_exit = True
-                    if not is_direct_exit and not (
-                        len(st.body) == 1 and isinstance(st.body[0], (ast.Return, ast.Raise, ast.Continue, ast.Break))
-                    ):
+                    if any(isinstance(child, cf_types) for child in st.body):
                         _walk_block(st.body, depth + 1)
                     if len(st.orelse) == 1 and isinstance(st.orelse[0], ast.If):
                         _walk_block(st.orelse, depth)
-                    else:
+                    elif st.orelse:
+                        if is_guarded_if:
+                            else_kind, else_score, else_stmt = _inspect_body(st.orelse, direct_only=True)
+                            if (
+                                else_kind in ("return_sentinel", "raise")
+                                or (else_kind == "return" and action_kind is None)
+                            ) and else_stmt is not None:
+                                depth_bonus = 0.8 if depth == 0 else (0.4 if depth == 1 else 0.0)
+                                else_lbl = _format_else_exit_label(else_stmt)
+                                candidates.append(
+                                    (else_score + 0.5 * cond_score + depth_bonus, int(else_stmt.lineno), else_lbl)
+                                )
                         _walk_block(st.orelse, depth + 1)
                 elif isinstance(st, try_types):
                     _walk_block(st.body, depth)
@@ -2821,15 +2864,17 @@ def extract_branch_guards(
     out: dict[str, tuple[tuple[int, str], ...]] = {}
     for ev in callables:
         ev_short = _seam_short_name(ev).rsplit(".", 1)[-1]
-        matched_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        exact_match: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        fallback_match: ast.FunctionDef | ast.AsyncFunctionDef | None = None
         for node in fn_nodes:
             end_ln = getattr(node, "end_lineno", None) or node.lineno
             if ev.start_line <= node.lineno <= ev.end_line and end_ln <= ev.end_line:
                 if node.name == ev_short:
-                    if matched_node is None or node.lineno < matched_node.lineno:
-                        matched_node = node
-                elif matched_node is None:
-                    matched_node = node
+                    if exact_match is None or node.lineno < exact_match.lineno:
+                        exact_match = node
+                elif fallback_match is None or node.lineno < fallback_match.lineno:
+                    fallback_match = node
+        matched_node = exact_match if exact_match is not None else fallback_match
         if matched_node is None:
             continue
         guards = _collect_fn(matched_node)

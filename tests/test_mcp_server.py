@@ -2448,3 +2448,26 @@ def test_v025_packet_branch_guards_auto_explicit_blind_schema_and_t4_corpus(tmp_
     for sym in ("_init_xray_fused", "_load_once", "get_stage4_lib", "_extract_python_skeletons_from_fused"):
         ln = next((line for line in pkt.splitlines() if f"::{sym} (" in line), "")
         assert "# guards: L" in ln, f"Expected `# guards: L...` on {sym}, got: {ln!r}"
+
+    # 5. Explicit branch_guards=True on a zero-hit generic task still emits guards (never silently drops to 0)
+    res_zero = srv_repo.tool_prism_packet(
+        {"paths": paths, "task": "zzzzqqqqxxxx", "budget_tokens": 2000, "branch_guards": True}
+    )
+    assert res_zero["ok"] is True
+    assert res_zero["packet_tokens"] <= 2000
+    assert "[clipped to budget]" not in res_zero["packet"]
+    assert any("# guards: L" in ln for ln in res_zero["packet"].splitlines())
+
+    # 6. Tight budgets stay strictly within budget (and >= 600 stays clipped=False)
+    res_300 = srv_repo.tool_prism_packet(
+        {"paths": paths, "task": task, "budget_tokens": 300, "branch_guards": True}
+    )
+    assert res_300["ok"] is True
+    assert res_300["packet_tokens"] <= 300
+    for tight_b in (600, 1200, 2000):
+        res_tight = srv_repo.tool_prism_packet(
+            {"paths": paths, "task": task, "budget_tokens": tight_b, "branch_guards": True}
+        )
+        assert res_tight["ok"] is True
+        assert res_tight["packet_tokens"] <= tight_b
+        assert "[clipped to budget]" not in res_tight["packet"]

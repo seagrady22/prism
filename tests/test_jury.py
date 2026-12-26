@@ -1433,3 +1433,92 @@ def test_honest_procrustes_permutation_null_and_recalibrated_probe_a():
     # vs_null improvement on unrelated noise stays close to 0 (no fake +25 deg gain!)
     assert abs(rep_rand.procrustes_improvement_vs_null_deg) < 20.0
 
+
+def test_family_unification_skewed_greedy_and_o2_invariant_seat_alignment():
+    from types import MappingProxyType
+    from prism.jury import JurySelectionReport
+
+    # 1. Claude 3.x/4.x + shorthand aliases + Gemini element codenames unify cleanly without false collisions
+    assert infer_model_family("opus-low") == "claude-opus"
+    assert infer_model_family("claude-3-opus-20240229-high") == "claude-opus"
+    assert infer_model_family("sonnet-medium") == "claude-sonnet"
+    assert infer_model_family("claude-3-5-sonnet-20241022-high") == "claude-sonnet"
+    assert infer_model_family("claude-3-7-sonnet-high") == "claude-sonnet"
+    assert infer_model_family("haiku-low") == "claude-haiku"
+    assert infer_model_family("claude-3-5-haiku-20241022") == "claude-haiku"
+    assert infer_model_family("neon-low") == "gemini-4-neon"
+    assert infer_model_family("gemini-4-neon-v2-high") == "gemini-4-neon"
+    assert infer_model_family("helium-low") == "gemini-helium"
+    assert infer_model_family("gemini-4-helium-high") == "gemini-helium"
+    assert infer_model_family("carbon-high") == "gemini-4-carbon"
+    assert infer_model_family("hydrogen-high") == "gemini-4-hydrogen"
+    assert infer_model_family("opus_custom_agent") == "opus_custom_agent"
+
+    with pytest.raises(ValueError, match="family_map"):
+        infer_model_family("m1", {"m1": ""})
+    with pytest.raises(ValueError, match="model_family"):
+        extract_juror_fingerprint(parse_voir_dire_response("A", _make_response("A")), model_family=123)  # type: ignore[arg-type]
+
+    # 2. Mixed shorthand + full model IDs respect max_per_family=1, and skewed 16+3 pool matches exact optimum
+    rng = random.Random(123)
+    skewed = [_synth_fp(f"claude-opus-4-{i}-high", [rng.gauss(0.0, 1.0) for _ in range(24)]) for i in range(15)]
+    skewed.append(_synth_fp("opus-xhigh", [rng.gauss(0.0, 1.0) for _ in range(24)]))
+    for nm in ("codex-5-3-high", "neon-high", "gpt-5.4-xhigh"):
+        skewed.append(_synth_fp(nm, [rng.gauss(0.0, 1.0) for _ in range(24)]))
+    rep_ex = select_orthogonal_jury(skewed, k=4, max_per_family=1, exhaustive_limit=100000)
+    rep_gr = select_orthogonal_jury(skewed, k=4, max_per_family=1, exhaustive_limit=1)
+    assert rep_gr.search_mode == "greedy_gram_schmidt"
+    assert rep_gr.selected_family_counts.get("claude-opus", 0) == 1
+    assert all(c <= 1 for c in rep_gr.selected_family_counts.values())
+    assert math.isclose(rep_gr.selected_gram_det, rep_ex.selected_gram_det, rel_tol=1e-6)
+
+    # 3. assign_with_the_grain_seats with selection_report is strictly invariant to arbitrary O(2) PCA rotations & reflections
+    j1 = {"candidate_id": "j1", "primary_risk": "SECURITY", "secondary_risk": "STATE_INVARIANT", "first_move": "REPRO_TEST", "strictness": 1.0}
+    j2 = {"candidate_id": "j2", "primary_risk": "SECURITY", "secondary_risk": "STATE_INVARIANT", "first_move": "REPRO_TEST", "strictness": 0.5}
+    j3 = {"candidate_id": "j3", "primary_risk": "ERGONOMICS", "secondary_risk": "PERFORMANCE", "first_move": "MAP_GRAPH", "strictness": -0.5}
+    j4 = {"candidate_id": "j4", "primary_risk": "PERFORMANCE", "secondary_risk": "ERGONOMICS", "first_move": "MAP_GRAPH", "strictness": 0.0}
+
+    def _fake_sel(phases: dict[str, float]) -> JurySelectionReport:
+        return JurySelectionReport(
+            channel="fused",
+            requested_k=4,
+            selected_ids=("j1", "j2", "j3", "j4"),
+            qualified_ids=("j1", "j2", "j3", "j4"),
+            disqualified=(),
+            collinear_centroid_ids=(),
+            search_mode="exhaustive",
+            combinations_evaluated=1,
+            selected_gram_det=1.0,
+            max_abs_offdiag_cos=0.0,
+            pairwise_cosines=MappingProxyType({}),
+            effective_rank=3.0,
+            eigenvalues=(1.0, 1.0, 1.0),
+            natural_phase_deg=MappingProxyType(phases),
+            selected_phases_deg=MappingProxyType(phases),
+            angular_spread_score=1.0,
+            pool_diversity_warning=None,
+        )
+
+    base_phases = {"j3": 0.0, "j1": 90.0, "j2": 180.0, "j4": 270.0}
+    r0 = assign_with_the_grain_seats([j1, j2, j3, j4], selection_report=_fake_sel(base_phases))
+    seats0 = {a.angle_deg: a.candidate_id for a in r0.assignments}
+    assert seats0 == {0.0: "j3", 90.0: "j1", 180.0: "j2", 270.0: "j4"}
+
+    for delta in (37.0, 90.0, 180.0, 251.5):
+        rot_p = {k: (v + delta) % 360.0 for k, v in base_phases.items()}
+        refl_p = {k: (-v + delta) % 360.0 for k, v in base_phases.items()}
+        r_rot = assign_with_the_grain_seats([j1, j2, j3, j4], selection_report=_fake_sel(rot_p))
+        r_refl = assign_with_the_grain_seats([j1, j2, j3, j4], selection_report=_fake_sel(refl_p))
+        assert {a.angle_deg: a.candidate_id for a in r_rot.assignments} == seats0
+        assert {a.angle_deg: a.candidate_id for a in r_refl.assignments} == seats0
+        assert math.isclose(r_rot.total_affinity, r0.total_affinity, abs_tol=1e-9)
+        assert math.isclose(r_refl.total_affinity, r0.total_affinity, abs_tol=1e-9)
+
+    # Explicit natural_phase_deg stays unrotated and overrides selection_report
+    r_exp = assign_with_the_grain_seats(
+        [j1, j2, j3, j4],
+        selection_report=_fake_sel(base_phases),
+        natural_phase_deg={"j1": 270.0},
+    )
+    assert math.isclose(r_exp.affinity_matrix["j1"]["security_boundary"], 0.50 + 0.15 + 0.15 + 0.0, abs_tol=1e-9)
+

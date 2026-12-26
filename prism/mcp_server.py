@@ -805,7 +805,10 @@ def _select_packet_branch_guards(
         return None
 
     ev_by_id = {ev.event_id: ev for ev in skel_events}
-    guard_tok_cap = max(180, int(skel_body_budget * 0.11))
+    guard_tok_cap = min(
+        max(48, int(skel_body_budget * 0.25)),
+        max(180, int(skel_body_budget * 0.11)),
+    )
 
     def _guard_cost(eid: str, g_list: Sequence[tuple[int, str]]) -> int:
         ev_o = ev_by_id.get(eid)
@@ -865,7 +868,7 @@ def _select_packet_branch_guards(
 
     max_rel = max(rel_sym.values(), default=0.0)
     _sig_rx = re.compile(
-        r"\b(?:except|none|lib|disabled|fallback|err|error|status|st|ok|abi|prism_ok|fail|native|is_file|exists|hasattr)\b|!=",
+        r"\b(?:except|raise|none|lib|disabled|fallback|err|error|status|st|ok|abi|prism_ok|fail|native|is_file|exists|hasattr)\b|!=|\belse:",
         re.IGNORECASE,
     )
 
@@ -913,6 +916,40 @@ def _select_packet_branch_guards(
         if used_tok + cost <= guard_tok_cap:
             selected[eid] = g_slice
             used_tok += cost
+    if not selected:
+        # Fallback when task has zero lexical symbol hits (e.g. explicit `branch_guards=True`
+        # on a generic task): surface the highest-signal hubs/guards within `guard_tok_cap`.
+        global_in: Counter[str] = Counter()
+        global_cross: Counter[str] = Counter()
+        for src_id, dsts in directed_call_edges.items():
+            src_ev = ev_by_id.get(src_id)
+            src_path = src_ev.path if src_ev is not None else ""
+            for d in dsts:
+                if d != src_id and d in ev_by_id:
+                    global_in[d] += 1
+                    if src_path and ev_by_id[d].path != src_path:
+                        global_cross[d] += 1
+        fallback_ranked = sorted(
+            raw_guards.keys(),
+            key=lambda eid: (
+                -round(
+                    3.0 * _guard_signal_density(raw_guards[eid])
+                    + 2.0 * min(1.0, (global_in[eid] + 1.5 * global_cross[eid]) / 6.0),
+                    4,
+                ),
+                -len(raw_guards[eid]),
+                eid,
+            ),
+        )
+        for eid in fallback_ranked:
+            g_slice = tuple(raw_guards[eid][:3])
+            cost = _guard_cost(eid, g_slice)
+            if used_tok + cost > guard_tok_cap and len(g_slice) > 2:
+                g_slice = g_slice[:2]
+                cost = _guard_cost(eid, g_slice)
+            if used_tok + cost <= guard_tok_cap:
+                selected[eid] = g_slice
+                used_tok += cost
     return selected or None
 
 
@@ -2412,14 +2449,6 @@ class PrismMCPServer:
         blind_mode = arguments.get("blind", False)
         if not isinstance(blind_mode, bool):
             raise ValueError("'blind' must be a boolean.")
-
-        raw_branch_guards = arguments.get("branch_guards")
-        if raw_branch_guards is None:
-            branch_guards_enabled = bool(_BRANCH_GUARD_TASK_RX.search(task))
-        elif isinstance(raw_branch_guards, bool):
-            branch_guards_enabled = raw_branch_guards
-        else:
-            raise ValueError("'branch_guards' must be a boolean.")
 
         (
             files,

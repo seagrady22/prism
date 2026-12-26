@@ -1231,3 +1231,65 @@ def test_extract_branch_guards_and_render_skeleton_integration() -> None:
     bcj_stub = next(ln for ln in bcj_out.splitlines() if "::dispatch_native:" in ln)
     assert "# guards: (if lib is None or ...), (if not items)" in bcj_stub
     assert "L4(" not in bcj_stub
+
+
+def test_extract_branch_guards_nested_compound_if_and_else_fallbacks() -> None:
+    """Compound `if` ending in `return` must NOT swallow inner guards/excepts, and `else:` fallbacks are extracted."""
+    from prism.skeleton import extract_branch_guards
+
+    src = (
+        "PRISM_OK = 0\n"
+        "def dispatch_compound(lib, items):\n"
+        "    if lib is not None:\n"
+        "        st = lib.run(items)\n"
+        "        if st != PRISM_OK:\n"
+        "            return None\n"
+        "        return st\n"
+        "    return pure_fallback(items)\n\n"
+        "def try_inside_if(flag, lib):\n"
+        "    if flag:\n"
+        "        try:\n"
+        "            res = lib.call()\n"
+        "            if res != 0:\n"
+        "                return None\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        return res\n"
+        "    return None\n\n"
+        "def else_fallback(lib, x):\n"
+        "    if lib is not None:\n"
+        "        res = lib.run(x)\n"
+        "    else:\n"
+        "        return _py_fallback(x)\n"
+        "    return res\n\n"
+        "def else_raise(ok):\n"
+        "    if ok:\n"
+        "        val = 1\n"
+        "    else:\n"
+        "        raise RuntimeError('bad')\n"
+        "    return val\n"
+    )
+    evs = extract_skeleton(src, "pkg/compound.py")
+    gs = extract_branch_guards(src, evs, max_per_event=5)
+
+    disp_labels = [lbl for _, lbl in gs["pkg/compound.py::dispatch_compound"]]
+    assert "if st != PRISM_OK" in disp_labels
+
+    try_labels = [lbl for _, lbl in gs["pkg/compound.py::try_inside_if"]]
+    assert "if res != 0" in try_labels
+    assert "except OSError" in try_labels
+
+    assert gs["pkg/compound.py::else_fallback"] == ((25, "else: return _py_fallback()"),)
+    assert gs["pkg/compound.py::else_raise"] == ((32, "else: raise RuntimeError"),)
+
+    # Every label stays compact (<= 28 chars after optional 'if '/'except ' prefix)
+    for glist in gs.values():
+        for _ln, lbl in glist:
+            cond = lbl[3:] if lbl.startswith("if ") else (lbl[7:] if lbl.startswith("except ") else lbl)
+            assert len(cond) <= 28
+
+    # Lossless hydration round-trip remains 100% exact
+    spans = hydrate_spans(evs, {"pkg/compound.py": src}, ["pkg/compound.py::dispatch_compound"])
+    assert len(spans) == 1
+    assert "if st != PRISM_OK:" in spans[0].source
+    assert spans[0].source == "\n".join(src.splitlines()[1:8])
