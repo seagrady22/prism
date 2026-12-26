@@ -412,7 +412,7 @@ def strip_py_comments(src: str) -> str:
         return src
     try:
         spans: list[tuple[int, int, int]] = []
-        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        for tok in tokenize.generate_tokens(io.StringIO(src, newline=None).readline):
             if tok.type == tokenize.COMMENT:
                 spans.append((tok.start[0], tok.start[1], tok.end[1]))
         if not spans:
@@ -423,4 +423,4 @@ def strip_py_comments(src: str) -> str:
                 raw_lines[line_no - 1] = ln[:scol] + (" " * (ecol - scol)) + ln[ecol:]
         return "".join(raw_lines)
     except (tokenize.TokenError, IndentationError):
-        return re.sub(r"#[^\n]*", "", src)
+        return re.sub(r"#[^\r\n]*", lambda m: " " * len(m.group(0)), src)

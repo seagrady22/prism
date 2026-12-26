@@ -420,14 +420,14 @@ def _is_tailfree_single_atomic_group(pattern: str) -> bool:
 _UNANCHORED_RE_FUNCS = frozenset({"sub", "subn", "search", "match", "findall", "finditer", "split"})
 
 
-_NOQA_S506_RE = re.compile(r"#\s*noqa\s*:\s*[^#\n]*\bS506\b", re.IGNORECASE)
+_NOQA_S506_RE = re.compile(r"#[ \t]*noqa[ \t]*:[ \t]*[^#\r\n]*\bS506\b", re.IGNORECASE)
 
 
 def _comment_noqa_s506_lines(src: str) -> set[int]:
     """Return 1-based line numbers carrying `# noqa: S506` (exact rule token) inside a Python COMMENT token."""
     out: set[int] = set()
     try:
-        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        for tok in tokenize.generate_tokens(io.StringIO(src, newline=None).readline):
             if tok.type == tokenize.COMMENT and _NOQA_S506_RE.search(tok.string):
                 out.add(tok.start[0])
     except (tokenize.TokenError, IndentationError):

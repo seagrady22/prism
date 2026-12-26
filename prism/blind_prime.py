@@ -240,9 +240,9 @@ _PROSE_LEX_RX = re.compile(
 
 # 4. Python fallback (for truncated mid-block grains where tokenize raises IndentationError/TokenError)
 _PY_FALLBACK_LEX_RX = re.compile(
-    r"(?P<line_comment>#[^\n]*)"
+    r"(?P<line_comment>#[^\r\n]*)"
     r"|(?P<docstring>\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?''')"
-    r"|(?P<string>[rRuUbBfF]{0,2}(?:\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'))"
+    r"|(?P<string>[rRuUbBfF]{0,2}(?:\"(?:\\.|[^\"\\\r\n])*\"|'(?:\\.|[^'\\\r\n])*'))"
     r"|(?P<number>" + _NUM_LIT_RX + r")"
     r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)"
     r"|(?P<other>[^A-Za-z0-9_\"'#]+|#)"
@@ -397,8 +397,8 @@ def _alpha_normalize_python(
         forward[alias] = tok_str
         return alias
 
-    tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
-    lines = source.splitlines(keepends=True)
+    tokens = list(tokenize.generate_tokens(io.StringIO(source, newline=None).readline))
+    lines = split_source_lines(source, keepends=True)
     if not lines:
         return "", forward, reverse, 0
 
@@ -544,9 +544,11 @@ def _alpha_normalize_python(
             comments_stripped += 1
             continue
         if ttype == tokenize.STRING:
-            blinded_lit = _blind_fstring(tstr)
-            if blinded_lit != tstr:
-                edits.append((to_offset(start), to_offset(end), blinded_lit))
+            s_off, e_off = to_offset(start), to_offset(end)
+            raw_lit = source[s_off:e_off]
+            blinded_lit = _blind_fstring(raw_lit)
+            if blinded_lit != raw_lit:
+                edits.append((s_off, e_off, blinded_lit))
             expect_def_name = False
             prev_op = ""
             continue
@@ -591,7 +593,7 @@ def _alpha_normalize_python(
 
     if strip_comments:
         # Remove empty comment-only lines cleanly without collapsing code layout.
-        cleaned_lines = [ln.rstrip() for ln in out.splitlines()]
+        cleaned_lines = [ln.rstrip(" \t") for ln in split_source_lines(out)]
         out = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip("\n")
 
     return out, forward, reverse, comments_stripped
@@ -711,7 +713,7 @@ def _alpha_normalize_generic(
 
     out = "".join(out_parts)
     if strip_comments:
-        cleaned = [ln.rstrip() for ln in out.splitlines()]
+        cleaned = [ln.rstrip(" \t") for ln in split_source_lines(out)]
         out = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned)).strip("\n")
     return out, forward, reverse, comments_stripped
 
