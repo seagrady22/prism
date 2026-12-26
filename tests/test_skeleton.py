@@ -1267,7 +1267,16 @@ def test_extract_branch_guards_nested_compound_if_and_else_fallbacks() -> None:
         "        val = 1\n"
         "    else:\n"
         "        raise RuntimeError('bad')\n"
-        "    return val\n"
+        "    return val\n\n"
+        "def elif_vs_else_if(in_corpus, p_evs, fallback_ok):\n"
+        "    if not in_corpus:\n"
+        "        return None\n"
+        "    elif p_evs is not None:\n"
+        "        return None\n"
+        "    else:\n"
+        "        if not fallback_ok:\n"
+        "            return None\n"
+        "    return 1\n"
     )
     evs = extract_skeleton(src, "pkg/compound.py")
     gs = extract_branch_guards(src, evs, max_per_event=5)
@@ -1281,11 +1290,19 @@ def test_extract_branch_guards_nested_compound_if_and_else_fallbacks() -> None:
 
     assert gs["pkg/compound.py::else_fallback"] == ((25, "else: return _py_fallback()"),)
     assert gs["pkg/compound.py::else_raise"] == ((32, "else: raise RuntimeError"),)
+    assert gs["pkg/compound.py::elif_vs_else_if"] == (
+        (36, "if not in_corpus"),
+        (38, "elif p_evs is not None"),
+        (41, "if not fallback_ok"),
+    )
 
-    # Every label stays compact (<= 28 chars after optional 'if '/'except ' prefix)
+    # Every label stays compact (<= 28 chars after optional 'if '/'elif '/'except ' prefix)
     for glist in gs.values():
         for _ln, lbl in glist:
-            cond = lbl[3:] if lbl.startswith("if ") else (lbl[7:] if lbl.startswith("except ") else lbl)
+            cond = (
+                lbl[5:] if lbl.startswith("elif ")
+                else (lbl[3:] if lbl.startswith("if ") else (lbl[7:] if lbl.startswith("except ") else lbl))
+            )
             assert len(cond) <= 28
 
     # Lossless hydration round-trip remains 100% exact

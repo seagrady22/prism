@@ -1521,4 +1521,3 @@ def test_family_unification_skewed_greedy_and_o2_invariant_seat_alignment():
         natural_phase_deg={"j1": 270.0},
     )
     assert math.isclose(r_exp.affinity_matrix["j1"]["security_boundary"], 0.50 + 0.15 + 0.15 + 0.0, abs_tol=1e-9)
-

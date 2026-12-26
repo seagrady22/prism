@@ -2753,7 +2753,7 @@ def extract_branch_guards(
     def _collect_fn(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[int, str], ...]:
         candidates: list[tuple[float, int, str]] = []
 
-        def _walk_block(stmts: Sequence[ast.stmt], depth: int) -> None:
+        def _walk_block(stmts: Sequence[ast.stmt], depth: int, *, is_elif: bool = False) -> None:
             for st in stmts:
                 if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     continue
@@ -2774,11 +2774,12 @@ def extract_branch_guards(
                                 depth_bonus = 1.0 if depth == 0 else (0.5 if depth == 1 else 0.0)
                                 compact = _compact(raw_cond)
                                 concise_bonus = 0.4 if len(raw_cond) <= max_len else 0.0
-                                candidates.append((action_score + cond_score + depth_bonus + concise_bonus, int(st.lineno), f"if {compact}"))
+                                kw = "elif" if is_elif else "if"
+                                candidates.append((action_score + cond_score + depth_bonus + concise_bonus, int(st.lineno), f"{kw} {compact}"))
                     if any(isinstance(child, cf_types) for child in st.body):
                         _walk_block(st.body, depth + 1)
                     if len(st.orelse) == 1 and isinstance(st.orelse[0], ast.If):
-                        _walk_block(st.orelse, depth)
+                        _walk_block(st.orelse, depth, is_elif=(st.orelse[0].col_offset == st.col_offset))
                     elif st.orelse:
                         if is_guarded_if:
                             else_kind, else_score, else_stmt = _inspect_body(st.orelse, direct_only=True)

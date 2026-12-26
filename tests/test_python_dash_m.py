@@ -83,6 +83,7 @@ def test_only_prism_itself_leaves_the_folder(
         return SimpleNamespace(**vals)
 
     before = list(sys.path)
+    monkeypatch.setattr(sys, "flags", _flags(safe_path=False, isolated=False))
     assert stays(tmp_path) is not leaves
     assert stays(PRISM_ROOT)
     assert stays(tmp_path, first=str(tmp_path / "another"))
