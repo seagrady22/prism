@@ -1121,3 +1121,209 @@ def test_cross_file_call_edge_qualification_disambiguates_basenames_and_respects
     # Windows backslash paths normalize cleanly during basename disambiguation
     win_lbls = _build_short_path_labels(["src\\pkg_a\\utils.py", "src\\pkg_b\\utils.py"])
     assert win_lbls == {"src\\pkg_a\\utils.py": "pkg_a/utils.py", "src\\pkg_b\\utils.py": "pkg_b/utils.py"}
+
+
+def test_extract_branch_guards_and_render_skeleton_integration() -> None:
+    """v0.25.0 Deliverable 3: compact AST branch-guard / early-return / except digest & render_skeleton wiring."""
+    from prism.skeleton import CompressedEvent, CompressedSkeleton, extract_branch_guards
+
+    py_src = (
+        "PRISM_OK = 0\n\n"
+        "def dispatch_native(lib, items: list[str], *, flag_very_long_name_enabled: bool = False) -> dict:\n"
+        "    if lib is None or not hasattr(lib, 'prism_parse_py_batch_fused'):\n"
+        "        return {}\n"
+        "    if not items:\n"
+        "        return {}\n"
+        "    def _inner_helper(xs):\n"
+        "        for x in xs:\n"
+        "            if x == 'skip_inner':\n"
+        "                continue\n"
+        "        return xs\n"
+        "    if flag_very_long_name_enabled:\n"
+        "        for it in items:\n"
+        "            if it == 'stop':\n"
+        "                break\n"
+        "    try:\n"
+        "        st = lib.run(items)\n"
+        "        if st != PRISM_OK:\n"
+        "            lib.free_batch()\n"
+        "    except ValueError:\n"
+        "        return {}\n"
+        "    return {'ok': True}\n\n"
+        "class Loader:\n"
+        "    async def fetch(self, ok: bool) -> int:\n"
+        "        if not ok:\n"
+        "            raise RuntimeError('bad')\n"
+        "        return 1\n"
+    )
+    evs = extract_skeleton(py_src, "pkg/dispatch.py")
+    guards = extract_branch_guards(py_src, evs, max_per_event=5)
+
+    disp_id = "pkg/dispatch.py::dispatch_native"
+    meth_id = "pkg/dispatch.py::Loader.fetch"
+    assert disp_id in guards
+    assert meth_id in guards
+
+    disp_guards = guards[disp_id]
+    # Sorted by line number; nested _inner_helper's `x == 'skip_inner'` excluded; inner loop `break` does NOT tag outer `if flag_very_long_name_enabled:`
+    lines = [ln for ln, _ in disp_guards]
+    assert lines == sorted(lines)
+    labels = [lbl for _, lbl in disp_guards]
+    assert any("if lib is None or ..." == lbl for lbl in labels)
+    assert any("if not items" == lbl for lbl in labels)
+    assert any("if st != PRISM_OK" == lbl for lbl in labels)
+    assert any("except ValueError" == lbl for lbl in labels)
+    assert all("skip_inner" not in lbl for lbl in labels)
+    assert all("flag_very_long_name_enabled" not in lbl for lbl in labels)
+    # Every compacted condition stays <= 28 chars (after 'if '/'except ' prefix)
+    for _, lbl in disp_guards:
+        cond = lbl[3:] if lbl.startswith("if ") else (lbl[7:] if lbl.startswith("except ") else lbl)
+        assert len(cond) <= 28
+
+    assert guards[meth_id] == ((27, "if not ok"),)
+
+    # Cap max_per_event strictly respected
+    capped = extract_branch_guards(py_src, evs, max_per_event=2)
+    assert len(capped[disp_id]) == 2
+
+    # Edge cases: empty source, syntax error, non-Python file, max_per_event <= 0 all return {}
+    assert extract_branch_guards("", evs) == {}
+    assert extract_branch_guards("def broken(:\n    pass\n", evs) == {}
+    js_src = "function run(x) { if (!x) return null; return x; }\n"
+    js_evs = extract_skeleton(js_src, "web/app.js")
+    assert extract_branch_guards(js_src, js_evs) == {}
+    assert extract_branch_guards(py_src, evs, max_per_event=0) == {}
+
+    # render_skeleton wiring:
+    # 1. branch_guards=None preserves exact baseline (no `# guards:`)
+    comp_mixed = CompressedSkeleton(
+        events=(
+            CompressedEvent(next(e for e in evs if e.event_id == disp_id), "stub", 20, "test"),
+            CompressedEvent(next(e for e in evs if e.event_id == meth_id), "full", 20, "test"),
+        ),
+        raw_total_tokens=100,
+        compressed_total_tokens=40,
+        compression_ratio=2.5,
+        per_band_raw={},
+        per_band_compressed={},
+        sidechain_active=False,
+    )
+    sources = {"pkg/dispatch.py": py_src}
+    plain = render_skeleton(comp_mixed, sources)
+    assert "# guards:" not in plain
+
+    # 2. branch_guards=... renders on stub/addr ONLY (never duplicated on full body)
+    annotated = render_skeleton(comp_mixed, sources, branch_guards=guards)
+    stub_line = next(ln for ln in annotated.splitlines() if "::dispatch_native (" in ln)
+    full_head = next(ln for ln in annotated.splitlines() if "::Loader.fetch (" in ln)
+    assert "# guards: L4(if lib is None or ...), L6(if not items)" in stub_line
+    assert "L19(if st != PRISM_OK)" in stub_line
+    assert "L21(except ValueError)" in stub_line
+    assert "# guards:" not in full_head
+
+    # 3. blind=True ignores branch_guards (zero identifier leakage)
+    blind_out = render_skeleton(comp_mixed, sources, blind=True, branch_guards=guards)
+    assert "# guards:" not in blind_out
+    assert "PRISM_OK" not in blind_out
+
+    # 4. position_independent=True omits volatile L<n> prefixes while preserving compact conditions
+    bcj_out = render_skeleton(comp_mixed, sources, position_independent=True, branch_guards=guards)
+    bcj_stub = next(ln for ln in bcj_out.splitlines() if "::dispatch_native:" in ln)
+    assert "# guards: (if lib is None or ...), (if not items)" in bcj_stub
+    assert "L4(" not in bcj_stub
+
+
+def test_extract_branch_guards_nested_compound_if_and_else_fallbacks() -> None:
+    """Compound `if` ending in `return` must NOT swallow inner guards/excepts, and `else:` fallbacks are extracted."""
+    from prism.skeleton import extract_branch_guards
+
+    src = (
+        "PRISM_OK = 0\n"
+        "def dispatch_compound(lib, items):\n"
+        "    if lib is not None:\n"
+        "        st = lib.run(items)\n"
+        "        if st != PRISM_OK:\n"
+        "            return None\n"
+        "        return st\n"
+        "    return pure_fallback(items)\n\n"
+        "def try_inside_if(flag, lib):\n"
+        "    if flag:\n"
+        "        try:\n"
+        "            res = lib.call()\n"
+        "            if res != 0:\n"
+        "                return None\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        return res\n"
+        "    return None\n\n"
+        "def else_fallback(lib, x):\n"
+        "    if lib is not None:\n"
+        "        res = lib.run(x)\n"
+        "    else:\n"
+        "        return _py_fallback(x)\n"
+        "    return res\n\n"
+        "def else_raise(ok):\n"
+        "    if ok:\n"
+        "        val = 1\n"
+        "    else:\n"
+        "        raise RuntimeError('bad')\n"
+        "    return val\n\n"
+        "def elif_vs_else_if(in_corpus, p_evs, fallback_ok):\n"
+        "    if not in_corpus:\n"
+        "        return None\n"
+        "    elif p_evs is not None:\n"
+        "        return None\n"
+        "    else:\n"
+        "        if not fallback_ok:\n"
+        "            return None\n"
+        "    return 1\n"
+    )
+    evs = extract_skeleton(src, "pkg/compound.py")
+    gs = extract_branch_guards(src, evs, max_per_event=5)
+
+    disp_labels = [lbl for _, lbl in gs["pkg/compound.py::dispatch_compound"]]
+    assert "if st != PRISM_OK" in disp_labels
+
+    try_labels = [lbl for _, lbl in gs["pkg/compound.py::try_inside_if"]]
+    assert "if res != 0" in try_labels
+    assert "except OSError" in try_labels
+
+    assert gs["pkg/compound.py::else_fallback"] == ((25, "else: return _py_fallback()"),)
+    assert gs["pkg/compound.py::else_raise"] == ((32, "else: raise RuntimeError"),)
+    assert gs["pkg/compound.py::elif_vs_else_if"] == (
+        (36, "if not in_corpus"),
+        (38, "elif p_evs is not None"),
+        (41, "if not fallback_ok"),
+    )
+
+    # Top-level elif stays at depth 0 (+1.0) and outranks an indented else: if (depth 1: +0.5 + 0.4 concise = 0.9)
+    src_depth = (
+        "def depth_rank(a, very_long_condition_name_alpha, c):\n"
+        "    if a:\n"
+        "        return None\n"
+        "    elif very_long_condition_name_alpha:\n"
+        "        return None\n"
+        "    else:\n"
+        "        if c:\n"
+        "            return None\n"
+        "    return 1\n"
+    )
+    evs_depth = extract_skeleton(src_depth, "pkg/depth_rank.py")
+    assert extract_branch_guards(src_depth, evs_depth, max_per_event=2) == {
+        "pkg/depth_rank.py::depth_rank": ((2, "if a"), (4, "elif very_long_condition_name_..."))
+    }
+
+    # Every label stays compact (<= 28 chars after optional 'if '/'elif '/'except ' prefix)
+    for glist in gs.values():
+        for _ln, lbl in glist:
+            cond = (
+                lbl[5:] if lbl.startswith("elif ")
+                else (lbl[3:] if lbl.startswith("if ") else (lbl[7:] if lbl.startswith("except ") else lbl))
+            )
+            assert len(cond) <= 28
+
+    # Lossless hydration round-trip remains 100% exact
+    spans = hydrate_spans(evs, {"pkg/compound.py": src}, ["pkg/compound.py::dispatch_compound"])
+    assert len(spans) == 1
+    assert "if st != PRISM_OK:" in spans[0].source
+    assert spans[0].source == "\n".join(src.splitlines()[1:8])

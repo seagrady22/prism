@@ -280,6 +280,10 @@ assert reconcile_helix_verdicts([{'slot_id': 'S0', 'verdict': 'HOLDS', 'goalpost
 assert_zero_real_keys_in_env({'SPL_UNIT_DUMMY_KEY': DUMMY_KEY_PREFIX + 'S0'})
 assert validate_proxy_frame({'v': 1, 'provider': 'anthropic', 'method': 'POST', 'path': '/v1/messages', 'headers': {'x-api-key': DUMMY_KEY_PREFIX + 'S0'}})[0] == 'anthropic'
 assert '-chardev' in build_virtio_qemu_args('/tmp/test.sock')
+from prism.jury import JurySelectionReport, get_voir_dire_probe
+from prism.skeleton import extract_branch_guards
+assert len(get_voir_dire_probe('A')) > 500 and callable(JurySelectionReport)
+assert extract_branch_guards('def g(x):\\n    if x is None:\\n        return None\\n    return x\\n', extract_skeleton('def g(x):\\n    if x is None:\\n        return None\\n    return x\\n', 'g.py'))
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(
