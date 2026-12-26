@@ -2576,6 +2576,7 @@ def extract_branch_guards(
     events: Sequence[SkeletonEvent],
     *,
     max_per_event: int = 5,
+    include_closures: bool = False,
 ) -> dict[str, tuple[tuple[int, str], ...]]:
     """Extract compact AST early-return / guard / except line digests per Python callable event.
 
@@ -2753,9 +2754,19 @@ def extract_branch_guards(
     def _collect_fn(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[int, str], ...]:
         candidates: list[tuple[float, int, str]] = []
 
-        def _walk_block(stmts: Sequence[ast.stmt], depth: int, *, is_elif: bool = False) -> None:
+        def _walk_block(
+            stmts: Sequence[ast.stmt],
+            depth: int,
+            *,
+            is_elif: bool = False,
+            closure_prefix: str = "",
+        ) -> None:
             for st in stmts:
-                if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if isinstance(st, ast.ClassDef):
+                    continue
+                if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if include_closures and not closure_prefix:
+                        _walk_block(st.body, depth + 1, closure_prefix=f"{st.name}: ")
                     continue
                 if isinstance(st, ast.If):
                     raw_cond = " ".join(_safe_unparse(st.test).split()).strip()
@@ -2775,12 +2786,23 @@ def extract_branch_guards(
                                 compact = _compact(raw_cond)
                                 concise_bonus = 0.4 if len(raw_cond) <= max_len else 0.0
                                 kw = "elif" if is_elif else "if"
-                                candidates.append((action_score + cond_score + depth_bonus + concise_bonus, int(st.lineno), f"{kw} {compact}"))
+                                candidates.append(
+                                    (
+                                        action_score + cond_score + depth_bonus + concise_bonus,
+                                        int(st.lineno),
+                                        f"{closure_prefix}{kw} {compact}",
+                                    )
+                                )
                     if any(isinstance(child, cf_types) for child in st.body):
-                        _walk_block(st.body, depth + 1)
+                        _walk_block(st.body, depth + 1, closure_prefix=closure_prefix)
                     if len(st.orelse) == 1 and isinstance(st.orelse[0], ast.If):
                         next_is_elif = st.orelse[0].col_offset == st.col_offset
-                        _walk_block(st.orelse, depth if next_is_elif else depth + 1, is_elif=next_is_elif)
+                        _walk_block(
+                            st.orelse,
+                            depth if next_is_elif else depth + 1,
+                            is_elif=next_is_elif,
+                            closure_prefix=closure_prefix,
+                        )
                     elif st.orelse:
                         if is_guarded_if:
                             else_kind, else_score, else_stmt = _inspect_body(st.orelse, direct_only=True)
@@ -2791,11 +2813,15 @@ def extract_branch_guards(
                                 depth_bonus = 0.8 if depth == 0 else (0.4 if depth == 1 else 0.0)
                                 else_lbl = _format_else_exit_label(else_stmt)
                                 candidates.append(
-                                    (else_score + 0.5 * cond_score + depth_bonus, int(else_stmt.lineno), else_lbl)
+                                    (
+                                        else_score + 0.5 * cond_score + depth_bonus,
+                                        int(else_stmt.lineno),
+                                        f"{closure_prefix}{else_lbl}",
+                                    )
                                 )
-                        _walk_block(st.orelse, depth + 1)
+                        _walk_block(st.orelse, depth + 1, closure_prefix=closure_prefix)
                 elif isinstance(st, try_types):
-                    _walk_block(st.body, depth)
+                    _walk_block(st.body, depth, closure_prefix=closure_prefix)
                     for h in st.handlers:
                         exc_lbl = (
                             "except"
@@ -2803,17 +2829,17 @@ def extract_branch_guards(
                             else f"except {_compact(' '.join(_safe_unparse(h.type).split()).strip())}"
                         )
                         depth_bonus = 0.6 if depth == 0 else (0.3 if depth == 1 else 0.0)
-                        candidates.append((5.8 + depth_bonus, int(h.lineno), exc_lbl))
-                        _walk_block(h.body, depth + 1)
-                    _walk_block(st.orelse, depth + 1)
-                    _walk_block(st.finalbody, depth + 1)
+                        candidates.append((5.8 + depth_bonus, int(h.lineno), f"{closure_prefix}{exc_lbl}"))
+                        _walk_block(h.body, depth + 1, closure_prefix=closure_prefix)
+                    _walk_block(st.orelse, depth + 1, closure_prefix=closure_prefix)
+                    _walk_block(st.finalbody, depth + 1, closure_prefix=closure_prefix)
                 elif isinstance(st, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
-                    _walk_block(st.body, depth + 1)
+                    _walk_block(st.body, depth + 1, closure_prefix=closure_prefix)
                     if hasattr(st, "orelse"):
-                        _walk_block(st.orelse, depth + 1)
+                        _walk_block(st.orelse, depth + 1, closure_prefix=closure_prefix)
                 elif match_type is not None and isinstance(st, match_type):
                     for case in getattr(st, "cases", ()):
-                        _walk_block(case.body, depth + 1)
+                        _walk_block(case.body, depth + 1, closure_prefix=closure_prefix)
 
         _walk_block(fn_node.body, 0)
         if not candidates:
