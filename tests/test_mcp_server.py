@@ -2328,27 +2328,28 @@ def test_v025_packet_branch_guards_auto_explicit_blind_schema_and_t4_corpus(tmp_
     repo = tmp_path / "repo"
     repo.mkdir()
     filler = "\n".join(f"    acc += {i}" for i in range(60))
-    (repo / "engine.py").write_text(
-        "PRISM_OK = 0\n\n"
-        "def run_native(lib, data: list[int]) -> int | None:\n"
-        "    if lib is None:\n"
-        "        return None\n"
-        "    if not data:\n"
-        "        return 0\n"
-        "    acc = 0\n"
-        f"{filler}\n"
-        "    try:\n"
-        "        st = lib.exec(data)\n"
-        "        if st != PRISM_OK:\n"
-        "            return None\n"
-        "    except RuntimeError:\n"
-        "        return None\n"
-        "    return acc\n\n"
-        "def helper_sum(xs: list[int]) -> int:\n"
-        "    acc = 0\n"
-        f"{filler}\n"
-        "    return acc + sum(xs)\n",
-        encoding="utf-8",
+    (repo / "engine.py").write_bytes(
+        (
+            "PRISM_OK = 0\n\n"
+            "def run_native(lib, data: list[int]) -> int | None:\n"
+            "    if lib is None:\n"
+            "        return None\n"
+            "    if not data:\n"
+            "        return 0\n"
+            "    acc = 0\n"
+            f"{filler}\n"
+            "    try:\n"
+            "        st = lib.exec(data)\n"
+            "        if st != PRISM_OK:\n"
+            "            return None\n"
+            "    except RuntimeError:\n"
+            "        return None\n"
+            "    return acc\n\n"
+            "def helper_sum(xs: list[int]) -> int:\n"
+            "    acc = 0\n"
+            f"{filler}\n"
+            "    return acc + sum(xs)\n"
+        ).encode("utf-8")
     )
     srv = PrismMCPServer(allowed_roots=[str(repo)])
 

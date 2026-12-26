@@ -1296,6 +1296,23 @@ def test_extract_branch_guards_nested_compound_if_and_else_fallbacks() -> None:
         (41, "if not fallback_ok"),
     )
 
+    # Top-level elif stays at depth 0 (+1.0) and outranks an indented else: if (depth 1: +0.5 + 0.4 concise = 0.9)
+    src_depth = (
+        "def depth_rank(a, very_long_condition_name_alpha, c):\n"
+        "    if a:\n"
+        "        return None\n"
+        "    elif very_long_condition_name_alpha:\n"
+        "        return None\n"
+        "    else:\n"
+        "        if c:\n"
+        "            return None\n"
+        "    return 1\n"
+    )
+    evs_depth = extract_skeleton(src_depth, "pkg/depth_rank.py")
+    assert extract_branch_guards(src_depth, evs_depth, max_per_event=2) == {
+        "pkg/depth_rank.py::depth_rank": ((2, "if a"), (4, "elif very_long_condition_name_..."))
+    }
+
     # Every label stays compact (<= 28 chars after optional 'if '/'elif '/'except ' prefix)
     for glist in gs.values():
         for _ln, lbl in glist:

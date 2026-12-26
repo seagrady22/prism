@@ -2779,7 +2779,8 @@ def extract_branch_guards(
                     if any(isinstance(child, cf_types) for child in st.body):
                         _walk_block(st.body, depth + 1)
                     if len(st.orelse) == 1 and isinstance(st.orelse[0], ast.If):
-                        _walk_block(st.orelse, depth, is_elif=(st.orelse[0].col_offset == st.col_offset))
+                        next_is_elif = st.orelse[0].col_offset == st.col_offset
+                        _walk_block(st.orelse, depth if next_is_elif else depth + 1, is_elif=next_is_elif)
                     elif st.orelse:
                         if is_guarded_if:
                             else_kind, else_score, else_stmt = _inspect_body(st.orelse, direct_only=True)

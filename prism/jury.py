@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import itertools
 import json
 import math
@@ -1575,6 +1575,13 @@ def _angular_spread_score(phases_deg: Sequence[float]) -> float:
 # ---------------------------------------------------------------------------
 
 
+_EMPTY_MAPPING: Mapping[str, Any] = MappingProxyType({})
+
+
+def _empty_mapping() -> Mapping[str, Any]:
+    return _EMPTY_MAPPING
+
+
 @dataclass(frozen=True)
 class JurySelectionReport:
     channel: str
@@ -1598,9 +1605,9 @@ class JurySelectionReport:
     max_per_family: int | None = None
     effort_excluded: tuple[Mapping[str, Any], ...] = ()
     family_capped: tuple[Mapping[str, Any], ...] = ()
-    candidate_families: Mapping[str, str] = MappingProxyType({})
-    candidate_efforts: Mapping[str, str | None] = MappingProxyType({})
-    selected_family_counts: Mapping[str, int] = MappingProxyType({})
+    candidate_families: Mapping[str, str] = field(default_factory=_empty_mapping)
+    candidate_efforts: Mapping[str, str | None] = field(default_factory=_empty_mapping)
+    selected_family_counts: Mapping[str, int] = field(default_factory=_empty_mapping)
 
     def to_dict(self) -> dict[str, Any]:
         return {

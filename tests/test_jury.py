@@ -726,8 +726,8 @@ def test_cli_probe_select_persistence_json_roundtrip(tmp_path: Path, capsys: pyt
 
     file_a = tmp_path / "probe_a.json"
     file_b = tmp_path / "probe_b.json"
-    file_a.write_text(json.dumps({"probe_id": "A", "responses": resp_a}), encoding="utf-8")
-    file_b.write_text(json.dumps({"probe_id": "B", "responses": resp_b}), encoding="utf-8")
+    file_a.write_bytes(json.dumps({"probe_id": "A", "responses": resp_a}).encode("utf-8"))
+    file_b.write_bytes(json.dumps({"probe_id": "B", "responses": resp_b}).encode("utf-8"))
 
     # 2. select --responses ... --k 4 --channel fused --json
     assert jury_main(["select", "--responses", str(file_a), "--k", "4", "--channel", "fused", "--json"]) == 0
@@ -786,6 +786,7 @@ def test_cli_probe_select_persistence_json_roundtrip(tmp_path: Path, capsys: pyt
         cwd=repo_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     assert json.loads(proc1.stdout)["probe_id"] == "B"
@@ -795,6 +796,7 @@ def test_cli_probe_select_persistence_json_roundtrip(tmp_path: Path, capsys: pyt
         cwd=repo_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     assert json.loads(proc2.stdout)["probe_id"] == "A"
@@ -974,15 +976,14 @@ def test_ab_single_juror_overlap_and_cli_probe_enforcement(tmp_path: Path, capsy
 
     # Flat Probe B response map auto-detects Probe B without --probe-id
     flat_b = tmp_path / "flat_b.json"
-    flat_b.write_text(
+    flat_b.write_bytes(
         json.dumps(
             {
                 "m1": _make_response("B", verdict="BLOCK", primary_risk="SECURITY", secondary_risk="PERFORMANCE"),
                 "m2": _make_response("B", verdict="REFACTOR", primary_risk="PERFORMANCE", secondary_risk="ERGONOMICS"),
                 "m3": _make_response("B", verdict="SHIP_WITH_NOTE", primary_risk="ERGONOMICS", secondary_risk="STATE_INVARIANT"),
             }
-        ),
-        encoding="utf-8",
+        ).encode("utf-8")
     )
     assert jury_main(["select", "--responses", str(flat_b), "--k", "2", "--json"]) == 0
     sel_b = json.loads(capsys.readouterr().out)
@@ -991,9 +992,8 @@ def test_ab_single_juror_overlap_and_cli_probe_enforcement(tmp_path: Path, capsy
 
     # --probe-id override actually overrides entry-level probe_id metadata
     list_a = tmp_path / "list_a.json"
-    list_a.write_text(
-        json.dumps([{"candidate_id": "m1", "probe_id": "A", "raw_text": _make_response("A")}]),
-        encoding="utf-8",
+    list_a.write_bytes(
+        json.dumps([{"candidate_id": "m1", "probe_id": "A", "raw_text": _make_response("A")}]).encode("utf-8")
     )
     assert jury_main(["select", "--responses", str(list_a), "--probe-id", "B", "--k", "1", "--json"]) == 0
     sel_override = json.loads(capsys.readouterr().out)
@@ -1002,7 +1002,7 @@ def test_ab_single_juror_overlap_and_cli_probe_enforcement(tmp_path: Path, capsy
 
     # persistence CLI fails closed if a Probe B file is accidentally passed to --probe-a
     tagged_b = tmp_path / "tagged_b.json"
-    tagged_b.write_text(json.dumps({"probe_id": "B", "responses": {"m1": _make_response("B")}}), encoding="utf-8")
+    tagged_b.write_bytes(json.dumps({"probe_id": "B", "responses": {"m1": _make_response("B")}}).encode("utf-8"))
     rc = jury_main(["persistence", "--probe-a", str(tagged_b), "--probe-b", str(tagged_b), "--json"])
     assert rc == 2
     assert "conflicts with expected probe_id='A'" in capsys.readouterr().err
@@ -1036,6 +1036,7 @@ print('JURY_ZERO_DEP_OK')
         cwd=repo_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     assert "JURY_ZERO_DEP_OK" in proc.stdout
@@ -1162,9 +1163,8 @@ def test_spectrum_11_and_equal_variance_fused_channel_fix_ent_collapse(tmp_path:
 
     # CLI accepts --channel spectrum_11
     f_json = tmp_path / "s11.json"
-    f_json.write_text(
-        json.dumps({"probe_id": "A", "responses": {fp.candidate_id: _make_response("A") for fp in fps}}),
-        encoding="utf-8",
+    f_json.write_bytes(
+        json.dumps({"probe_id": "A", "responses": {fp.candidate_id: _make_response("A") for fp in fps}}).encode("utf-8")
     )
     assert jury_main(["select", "--responses", str(f_json), "--channel", "spectrum_11", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["channel"] == "spectrum_11"
@@ -1279,7 +1279,7 @@ def test_effort_floor_and_family_cap_in_exhaustive_and_greedy_modes(tmp_path: Pa
 
     # 4. CLI round-trip with --min-effort and --max-per-family
     cli_file = tmp_path / "effort_fam.json"
-    cli_file.write_text(
+    cli_file.write_bytes(
         json.dumps(
             {
                 "probe_id": "A",
@@ -1291,8 +1291,7 @@ def test_effort_floor_and_family_cap_in_exhaustive_and_greedy_modes(tmp_path: Pa
                     "codex-5-3-high": _make_response("A", verdict="REFACTOR", primary_risk="PERFORMANCE", secondary_risk="SECURITY"),
                 },
             }
-        ),
-        encoding="utf-8",
+        ).encode("utf-8")
     )
     assert jury_main(
         ["select", "--responses", str(cli_file), "--k", "3", "--min-effort", "high", "--max-per-family", "1", "--json"]
@@ -1500,7 +1499,13 @@ def test_family_unification_skewed_greedy_and_o2_invariant_seat_alignment():
         )
 
     base_phases = {"j3": 0.0, "j1": 90.0, "j2": 180.0, "j4": 270.0}
-    r0 = assign_with_the_grain_seats([j1, j2, j3, j4], selection_report=_fake_sel(base_phases))
+    sel_default = _fake_sel(base_phases)
+    assert dict(sel_default.candidate_families) == {}
+    assert dict(sel_default.candidate_efforts) == {}
+    assert dict(sel_default.selected_family_counts) == {}
+    with pytest.raises(TypeError):
+        sel_default.candidate_families["x"] = "y"  # type: ignore[index]
+    r0 = assign_with_the_grain_seats([j1, j2, j3, j4], selection_report=sel_default)
     seats0 = {a.angle_deg: a.candidate_id for a in r0.assignments}
     assert seats0 == {0.0: "j3", 90.0: "j1", 180.0: "j2", 270.0: "j4"}
 
