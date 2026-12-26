@@ -80,6 +80,7 @@ __all__ = [
     "extract_juror_fingerprint",
     "infer_effort_tier",
     "infer_model_family",
+    "infer_model_vendor",
     "select_orthogonal_jury",
     "assign_with_the_grain_seats",
     "measure_phase_persistence",
@@ -960,6 +961,57 @@ def infer_model_family(
     return stem
 
 
+def infer_model_vendor(
+    candidate_id: str,
+    vendor_map: Mapping[str, str] | None = None,
+    *,
+    default_vendor: str | None = None,
+    family_map: Mapping[str, str] | None = None,
+    default_family: str | None = None,
+) -> str:
+    """Infer a coarse vendor bucket (e.g. 'anthropic', 'google', 'openai') from a candidate ID or family."""
+    if vendor_map is not None and candidate_id in vendor_map:
+        raw_ov = vendor_map[candidate_id]
+        if not isinstance(raw_ov, str) or not raw_ov.strip():
+            raise ValueError(
+                f"vendor_map[{candidate_id!r}] must be a non-empty string, got {raw_ov!r}"
+            )
+        return raw_ov.strip().lower()
+    if default_vendor is not None:
+        if not isinstance(default_vendor, str) or not default_vendor.strip():
+            raise ValueError(
+                f"model_vendor[{candidate_id!r}] must be a non-empty string, got {default_vendor!r}"
+            )
+        return default_vendor.strip().lower()
+
+    raw = (candidate_id or "").strip().lower()
+    if "/" in raw:
+        head = raw.split("/", 1)[0]
+        if head in ("anthropic", "google", "openai", "deepseek", "meta", "mistral", "xai", "alibaba"):
+            return head
+        if head == "google_deepmind":
+            return "google"
+
+    fam = infer_model_family(candidate_id, family_map, default_family=default_family)
+    if fam.startswith("claude") or fam in ("opus", "sonnet", "haiku"):
+        return "anthropic"
+    if fam.startswith("gemini") or fam.startswith("gemma") or fam in _GEMINI_ELEMENT_FAMILIES.values():
+        return "google"
+    if fam in ("codex", "gpt", "astra") or re.match(r"^(gpt|o[134])(-|$)", fam):
+        return "openai"
+    if fam.startswith("deepseek"):
+        return "deepseek"
+    if fam.startswith("qwen"):
+        return "alibaba"
+    if fam.startswith("llama"):
+        return "meta"
+    if fam.startswith(("mistral", "mixtral", "codestral")):
+        return "mistral"
+    if fam.startswith("grok"):
+        return "xai"
+    return fam
+
+
 @dataclass(frozen=True)
 class JurorFingerprint:
     candidate_id: str
@@ -1102,10 +1154,10 @@ def extract_juror_fingerprint(
     norm_effort = (
         _normalize_effort_tier(effort_tier, label="effort_tier")
         if effort_tier is not None
-        else None
+        else (infer_effort_tier(cid) if cid != "unknown" else None)
     )
     if model_family is None:
-        norm_family = None
+        norm_family = infer_model_family(cid) if cid != "unknown" else None
     elif not isinstance(model_family, str) or not model_family.strip():
         raise ValueError(f"model_family must be a non-empty string, got {model_family!r}")
     else:
@@ -1603,11 +1655,15 @@ class JurySelectionReport:
     pool_diversity_warning: str | None
     min_effort: str | None = None
     max_per_family: int | None = None
+    max_per_vendor: int | None = None
     effort_excluded: tuple[Mapping[str, Any], ...] = ()
     family_capped: tuple[Mapping[str, Any], ...] = ()
+    vendor_capped: tuple[Mapping[str, Any], ...] = ()
     candidate_families: Mapping[str, str] = field(default_factory=_empty_mapping)
+    candidate_vendors: Mapping[str, str] = field(default_factory=_empty_mapping)
     candidate_efforts: Mapping[str, str | None] = field(default_factory=_empty_mapping)
     selected_family_counts: Mapping[str, int] = field(default_factory=_empty_mapping)
+    selected_vendor_counts: Mapping[str, int] = field(default_factory=_empty_mapping)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1618,11 +1674,15 @@ class JurySelectionReport:
             "disqualified": [dict(d) for d in self.disqualified],
             "min_effort": self.min_effort,
             "max_per_family": self.max_per_family,
+            "max_per_vendor": self.max_per_vendor,
             "effort_excluded": [dict(d) for d in self.effort_excluded],
             "family_capped": [dict(d) for d in self.family_capped],
+            "vendor_capped": [dict(d) for d in self.vendor_capped],
             "candidate_families": dict(self.candidate_families),
+            "candidate_vendors": dict(self.candidate_vendors),
             "candidate_efforts": dict(self.candidate_efforts),
             "selected_family_counts": dict(self.selected_family_counts),
+            "selected_vendor_counts": dict(self.selected_vendor_counts),
             "collinear_centroid_ids": list(self.collinear_centroid_ids),
             "search_mode": self.search_mode,
             "combinations_evaluated": self.combinations_evaluated,
@@ -1683,22 +1743,28 @@ def _greedy_gram_schmidt_select(
     *,
     families: Sequence[str] | None = None,
     max_per_family: int | None = None,
+    vendors: Sequence[str] | None = None,
+    max_per_vendor: int | None = None,
     max_starts: int = 4,
     max_exchange_passes: int = 20,
 ) -> tuple[tuple[int, ...], int]:
-    """Multi-start pivoted Gram-Schmidt + Fedorov 1-exchange maximizing det(G_S) under optional family caps."""
+    """Multi-start pivoted Gram-Schmidt + Fedorov 1-exchange maximizing det(G_S) under optional family/vendor caps."""
     m = len(unit_rows)
     dim = len(unit_rows[0])
     non_centroid = [i for i in range(m) if i not in centroid_indices]
     if not non_centroid:
         fam_cnt: Counter[str] = Counter()
+        ven_cnt: Counter[str] = Counter()
         picked: list[int] = []
         for idx in sorted(range(m), key=lambda i: cand_ids[i]):
-            if max_per_family is not None and families is not None:
-                fam = families[idx]
-                if fam_cnt[fam] >= max_per_family:
-                    continue
-                fam_cnt[fam] += 1
+            if max_per_family is not None and families is not None and fam_cnt[families[idx]] >= max_per_family:
+                continue
+            if max_per_vendor is not None and vendors is not None and ven_cnt[vendors[idx]] >= max_per_vendor:
+                continue
+            if families is not None:
+                fam_cnt[families[idx]] += 1
+            if vendors is not None:
+                ven_cnt[vendors[idx]] += 1
             picked.append(idx)
             if len(picked) >= k:
                 break
@@ -1714,10 +1780,12 @@ def _greedy_gram_schmidt_select(
     )
     seeds: list[int] = [seed_order[0]]
     used_seed_fams: set[str] = {families[seed_order[0]]} if families is not None else set()
+    used_seed_vens: set[str] = {vendors[seed_order[0]]} if vendors is not None else set()
     while len(seeds) < min(max_starts, len(non_centroid)):
         nxt = min(
             (i for i in non_centroid if i not in seeds),
             key=lambda i: (
+                0 if (max_per_vendor is not None and vendors is not None and vendors[i] not in used_seed_vens) else 1,
                 0 if (max_per_family is not None and families is not None and families[i] not in used_seed_fams) else 1,
                 round(max(abs(gram_full[i][s]) for s in seeds), 12),
                 cand_ids[i],
@@ -1726,6 +1794,8 @@ def _greedy_gram_schmidt_select(
         seeds.append(nxt)
         if families is not None:
             used_seed_fams.add(families[nxt])
+        if vendors is not None:
+            used_seed_vens.add(vendors[nxt])
 
     evals = m
     overall_best_sub: tuple[int, ...] | None = None
@@ -1736,15 +1806,19 @@ def _greedy_gram_schmidt_select(
         basis: list[tuple[float, ...]] = [unit_rows[seed_idx]]
         remaining = [i for i in range(m) if i != seed_idx]
         fam_counts: Counter[str] = Counter()
+        ven_counts: Counter[str] = Counter()
         if families is not None:
             fam_counts[families[seed_idx]] += 1
+        if vendors is not None:
+            ven_counts[vendors[seed_idx]] += 1
 
         while len(chosen) < k and remaining:
-            feasible = (
-                [j for j in remaining if fam_counts[families[j]] < max_per_family]
-                if (max_per_family is not None and families is not None)
-                else remaining
-            )
+            feasible = [
+                j
+                for j in remaining
+                if (max_per_family is None or families is None or fam_counts[families[j]] < max_per_family)
+                and (max_per_vendor is None or vendors is None or ven_counts[vendors[j]] < max_per_vendor)
+            ]
             if not feasible:
                 break
             best_idx = feasible[0]
@@ -1777,12 +1851,14 @@ def _greedy_gram_schmidt_select(
             remaining.remove(best_idx)
             if families is not None:
                 fam_counts[families[best_idx]] += 1
+            if vendors is not None:
+                ven_counts[vendors[best_idx]] += 1
             if best_proj is not None:
                 bnorm = _l2_norm(best_proj)
                 if bnorm > _RESIDUAL_ZERO_EPS:
                     basis.append(tuple(x / bnorm for x in best_proj))
 
-        # Fedorov 1-exchange local search to escape greedy lock-in (respecting family cap).
+        # Fedorov 1-exchange local search to escape greedy lock-in (respecting family & vendor caps).
         best_key = _subset_objective_key(chosen, gram_full, pair_cos_full, centroid_indices, cand_ids)
         evals += 1
         if len(chosen) < m:
@@ -1793,12 +1869,17 @@ def _greedy_gram_schmidt_select(
                 for pos in range(len(chosen)):
                     old_idx = chosen[pos]
                     old_fam = families[old_idx] if families is not None else None
+                    old_ven = vendors[old_idx] if vendors is not None else None
                     for cand in range(m):
                         if cand in chosen_set:
                             continue
                         if max_per_family is not None and families is not None:
                             new_fam = families[cand]
                             if new_fam != old_fam and fam_counts[new_fam] >= max_per_family:
+                                continue
+                        if max_per_vendor is not None and vendors is not None:
+                            new_ven = vendors[cand]
+                            if new_ven != old_ven and ven_counts[new_ven] >= max_per_vendor:
                                 continue
                         trial = list(chosen)
                         trial[pos] = cand
@@ -1818,6 +1899,9 @@ def _greedy_gram_schmidt_select(
                 if families is not None:
                     fam_counts[families[old_idx]] -= 1
                     fam_counts[families[cand]] += 1
+                if vendors is not None:
+                    ven_counts[vendors[old_idx]] -= 1
+                    ven_counts[vendors[cand]] += 1
                 best_key = best_swap_key
 
         if overall_best_key is None or best_key < overall_best_key:
@@ -1839,11 +1923,13 @@ def select_orthogonal_jury(
     effort_tiers: Mapping[str, str | None] | None = None,
     max_per_family: int | None = None,
     family_map: Mapping[str, str] | None = None,
+    max_per_vendor: int | None = None,
+    vendor_map: Mapping[str, str] | None = None,
     decision_weight: float = 1.0,
     spectrum_weight: float = 1.0,
     fpr_weight: float = 1.0,
 ) -> JurySelectionReport:
-    """Competence-gate, effort-gate, family-cap, mean-center residuals, and select k maximizing det(G_S)."""
+    """Competence-gate, effort-gate, family/vendor-cap, mean-center residuals, and select k maximizing det(G_S)."""
     if isinstance(k, bool) or not isinstance(k, int) or k < 1:
         raise ValueError(f"k must be an integer >= 1, got {k!r}")
     if isinstance(exhaustive_limit, bool) or not isinstance(exhaustive_limit, int) or exhaustive_limit < 1:
@@ -1856,6 +1942,9 @@ def select_orthogonal_jury(
     if max_per_family is not None:
         if isinstance(max_per_family, bool) or not isinstance(max_per_family, int) or max_per_family < 1:
             raise ValueError(f"max_per_family must be an integer >= 1, got {max_per_family!r}")
+    if max_per_vendor is not None:
+        if isinstance(max_per_vendor, bool) or not isinstance(max_per_vendor, int) or max_per_vendor < 1:
+            raise ValueError(f"max_per_vendor must be an integer >= 1, got {max_per_vendor!r}")
     dw = require_finite_nonneg(decision_weight, label="decision_weight")
     sw = require_finite_nonneg(spectrum_weight, label="spectrum_weight")
     fw = require_finite_nonneg(fpr_weight, label="fpr_weight")
@@ -1884,12 +1973,15 @@ def select_orthogonal_jury(
     effort_excluded: list[dict[str, Any]] = []
     all_efforts: dict[str, str | None] = {}
     all_families: dict[str, str] = {}
+    all_vendors: dict[str, str] = {}
 
     for fp in sorted(competent, key=lambda item: item.candidate_id):
         eff = infer_effort_tier(fp.candidate_id, effort_tiers, default_effort=fp.effort_tier)
         fam = infer_model_family(fp.candidate_id, family_map, default_family=fp.model_family)
+        ven = infer_model_vendor(fp.candidate_id, vendor_map, family_map=family_map, default_family=fam)
         all_efforts[fp.candidate_id] = eff
         all_families[fp.candidate_id] = fam
+        all_vendors[fp.candidate_id] = ven
         if (
             norm_min_effort is not None
             and eff is not None
@@ -1935,16 +2027,21 @@ def select_orthogonal_jury(
             pool_diversity_warning=warn_msg,
             min_effort=norm_min_effort,
             max_per_family=max_per_family,
+            max_per_vendor=max_per_vendor,
             effort_excluded=tuple(MappingProxyType(d) for d in effort_excluded),
             family_capped=(),
+            vendor_capped=(),
             candidate_families=MappingProxyType(all_families),
+            candidate_vendors=MappingProxyType(all_vendors),
             candidate_efforts=MappingProxyType(all_efforts),
             selected_family_counts=MappingProxyType({}),
+            selected_vendor_counts=MappingProxyType({}),
         )
 
     # Qualified is already sorted deterministically by candidate_id for reproducible tie-breaking & PCA signs.
     cand_ids = [fp.candidate_id for fp in qualified]
     cand_families = [all_families[cid] for cid in cand_ids]
+    cand_vendors = [all_vendors[cid] for cid in cand_ids]
     raw_vectors, already_centered = _build_pool_channel_vectors(
         qualified,
         channel,
@@ -1977,12 +2074,20 @@ def select_orthogonal_jury(
             else:
                 pair_cos_full[i][j] = max(-1.0, min(1.0, gram_full[i][j]))
 
-    if max_per_family is not None:
-        fam_totals = Counter(cand_families)
-        max_feasible = sum(min(cnt, max_per_family) for cnt in fam_totals.values())
-        eff_k = min(k, max_feasible)
-    else:
-        eff_k = min(k, m)
+    # Compute exact feasible ceiling under simultaneous family and vendor caps.
+    # For each vendor v, the maximum selectable candidates from v is
+    # min(cap_v, sum_{f in v} min(count(f, v), cap_f)).
+    by_ven_fam: dict[str, Counter[str]] = {}
+    for fam, ven in zip(cand_families, cand_vendors):
+        by_ven_fam.setdefault(ven, Counter())[fam] += 1
+    max_feasible = 0
+    for ven, fam_cnts in by_ven_fam.items():
+        ven_after_fam = sum(
+            min(cnt, max_per_family) if max_per_family is not None else cnt
+            for cnt in fam_cnts.values()
+        )
+        max_feasible += min(ven_after_fam, max_per_vendor) if max_per_vendor is not None else ven_after_fam
+    eff_k = min(k, max_feasible)
 
     total_combos = math.comb(m, eff_k)
 
@@ -1993,6 +2098,8 @@ def select_orthogonal_jury(
         evals = 0
         for combo in itertools.combinations(range(m), eff_k):
             if not _respects_family_cap(combo, cand_families, max_per_family):
+                continue
+            if not _respects_family_cap(combo, cand_vendors, max_per_vendor):
                 continue
             evals += 1
             key = _subset_objective_key(combo, gram_full, pair_cos_full, centroid_indices, cand_ids)
@@ -2010,6 +2117,8 @@ def select_orthogonal_jury(
             eff_k,
             families=cand_families,
             max_per_family=max_per_family,
+            vendors=cand_vendors,
+            max_per_vendor=max_per_vendor,
         )
 
     sub_g_best = [[gram_full[i][j] for j in best_subset] for i in best_subset]
@@ -2028,6 +2137,7 @@ def select_orthogonal_jury(
 
     selected_set = set(best_subset)
     selected_fam_counts = dict(sorted(Counter(cand_families[i] for i in best_subset).items()))
+    selected_ven_counts = dict(sorted(Counter(cand_vendors[i] for i in best_subset).items()))
     family_capped: list[dict[str, Any]] = []
     if max_per_family is not None:
         for i in range(m):
@@ -2045,14 +2155,36 @@ def select_orthogonal_jury(
                         "reason": f"family_cap_reached: {fam} ({sel_cnt}/{max_per_family})",
                     }
                 )
+    vendor_capped: list[dict[str, Any]] = []
+    if max_per_vendor is not None:
+        for i in range(m):
+            if i in selected_set:
+                continue
+            ven = cand_vendors[i]
+            sel_cnt = selected_ven_counts.get(ven, 0)
+            if sel_cnt >= max_per_vendor:
+                vendor_capped.append(
+                    {
+                        "candidate_id": cand_ids[i],
+                        "vendor": ven,
+                        "selected_in_vendor": sel_cnt,
+                        "max_per_vendor": max_per_vendor,
+                        "reason": f"vendor_cap_reached: {ven} ({sel_cnt}/{max_per_vendor})",
+                    }
+                )
 
     selected_collinear = [cid for cid in selected_ids if cid in collinear_ids]
     warnings: list[str] = []
     if m < k:
         warnings.append(f"only {m} qualified candidate(s) available for requested k={k}")
-    elif eff_k < k and max_per_family is not None:
+    elif eff_k < k and (max_per_family is not None or max_per_vendor is not None):
+        cap_parts = []
+        if max_per_family is not None:
+            cap_parts.append(f"max_per_family={max_per_family}")
+        if max_per_vendor is not None:
+            cap_parts.append(f"max_per_vendor={max_per_vendor}")
         warnings.append(
-            f"only {eff_k} candidate(s) feasible for requested k={k} under max_per_family={max_per_family}"
+            f"only {eff_k} candidate(s) feasible for requested k={k} under {', '.join(cap_parts)}"
         )
     if mean_center and m == eff_k and eff_k >= 2:
         k_label = f"k={eff_k}" if m == k else f"selected_k={eff_k}"
@@ -2088,11 +2220,15 @@ def select_orthogonal_jury(
         pool_diversity_warning=warning_str,
         min_effort=norm_min_effort,
         max_per_family=max_per_family,
+        max_per_vendor=max_per_vendor,
         effort_excluded=tuple(MappingProxyType(d) for d in effort_excluded),
         family_capped=tuple(MappingProxyType(d) for d in family_capped),
+        vendor_capped=tuple(MappingProxyType(d) for d in vendor_capped),
         candidate_families=MappingProxyType(all_families),
+        candidate_vendors=MappingProxyType(all_vendors),
         candidate_efforts=MappingProxyType(all_efforts),
         selected_family_counts=MappingProxyType(selected_fam_counts),
+        selected_vendor_counts=MappingProxyType(selected_ven_counts),
     )
 
 
@@ -3281,10 +3417,12 @@ def format_selection_report(report: JurySelectionReport) -> str:
         constraints.append(f"min_effort={report.min_effort}")
     if report.max_per_family is not None:
         constraints.append(f"max_per_family={report.max_per_family}")
+    if report.max_per_vendor is not None:
+        constraints.append(f"max_per_vendor={report.max_per_vendor}")
     c_suffix = (", " + ", ".join(constraints)) if constraints else ""
     lines = [
         f"Prism Voir Dire — Orthogonal Jury Selection (channel={report.channel}, k={report.requested_k}, mode={report.search_mode}{c_suffix})",
-        f"  Qualified: {len(report.qualified_ids)} | Disqualified: {len(report.disqualified)} | Effort-excluded: {len(report.effort_excluded)} | Family-capped: {len(report.family_capped)} | Collinear centroids: {len(report.collinear_centroid_ids)}",
+        f"  Qualified: {len(report.qualified_ids)} | Disqualified: {len(report.disqualified)} | Effort-excluded: {len(report.effort_excluded)} | Family-capped: {len(report.family_capped)} | Vendor-capped: {len(report.vendor_capped)} | Collinear centroids: {len(report.collinear_centroid_ids)}",
         f"  Selected Jury: {', '.join(report.selected_ids) if report.selected_ids else '(none)'}",
         f"  Gram det(G_S): {report.selected_gram_det:.4f} | max |cos|: {report.max_abs_offdiag_cos:.4f} | effective_rank: {report.effective_rank:.3f} | angular_spread: {report.angular_spread_score:.4f}",
     ]
@@ -3495,6 +3633,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Maximum jurors selected from any single model family",
     )
+    p_sel.add_argument(
+        "--max-per-vendor",
+        type=int,
+        default=None,
+        help="Maximum jurors selected from any single vendor (e.g. anthropic, google, openai)",
+    )
     p_sel.add_argument("--no-mean-center", action="store_true", help="Disable pool mean-centering")
     p_sel.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
 
@@ -3540,6 +3684,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 mean_center=not args.no_mean_center,
                 min_effort=args.min_effort,
                 max_per_family=args.max_per_family,
+                max_per_vendor=args.max_per_vendor,
             )
             if args.json:
                 print(json.dumps(report.to_dict(), indent=2, allow_nan=False))
