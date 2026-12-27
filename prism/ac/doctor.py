@@ -1,0 +1,1460 @@
+"""Self-healing static analyzer and multi-domain doctor for Prism `.ac` contracts.
+
+Wraps ``parse_domains``, ``parse``, ``combine``, ``compile_release``, and ``evidence``
+to surface actionable syntax rewrites, 1-hop counterfactual axis sensitivity,
+structural/modeling smells, posture calibration, and copy-pasteable hole stubs
+without altering core parser or compression semantics.
+"""
+from __future__ import annotations
+
+import ast
+import difflib
+from fractions import Fraction
+import hashlib
+import json
+import math
+import re
+
+from prism.skeleton_types import split_source_lines
+
+from .compiler import compile_release, formula
+from .evidence import output_invariants, probe_empty_space, rule_compression
+from .syntax import MAX_CASES, _identity, combine, parse, parse_domains
+
+_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_CLAUSE_RE = re.compile(r"^(for|given|default|expect)\s+([A-Za-z0-9_-]+)\s*(in|=)\s*(.+)$")
+_CONSTANTS = frozenset({"true", "false", "null"})
+_PYTHON_CONST_MAP = {"True": "true", "False": "false", "None": "null"}
+_NUMERIC_LAW_FORMS = frozenset({
+    "polynomial",
+    "guarded",
+    "rational",
+    "mod_affine",
+    "div_affine",
+    "piecewise",
+    "minmax",
+    "remainder",
+    "quotient",
+})
+_HEADROOM_NODES_LIMIT = 150
+_HEADROOM_NODES_WARN = 112
+_HEADROOM_CHARS_LIMIT = 1024
+_HEADROOM_CHARS_WARN = 768
+_HEADROOM_CASES_WARN = 5000
+
+
+def _to_snake(name: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9_]+", "_", name)
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s).lower()
+    s = re.sub(r"_+", "_", s).strip("_")
+    if not s or not s[0].isalpha():
+        s = "x_" + s if s else "name"
+    return s
+
+
+def _ac_literal(v) -> str:
+    if type(v) is Fraction:
+        return str(v)
+    if type(v) is bool:
+        return "true" if v else "false"
+    if v is None:
+        return "null"
+    if type(v) is int:
+        return str(v)
+    return json.dumps(v, ensure_ascii=True)
+
+
+def _float_to_rational_hint(val: float) -> str:
+    try:
+        frac = Fraction(str(val))
+        return str(frac)
+    except (ValueError, ZeroDivisionError):
+        return "1/2"
+
+
+def _strip_inline_comment(line: str) -> tuple[str, bool]:
+    """Return (text_before_comment, had_inline_comment) ignoring `#` inside quotes."""
+    in_quote = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\":
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+        elif ch == "#":
+            return line[:idx].rstrip(), True
+    return line.rstrip(), False
+
+
+def _domain_start_lines(text: str) -> dict[str, int]:
+    """Map each valid `domain <name>` block in *text* to its 1-based line number."""
+    raw_lines = split_source_lines(text.removeprefix("\ufeff"))
+    starts: dict[str, int] = {}
+    for lineno, line in enumerate(raw_lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("domain "):
+            parts = stripped.split()
+            if len(parts) == 2 and _NAME_RE.fullmatch(parts[1]) and parts[1] not in starts:
+                starts[parts[1]] = lineno
+    return starts
+
+
+def _finding(
+    code: str,
+    severity: str,
+    message: str,
+    fix: str,
+    *,
+    domain: str | None = None,
+    law: str | None = None,
+    line: int | None = None,
+) -> dict:
+    return {
+        "code": code,
+        "severity": severity,
+        "domain": domain,
+        "law": law,
+        "line": line,
+        "message": message,
+        "fix": fix,
+    }
+
+
+def _inspect_expression_issue(
+    expr_src: str,
+    known_inputs: set[str],
+    prior_outputs: set[str],
+    string_inputs: set[str],
+) -> tuple[str, str] | None:
+    """Return (message, fix) for a known `.ac` expression mistake, or None."""
+    code, had_comment = _strip_inline_comment(expr_src)
+    if not code.strip():
+        return ("Empty expression.", "Provide a valid literal, field name, arithmetic, or boolean expression.")
+    if len(expr_src) > _HEADROOM_CHARS_LIMIT:
+        return (
+            f"Expression length {len(expr_src)} exceeds the {_HEADROOM_CHARS_LIMIT}-char limit.",
+            "Split the law into sibling laws with `where` guards or separate domains.",
+        )
+    try:
+        tree = ast.parse(code, mode="eval").body
+    except SyntaxError as exc:
+        if had_comment:
+            return (
+                f"Invalid expression syntax near inline comment ({exc.msg}).",
+                "Move `# ...` comments onto their own line above the clause.",
+            )
+        return (
+            f"Expression syntax error: {exc.msg}.",
+            "Use Python-style expressions with `.ac` literals (`true`, `false`, `null`, integers, quoted strings, `if ... else ...`).",
+        )
+
+    node_count = sum(1 for _ in ast.walk(tree))
+    if node_count > _HEADROOM_NODES_LIMIT:
+        return (
+            f"Expression has {node_count} AST nodes (limit is {_HEADROOM_NODES_LIMIT}).",
+            "Split nested conditionals into multiple sibling laws with `where` filters.",
+        )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and type(node.value) is float:
+            rat = _float_to_rational_hint(node.value)
+            return (
+                f"Float literal `{node.value}` is not allowed in `.ac` (exact rationals only).",
+                f"Rewrite `{node.value}` as exact integer ratio `{rat}` (or scale inputs to integers).",
+            )
+        if isinstance(node, ast.Constant) and (type(node.value) is bool or node.value is None):
+            py_name = repr(node.value)
+            low = _PYTHON_CONST_MAP[py_name]
+            return (
+                f"Python literal `{py_name}` is not a valid `.ac` constant.",
+                f"Replace `{py_name}` with lowercase `{low}`.",
+            )
+        if isinstance(node, ast.Compare):
+            if any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
+                lhs = ast.unparse(node.left) if hasattr(ast, "unparse") else "x"
+                is_not = any(isinstance(op, ast.NotIn) for op in node.ops)
+                op_s = "!=" if is_not else "=="
+                join_s = " and " if is_not else " or "
+                if len(node.comparators) == 1 and isinstance(node.comparators[0], (ast.List, ast.Tuple, ast.Set)):
+                    elts = node.comparators[0].elts
+                    if elts and hasattr(ast, "unparse"):
+                        rewrite = join_s.join(f"{lhs} {op_s} {ast.unparse(e)}" for e in elts[:4])
+                        return (
+                            "Membership operator `in` / `not in` is unsupported in `.ac` expressions.",
+                            f"Rewrite as explicit comparisons: `{rewrite}`.",
+                        )
+                return (
+                    "Membership operator `in` / `not in` is unsupported in `.ac` expressions.",
+                    f"Rewrite using explicit `{op_s}` combined with `{join_s.strip()}`.",
+                )
+            if len(node.ops) > 1:
+                if hasattr(ast, "unparse"):
+                    parts = []
+                    left = node.left
+                    for op, right in zip(node.ops, node.comparators):
+                        parts.append(ast.unparse(ast.Compare(left=left, ops=[op], comparators=[right])))
+                        left = right
+                    rewrite = " and ".join(parts)
+                else:
+                    rewrite = "a <= x and x <= b"
+                return (
+                    "Chained comparisons are unsupported in `.ac` expressions.",
+                    f"Split into a conjunction: `{rewrite}`.",
+                )
+        if isinstance(node, ast.Call):
+            fn = node.func.id if isinstance(node.func, ast.Name) else "func"
+            if fn == "abs" and len(node.args) == 1 and hasattr(ast, "unparse"):
+                a = ast.unparse(node.args[0])
+                fix = f"Rewrite `abs({a})` as `({a} if {a} >= 0 else -({a}))`."
+            elif fn in ("min", "max") and len(node.args) == 2 and hasattr(ast, "unparse"):
+                a, b = ast.unparse(node.args[0]), ast.unparse(node.args[1])
+                cmp_op = "<=" if fn == "min" else ">="
+                fix = f"Rewrite `{fn}({a}, {b})` as `({a} if {a} {cmp_op} {b} else {b})`."
+            else:
+                fix = "`.ac` has no function calls; express the rule with arithmetic, comparisons, and `a if cond else b`."
+            return (f"Function call `{fn}(...)` is unsupported in `.ac`.", fix)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+            return (
+                "Exponent operator `**` is unsupported in `.ac`.",
+                "Use explicit multiplication (e.g. `x * x` instead of `x ** 2`).",
+            )
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitAnd, ast.BitOr, ast.BitXor, ast.LShift, ast.RShift)):
+            return (
+                "Bitwise operators (`&`, `|`, `^`, `<<`, `>>`) are unsupported in `.ac`.",
+                "Use logical `and`/`or`/`not` for Booleans or integer arithmetic (`*`, `//`, `%`).",
+            )
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            def _looks_str(sub) -> bool:
+                if isinstance(sub, ast.Constant) and type(sub.value) is str:
+                    return True
+                if isinstance(sub, ast.Name) and sub.id in string_inputs:
+                    return True
+                if isinstance(sub, ast.IfExp):
+                    return _looks_str(sub.body) or _looks_str(sub.orelse)
+                return False
+            if _looks_str(node.left) or _looks_str(node.right):
+                return (
+                    "String concatenation with `+` is unsupported (`+` is numeric-only in `.ac`).",
+                    "Return explicit string literals using `\"label_a\" if cond else \"label_b\"`.",
+                )
+        if isinstance(node, ast.Name) and node.id not in _CONSTANTS and node.id not in known_inputs:
+            if node.id in prior_outputs:
+                return (
+                    f"Output `{node.id}` cannot be referenced inside another `expect` or `where` expression.",
+                    f"Reference only `for`/`given`/`default` input fields; inline the expression for `{node.id}` or promote it to an input axis.",
+                )
+            close = difflib.get_close_matches(node.id, sorted(known_inputs), n=2, cutoff=0.6)
+            if close:
+                return (
+                    f"Unknown field `{node.id}`.",
+                    f"Did you mean `{close[0]}`? Declared inputs in this law: {', '.join(sorted(known_inputs)) or '<none>'}.",
+                )
+            if known_inputs:
+                return (
+                    f"Unknown field `{node.id}`.",
+                    f"Declare `{node.id}` via `for {node.id} in [...]` or `given {node.id} = ...` (known inputs: {', '.join(sorted(known_inputs))}).",
+                )
+            return (
+                f"Unknown field `{node.id}`.",
+                f"Declare `{node.id}` via `for {node.id} in [...]` or `given {node.id} = ...`.",
+            )
+    return None
+
+
+def _diagnose_parse_domains_error(text: str, exc: Exception) -> list[dict]:
+    """Produce self-healing findings when ``parse_domains(text)`` itself fails."""
+    msg = str(exc)
+    raw_lines = split_source_lines(text.removeprefix("\ufeff"))
+    m_line = re.search(r"line (\d+)", msg)
+    lineno = int(m_line.group(1)) if m_line else None
+
+    if "at least one domain" in msg or not any(s.strip() and not s.lstrip().startswith("#") for s in raw_lines):
+        return [_finding(
+            "SYNTAX_FIX",
+            "FAIL",
+            "Empty contract: no `domain <name>` block found.",
+            "Start with `domain my_contract`, followed by `law my_law`, `for`/`given` axes, and `expect out = ...`.",
+            line=1,
+        )]
+
+    if lineno is not None and 1 <= lineno <= len(raw_lines):
+        raw = raw_lines[lineno - 1].strip()
+        if "invalid domain header" in msg:
+            code_part, had_comment = _strip_inline_comment(raw)
+            if had_comment and re.fullmatch(r"domain +[a-z][a-z0-9_]*", code_part):
+                return [_finding(
+                    "SYNTAX_FIX",
+                    "FAIL",
+                    f"Inline `#` comment is not allowed on a `domain` header (line {lineno}).",
+                    f"Move the comment onto its own line above `{code_part}`.",
+                    line=lineno,
+                )]
+            parts = code_part.split()
+            suggested = _to_snake(parts[1]) if len(parts) >= 2 else "my_domain"
+            return [_finding(
+                "SYNTAX_FIX",
+                "FAIL",
+                f"Invalid domain header on line {lineno}: `{raw}`.",
+                f"Use lowercase snake_case `[a-z][a-z0-9_]*`: `domain {suggested}`.",
+                line=lineno,
+            )]
+        if "duplicate domain" in msg:
+            m_dom = re.search(r"duplicate domain '([^']+)'", msg)
+            dname = m_dom.group(1) if m_dom else None
+            return [_finding(
+                "SYNTAX_FIX",
+                "FAIL",
+                msg,
+                f"Rename the duplicate domain `{dname or ''}` or merge its laws into the first `domain {dname or ''}` block.",
+                domain=dname,
+                line=lineno,
+            )]
+        if "before statement" in msg:
+            return [_finding(
+                "SYNTAX_FIX",
+                "FAIL",
+                f"Statement `{raw}` appears before any `domain <name>` header (line {lineno}).",
+                "Add `domain <snake_case_name>` above the first `law`.",
+                line=lineno,
+            )]
+
+    return [_finding(
+        "SYNTAX_FIX",
+        "FAIL",
+        msg,
+        "Ensure each block begins with `domain <snake_case_name>` followed by `law <name>` blocks.",
+        line=lineno,
+    )]
+
+
+def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Exception) -> list[dict]:
+    """Pinpoint the exact file line and `.ac` rewrite when ``parse`` or ``combine`` fails."""
+    msg = str(exc)
+    lines = split_source_lines(dsrc)
+
+    def _to_file_line(local_line: int | None) -> int | None:
+        if local_line is None:
+            return start_line
+        return start_line + local_line - 1
+
+    # 1. Check for combine() disagreement between two laws
+    m_dis = re.fullmatch(r"([a-z][a-z0-9_]*) and ([a-z][a-z0-9_]*) disagree on ([a-z][a-z0-9_]*) for (.+)", msg)
+    if m_dis:
+        law1, law2, field, row_repr = m_dis.groups()
+        law_lines = {}
+        for idx, raw in enumerate(lines, 1):
+            st = raw.strip()
+            if st.startswith("law "):
+                parts = st.split()
+                if len(parts) == 2:
+                    law_lines[parts[1]] = _to_file_line(idx)
+        l1 = law_lines.get(law1, start_line)
+        l2 = law_lines.get(law2, start_line)
+        return [_finding(
+            "LAW_CONFLICT",
+            "FAIL",
+            f"Laws `{law1}` (line {l1}) and `{law2}` (line {l2}) disagree on `{field}` for {row_repr}.",
+            f"Tighten a `where` guard so `{law1}` and `{law2}` cover disjoint inputs, or align their `expect {field}` values.",
+            domain=domain_name,
+            law=law2,
+            line=l2,
+        )]
+
+    m_def = re.fullmatch(r"([a-z][a-z0-9_]*) changed the default for ([a-z][a-z0-9_]*)", msg)
+    if m_def:
+        law_name, field = m_def.groups()
+        return [_finding(
+            "DEFAULT_CONFLICT",
+            "FAIL",
+            msg,
+            f"Keep `default {field} = ...` identical across laws in `{domain_name}`, or remove the conflicting default in `{law_name}`.",
+            domain=domain_name,
+            law=law_name,
+            line=start_line,
+        )]
+
+    # 2. Check law header errors (`expected law on line N`, `duplicate law X`)
+    m_exp_law = re.search(r"expected law on line (\d+)", msg)
+    if m_exp_law:
+        local_ln = int(m_exp_law.group(1))
+        file_ln = _to_file_line(local_ln)
+        raw = lines[local_ln - 1].strip() if 1 <= local_ln <= len(lines) else ""
+        code_part, had_comment = _strip_inline_comment(raw)
+        if had_comment and re.fullmatch(r"law +[a-z][a-z0-9_]*", code_part):
+            return [_finding(
+                "SYNTAX_FIX",
+                "FAIL",
+                f"Inline `#` comment is not allowed on a `law` header (line {file_ln}).",
+                f"Move the comment onto its own line above `{code_part}`.",
+                domain=domain_name,
+                line=file_ln,
+            )]
+        if raw.startswith("law "):
+            parts = code_part.split()
+            cand = _to_snake(parts[1]) if len(parts) >= 2 else "my_law"
+            return [_finding(
+                "SYNTAX_FIX",
+                "FAIL",
+                f"Invalid law name on line {file_ln}: `{raw}`.",
+                f"Rename to lowercase snake_case: `law {cand}`.",
+                domain=domain_name,
+                line=file_ln,
+            )]
+        return [_finding(
+            "SYNTAX_FIX",
+            "FAIL",
+            f"Expected `law <name>` on line {file_ln}, found `{raw}`.",
+            "Declare a `law <snake_case_name>` header before `for`/`given`/`default`/`where`/`expect` clauses.",
+            domain=domain_name,
+            line=file_ln,
+        )]
+
+    m_dup_law = re.search(r"duplicate law ([a-z][a-z0-9_]*)", msg)
+    if m_dup_law:
+        lname = m_dup_law.group(1)
+        hits = [idx for idx, raw in enumerate(lines, 1) if raw.strip() == f"law {lname}"]
+        fln = _to_file_line(hits[-1] if hits else 1)
+        return [_finding(
+            "SYNTAX_FIX",
+            "FAIL",
+            f"Duplicate law `{lname}` in domain `{domain_name}` (line {fln}).",
+            f"Rename the second `law {lname}` (e.g. `law {lname}_2`) or merge its clauses into the first.",
+            domain=domain_name,
+            law=lname,
+            line=fln,
+        )]
+
+    # 3. Inspect a failing law block (`{domain}.{law} starting at line {start} — {reason}`)
+    m_law = re.match(r"^[a-z][a-z0-9_]*\.([a-z][a-z0-9_]*) starting at line (\d+) — (.+)$", msg)
+    law_name = m_law.group(1) if m_law else None
+    law_local_start = int(m_law.group(2)) if m_law else 1
+    reason = m_law.group(3) if m_law else msg
+
+    # Collect body lines of this law
+    body: list[tuple[int, str]] = []
+    in_law = (m_law is None)
+    for idx, raw in enumerate(lines, 1):
+        st = raw.strip()
+        if not st or st.startswith("#"):
+            continue
+        if idx == 1 and st.startswith("domain "):
+            continue
+        if m_law is not None:
+            if idx == law_local_start:
+                in_law = True
+                continue
+            if in_law and st.startswith("law "):
+                break
+        if in_law:
+            body.append((idx, st))
+
+    # 3a. `invalid clause on line N` or `invalid binding on line N`
+    m_clause_ln = re.search(r"invalid (clause|binding) on line (\d+)", reason)
+    if m_clause_ln:
+        local_ln = int(m_clause_ln.group(2))
+        file_ln = _to_file_line(local_ln)
+        raw = lines[local_ln - 1].strip() if 1 <= local_ln <= len(lines) else ""
+        if raw.startswith("where") and not raw.startswith("where "):
+            return [_finding(
+                "SYNTAX_FIX",
+                "FAIL",
+                f"Empty `where` clause on line {file_ln}.",
+                "Add a Boolean condition after `where`, e.g. `where x > 0`, or remove the empty `where` line.",
+                domain=domain_name,
+                law=law_name,
+                line=file_ln,
+            )]
+        m_c = _CLAUSE_RE.match(raw)
+        if m_c:
+            op, key, sym, rhs = m_c.groups()
+            if op == "for" and sym == "=":
+                return [_finding(
+                    "SYNTAX_FIX",
+                    "FAIL",
+                    f"`for` clause on line {file_ln} uses `=` instead of `in`.",
+                    f"Rewrite as `for {_to_snake(key)} in {rhs}`.",
+                    domain=domain_name,
+                    law=law_name,
+                    line=file_ln,
+                )]
+            if op in ("given", "default", "expect") and sym == "in":
+                return [_finding(
+                    "SYNTAX_FIX",
+                    "FAIL",
+                    f"`{op}` clause on line {file_ln} uses `in` instead of `=`.",
+                    f"Rewrite as `{op} {_to_snake(key)} = {rhs}` (or use `for` for a list of values).",
+                    domain=domain_name,
+                    law=law_name,
+                    line=file_ln,
+                )]
+            if key in _CONSTANTS:
+                return [_finding(
+                    "SYNTAX_FIX",
+                    "FAIL",
+                    f"Field name `{key}` on line {file_ln} is a reserved `.ac` literal.",
+                    f"Rename `{key}` to a non-reserved snake_case name (e.g. `is_{key}`).",
+                    domain=domain_name,
+                    law=law_name,
+                    line=file_ln,
+                )]
+            if not _NAME_RE.fullmatch(key):
+                return [_finding(
+                    "SYNTAX_FIX",
+                    "FAIL",
+                    f"Invalid field identifier `{key}` on line {file_ln} (must match `[a-z][a-z0-9_]*`).",
+                    f"Rename `{key}` to lowercase snake_case `{_to_snake(key)}`.",
+                    domain=domain_name,
+                    law=law_name,
+                    line=file_ln,
+                )]
+        first_tok = raw.split()[0] if raw.split() else ""
+        if first_tok in ("when", "if", "assert", "case", "return", "let"):
+            return [_finding(
+                "SYNTAX_FIX",
+                "FAIL",
+                f"Unknown clause keyword `{first_tok}` on line {file_ln}.",
+                "Valid `.ac` clauses are `for <k> in [...]`, `given <k> = <v>`, `default <k> = <v>`, `where <bool>`, and `expect <out> = <expr>`.",
+                domain=domain_name,
+                law=law_name,
+                line=file_ln,
+            )]
+        return [_finding(
+            "SYNTAX_FIX",
+            "FAIL",
+            f"Invalid clause on line {file_ln}: `{raw}`.",
+            "Use `for <k> in [...]`, `given <k> = <v>`, `default <k> = <v>`, `where <bool>`, or `expect <out> = <expr>` with lowercase snake_case names.",
+            domain=domain_name,
+            law=law_name,
+            line=file_ln,
+        )]
+
+    # 3b. `too many combinations` — compute per-axis sizes safely without materializing Cartesian product
+    if "too many combinations" in reason:
+        axis_sizes: list[tuple[str, int]] = []
+        for _, st in body:
+            m_c = _CLAUSE_RE.match(st)
+            if m_c and m_c.group(1) == "for":
+                try:
+                    n = ast.parse(m_c.group(4), mode="eval").body
+                    if isinstance(n, ast.List):
+                        axis_sizes.append((m_c.group(2), len(n.elts)))
+                except SyntaxError:
+                    pass
+        prod = math.prod(sz for _, sz in axis_sizes) if axis_sizes else 0
+        dims_s = " * ".join(f"{k}({sz})" for k, sz in axis_sizes)
+        return [_finding(
+            "SYNTAX_FIX",
+            "FAIL",
+            f"Law `{law_name}` Cartesian product exceeds MAX_CASES ({MAX_CASES}): {dims_s} = {prod}.",
+            "Split independent axes into separate `domain` blocks or reduce `for` list cardinalities so each law stays <= 10,000 combinations.",
+            domain=domain_name,
+            law=law_name,
+            line=_to_file_line(law_local_start),
+        )]
+
+    if "no applicable cases" in reason:
+        wheres = [st for _, st in body if st.startswith("where ")]
+        where_s = "; ".join(wheres[:3]) if wheres else "<where>"
+        return [_finding(
+            "SYNTAX_FIX",
+            "FAIL",
+            f"Law `{law_name}` produced 0 cases after applying `where` filters ({where_s}).",
+            "Relax the `where` condition or include values in `for` lists that satisfy it.",
+            domain=domain_name,
+            law=law_name,
+            line=_to_file_line(law_local_start),
+        )]
+
+    if "missing expect" in reason:
+        return [_finding(
+            "SYNTAX_FIX",
+            "FAIL",
+            f"Law `{law_name}` has no `expect` clause.",
+            "Add at least one `expect <output_name> = <expr>` line to the law.",
+            domain=domain_name,
+            law=law_name,
+            line=_to_file_line(law_local_start),
+        )]
+
+    if "defaults must name a field in this law" in reason:
+        return [_finding(
+            "SYNTAX_FIX",
+            "FAIL",
+            f"A `default` clause in `{law_name}` names a field not declared by `for` or `given` in the same law.",
+            "Add a matching `for <field> in [...]` or `given <field> = ...` in this law, or move `default` to the law that defines the field.",
+            domain=domain_name,
+            law=law_name,
+            line=_to_file_line(law_local_start),
+        )]
+
+    # 3c. Scan expressions inside the failing law to pinpoint exact clause line & rewrite
+    known_inputs: set[str] = set()
+    string_inputs: set[str] = set()
+    prior_outputs: set[str] = set()
+    for local_ln, st in body:
+        if st.startswith("where "):
+            issue = _inspect_expression_issue(st[6:], known_inputs, prior_outputs, string_inputs)
+            if issue:
+                return [_finding(
+                    "SYNTAX_FIX",
+                    "FAIL",
+                    issue[0],
+                    issue[1],
+                    domain=domain_name,
+                    law=law_name,
+                    line=_to_file_line(local_ln),
+                )]
+            continue
+        m_c = _CLAUSE_RE.match(st)
+        if not m_c:
+            continue
+        op, key, _, rhs = m_c.groups()
+        if op == "for":
+            known_inputs.add(key)
+            issue = _inspect_expression_issue(rhs, set(), set(), set())
+            if issue:
+                return [_finding(
+                    "SYNTAX_FIX",
+                    "FAIL",
+                    issue[0],
+                    issue[1],
+                    domain=domain_name,
+                    law=law_name,
+                    line=_to_file_line(local_ln),
+                )]
+            try:
+                node = ast.parse(rhs, mode="eval").body
+                if not isinstance(node, ast.List) or not node.elts:
+                    return [_finding(
+                        "SYNTAX_FIX",
+                        "FAIL",
+                        f"`for {key} in ...` requires a nonempty bracketed list `[...]` (line {_to_file_line(local_ln)}).",
+                        f"Wrap values in brackets, e.g. `for {key} in [false, true]`.",
+                        domain=domain_name,
+                        law=law_name,
+                        line=_to_file_line(local_ln),
+                    )]
+                if any(isinstance(e, ast.Constant) and type(e.value) is str for e in node.elts):
+                    string_inputs.add(key)
+            except SyntaxError:
+                pass
+        elif op in ("given", "default"):
+            known_inputs.add(key)
+            issue = _inspect_expression_issue(rhs, set(), set(), set())
+            if issue:
+                return [_finding(
+                    "SYNTAX_FIX",
+                    "FAIL",
+                    issue[0],
+                    issue[1],
+                    domain=domain_name,
+                    law=law_name,
+                    line=_to_file_line(local_ln),
+                )]
+            try:
+                node = ast.parse(rhs, mode="eval").body
+                if isinstance(node, ast.Constant) and type(node.value) is str:
+                    string_inputs.add(key)
+            except SyntaxError:
+                pass
+        elif op == "expect":
+            issue = _inspect_expression_issue(rhs, known_inputs, prior_outputs, string_inputs)
+            if issue:
+                return [_finding(
+                    "SYNTAX_FIX",
+                    "FAIL",
+                    issue[0],
+                    issue[1],
+                    domain=domain_name,
+                    law=law_name,
+                    line=_to_file_line(local_ln),
+                )]
+            prior_outputs.add(key)
+
+    # Fallback: preserve original error with accurate file line and general guidance
+    fix = "Check `.ac` expression rules: lowercase `true`/`false`/`null`, exact integers/rationals, `==`/`!=`/`<`/`<=`/`>`/`>=`, `and`/`or`/`not`, and `a if cond else b`."
+    if "where needs a Boolean" in reason:
+        fix = "Ensure every `where` clause evaluates to a Boolean (`true`/`false`), e.g. `where x > 0`."
+    elif "Boolean and numeric values cannot be compared" in reason:
+        fix = "Compare Booleans only with `true`/`false` (`==`/`!=`) and numbers only with numbers."
+    elif "arithmetic needs numbers" in reason:
+        fix = "Arithmetic (`+`, `-`, `*`, `/`, `//`, `%`) works on numbers only — for strings use explicit literals in `if ... else ...`."
+    return [_finding(
+        "SYNTAX_FIX",
+        "FAIL",
+        reason,
+        fix,
+        domain=domain_name,
+        law=law_name,
+        line=_to_file_line(law_local_start),
+    )]
+
+
+def axis_sensitivity(laws) -> dict[str, dict]:
+    """Compute exact 1-hop counterfactual outcome-flip sensitivity for every input axis.
+
+    Uses O(m) bucket counting per fixed-context slice so even large (up to MAX_CASES)
+    contracts evaluate deterministically in milliseconds.
+    """
+    _, rows = combine(laws)
+    all_keys = sorted({k for x, _ in rows for k in x})
+    if not all_keys:
+        return {}
+
+    def _out_sig(y: dict) -> tuple:
+        return tuple((k, type(v).__name__, v) for k, v in sorted(y.items()))
+
+    def _same_val(a, b) -> bool:
+        return type(a) is type(b) and a == b
+
+    # Check whether the entire domain is constant across all rows
+    all_out_sigs = {_out_sig(y) for _, y in rows}
+    domain_all_constant = len(all_out_sigs) <= 1
+
+    result: dict[str, dict] = {}
+    for axis in all_keys:
+        distinct_vals = {
+            (type(x[axis]).__name__, x[axis])
+            for x, _ in rows
+            if axis in x
+        }
+        buckets: dict[tuple, list[dict]] = {}
+        for x, y in rows:
+            ctx = _identity({k: v for k, v in x.items() if k != axis})
+            buckets.setdefault(ctx, []).append(y)
+
+        pairs = 0
+        flips = 0
+        for ys in buckets.values():
+            m = len(ys)
+            if m < 2:
+                continue
+            key_sets = {frozenset(y.keys()) for y in ys}
+            if len(key_sets) == 1:
+                counts: dict[tuple, int] = {}
+                for y in ys:
+                    s = _out_sig(y)
+                    counts[s] = counts.get(s, 0) + 1
+                total = m * (m - 1) // 2
+                same = sum(c * (c - 1) // 2 for c in counts.values())
+                pairs += total
+                flips += total - same
+            elif m <= 64:
+                for i in range(m):
+                    yi = ys[i]
+                    for j in range(i + 1, m):
+                        yj = ys[j]
+                        shared = yi.keys() & yj.keys()
+                        if not shared:
+                            continue
+                        pairs += 1
+                        if any(not _same_val(yi[k], yj[k]) for k in shared):
+                            flips += 1
+            else:
+                # Partition by output key-set for large partial-observation buckets
+                by_ks: dict[frozenset, list[dict]] = {}
+                for y in ys:
+                    by_ks.setdefault(frozenset(y.keys()), []).append(y)
+                for group in by_ks.values():
+                    gm = len(group)
+                    if gm < 2:
+                        continue
+                    counts = {}
+                    for y in group:
+                        s = _out_sig(y)
+                        counts[s] = counts.get(s, 0) + 1
+                    total = gm * (gm - 1) // 2
+                    same = sum(c * (c - 1) // 2 for c in counts.values())
+                    pairs += total
+                    flips += total - same
+
+        if pairs > 0:
+            inert = (flips == 0)
+        elif len(distinct_vals) >= 2 and domain_all_constant:
+            inert = True
+        else:
+            inert = False
+
+        result[axis] = {
+            "values": len(distinct_vals),
+            "pairs": pairs,
+            "flips": flips,
+            "flip_rate": round(flips / pairs, 4) if pairs > 0 else 0.0,
+            "inert": inert,
+        }
+    return result
+
+
+def _parse_domain_clauses(dsrc: str, start_line: int) -> list[dict]:
+    """Lightweight AST scan of parsed domain text for headroom, arithmetic usage, and branch checks."""
+    lines = split_source_lines(dsrc)
+    law_blocks: list[dict] = []
+    cur: dict | None = None
+    for idx, raw in enumerate(lines, 1):
+        st = raw.strip()
+        if not st or st.startswith("#") or (idx == 1 and st.startswith("domain ")):
+            continue
+        if st.startswith("law "):
+            name = st.split()[1]
+            cur = {
+                "name": name,
+                "line": start_line + idx - 1,
+                "for_sizes": {},
+                "clauses": [],
+            }
+            law_blocks.append(cur)
+            continue
+        if cur is None:
+            continue
+        fln = start_line + idx - 1
+        if st.startswith("where "):
+            expr_s = st[6:]
+            cur["clauses"].append(("where", None, expr_s, fln))
+        else:
+            m = _CLAUSE_RE.match(st)
+            if m:
+                op, key, _, rhs = m.groups()
+                cur["clauses"].append((op, key, rhs, fln))
+                if op == "for":
+                    try:
+                        node = ast.parse(rhs, mode="eval").body
+                        if isinstance(node, ast.List):
+                            cur["for_sizes"][key] = len(node.elts)
+                    except SyntaxError:
+                        pass
+    return law_blocks
+
+
+def _build_hole_stubs(
+    domain_name: str,
+    probes: list[dict],
+    outputs: list[str],
+    bindings: dict[str, list[str]] | None = None,
+) -> list[dict]:
+    stubs = []
+    bindings = bindings or {}
+    for idx, pr in enumerate(probes, 1):
+        law_name = f"fill_{domain_name}_{idx}"
+        tags = []
+        if pr.get("unknown_holes"):
+            tags.append("POLE:" + ",".join(pr["unknown_holes"]))
+        if pr.get("sign_inversions"):
+            tags.append("SIGN_FLIP:" + ",".join(pr["sign_inversions"]))
+        if pr.get("rank_raisers"):
+            tags.append("RANK+:" + ",".join(pr["rank_raisers"]))
+        tag_s = f" [{' | '.join(tags)}]" if tags else ""
+        probe_inputs = pr.get("inputs") or {}
+        lines = [
+            f"law {law_name}",
+            f"    # empty-space probe kind={pr.get('kind', 'probe')}{tag_s}",
+        ]
+        for k, v in sorted(probe_inputs.items()):
+            lines.append(f"    given {k} = {_ac_literal(v)}")
+        predicted = pr.get("predicted") or {}
+        poles = set(pr.get("unknown_holes") or ())
+        relevant = sorted(set(predicted.keys()) | poles)
+        if not relevant:
+            inp_keys = set(probe_inputs.keys())
+            relevant = sorted(
+                out_k for out_k in outputs
+                if bindings.get(out_k) and set(bindings[out_k]).issubset(inp_keys)
+            ) or sorted(outputs)
+        for out_k in relevant:
+            if out_k in predicted:
+                lines.append(f"    # verify predicted value for {out_k}")
+                lines.append(f"    expect {out_k} = {_ac_literal(predicted[out_k])}")
+            else:
+                lines.append(f"    # TODO: fill expected value at pole/hole for {out_k}")
+                lines.append(f"    expect {out_k} = null")
+        stubs.append({
+            "domain": domain_name,
+            "law_name": law_name,
+            "kind": pr.get("kind", "probe"),
+            "inputs": probe_inputs,
+            "stub": "\n".join(lines) + "\n",
+        })
+    return stubs
+
+
+def _lint_domain(
+    domain_name: str,
+    dsrc: str,
+    start_line: int,
+    *,
+    probe_limit: int,
+) -> tuple[dict, list[dict]]:
+    """Compile and run all semantic/structural lints for one parsed domain block."""
+    findings: list[dict] = []
+    try:
+        dom, laws = parse(dsrc)
+        _, rows = combine(laws)
+        program = compile_release(laws)
+    except (ValueError, ArithmeticError, SyntaxError, TypeError) as exc:
+        findings.extend(_diagnose_domain_error(domain_name, dsrc, start_line, exc))
+        return (
+            {
+                "domain": domain_name,
+                "start_line": start_line,
+                "ok": False,
+                "laws": 0,
+                "records": 0,
+                "inputs": [],
+                "outputs": {},
+                "axis_sensitivity": {},
+                "invariants": [],
+                "probes": [],
+                "hole_stubs": [],
+            },
+            findings,
+        )
+
+    comp = rule_compression(program, laws)
+    invs = output_invariants(program, laws)
+    probes = probe_empty_space(program, laws, limit=probe_limit)
+    sens = axis_sensitivity(laws)
+    law_blocks = _parse_domain_clauses(dsrc, start_line)
+    law_by_name = {b["name"]: b for b in law_blocks}
+
+    # Collect per-axis AST usage (arithmetic / ordering comparisons) and headroom metrics
+    numeric_or_ordered_axes: set[str] = set()
+    for blk in law_blocks:
+        # Headroom on Cartesian combinations
+        if blk["for_sizes"]:
+            comb_n = math.prod(blk["for_sizes"].values())
+            if comb_n > _HEADROOM_CASES_WARN:
+                findings.append(_finding(
+                    "HEADROOM_WARNING",
+                    "WARN",
+                    f"Law `{blk['name']}` expands {comb_n} Cartesian combinations (> {_HEADROOM_CASES_WARN}, 50% of MAX_CASES={MAX_CASES}).",
+                    "Split independent axes into sibling domains or tighten `for` ranges before hitting MAX_CASES.",
+                    domain=dom,
+                    law=blk["name"],
+                    line=blk["line"],
+                ))
+        for op, key, expr_s, fln in blk["clauses"]:
+            if len(expr_s) > _HEADROOM_CHARS_WARN:
+                findings.append(_finding(
+                    "HEADROOM_WARNING",
+                    "WARN",
+                    f"Expression on line {fln} is {len(expr_s)} chars (> {_HEADROOM_CHARS_WARN}, 75% of {_HEADROOM_CHARS_LIMIT}-char limit).",
+                    "Factor nested branches into sibling laws with `where` filters for readability and headroom.",
+                    domain=dom,
+                    law=blk["name"],
+                    line=fln,
+                ))
+            try:
+                node = ast.parse(expr_s, mode="eval").body
+            except SyntaxError:
+                continue
+            nodes_n = sum(1 for _ in ast.walk(node))
+            if nodes_n > _HEADROOM_NODES_WARN:
+                findings.append(_finding(
+                    "HEADROOM_WARNING",
+                    "WARN",
+                    f"Expression on line {fln} has {nodes_n} AST nodes (> {_HEADROOM_NODES_WARN}, 75% of {_HEADROOM_NODES_LIMIT}-node limit).",
+                    "Split deeply nested `if ... else ...` logic into separate `law` blocks.",
+                    domain=dom,
+                    law=blk["name"],
+                    line=fln,
+                ))
+            if op in ("expect", "where"):
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.BinOp):
+                        for name_node in ast.walk(sub):
+                            if isinstance(name_node, ast.Name) and name_node.id not in _CONSTANTS:
+                                numeric_or_ordered_axes.add(name_node.id)
+                    elif isinstance(sub, ast.UnaryOp) and isinstance(sub.op, (ast.USub, ast.UAdd)):
+                        for name_node in ast.walk(sub.operand):
+                            if isinstance(name_node, ast.Name) and name_node.id not in _CONSTANTS:
+                                numeric_or_ordered_axes.add(name_node.id)
+                    elif isinstance(sub, ast.Compare) and any(
+                        isinstance(cmp_op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for cmp_op in sub.ops
+                    ):
+                        for name_node in ast.walk(sub):
+                            if isinstance(name_node, ast.Name) and name_node.id not in _CONSTANTS:
+                                numeric_or_ordered_axes.add(name_node.id)
+
+    if len(rows) > _HEADROOM_CASES_WARN:
+        findings.append(_finding(
+            "HEADROOM_WARNING",
+            "WARN",
+            f"Domain `{dom}` has {len(rows)} combined records (> {_HEADROOM_CASES_WARN}, 50% of MAX_CASES={MAX_CASES}).",
+            "Decompose into orthogonal domains to stay comfortably below the 10,000-record ceiling.",
+            domain=dom,
+            line=start_line,
+        ))
+
+    # Gather input values & types across the combined domain
+    axis_vals: dict[str, set] = {}
+    axis_types: dict[str, set[str]] = {}
+    for x, _ in rows:
+        for k, v in x.items():
+            axis_vals.setdefault(k, set()).add(v)
+            axis_types.setdefault(k, set()).add(type(v).__name__)
+
+    program_inputs = set(program.get("inputs") or ())
+    output_forms = {k: r.get("form") for k, r in (program.get("outputs") or {}).items()}
+    has_numeric_law = any(f in _NUMERIC_LAW_FORMS for f in output_forms.values())
+
+    # 1. INERT_AXIS (WARN)
+    inert_axes: set[str] = set()
+    for axis, st in sorted(sens.items()):
+        is_inert = st["inert"] or (st["values"] >= 2 and axis not in program_inputs)
+        if is_inert:
+            inert_axes.add(axis)
+            st["inert"] = True
+            if st["pairs"] > 0:
+                msg = f"Axis `{axis}` has 0 outcome flips across {st['pairs']} 1-hop counterfactual pairs (inert)."
+            else:
+                msg = f"Axis `{axis}` varies across {st['values']} values but is unused by any compiled output rule (inert/redundant)."
+            findings.append(_finding(
+                "INERT_AXIS",
+                "WARN",
+                msg,
+                f"Remove `{axis}` or add an `expect` branch/law where changing `{axis}` flips an outcome.",
+                domain=dom,
+                line=start_line,
+            ))
+
+    # 2. PER_LAW_1D_CHECKLIST (WARN)
+    flagged_domain_1d = False
+    for law in laws:
+        law_file_line = start_line + law.line - 1
+        law_axis_vals: dict[str, list] = {}
+        for x, _ in law.cases:
+            for k, v in x.items():
+                law_axis_vals.setdefault(k, []).append(v)
+        varying = []
+        for k, vals in sorted(law_axis_vals.items()):
+            uniq = {(type(v).__name__, v) for v in vals}
+            if len(uniq) >= 2:
+                varying.append((k, uniq))
+        if len(varying) == 1:
+            ax_name, uniq = varying[0]
+            if all(t == "str" for t, _ in uniq):
+                findings.append(_finding(
+                    "PER_LAW_1D_CHECKLIST",
+                    "WARN",
+                    f"Law `{law.name}` varies only 1 string axis (`{ax_name}` with {len(uniq)} values) — flat 1D checklist tests zero cross-axis interactions.",
+                    f"Vary >=2 orthogonal axes inside `law {law.name}` (e.g. merge sibling singleton splits into a 2D/3D Cartesian law).",
+                    domain=dom,
+                    law=law.name,
+                    line=law_file_line,
+                ))
+                flagged_domain_1d = True
+
+    domain_varying = [k for k, st in sens.items() if st["values"] >= 2]
+    if not flagged_domain_1d and len(domain_varying) <= 1 and not has_numeric_law:
+        ax_desc = f"`{domain_varying[0]}`" if domain_varying else "0 varying axes"
+        findings.append(_finding(
+            "PER_LAW_1D_CHECKLIST",
+            "WARN",
+            f"Domain `{dom}` has only {len(domain_varying)} varying non-numeric axis ({ax_desc}) — degenerate 1D checklist.",
+            f"Add a second orthogonal axis to `{dom}` or fold this gate into a multi-dimensional companion domain.",
+            domain=dom,
+            line=start_line,
+        ))
+
+    # 3. CONSTANT_LAW (WARN)
+    # 3a. Domain-level tautology: output never varies across >=2 domain records
+    const_outputs: set[str] = set()
+    if len(rows) >= 2:
+        for out_k in sorted(program.get("outputs") or ()):
+            out_vals = {
+                (type(y[out_k]).__name__, y[out_k])
+                for _, y in rows
+                if out_k in y
+            }
+            if len(out_vals) == 1:
+                only_val = next(iter(out_vals))[1]
+                const_outputs.add(out_k)
+                findings.append(_finding(
+                    "CONSTANT_LAW",
+                    "WARN",
+                    f"Output `{out_k}` is constant ({_ac_literal(only_val)}) across all {len(rows)} records in `{dom}` (tautological contract).",
+                    f"Add counterexample / failure-mode cases where `{out_k}` takes a contrasting outcome.",
+                    domain=dom,
+                    line=start_line,
+                ))
+
+    # 3b. Per-law dead-branch conditional: expect uses IfExp/BoolOp/Compare yet collapses to 1 constant across >=2 rows
+    for law in laws:
+        if len(law.cases) < 2:
+            continue
+        blk = law_by_name.get(law.name)
+        if not blk:
+            continue
+        for op, key, expr_s, fln in blk["clauses"]:
+            if op != "expect" or key in const_outputs:
+                continue
+            try:
+                node = ast.parse(expr_s, mode="eval").body
+            except SyntaxError:
+                continue
+            has_branch = any(isinstance(sub, (ast.IfExp, ast.BoolOp, ast.Compare)) for sub in ast.walk(node))
+            if not has_branch:
+                continue
+            law_out_vals = {
+                (type(y[key]).__name__, y[key])
+                for _, y in law.cases
+                if key in y
+            }
+            if len(law_out_vals) == 1:
+                only_val = next(iter(law_out_vals))[1]
+                findings.append(_finding(
+                    "CONSTANT_LAW",
+                    "WARN",
+                    f"Conditional expression for `{key}` in law `{law.name}` collapses to constant {_ac_literal(only_val)} across all {len(law.cases)} rows (dead branch).",
+                    f"Broaden the `for` axes or remove the unreachable conditional branch in `expect {key}`.",
+                    domain=dom,
+                    law=law.name,
+                    line=fln,
+                ))
+
+    # 4. COMPOUND_AXIS_NAME (WARN)
+    for axis in sorted(sens):
+        if re.search(r"_(?:or|and)_", axis):
+            findings.append(_finding(
+                "COMPOUND_AXIS_NAME",
+                "WARN",
+                f"Axis `{axis}` contains compound `_or_`/`_and_` — may conflate two independent mechanisms.",
+                f"Split `{axis}` into two orthogonal axes unless both conditions are strictly inseparable.",
+                domain=dom,
+                line=start_line,
+            ))
+
+    # 5. DISCRETE_INT_TRAP (WARN)
+    bindings = program.get("bindings") or {}
+    for axis in sorted(sens):
+        if axis_types.get(axis) != {"Fraction"}:
+            continue
+        vals = axis_vals[axis]
+        if not all(v.denominator == 1 for v in vals):
+            continue
+        ints = sorted(int(v) for v in vals)
+        is_small_discrete = (
+            len(ints) >= 2
+            and len(ints) <= 5
+            and ints[0] in (0, 1)
+            and ints == list(range(ints[0], ints[0] + len(ints)))
+        )
+        if not is_small_discrete:
+            continue
+        if axis in numeric_or_ordered_axes:
+            continue
+        # Only skip when a numeric algebraic output directly depends on this axis
+        if any(
+            axis in (bindings.get(out_k) or ()) and output_forms.get(out_k) in _NUMERIC_LAW_FORMS
+            for out_k in output_forms
+        ):
+            continue
+        if ints == [0, 1]:
+            suggestion = f"Rewrite `for {axis} in [0, 1]` as `for {axis} in [false, true]` to prevent phantom rational midpoint probes (`1/2`, `-1`, `2`)."
+        else:
+            suggestion = f"Rewrite `for {axis} in {ints}` as descriptive string enum values (e.g. `[\"mode_0\", ...]`) so `probe_empty_space` does not emit rational midpoints."
+        findings.append(_finding(
+            "DISCRETE_INT_TRAP",
+            "WARN",
+            f"Numeric axis `{axis}` over {ints} is never used arithmetically or ordered — small discrete integers spawn phantom rational probes.",
+            suggestion,
+            domain=dom,
+            line=start_line,
+        ))
+
+    # 6. TRIVIAL_CONJUNCTION_THEATER (INFO)
+    if len(laws) == 1 and len(program.get("outputs") or ()) == 1:
+        only_out, only_rule = next(iter(program["outputs"].items()))
+        if (
+            only_rule.get("form") == "predicate"
+            and only_rule.get("op") == "bool_and"
+            and len(only_rule.get("literals") or ()) >= 2
+            and all(axis_types.get(k) == {"bool"} for k in sens)
+        ):
+            findings.append(_finding(
+                "TRIVIAL_CONJUNCTION_THEATER",
+                "INFO",
+                f"Single-law pure Boolean conjunction (`{only_out}` over {len(only_rule['literals'])} Boolean inputs) collapses all failure modes into one `and` gate.",
+                "Consider emitting distinct failure-mode strings or splitting orthogonal mechanisms into separate domains/laws so invariants do not live only in comments.",
+                domain=dom,
+                law=laws[0].name,
+                line=start_line + laws[0].line - 1,
+            ))
+
+    # 7. EMPTY_SPACE_HOLES (WARN) + copy-pasteable stubs
+    hole_stubs = _build_hole_stubs(dom, probes, list((program.get("outputs") or {}).keys()), bindings=bindings)
+    if probes:
+        poles = sum(1 for pr in probes if pr.get("unknown_holes"))
+        flips = sum(1 for pr in probes if pr.get("sign_inversions"))
+        ranks = sum(1 for pr in probes if pr.get("rank_raisers"))
+        first_inp = ", ".join(f"{k}={_ac_literal(v)}" for k, v in sorted((probes[0].get("inputs") or {}).items()))
+        extras = []
+        if poles:
+            extras.append(f"{poles} pole(s)")
+        if flips:
+            extras.append(f"{flips} sign flip(s)")
+        if ranks:
+            extras.append(f"{ranks} rank raiser(s)")
+        extra_s = f" ({', '.join(extras)})" if extras else ""
+        findings.append(_finding(
+            "EMPTY_SPACE_HOLES",
+            "WARN",
+            f"Domain `{dom}` has {len(probes)} empty-space probe(s){extra_s}; first unobserved input: {{{first_inp}}}.",
+            "Run `prism ac doctor --emit-stubs` to get copy-pasteable `law fill_...` clauses, or close the domain's discrete axes.",
+            domain=dom,
+            line=start_line,
+        ))
+
+    # 8. POSTURE_CALIBRATION (INFO) — calibrate healthy closed finite cubes without altering evidence.rule_compression
+    all_finite_categorical = bool(sens) and all(
+        axis_types.get(k, set()).issubset({"bool", "str"}) for k in sens
+    )
+    cartesian_size = math.prod(st["values"] for st in sens.values()) if sens else 0
+    is_closed_healthy_cube = (
+        all_finite_categorical
+        and len(probes) == 0
+        and len(inert_axes) == 0
+        and len(rows) == cartesian_size
+    )
+
+    outputs_summary: dict[str, dict] = {}
+    calibrated_outs: list[str] = []
+    for out_k, rule in sorted((program.get("outputs") or {}).items()):
+        st = comp["outputs"][out_k]
+        raw_posture = st["posture"]
+        calibrated = "CLOSED_FINITE_TABLE" if (raw_posture == "MEMORIZING_CHAIN" and is_closed_healthy_cube) else raw_posture
+        if calibrated != raw_posture:
+            calibrated_outs.append(out_k)
+        outputs_summary[out_k] = {
+            "form": st["form"],
+            "formula": formula(rule),
+            "raw_posture": raw_posture,
+            "posture": calibrated,
+            "compression_ratio": st["compression_ratio"],
+            "records": st["records"],
+            "nodes": st["nodes"],
+        }
+
+    if calibrated_outs:
+        findings.append(_finding(
+            "POSTURE_CALIBRATION",
+            "INFO",
+            f"Calibrated {', '.join(calibrated_outs)} from `MEMORIZING_CHAIN` to `CLOSED_FINITE_TABLE` (exhaustive {len(rows)}-row finite cube, 0 holes, 0 inert axes).",
+            "No action needed — finite multi-axis categorical tables are healthy even when represented as decision trees.",
+            domain=dom,
+            line=start_line,
+        ))
+
+    return (
+        {
+            "domain": dom,
+            "start_line": start_line,
+            "ok": True,
+            "laws": len(laws),
+            "records": len(rows),
+            "inputs": list(program.get("inputs") or ()),
+            "outputs": outputs_summary,
+            "axis_sensitivity": sens,
+            "invariants": invs,
+            "probes": probes,
+            "hole_stubs": hole_stubs,
+        },
+        findings,
+    )
+
+
+def diagnose_ac(text: str, *, domain: str | None = None, probe_limit: int = 6) -> dict:
+    """Diagnose a single- or multi-domain `.ac` contract with actionable fixes.
+
+    Returns a deterministic, JSON-serializable report containing ``verdict``
+    (``PASS`` | ``WARN`` | ``FAIL``), per-domain ``axis_sensitivity``, calibrated
+    postures, structured ``findings[]``, and ``hole_stubs[]``.
+    """
+    if not isinstance(text, str):
+        raise ValueError("expected .ac source text")
+    if probe_limit < 0:
+        raise ValueError("probe_limit must be non-negative")
+
+    clean_text = text.removeprefix("\ufeff")
+    sha16 = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()[:16]
+
+    try:
+        dom_map = parse_domains(clean_text)
+    except ValueError as exc:
+        findings = _diagnose_parse_domains_error(clean_text, exc)
+        return {
+            "format": "prism-ac-doctor-1",
+            "verdict": "FAIL",
+            "source_sha256": sha16,
+            "multi_domain": False,
+            "summary": {
+                "domains": 0,
+                "domains_ok": 0,
+                "domains_failed": 1,
+                "laws": 0,
+                "records": 0,
+                "holes": 0,
+                "fail_count": len(findings),
+                "warn_count": 0,
+                "info_count": 0,
+            },
+            "domains": {},
+            "findings": findings,
+            "hole_stubs": [],
+        }
+
+    starts = _domain_start_lines(clean_text)
+    multi_domain = len(dom_map) > 1
+
+    if domain is not None:
+        if domain not in dom_map:
+            avail = ", ".join(dom_map.keys())
+            findings = [_finding(
+                "UNKNOWN_DOMAIN",
+                "FAIL",
+                f"Domain `{domain}` not found in contract.",
+                f"Pass one of the available domains via `--domain`: {avail}.",
+                domain=domain,
+                line=1,
+            )]
+            return {
+                "format": "prism-ac-doctor-1",
+                "verdict": "FAIL",
+                "source_sha256": sha16,
+                "multi_domain": multi_domain,
+                "summary": {
+                    "domains": 0,
+                    "domains_ok": 0,
+                    "domains_failed": 1,
+                    "laws": 0,
+                    "records": 0,
+                    "holes": 0,
+                    "fail_count": 1,
+                    "warn_count": 0,
+                    "info_count": 0,
+                },
+                "domains": {},
+                "findings": findings,
+                "hole_stubs": [],
+            }
+        selected = {domain: dom_map[domain]}
+    else:
+        selected = dom_map
+
+    domains_out: dict[str, dict] = {}
+    all_findings: list[dict] = []
+    all_stubs: list[dict] = []
+    domains_ok = 0
+    domains_failed = 0
+    total_laws = 0
+    total_records = 0
+    total_holes = 0
+
+    for dname, dsrc in selected.items():
+        d_report, d_findings = _lint_domain(
+            dname,
+            dsrc,
+            starts.get(dname, 1),
+            probe_limit=probe_limit,
+        )
+        domains_out[dname] = d_report
+        all_findings.extend(d_findings)
+        all_stubs.extend(d_report["hole_stubs"])
+        if d_report["ok"]:
+            domains_ok += 1
+            total_laws += d_report["laws"]
+            total_records += d_report["records"]
+            total_holes += len(d_report["probes"])
+        else:
+            domains_failed += 1
+
+    fail_count = sum(1 for f in all_findings if f["severity"] == "FAIL")
+    warn_count = sum(1 for f in all_findings if f["severity"] == "WARN")
+    info_count = sum(1 for f in all_findings if f["severity"] == "INFO")
+
+    if fail_count > 0 or domains_failed > 0:
+        verdict = "FAIL"
+    elif warn_count > 0:
+        verdict = "WARN"
+    else:
+        verdict = "PASS"
+
+    return {
+        "format": "prism-ac-doctor-1",
+        "verdict": verdict,
+        "source_sha256": sha16,
+        "multi_domain": multi_domain,
+        "summary": {
+            "domains": len(selected),
+            "domains_ok": domains_ok,
+            "domains_failed": domains_failed,
+            "laws": total_laws,
+            "records": total_records,
+            "holes": total_holes,
+            "fail_count": fail_count,
+            "warn_count": warn_count,
+            "info_count": info_count,
+        },
+        "domains": domains_out,
+        "findings": all_findings,
+        "hole_stubs": all_stubs,
+    }
+
+
+def format_doctor_report(report: dict, *, emit_stubs: bool = False) -> str:
+    """Render a compact, agent-friendly plain-text doctor summary."""
+    sm = report["summary"]
+    lines = [
+        f"PRISM AC DOCTOR | verdict={report['verdict']} | domains={sm['domains']} "
+        f"(ok={sm['domains_ok']}, fail={sm['domains_failed']}) | laws={sm['laws']} | "
+        f"records={sm['records']} | holes={sm['holes']} | "
+        f"findings=F:{sm['fail_count']}/W:{sm['warn_count']}/I:{sm['info_count']} | "
+        f"sha256={report['source_sha256']}"
+    ]
+
+    for dname, drep in report["domains"].items():
+        if not drep["ok"]:
+            lines.append(f"  domain {dname} (line {drep['start_line']}): FAILED")
+            continue
+        postures = ", ".join(
+            f"{k}={st['posture']}({st['compression_ratio']}x)"
+            for k, st in sorted(drep["outputs"].items())
+        )
+        lines.append(
+            f"  domain {dname} (line {drep['start_line']}, laws={drep['laws']}, "
+            f"records={drep['records']}, holes={len(drep['probes'])}): {postures}"
+        )
+        sens = drep.get("axis_sensitivity") or {}
+        if sens:
+            ax_parts = []
+            for ax, st in sorted(sens.items()):
+                flag = " INERT!" if st["inert"] else ""
+                ax_parts.append(f"{ax}({st['flips']}/{st['pairs']} flips{flag})")
+            lines.append("    axes: " + ", ".join(ax_parts))
+
+    if report["findings"]:
+        lines.append("Findings:")
+        for f in report["findings"]:
+            loc_parts = [p for p in (f.get("domain"), f.get("law")) if p]
+            loc = ".".join(loc_parts)
+            if f.get("line") is not None:
+                loc = f"{loc}:{f['line']}" if loc else f"line {f['line']}"
+            loc_s = f" ({loc})" if loc else ""
+            lines.append(f"  [{f['severity']:4s}] {f['code']}{loc_s}: {f['message']}")
+            lines.append(f"         -> Fix: {f['fix']}")
+
+    if emit_stubs and report.get("hole_stubs"):
+        lines.append(f"Hole Stubs ({len(report['hole_stubs'])}):")
+        for item in report["hole_stubs"]:
+            lines.append(f"# domain {item['domain']}")
+            lines.append(item["stub"].rstrip("\n"))
+
+    return "\n".join(lines) + "\n"

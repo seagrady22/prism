@@ -11,9 +11,28 @@ import re
 import sys
 
 from prism._safe_io import safe_read_regular_file
-from . import (SUPPORTED_LANGUAGES, assess, combine, compile_release, continue_from, diff_releases,
-               emit_code, formula, learn, observations, output_invariants, parse, probe_empty_space,
-               replay, rule_compression, serial, series)
+from . import (
+    SUPPORTED_LANGUAGES,
+    assess,
+    combine,
+    compile_release,
+    continue_from,
+    diagnose_ac,
+    diff_releases,
+    emit_code,
+    format_doctor_report,
+    formula,
+    learn,
+    observations,
+    output_invariants,
+    parse,
+    parse_domains,
+    probe_empty_space,
+    replay,
+    rule_compression,
+    serial,
+    series,
+)
 
 
 def _read(path):
@@ -84,6 +103,7 @@ def _parser():
     actions = parser.add_subparsers(dest="action", required=True)
     for command, help_text in [
         ("check", "validate syntax, defaults and consistency"),
+        ("doctor", "self-healing multi-domain diagnostic: rewrite hints, 1-hop axis sensitivity, smells, and hole stubs"),
         ("observations", "print the positional examples used for independent discovery"),
         ("compile", "print an executable record program as JSON"),
         ("run", "evaluate a program on one JSON record"),
@@ -96,7 +116,13 @@ def _parser():
     ]:
         p = actions.add_parser(command, help=help_text)
         p.add_argument("source", type=Path, help="AC file" + (
-            " or a learned directory" if command in {"run", "compile", "probe", "audit", "diff", "codegen"} else ""))
+            " or a learned directory" if command in {"run", "compile", "probe", "audit", "diff", "codegen", "doctor"} else ""))
+        p.add_argument("--domain", default=None, help="select one domain from a multi-domain .ac file")
+        if command == "doctor":
+            p.add_argument("--strict", action="store_true", help="exit 1 on WARN findings in addition to FAIL")
+            p.add_argument("--emit-stubs", action="store_true", help="print copy-pasteable law stubs for empty-space probes")
+            p.add_argument("--limit", type=int, default=6, help="maximum empty-space probes per domain")
+            p.add_argument("--json", action="store_true", help="emit machine-readable JSON doctor report")
         if command == "codegen":
             p.add_argument("--lang", choices=SUPPORTED_LANGUAGES, default="python", help="target language (default: python)")
             p.add_argument("--with-tests", action="store_true", help="append runnable witness, empty-space pole, knee, and conservation-mutation self-tests (all 6 languages)")
@@ -129,25 +155,41 @@ def _parser():
     return parser
 
 
-def _load_source(path, base=None, revised=None):
-    if path.is_dir():
-        if base is not None or revised is not None:
-            raise ValueError("a learned directory already specifies its release boundaries")
-        meta = json.loads(_read(path / "manifest.json"))
-        if not isinstance(meta, dict) or meta.get("format") != "prism-ac-1":
-            raise ValueError("invalid AC manifest")
-        text = _read(path / "proposed.ac")
-        if _hash(text) != meta.get("source_sha256"):
-            raise ValueError("proposed AC has changed since verification")
-        base, revised = meta.get("base"), meta.get("revised")
-        if type(base) is not int or type(revised) is not int:
-            raise ValueError("invalid AC release boundaries")
-        program = replay(text, base, revised)
-        if _hash(_dump(program)) != meta.get("program_sha256"):
-            raise ValueError("generated program differs from the verified candidate")
-        domain, laws = parse(text)
-        return domain, program, laws
-    text = _read(path)
+def _load_learned_dir(path, base=None, revised=None, domain_filter=None):
+    if base is not None or revised is not None:
+        raise ValueError("a learned directory already specifies its release boundaries")
+    meta = json.loads(_read(path / "manifest.json"))
+    if not isinstance(meta, dict) or meta.get("format") != "prism-ac-1":
+        raise ValueError("invalid AC manifest")
+    text = _read(path / "proposed.ac")
+    if _hash(text) != meta.get("source_sha256"):
+        raise ValueError("proposed AC has changed since verification")
+    base, revised = meta.get("base"), meta.get("revised")
+    if type(base) is not int or type(revised) is not int:
+        raise ValueError("invalid AC release boundaries")
+    program = replay(text, base, revised)
+    if _hash(_dump(program)) != meta.get("program_sha256"):
+        raise ValueError("generated program differs from the verified candidate")
+    domain, laws = parse(text)
+    if domain_filter is not None and domain_filter != domain:
+        raise ValueError(f"unknown domain {domain_filter!r} (available: {domain})")
+    return domain, program, laws, text
+
+
+def _select_domain_texts(text, domain_filter=None, *, require_single=False):
+    doms = parse_domains(text)
+    if domain_filter is not None:
+        if domain_filter not in doms:
+            raise ValueError(f"unknown domain {domain_filter!r} (available: {', '.join(doms)})")
+        return {domain_filter: doms[domain_filter]}, False
+    if len(doms) > 1 and require_single:
+        raise ValueError(
+            f"multi-domain file ({len(doms)} domains): pass --domain <name> (available: {', '.join(doms)})"
+        )
+    return doms, len(doms) > 1
+
+
+def _compile_domain_text(text, base=None, revised=None):
     domain, laws = parse(text)
     if revised is not None:
         if base is None:
@@ -158,13 +200,140 @@ def _load_source(path, base=None, revised=None):
     return domain, compile_release(laws), laws
 
 
-def _program(args):
-    _, program, laws = _load_source(args.source, args.base, args.revised)
-    return program, laws
+def _load_source(path, base=None, revised=None, domain_filter=None):
+    if path.is_dir():
+        domain, program, laws, _ = _load_learned_dir(path, base=base, revised=revised, domain_filter=domain_filter)
+        return domain, program, laws
+    text = _read(path)
+    selected, _ = _select_domain_texts(text, domain_filter, require_single=True)
+    _, dsrc = next(iter(selected.items()))
+    return _compile_domain_text(dsrc, base=base, revised=revised)
+
+
+def _load_source_entries(path, base=None, revised=None, domain_filter=None, *, prior_laws=None):
+    """Return ``(entries, is_multi)`` where each entry is ``(domain, program, laws, source_text)``."""
+    if path.is_dir():
+        return [_load_learned_dir(path, base=base, revised=revised, domain_filter=domain_filter)], False
+    text = _read(path)
+    selected, is_multi = _select_domain_texts(text, domain_filter, require_single=False)
+    if is_multi and (base is not None or revised is not None or prior_laws is not None):
+        raise ValueError(
+            f"--base/--revised/--prior-laws require --domain on multi-domain files (available: {', '.join(selected)})"
+        )
+    entries = []
+    for _, dsrc in selected.items():
+        dom, prog, laws = _compile_domain_text(dsrc, base=base, revised=revised)
+        entries.append((dom, prog, laws, dsrc))
+    return entries, is_multi
+
+
+def _build_audit_payload(domain, text, program, laws, *, prior_laws=None, limit=6):
+    comp = rule_compression(program, laws)
+    prior = None
+    if prior_laws is not None:
+        if not 1 <= prior_laws < len(laws):
+            raise ValueError(f"--prior-laws must satisfy 1 <= n < {len(laws)}")
+        prior = compile_release(laws[:prior_laws])
+    probes = probe_empty_space(program, laws, prior=prior, limit=limit)
+    invs = output_invariants(program, laws)
+    formulas = {k: formula(r) for k, r in sorted(program["outputs"].items())}
+    return dict(
+        domain=domain,
+        source_sha256=_hash(text)[:16],
+        laws=len(laws),
+        records=comp["total_records"],
+        formulas=formulas,
+        compression=comp,
+        invariants=invs,
+        probes=probes,
+    )
+
+
+def _print_audit_text(payload):
+    comp = payload["compression"]
+    invs = payload["invariants"]
+    probes = payload["probes"]
+    formulas = payload["formulas"]
+    print(
+        f"PRISM AC AUDIT | domain={payload['domain']} | laws={payload['laws']} | "
+        f"records={payload['records']} | sha256={payload['source_sha256']}"
+    )
+    print("Formulas & MDL Compression:")
+    for k, form_str in formulas.items():
+        st = comp["outputs"][k]
+        print(f"  {k:18s} [{st['form']:10s} | {st['posture']:16s} | {st['compression_ratio']:5.1f}x] = {form_str}")
+    if invs:
+        print(f"Cross-Output Conservation Laws ({len(invs)}):")
+        for inv in invs:
+            kind = inv.get("kind")
+            dom_tag = (
+                "Z-lattice, " if kind == "lattice_conservation"
+                else ("bool-partition, " if kind == "boolean_partition"
+                      else ("quadratic, " if kind == "quadratic_conservation"
+                            else ("product, " if kind == "product_conservation" else "")))
+            )
+            print(f"  {inv['equation']}   [{dom_tag}verified={inv['verified_rows']}, empty_checked={inv['empty_space_checked']}]")
+    print(f"Empty-Space Probes (top {len(probes)}):")
+    for pr in probes:
+        inp = ", ".join(f"{k}={v}" for k, v in pr["inputs"].items())
+        pred = ", ".join(f"{k}={v}" for k, v in pr["predicted"].items()) or "∅"
+        tags = []
+        if pr.get("distinguishes"):
+            tags.append("DISTINGUISHING")
+        if pr.get("unknown_holes"):
+            tags.append("POLE:" + ",".join(pr["unknown_holes"]))
+        if pr.get("sign_inversions"):
+            tags.append("SIGN_FLIP:" + ",".join(pr["sign_inversions"]))
+        if pr.get("rank_raisers"):
+            tags.append("RANK+:" + ",".join(pr["rank_raisers"]))
+        tag_s = f"  [{' | '.join(tags)}]" if tags else ""
+        print(f"  [{pr['kind']:14s}] {{{inp}}} -> {{{pred}}}{tag_s}")
+
+
+def _print_diff_text(old_dom, new_dom, rep):
+    f = rep["formulas"]
+    invs = rep["invariants"]
+    comp = rep["compression"]
+    print(
+        f"PRISM AC DIFF | {old_dom} -> {new_dom} | "
+        f"+{len(f['added'])} -{len(f['removed'])} ~{len(f['changed'])} ={len(f['unchanged'])} | "
+        f"nodes {comp['old_nodes']}->{comp['new_nodes']}"
+    )
+    for k, v in f["added"].items():
+        print(f"  + {k:18s} = {v}")
+    for k, v in f["removed"].items():
+        print(f"  - {k:18s} = {v}")
+    for k, pair in f["changed"].items():
+        print(f"  ~ {k:18s}: {pair['old']}  -->  {pair['new']}")
+    if invs["lost"] or invs["gained"]:
+        print("Conservation Law Delta:")
+        for eq in invs["lost"]:
+            print(f"  [LOST !]   {eq}")
+        for eq in invs["gained"]:
+            print(f"  [GAINED +] {eq}")
+    elif invs["new"]:
+        print(f"Conservation Laws: ALL {len(invs['new'])} PRESERVED")
+    if rep["broken_prior_expectations"]:
+        print(f"Broken Prior Expectations ({len(rep['broken_prior_expectations'])}):")
+        for b in rep["broken_prior_expectations"][:4]:
+            inp = ", ".join(f"{k}={v}" for k, v in b["inputs"].items())
+            print(f"  [DRIFT !] {b['output']} at {{{inp}}}: old={b['expected_old']} -> new={b['got_new']}")
+    dist = [pr for pr in rep["probes"] if pr.get("distinguishes")]
+    if dist:
+        print(f"Distinguishing Empty-Space Witnesses ({len(dist)}):")
+        for pr in dist:
+            inp = ", ".join(f"{k}={v}" for k, v in pr["inputs"].items())
+            div = ", ".join(
+                f"{k}: {d['prior']} -> {d['current']}"
+                for k, d in sorted((pr.get("divergent") or {}).items())
+            )
+            print(f"  [{pr['kind']:14s}] {{{inp}}}  ({div})")
 
 
 def _learn(args):
-    text, evidence = _read(args.source), _read(args.evidence)
+    raw_text, evidence = _read(args.source), _read(args.evidence)
+    selected, _ = _select_domain_texts(raw_text, args.domain, require_single=True)
+    _, text = next(iter(selected.items()))
     result = learn(text, _records(evidence), args.base, limit=args.limit)
     source, program = result.pop("source"), result.pop("program")
     if replay(source, args.base, result["revised"]) != program:
@@ -176,7 +345,7 @@ def _learn(args):
     dest.mkdir(mode=0o700, parents=True, exist_ok=False)
     for name, body in (("proposed.ac", source), ("program.json", payload),
                        ("manifest.json", _dump(manifest))):
-        with (dest/name).open("x", encoding="utf-8", newline="") as f:
+        with (dest / name).open("x", encoding="utf-8", newline="") as f:
             f.write(body)
     _emit(dict(output=str(dest), proposals=result["proposals"], recovered=result["recovered"],
                cases=result["cases"], **result["trace"][-1]))
@@ -186,139 +355,192 @@ def main(argv=None):
     args = _parser().parse_args(argv)
     try:
         if args.action == "check":
-            domain, laws = parse(_read(args.source))
-            _, rows = combine(laws)
-            _emit(dict(domain=domain, laws=len(laws), records=len(rows)))
+            selected, is_multi = _select_domain_texts(_read(args.source), args.domain, require_single=False)
+            if not is_multi:
+                _, dsrc = next(iter(selected.items()))
+                domain, laws = parse(dsrc)
+                _, rows = combine(laws)
+                _emit(dict(domain=domain, laws=len(laws), records=len(rows)))
+            else:
+                per_dom = {}
+                total_laws = 0
+                total_records = 0
+                for _, dsrc in selected.items():
+                    domain, laws = parse(dsrc)
+                    _, rows = combine(laws)
+                    per_dom[domain] = dict(domain=domain, laws=len(laws), records=len(rows))
+                    total_laws += len(laws)
+                    total_records += len(rows)
+                _emit(dict(
+                    multi_domain=True,
+                    domain_count=len(per_dom),
+                    laws=total_laws,
+                    records=total_records,
+                    domains=per_dom,
+                ))
+        elif args.action == "doctor":
+            if args.source.is_dir():
+                _, _, _, text = _load_learned_dir(args.source, domain_filter=args.domain)
+            else:
+                text = _read(args.source)
+            report = diagnose_ac(text, domain=args.domain, probe_limit=args.limit)
+            if args.json:
+                _emit(report)
+            else:
+                sys.stdout.write(format_doctor_report(report, emit_stubs=args.emit_stubs))
+            if report["verdict"] == "FAIL" or (args.strict and report["verdict"] == "WARN"):
+                return 1
+            return 0
         elif args.action == "observations":
-            _, laws = parse(_read(args.source))
-            _emit([{side: _values(values) for side, values in row.items()}
-                   for row in observations(laws)])
+            selected, is_multi = _select_domain_texts(_read(args.source), args.domain, require_single=False)
+            if not is_multi:
+                _, dsrc = next(iter(selected.items()))
+                _, laws = parse(dsrc)
+                _emit([{side: _values(values) for side, values in row.items()}
+                       for row in observations(laws)])
+            else:
+                per_dom = {}
+                for dname, dsrc in selected.items():
+                    _, laws = parse(dsrc)
+                    per_dom[dname] = [{side: _values(values) for side, values in row.items()}
+                                      for row in observations(laws)]
+                _emit(dict(multi_domain=True, domains=per_dom))
         elif args.action == "matrix":
-            history = series(_read(args.source))
-            if args.json:
-                _emit(history)
+            selected, is_multi = _select_domain_texts(_read(args.source), args.domain, require_single=False)
+            if not is_multi:
+                _, dsrc = next(iter(selected.items()))
+                history = series(dsrc)
+                if args.json:
+                    _emit(history)
+                else:
+                    versions = history["versions"]
+                    print("release", "added", *(v["law"] for v in versions), sep="\t")
+                    for v in versions:
+                        print(v["index"], v["law"], *(f"{a}/{b}" for a, b in v["scores"]), sep="\t")
             else:
-                versions = history["versions"]
-                print("release", "added", *(v["law"] for v in versions), sep="\t")
-                for v in versions:
-                    print(v["index"], v["law"], *(f"{a}/{b}" for a,b in v["scores"]), sep="\t")
+                histories = {dname: series(dsrc) for dname, dsrc in selected.items()}
+                if args.json:
+                    _emit(dict(multi_domain=True, domains=histories))
+                else:
+                    for idx, (dname, history) in enumerate(histories.items()):
+                        if idx:
+                            print()
+                        print(f"# domain {dname}")
+                        versions = history["versions"]
+                        print("release", "added", *(v["law"] for v in versions), sep="\t")
+                        for v in versions:
+                            print(v["index"], v["law"], *(f"{a}/{b}" for a, b in v["scores"]), sep="\t")
         elif args.action == "probe":
-            text = _read(args.source / "proposed.ac") if args.source.is_dir() else _read(args.source)
-            domain, _ = parse(text)
-            program, laws = _program(args)
-            prior = None
-            if args.prior_laws is not None:
-                if not 1 <= args.prior_laws < len(laws):
-                    raise ValueError(f"--prior-laws must satisfy 1 <= n < {len(laws)}")
-                prior = compile_release(laws[:args.prior_laws])
-            probes = probe_empty_space(program, laws, prior=prior, limit=args.limit)
-            _emit(dict(domain=domain, laws=len(laws), prior_laws=args.prior_laws, probes=probes))
-        elif args.action == "audit":
-            text = _read(args.source / "proposed.ac") if args.source.is_dir() else _read(args.source)
-            domain, _ = parse(text)
-            program, laws = _program(args)
-            comp = rule_compression(program, laws)
-            prior = None
-            if args.prior_laws is not None:
-                if not 1 <= args.prior_laws < len(laws):
-                    raise ValueError(f"--prior-laws must satisfy 1 <= n < {len(laws)}")
-                prior = compile_release(laws[:args.prior_laws])
-            probes = probe_empty_space(program, laws, prior=prior, limit=args.limit)
-            invs = output_invariants(program, laws)
-            formulas = {k: formula(r) for k, r in sorted(program["outputs"].items())}
-            payload = dict(
-                domain=domain,
-                source_sha256=_hash(text)[:16],
-                laws=len(laws),
-                records=comp["total_records"],
-                formulas=formulas,
-                compression=comp,
-                invariants=invs,
-                probes=probes,
+            entries, is_multi = _load_source_entries(
+                args.source,
+                base=args.base,
+                revised=args.revised,
+                domain_filter=args.domain,
+                prior_laws=args.prior_laws,
             )
-            if args.json:
-                _emit(payload)
+            if not is_multi:
+                domain, program, laws, _ = entries[0]
+                prior = None
+                if args.prior_laws is not None:
+                    if not 1 <= args.prior_laws < len(laws):
+                        raise ValueError(f"--prior-laws must satisfy 1 <= n < {len(laws)}")
+                    prior = compile_release(laws[:args.prior_laws])
+                probes = probe_empty_space(program, laws, prior=prior, limit=args.limit)
+                _emit(dict(domain=domain, laws=len(laws), prior_laws=args.prior_laws, probes=probes))
             else:
-                print(f"PRISM AC AUDIT | domain={domain} | laws={len(laws)} | records={comp['total_records']} | sha256={payload['source_sha256']}")
-                print("Formulas & MDL Compression:")
-                for k, form_str in formulas.items():
-                    st = comp["outputs"][k]
-                    print(f"  {k:18s} [{st['form']:10s} | {st['posture']:16s} | {st['compression_ratio']:5.1f}x] = {form_str}")
-                if invs:
-                    print(f"Cross-Output Conservation Laws ({len(invs)}):")
-                    for inv in invs:
-                        kind = inv.get("kind")
-                        dom_tag = (
-                            "Z-lattice, " if kind == "lattice_conservation"
-                            else ("bool-partition, " if kind == "boolean_partition"
-                                  else ("quadratic, " if kind == "quadratic_conservation"
-                                        else ("product, " if kind == "product_conservation" else "")))
-                        )
-                        print(f"  {inv['equation']}   [{dom_tag}verified={inv['verified_rows']}, empty_checked={inv['empty_space_checked']}]")
-                print(f"Empty-Space Probes (top {len(probes)}):")
-                for pr in probes:
-                    inp = ", ".join(f"{k}={v}" for k, v in pr["inputs"].items())
-                    pred = ", ".join(f"{k}={v}" for k, v in pr["predicted"].items()) or "∅"
-                    tags = []
-                    if pr.get("distinguishes"):
-                        tags.append("DISTINGUISHING")
-                    if pr.get("unknown_holes"):
-                        tags.append("POLE:" + ",".join(pr["unknown_holes"]))
-                    if pr.get("sign_inversions"):
-                        tags.append("SIGN_FLIP:" + ",".join(pr["sign_inversions"]))
-                    if pr.get("rank_raisers"):
-                        tags.append("RANK+:" + ",".join(pr["rank_raisers"]))
-                    tag_s = f"  [{' | '.join(tags)}]" if tags else ""
-                    print(f"  [{pr['kind']:14s}] {{{inp}}} -> {{{pred}}}{tag_s}")
-        elif args.action == "diff":
-            old_dom, old_prog, old_laws = _load_source(args.source)
-            new_dom, new_prog, new_laws = _load_source(args.revised_source)
-            rep = diff_releases(old_prog, old_laws, new_prog, new_laws, limit=args.limit)
-            payload = dict(old_domain=old_dom, new_domain=new_dom, **rep)
-            if args.json:
-                _emit(payload)
-            else:
-                f = rep["formulas"]
-                invs = rep["invariants"]
-                comp = rep["compression"]
-                print(
-                    f"PRISM AC DIFF | {old_dom} -> {new_dom} | "
-                    f"+{len(f['added'])} -{len(f['removed'])} ~{len(f['changed'])} ={len(f['unchanged'])} | "
-                    f"nodes {comp['old_nodes']}->{comp['new_nodes']}"
+                per_dom = {}
+                for domain, program, laws, _ in entries:
+                    probes = probe_empty_space(program, laws, prior=None, limit=args.limit)
+                    per_dom[domain] = dict(domain=domain, laws=len(laws), prior_laws=None, probes=probes)
+                _emit(dict(multi_domain=True, domains=per_dom))
+        elif args.action == "audit":
+            entries, is_multi = _load_source_entries(
+                args.source,
+                base=args.base,
+                revised=args.revised,
+                domain_filter=args.domain,
+                prior_laws=args.prior_laws,
+            )
+            if not is_multi:
+                domain, program, laws, text = entries[0]
+                payload = _build_audit_payload(
+                    domain, text, program, laws, prior_laws=args.prior_laws, limit=args.limit
                 )
-                for k, v in f["added"].items():
-                    print(f"  + {k:18s} = {v}")
-                for k, v in f["removed"].items():
-                    print(f"  - {k:18s} = {v}")
-                for k, pair in f["changed"].items():
-                    print(f"  ~ {k:18s}: {pair['old']}  -->  {pair['new']}")
-                if invs["lost"] or invs["gained"]:
-                    print("Conservation Law Delta:")
-                    for eq in invs["lost"]:
-                        print(f"  [LOST !]   {eq}")
-                    for eq in invs["gained"]:
-                        print(f"  [GAINED +] {eq}")
-                elif invs["new"]:
-                    print(f"Conservation Laws: ALL {len(invs['new'])} PRESERVED")
-                if rep["broken_prior_expectations"]:
-                    print(f"Broken Prior Expectations ({len(rep['broken_prior_expectations'])}):")
-                    for b in rep["broken_prior_expectations"][:4]:
-                        inp = ", ".join(f"{k}={v}" for k, v in b["inputs"].items())
-                        print(f"  [DRIFT !] {b['output']} at {{{inp}}}: old={b['expected_old']} -> new={b['got_new']}")
-                dist = [pr for pr in rep["probes"] if pr.get("distinguishes")]
-                if dist:
-                    print(f"Distinguishing Empty-Space Witnesses ({len(dist)}):")
-                    for pr in dist:
-                        inp = ", ".join(f"{k}={v}" for k, v in pr["inputs"].items())
-                        div = ", ".join(
-                            f"{k}: {d['prior']} -> {d['current']}"
-                            for k, d in sorted((pr.get("divergent") or {}).items())
-                        )
-                        print(f"  [{pr['kind']:14s}] {{{inp}}}  ({div})")
+                if args.json:
+                    _emit(payload)
+                else:
+                    _print_audit_text(payload)
+            else:
+                per_dom = {}
+                total_laws = 0
+                total_records = 0
+                for domain, program, laws, text in entries:
+                    payload = _build_audit_payload(
+                        domain, text, program, laws, prior_laws=None, limit=args.limit
+                    )
+                    per_dom[domain] = payload
+                    total_laws += payload["laws"]
+                    total_records += payload["records"]
+                if args.json:
+                    _emit(dict(
+                        multi_domain=True,
+                        domain_count=len(per_dom),
+                        laws=total_laws,
+                        records=total_records,
+                        domains=per_dom,
+                    ))
+                else:
+                    for idx, payload in enumerate(per_dom.values()):
+                        if idx:
+                            print()
+                        _print_audit_text(payload)
+        elif args.action == "diff":
+            old_entries, old_multi = _load_source_entries(args.source, domain_filter=args.domain)
+            new_entries, new_multi = _load_source_entries(args.revised_source, domain_filter=args.domain)
+            if not old_multi and not new_multi:
+                old_dom, old_prog, old_laws, _ = old_entries[0]
+                new_dom, new_prog, new_laws, _ = new_entries[0]
+                rep = diff_releases(old_prog, old_laws, new_prog, new_laws, limit=args.limit)
+                payload = dict(old_domain=old_dom, new_domain=new_dom, **rep)
+                if args.json:
+                    _emit(payload)
+                else:
+                    _print_diff_text(old_dom, new_dom, rep)
+            else:
+                old_map = {dom: (prog, laws) for dom, prog, laws, _ in old_entries}
+                new_map = {dom: (prog, laws) for dom, prog, laws, _ in new_entries}
+                added_domains = [d for d in new_map if d not in old_map]
+                removed_domains = [d for d in old_map if d not in new_map]
+                common_domains = [d for d in new_map if d in old_map]
+                dom_diffs = {}
+                for d in common_domains:
+                    old_prog, old_laws = old_map[d]
+                    new_prog, new_laws = new_map[d]
+                    rep = diff_releases(old_prog, old_laws, new_prog, new_laws, limit=args.limit)
+                    dom_diffs[d] = dict(old_domain=d, new_domain=d, **rep)
+                if args.json:
+                    _emit(dict(
+                        multi_domain=True,
+                        added_domains=added_domains,
+                        removed_domains=removed_domains,
+                        domains=dom_diffs,
+                    ))
+                else:
+                    print(
+                        f"PRISM AC DIFF (multi-domain) | +{len(added_domains)} -{len(removed_domains)} "
+                        f"common={len(common_domains)}"
+                    )
+                    for d in added_domains:
+                        print(f"  + domain {d}")
+                    for d in removed_domains:
+                        print(f"  - domain {d}")
+                    for d, rep in dom_diffs.items():
+                        print()
+                        _print_diff_text(d, d, rep)
         elif args.action == "codegen":
             from .codegen import _is_c_supported_rule, _is_supported_rule
 
-            dom, program, laws = _load_source(args.source)
+            dom, program, laws = _load_source(args.source, domain_filter=args.domain)
             invs = output_invariants(program, laws)
             outputs_map = program.get("outputs") or {}
             pred = _is_c_supported_rule if args.lang in ("c", "fortran", "rust") else _is_supported_rule
@@ -353,9 +575,17 @@ def main(argv=None):
         elif args.action == "learn":
             _learn(args)
         elif args.action == "compile":
-            _emit(_program(args)[0])
+            entries, is_multi = _load_source_entries(
+                args.source, base=args.base, revised=args.revised, domain_filter=args.domain
+            )
+            if not is_multi:
+                _emit(entries[0][1])
+            else:
+                _emit(dict(multi_domain=True, domains={dom: prog for dom, prog, _, _ in entries}))
         elif args.action == "run":
-            program, laws = _program(args)
+            _, program, laws = _load_source(
+                args.source, base=args.base, revised=args.revised, domain_filter=args.domain
+            )
             report = assess(program, _records(args.inputs), laws)
             missing, predicted = report["unknown"], sorted(report["predicted"])
             if args.verified_only and (missing or predicted):
