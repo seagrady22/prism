@@ -1210,6 +1210,13 @@ def advise_ac(
     ledger_scars: list[dict[str, Any]] = []
     if ledger_path is not None:
         ledger_scars = load_ledger(ledger_path, allow_missing=False)
+        for rec in ledger_scars:
+            vrep = verify_scar(rec)
+            if not vrep["ok"]:
+                raise ValueError(
+                    f"ledger scar {rec['id']!r} failed mechanical verification: "
+                    f"{'; '.join(vrep['errors'])}"
+                )
 
     # Merge ledger scars ahead of BUILTIN_SCARS, deduplicating by canonical sha256
     merged: list[tuple[bool, int, dict[str, Any]]] = []

@@ -1221,6 +1221,20 @@ def test_hindsight_verify_cli_exits_1_on_failing_ledger_and_strict_header_budget
     out = capsys.readouterr().out
     assert "ok=False" in out and "stale_custom_scar" in out
 
+    # #103: advise_ac mechanically verifies loaded ledger scars and fails closed on bogus bad_ac == good_ac entries
+    bogus_scar = dict(BUILTIN_SCARS[1], id="bogus_same_snippets", bad_ac=BUILTIN_SCARS[1]["good_ac"])
+    bogus_scar["sha256"] = _compute_scar_sha256(bogus_scar)
+    bogus_ledger = tmp_path / "bogus_advise.jsonl"
+    bogus_ledger.write_text(json.dumps(bogus_scar, sort_keys=True) + "\n", encoding="utf-8")
+    assert len(load_ledger(bogus_ledger)) == 1
+    with pytest.raises(ValueError, match="failed mechanical verification"):
+        advise_ac(
+            ledger_path=bogus_ledger,
+            text=BUILTIN_SCARS[1]["bad_ac"],
+            topology="bool_cube",
+            limit=1,
+        )
+
     # Even with tight max_tokens=64 and active findings, est_tokens <= max_tokens strictly holds
     adv = advise_ac(text=BAD_INERT, max_tokens=64)
     assert adv["est_tokens"] <= 64
