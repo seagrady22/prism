@@ -784,6 +784,49 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     assert adv_dig["est_tokens"] <= 64
     assert all(s["id"] != "digit_spam" for s in adv_dig["scars"])
 
+    # #73 #2: Oversized #1 candidate is skipped (not break) so smaller fitting scars still pack cleanly
+    cjk_ledger = tmp_path / "cjk_oversize.jsonl"
+    cjk_scar = dict(
+        BUILTIN_SCARS[-1],
+        id="cjk_oversize",
+        topology="all",
+        preflight_rule="中" * 150,  # 450 UTF-8 bytes + header > 450 tokens
+    )
+    cjk_scar["sha256"] = _compute_scar_sha256(cjk_scar)
+    cjk_ledger.write_text(json.dumps(cjk_scar, ensure_ascii=True) + "\n", encoding="utf-8")
+    adv_cjk = advise_ac(ledger_path=cjk_ledger, max_tokens=450)
+    assert adv_cjk["est_tokens"] <= 450
+    assert all(s["id"] != "cjk_oversize" for s in adv_cjk["scars"])
+    assert len(adv_cjk["scars"]) >= 4
+
+    # #73 #1: importlib.reload() preserves lock state & does not re-register duplicate at-fork hooks
+    import importlib
+
+    if hasattr(os, "register_at_fork"):
+        assert getattr(hs, "_AT_FORK_REGISTERED", False) is True
+        inproc_before = hs._INPROC_LOCK
+        reg_before = hs._FD_REGISTRY_LOCK
+        fds_before = hs._ACTIVE_LOCK_FDS
+        reg_calls: list[object] = []
+
+        def _spy_register_at_fork(**kwargs):
+            reg_calls.append(kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "register_at_fork", _spy_register_at_fork)
+            reloaded = importlib.reload(hs)
+        assert reg_calls == []
+        assert reloaded._INPROC_LOCK is inproc_before
+        assert reloaded._FD_REGISTRY_LOCK is reg_before
+        assert reloaded._ACTIVE_LOCK_FDS is fds_before
+        assert reloaded._AT_FORK_REGISTERED is True
+
+    # #73 #3: trivial_conjunction_theater good_ac preserves all 4 axes including aligned
+    tct = next(sc for sc in BUILTIN_SCARS if sc["id"] == "trivial_conjunction_theater")
+    assert "for aligned in [false, true]" in (tct["good_ac"] or "")
+    assert "err_align" in (tct["good_ac"] or "")
+    assert verify_scar(tct)["ok"] is True
+
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (
         "domain demo_float\n"

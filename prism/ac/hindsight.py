@@ -137,9 +137,12 @@ _HARVEST_SKIP_DIRS = frozenset({
     "node_modules",
     ".pytest_cache",
 })
-_INPROC_LOCK = threading.Lock()
-_FD_REGISTRY_LOCK = threading.Lock()
-_ACTIVE_LOCK_FDS: set[int] = set()
+if "_INPROC_LOCK" not in globals():
+    _INPROC_LOCK = threading.Lock()
+if "_FD_REGISTRY_LOCK" not in globals():
+    _FD_REGISTRY_LOCK = threading.RLock()
+if "_ACTIVE_LOCK_FDS" not in globals():
+    _ACTIVE_LOCK_FDS: set[int] = set()
 _SUPPORTS_DIR_FD = (
     os.open in os.supports_dir_fd
     and os.stat in os.supports_dir_fd
@@ -167,16 +170,17 @@ def _at_fork_child() -> None:
         except OSError:
             pass
     _ACTIVE_LOCK_FDS.clear()
-    _FD_REGISTRY_LOCK = threading.Lock()
+    _FD_REGISTRY_LOCK = threading.RLock()
     _INPROC_LOCK = threading.Lock()
 
 
-if hasattr(os, "register_at_fork"):
+if hasattr(os, "register_at_fork") and not globals().get("_AT_FORK_REGISTERED"):
     os.register_at_fork(
         before=_at_fork_before,
         after_in_parent=_at_fork_parent,
         after_in_child=_at_fork_child,
     )
+    _AT_FORK_REGISTERED = True
 _DOCTOR_CODE_PRIORITY: tuple[str, ...] = (
     "SYNTAX_FIX",
     "LAW_CONFLICT",
@@ -525,8 +529,9 @@ BUILTIN_SCARS: tuple[dict[str, Any], ...] = (
             "  law gate\n"
             "    for op_valid in [false, true]\n"
             "    for len_ok in [false, true]\n"
+            "    for aligned in [false, true]\n"
             "    for cap_ok in [false, true]\n"
-            '    expect status = "err_op" if not op_valid else ("err_len" if not len_ok else ("err_cap" if not cap_ok else "ok_exec"))\n'
+            '    expect status = "err_op" if not op_valid else ("err_len" if not len_ok else ("err_align" if not aligned else ("err_cap" if not cap_ok else "ok_exec")))\n'
         ),
         provenance="prism-package-private 139/141 contracts (d3d88f2)",
     ),
@@ -1255,7 +1260,6 @@ def advise_ac(
 
     ranked = sorted(pool, key=_rank_key)
     total_candidates = len(ranked)
-    candidates = [sc for _, _, sc in ranked[:limit]]
 
     # Pack complete bullets strictly within `max_tokens` using conservative stdlib BPE heuristic
     active_s = ",".join(active_codes) if active_codes else "none"
@@ -1276,13 +1280,12 @@ def advise_ac(
         active_label = f"{len(active_codes)}_codes"
 
     selected: list[dict[str, Any]] = []
-    for sc in candidates:
-        trial = [*selected, sc]
-        trial_text = _render(trial, active_label)
-        if _est_tokens(trial_text) <= max_tokens:
-            selected = trial
-        else:
+    for _, _, sc in ranked:
+        if len(selected) >= limit:
             break
+        trial = [*selected, sc]
+        if _est_tokens(_render(trial, active_label)) <= max_tokens:
+            selected = trial
 
     card_text = _render(selected, active_label)
     est_tokens = _est_tokens(card_text)
