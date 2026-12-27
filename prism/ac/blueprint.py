@@ -644,13 +644,25 @@ def _collect_functions(tree: ast.AST) -> list[tuple[str, str, ast.FunctionDef | 
     return found
 
 
+_NESTED_SCOPE_NODES = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.Lambda,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+)
+
+
 def _iter_function_local_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
-    """Walk AST nodes inside *fn* without descending into nested `def`/`class` scopes."""
+    """Walk AST nodes inside *fn* without descending into nested `def`/`class`/`lambda`/comprehension scopes."""
     out: list[ast.AST] = []
     stack: list[ast.AST] = list(reversed(fn.body))
     while stack:
         node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(node, _NESTED_SCOPE_NODES):
             continue
         out.append(node)
         children = list(ast.iter_child_nodes(node))
@@ -701,10 +713,11 @@ def _bind_raw_axis(
     base = _sanitize_ident(display_base, fallback=fallback, is_axis=True)
     cand = base
     if cand in used_axis_names:
+        stem = base[:36].rstrip("_") or fallback
         n = 2
         while True:
-            cand = f"{base[:36].rstrip('_') or fallback}_{n}"
-            if cand not in used_axis_names:
+            cand = _sanitize_ident(f"{stem}_{n}", fallback=f"{fallback}_{n}", is_axis=True)
+            if cand not in used_axis_names and not _COMPOUND_RE.search(cand):
                 break
             n += 1
     used_axis_names.add(cand)
@@ -746,37 +759,48 @@ def _extract_guard_signals(
             work.append(cur.operand)
             continue
         if isinstance(cur, ast.Compare) and len(cur.ops) >= 1:
-            lhs = _expr_base_name(cur.left)
-            op0 = cur.ops[0]
-            rhs = cur.comparators[0]
-            if lhs is not None:
-                lhs_raw, lhs_disp = lhs
-                if isinstance(op0, (ast.Is, ast.IsNot)) and isinstance(rhs, ast.Constant) and rhs.value is None:
-                    _record_axis(f"has:{lhs_raw}", f"has_{lhs_disp}")
-                    continue
-                if isinstance(op0, (ast.Eq, ast.NotEq)) and isinstance(rhs, ast.Constant):
-                    if type(rhs.value) is str:
-                        _record_str_enum(lhs_raw, lhs_disp, [rhs.value])
+            operands = [cur.left, *cur.comparators]
+            for left_n, op_i, right_n in zip(operands, cur.ops, cur.comparators):
+                lhs = _expr_base_name(left_n)
+                rhs = _expr_base_name(right_n)
+                if isinstance(op_i, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
+                    var_pair: tuple[str, str] | None = None
+                    const_val: Any = None
+                    has_const = False
+                    if lhs is not None and isinstance(right_n, ast.Constant):
+                        var_pair, const_val, has_const = lhs, right_n.value, True
+                    elif rhs is not None and isinstance(left_n, ast.Constant):
+                        var_pair, const_val, has_const = rhs, left_n.value, True
+                    if has_const and var_pair is not None:
+                        v_raw, v_disp = var_pair
+                        if const_val is None:
+                            _record_axis(f"has:{v_raw}", f"has_{v_disp}")
+                            continue
+                        if isinstance(op_i, (ast.Eq, ast.NotEq)):
+                            if type(const_val) is str:
+                                _record_str_enum(v_raw, v_disp, [const_val])
+                                continue
+                            if type(const_val) is bool:
+                                _record_axis(v_raw, v_disp)
+                                continue
+                        _record_axis(v_raw, v_disp)
                         continue
-                    if type(rhs.value) is bool:
-                        _record_axis(lhs_raw, lhs_disp)
-                        continue
-                    if rhs.value is None:
-                        _record_axis(f"has:{lhs_raw}", f"has_{lhs_disp}")
-                        continue
-                if isinstance(op0, (ast.In, ast.NotIn)) and isinstance(rhs, (ast.Tuple, ast.List, ast.Set)):
+                if (
+                    isinstance(op_i, (ast.In, ast.NotIn))
+                    and lhs is not None
+                    and isinstance(right_n, (ast.Tuple, ast.List, ast.Set))
+                ):
                     str_vals = [
-                        el.value for el in rhs.elts
+                        el.value for el in right_n.elts
                         if isinstance(el, ast.Constant) and type(el.value) is str
                     ]
                     if str_vals:
-                        _record_str_enum(lhs_raw, lhs_disp, str_vals)
+                        _record_str_enum(lhs[0], lhs[1], str_vals)
                         continue
-                _record_axis(lhs_raw, lhs_disp)
-                continue
-            rhs_pair = _expr_base_name(rhs)
-            if rhs_pair is not None:
-                _record_axis(rhs_pair[0], rhs_pair[1])
+                if lhs is not None:
+                    _record_axis(lhs[0], lhs[1])
+                if rhs is not None:
+                    _record_axis(rhs[0], rhs[1])
             continue
         base = _expr_base_name(cur)
         if base is not None:

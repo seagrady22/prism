@@ -909,4 +909,44 @@ def test_slice3_round3_dhspl_regressions(tmp_path):
     d_fsm, is_e_f = _call({"op": "advise", "topology": "state_machine"})
     assert is_e_f is False and d_fsm["inferred_topology"] == "state_gate"
 
+    # #119 #1a: Comparison between two axes (ready == self.ready) keeps BOTH axes without padding
+    cmp_both_src = (
+        "class C:\n"
+        "    def f(self, ready):\n"
+        "        return 1 if ready == self.ready else 0\n"
+    )
+    bp_cmp = blueprint_from_python(cmp_both_src, symbol="C.f")
+    assert bp_cmp["extracted_axes"] == ["ready", "ready_2"]
+    assert bp_cmp["padded_axes"] == []
+    assert bp_cmp["doctor"]["verdict"] == "PASS"
+
+    # #119 #1b: Reversed literal comparison ("other" == kind) is captured so unknown sentinel avoids "other"
+    rev_lit_src = (
+        'def f(kind, ok):\n'
+        '    return ok if kind in ("a", "b") or "other" == kind else False\n'
+    )
+    bp_rev = blueprint_from_python(rev_lit_src)
+    assert bp_rev["doctor"]["verdict"] == "PASS"
+    assert bp_rev["topology"] == "classification"
+    assert '"fallback_other_1"' in bp_rev["ac_text"]
+
+    # #119 #2: Disambiguating trailing `_or`/`_and` params (`a_or`, `aOr`) never reintroduces `_or_`/`_and_`
+    bp_or = blueprint_from_python("def f(a_or, aOr):\n    pass\n")
+    assert bp_or["doctor"]["verdict"] == "PASS"
+    assert len(bp_or["extracted_axes"]) == 2 and bp_or["padded_axes"] == []
+    assert all("_or_" not in ax and "_and_" not in ax for ax in bp_or["axes"])
+
+    # #119 #3: Shadowed lambda/comprehension scopes do NOT pollute outer axes or turn outer Bool into enum
+    lam_src = (
+        "def f(ready, ok):\n"
+        '    unused = lambda ready: 1 if ready in ("a", "b") else 0\n'
+        '    comp = [1 for ok in ("x", "y") if ok == "x"]\n'
+        "    return ready and ok\n"
+    )
+    bp_lam = blueprint_from_python(lam_src)
+    assert bp_lam["doctor"]["verdict"] == "PASS"
+    assert bp_lam["topology"] != "classification"
+    assert bp_lam["axes"] == ["ready", "ok"]
+
+
 
