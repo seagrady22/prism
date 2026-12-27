@@ -1203,6 +1203,59 @@ def test_slice4a_precision_lints_and_exemptions():
         for f in rep_ib["findings"]
     )
 
+    # #144 #1: Cross-law CONSTANT_LAW masking (Law A has no varying sibling even though Law B does) -> WARN
+    cross_law_const = (
+        "domain cross_const\n"
+        "  law a\n"
+        "    for x in [0, 1]\n"
+        "    expect safe = x < 2\n"
+        "  law b\n"
+        "    for x in [2, 3]\n"
+        "    expect safe = true\n"
+        "    expect changed = x == 3\n"
+    )
+    rep_cl = diagnose_ac(cross_law_const)
+    cl_hits = [f for f in rep_cl["findings"] if f["code"] == "CONSTANT_LAW"]
+    assert cl_hits and all(f["severity"] == "WARN" for f in cl_hits)
+
+    # Single-row laws sharing a varying companion sibling across co_rows stay INFO
+    singleton_companion = (
+        "domain singleton_comp\n"
+        "  law a\n"
+        "    given x = 0\n"
+        "    expect safe = true\n"
+        '    expect mode = "low"\n'
+        "  law b\n"
+        "    given x = 1\n"
+        "    expect safe = true\n"
+        '    expect mode = "high"\n'
+    )
+    rep_sc = diagnose_ac(singleton_companion)
+    sc_hits = [f for f in rep_sc["findings"] if f["code"] == "CONSTANT_LAW"]
+    assert len(sc_hits) == 1 and sc_hits[0]["severity"] == "INFO"
+
+    # #144 #2: Inert axis in sibling law cannot manufacture a fake 2D sibling for PER_LAW_1D_CHECKLIST exemption
+    fake_2d_inert = (
+        "domain fake_2d\n"
+        "  law a\n"
+        '    for mode in ["a", "b"]\n'
+        "    for flag in [false]\n"
+        "    for pad in [false]\n"
+        '    expect out = mode == "a"\n'
+        "  law b\n"
+        '    for mode in ["a", "b"]\n'
+        "    for flag in [true]\n"
+        "    for pad in [false, true]\n"
+        '    expect out = mode == "b"\n'
+    )
+    rep_f2d = diagnose_ac(fake_2d_inert)
+    assert any(f["code"] == "INERT_AXIS" for f in rep_f2d["findings"])
+    assert any(
+        f["code"] == "PER_LAW_1D_CHECKLIST" and f["law"] == "a"
+        for f in rep_f2d["findings"]
+    )
+
+
 
 
 

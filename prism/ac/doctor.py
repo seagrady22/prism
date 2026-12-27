@@ -1216,7 +1216,7 @@ def _lint_domain(
     findings: list[dict] = []
     try:
         dom, laws = parse(dsrc)
-        _, rows = combine(laws)
+        domain_defaults, rows = combine(laws)
         program = compile_release(laws)
     except (ValueError, ArithmeticError, SyntaxError, TypeError) as exc:
         findings.extend(_diagnose_domain_error(domain_name, dsrc, start_line, exc))
@@ -1414,7 +1414,9 @@ def _lint_domain(
             ax_name, uniq = varying[0]
             if all(t == "str" for t, _ in uniq):
                 has_2d_sibling = len(axis_set) >= 2 and any(
-                    j != idx and sib_axes == axis_set and len(sib_varying) >= 2
+                    j != idx
+                    and sib_axes == axis_set
+                    and sum(1 for k, _ in sib_varying if k not in inert_axes) >= 2
                     for j, (sib_axes, _, sib_varying) in enumerate(law_profiles)
                 )
                 union_map = schema_union_vals[axis_set]
@@ -1424,7 +1426,7 @@ def _lint_domain(
                     and len(union_map.get(k, ())) >= 2
                     for k in axis_set
                 )
-                if not (has_2d_sibling and has_active_pinned):
+                if not (ax_name not in inert_axes and has_2d_sibling and has_active_pinned):
                     findings.append(_finding(
                         "PER_LAW_1D_CHECKLIST",
                         "WARN",
@@ -1457,6 +1459,7 @@ def _lint_domain(
     # 3a. Domain-level tautology: output observed >=2 times yet never varies
     const_outputs: set[str] = set()
     if len(rows) >= 2:
+        combined_by_x = {_identity(x): y for x, y in rows}
         per_out_obs = {
             out_k: [
                 (type(y[out_k]).__name__, y[out_k])
@@ -1470,11 +1473,29 @@ def _lint_domain(
                 only_val = obs[0][1]
                 const_outputs.add(out_k)
                 co_rows = [y for _, y in rows if out_k in y]
-                siblings = {sib for y in co_rows for sib in y if sib != out_k}
-                has_varying_sibling = any(
-                    len({(type(y[sib]).__name__, y[sib]) for y in co_rows if sib in y}) >= 2
-                    for sib in siblings
-                )
+                out_laws = [law for law in laws if any(out_k in y for _, y in law.cases)]
+                has_varying_sibling = bool(out_laws)
+                for law in out_laws:
+                    law_co_map: dict[tuple, dict] = {}
+                    for x, y in law.cases:
+                        if out_k in y:
+                            xkey = _identity({**domain_defaults, **x})
+                            law_co_map[xkey] = combined_by_x.get(xkey, y)
+                    law_co_ys = list(law_co_map.values())
+                    law_sibs = {sib for y in law_co_ys for sib in y if sib != out_k}
+                    if len(law_co_ys) >= 2:
+                        law_has_var = any(
+                            len({(type(y[sib]).__name__, y[sib]) for y in law_co_ys if sib in y}) >= 2
+                            for sib in law_sibs
+                        )
+                    else:
+                        law_has_var = any(
+                            len({(type(y[sib]).__name__, y[sib]) for y in co_rows if sib in y}) >= 2
+                            for sib in law_sibs
+                        )
+                    if not law_has_var:
+                        has_varying_sibling = False
+                        break
                 if has_varying_sibling:
                     findings.append(_finding(
                         "CONSTANT_LAW",
