@@ -25,6 +25,7 @@ from prism.ac.hindsight import (
     MAX_LEDGER_SCARS,
     MAX_RECORD_BYTES,
     SCAR_SCHEMA,
+    VALID_DOCTOR_CODES,
     _compute_scar_sha256,
     _est_tokens,
 )
@@ -67,11 +68,12 @@ domain demo_float
 # ---------------------------------------------------------------------------
 
 def test_all_builtin_scars_pass_verify_scar_and_have_unique_ids_and_hashes():
-    assert len(BUILTIN_SCARS) == 20
+    assert len(BUILTIN_SCARS) == 27
     ids = [sc["id"] for sc in BUILTIN_SCARS]
     shas = [sc["sha256"] for sc in BUILTIN_SCARS]
     assert len(ids) == len(set(ids))
     assert len(shas) == len(set(shas))
+    assert "DISJOINT_GRAB_BAG_DOMAIN" in VALID_DOCTOR_CODES
 
     mechanizable = 0
     epistemic = 0
@@ -84,8 +86,20 @@ def test_all_builtin_scars_pass_verify_scar_and_have_unique_ids_and_hashes():
             assert sc["doctor_code"] not in res["good_codes"]
         else:
             epistemic += 1
-    assert mechanizable == 13
-    assert epistemic == 7
+    assert mechanizable == 14
+    assert epistemic == 13
+    gb_sc = next(sc for sc in BUILTIN_SCARS if sc["id"] == "disjoint_grab_bag_domain")
+    assert gb_sc["doctor_code"] == "DISJOINT_GRAB_BAG_DOMAIN"
+    wave2_ids = {
+        "conference_flip_unsat_and_zero_ttl_clause",
+        "tutorial_subset_class_drop_and_mnar_missingness",
+        "initial_ramp_min_trap_and_stale_prose",
+        "five_digit_catalog_wall_and_silent_zero_fallback",
+        "ieee754_ulp_swallowed_slope_and_spice_unit_trap",
+        "omitted_zero_divisor_and_unfloored_quota_bug",
+        "inline_markers_headerless_nan_csvs_and_silent_graph_drops",
+    }
+    assert wave2_ids.issubset(set(ids))
 
 
 def test_verify_scar_catches_broken_and_tampered_scars():
@@ -1425,3 +1439,32 @@ def test_hindsight_layering_has_zero_cycles_and_no_learning_import():
                 assert not alias.name.startswith("prism.ac.learning")
                 assert not alias.name.startswith("prism.glue")
                 assert not alias.name.startswith("prism.skeleton")
+
+
+def test_slice4a_harvest_skips_dist_and_build_uniformly_and_advise_surfaces_grab_bag(tmp_path):
+    (tmp_path / "books" / "001").mkdir(parents=True)
+    (tmp_path / "dist" / "books" / "001").mkdir(parents=True)
+    (tmp_path / "build" / "books" / "001").mkdir(parents=True)
+    (tmp_path / "nested" / "DIST").mkdir(parents=True)
+    (tmp_path / "nested" / "Build").mkdir(parents=True)
+    (tmp_path / "books" / "001" / "contract.ac").write_text(GOOD_INERT, encoding="utf-8")
+    (tmp_path / "dist" / "books" / "001" / "contract.ac").write_text(GOOD_INERT, encoding="utf-8")
+    (tmp_path / "build" / "books" / "001" / "contract.ac").write_text(GOOD_INERT, encoding="utf-8")
+    (tmp_path / "nested" / "DIST" / "contract.ac").write_text(GOOD_INERT, encoding="utf-8")
+    (tmp_path / "nested" / "Build" / "contract.ac").write_text(GOOD_INERT, encoding="utf-8")
+
+    rep_root = harvest_patterns([tmp_path])
+    assert rep_root["files_scanned"] == 1 and rep_root["files_ok"] == 1
+
+    # Uniform root+subtree exclusion invariant (#85): explicit dist/build root dirs also skipped
+    assert harvest_patterns([tmp_path / "dist"])["files_scanned"] == 0
+    assert harvest_patterns([tmp_path / "build"])["files_scanned"] == 0
+
+    # advise_ac surfaces upgraded DISJOINT_GRAB_BAG_DOMAIN scar on grab-bag .ac input & stays in budget
+    gb_sc = next(sc for sc in BUILTIN_SCARS if sc["id"] == "disjoint_grab_bag_domain")
+    adv = advise_ac(text=gb_sc["bad_ac"])
+    assert adv["scars"] and adv["scars"][0]["id"] == "disjoint_grab_bag_domain"
+    for topo in ("all", "bool_cube", "numeric_law", "categorical_dispatch", "multi_domain", "knowledge_contract", "state_gate"):
+        a = advise_ac(topology=topo)
+        assert a["est_tokens"] <= 450 and _est_tokens(a["card_text"]) <= 450, f"topology {topo} exceeded budget: {a['est_tokens']}"
+

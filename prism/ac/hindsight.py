@@ -90,6 +90,7 @@ VALID_DOCTOR_CODES: frozenset[str] = frozenset({
     "DEFAULT_CONFLICT",
     "UNKNOWN_DOMAIN",
     "INERT_AXIS",
+    "DISJOINT_GRAB_BAG_DOMAIN",
     "PER_LAW_1D_CHECKLIST",
     "CONSTANT_LAW",
     "COMPOUND_AXIS_NAME",
@@ -139,6 +140,8 @@ _HARVEST_SKIP_DIRS = frozenset({
     "venv",
     "node_modules",
     ".pytest_cache",
+    "dist",
+    "build",
 })
 _HARVEST_PACKAGE_DIRS = frozenset({
     "site-packages",
@@ -194,6 +197,7 @@ _DOCTOR_CODE_PRIORITY: tuple[str, ...] = (
     "LAW_CONFLICT",
     "DEFAULT_CONFLICT",
     "INERT_AXIS",
+    "DISJOINT_GRAB_BAG_DOMAIN",
     "PER_LAW_1D_CHECKLIST",
     "CONSTANT_LAW",
     "DISCRETE_INT_TRAP",
@@ -782,12 +786,34 @@ BUILTIN_SCARS: tuple[dict[str, Any], ...] = (
         title="Grab-bag domain packing laws with disjoint input schemas",
         topology="multi_domain",
         tags=("domain-design", "multi-domain", "schema"),
-        doctor_code=None,
+        doctor_code="DISJOINT_GRAB_BAG_DOMAIN",
         preflight_rule="One `domain` = one shared input-space schema; split laws with disjoint input keys into separate `domain` blocks and avoid `[\"yes\", \"no\"]` string Booleans.",
-        symptom="Bundling unrelated laws with 0 shared keys broke Cartesian completeness and hid all-constant sibling laws in oss-prism-lab #69-#74.",
-        bad_ac=None,
-        good_ac=None,
-        provenance="oss-prism-lab #69 morph_kgc, #70 gql, #72-#74",
+        symptom="Bundling unrelated laws with 0 shared keys broke Cartesian completeness and hid all-constant sibling laws in oss-prism-lab #69-#75.",
+        bad_ac=(
+            "domain auth_gate\n"
+            "  law auth_policy\n"
+            "    for has_token in [false, true]\n"
+            "    for is_admin in [false, true]\n"
+            '    expect auth_ok = "admin" if (has_token and is_admin) else ("user" if has_token else "deny")\n'
+            "  law cache_policy\n"
+            "    for is_warm in [false, true]\n"
+            "    for is_fresh in [false, true]\n"
+            '    expect cache_out = "hit" if (is_warm and is_fresh) else ("stale" if is_warm else "miss")\n'
+        ),
+        good_ac=(
+            "domain auth_gate\n"
+            "  law auth_policy\n"
+            "    for has_token in [false, true]\n"
+            "    for is_admin in [false, true]\n"
+            '    expect auth_ok = "admin" if (has_token and is_admin) else ("user" if has_token else "deny")\n'
+            "\n"
+            "domain cache_gate\n"
+            "  law cache_policy\n"
+            "    for is_warm in [false, true]\n"
+            "    for is_fresh in [false, true]\n"
+            '    expect cache_out = "hit" if (is_warm and is_fresh) else ("stale" if is_warm else "miss")\n'
+        ),
+        provenance="oss-prism-lab #69 morph_kgc, #70 gql, #72-#75 crosshair/dolma",
     ),
     _make_scar(
         id="join_ids_not_labels_and_pin_sha",
@@ -812,6 +838,91 @@ BUILTIN_SCARS: tuple[dict[str, Any], ...] = (
         bad_ac=None,
         good_ac=None,
         provenance="prism-library Vol.024 Panini SPL#3065; Vol.022 Ice Core SPL#3073",
+    ),
+    # --- 7 Wave-2 Epistemic Scars (Prism Library Vols. 047-063 + PDS Vol. 037) ---
+    _make_scar(
+        id="conference_flip_unsat_and_zero_ttl_clause",
+        title="Piecewise inequality UNSAT gap & missing sunset TTL clause",
+        topology="numeric_law",
+        tags=("boundary", "epistemic", "inequality", "ttl", "unsat"),
+        doctor_code=None,
+        preflight_rule="Solve piecewise inequality bounds over the full domain for UNSAT gaps and check TTL/sunset clauses explicitly before encoding statutory or threshold laws.",
+        symptom="Swapping 'more'->'less' made Original Art. 1 mathematically UNSAT for every P in (8M, 10M), and missing sunset TTL let Art. 2 ratify 74,016 days later.",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.057 Bill of Rights (9878d39) SPL#3362",
+    ),
+    _make_scar(
+        id="tutorial_subset_class_drop_and_mnar_missingness",
+        title="Tutorial subset class drop & MNAR missingness bias",
+        topology="knowledge_contract",
+        tags=("dataset", "epistemic", "missingness", "sampling"),
+        doctor_code=None,
+        preflight_rule="Reconcile benchmark subset totals against primary population denominators and test missingness stratification across strata (MNAR vs MCAR) before encoding rates.",
+        symptom="The 891-row Kaggle/Seaborn Titanic CSV drops 885/885 crew (+6.08 pp fake survival 32.30% -> 38.38%) and has 77.22% MNAR missing decks (19.0% 1st vs 97.6% 3rd).",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.060 Titanic (8d6470d) SPL#3370",
+    ),
+    _make_scar(
+        id="initial_ramp_min_trap_and_stale_prose",
+        title="Startup ramp extrema trap & stale encyclopedia prose",
+        topology="knowledge_contract",
+        tags=("epistemic", "extrema", "sentinels", "timeseries"),
+        doctor_code=None,
+        preflight_rule="Exclude startup/fill transients and sentinel strings ('---'/'') before computing operational extrema, and check primary time-series tails against stale prose dates.",
+        symptom="Naive min() over 92-yr USBR Lake Mead data returns 701.70 ft (1935-03 canyon fill) instead of the 1,037.80 ft drought record (2026-09, -33.75 ft vs 2021 FA).",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.061 Hoover Dam (155f78a) SPL#3381",
+    ),
+    _make_scar(
+        id="five_digit_catalog_wall_and_silent_zero_fallback",
+        title="Fixed 5-digit catalog overflow & silent zero fallback",
+        topology="knowledge_contract",
+        tags=("boundary", "checksum", "overflow", "parsing"),
+        doctor_code=None,
+        preflight_rule="Test legacy fixed-column parsers past 99,999/Alpha-5 boundaries, cross-check modern XML/mmCIF exports against line formats, and verify non-digit checksum rules.",
+        symptom="5-digit catalog walls drop 6/17 (35.3%) active crewed spacecraft in .tle, Biopython PDBParser silently writes serial_number=0, and TLE mod-10 misses '-'==1.",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.050 Myoglobin (69785bb) SPL#3283; Vol.052 TLE (4a3c584) SPL#3298",
+    ),
+    _make_scar(
+        id="ieee754_ulp_swallowed_slope_and_spice_unit_trap",
+        title="IEEE-754 ULP-swallowed slope & domain SI unit trap",
+        topology="numeric_law",
+        tags=("floating-point", "numerical", "ulp", "units"),
+        doctor_code=None,
+        preflight_rule="Check ulp(base) whenever adding linear terms to large exponentials, damp Newton updates, and verify domain-specific SI suffix conventions (SPICE '1M'=1e-3 vs '1MEG'=1e6).",
+        symptom="exp(70)+10*x in ahkab_diode.py has exact zero slope through x=1e12 (ulp=2.81e14), SPICE 'M' vs 'MEG' is a 10^9x trap, and undamped NR overshoots 1.85e63 A.",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.054 SPICE (4add585) SPL#3337",
+    ),
+    _make_scar(
+        id="omitted_zero_divisor_and_unfloored_quota_bug",
+        title="Omitted zero-seat divisor & unfloored quota allocation bug",
+        topology="numeric_law",
+        tags=("apportionment", "boundary", "divisor", "floor"),
+        doctor_code=None,
+        preflight_rule="Pin boundary base cases (d(0)=0, zero-population/empty groups, floor vs float division) explicitly across divisor and quota allocation laws.",
+        symptom="Omitting d(0)=0 in CRAN electoral erases 5 U.S. states to 0 seats (21 seats wrong), unfloored Droop flips seats, and apportR gives 1 seat to 0-population states.",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.059 Apportionment (b186f0c) SPL#3365",
+    ),
+    _make_scar(
+        id="inline_markers_headerless_nan_csvs_and_silent_graph_drops",
+        title="Inline comments, headerless NaN CSVs & silent tree drops",
+        topology="knowledge_contract",
+        tags=("csv", "epistemic", "graph", "parsing"),
+        doctor_code=None,
+        preflight_rule="Strip inline comments/glued markers, verify headers before DictReader, audit literal 'NaN'/LaTeX fractions, and assert round-trip node/row counts on tree conversions.",
+        symptom="CMUdict inline '#', glued Nebseni/Bekker markers, conllu to_tree().to_list() dropping 218 MWT/cyclic rows, and headerless CIE CSVs corrupted downstream totals.",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.063 CMUdict (e323671), Vol.062 conllu (249f8c2), Vol.037 CIE (1b6f6ac)",
     ),
 )
 

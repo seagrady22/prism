@@ -16,6 +16,7 @@ from itertools import islice, product
 import json
 import math
 import re
+from typing import Any
 
 from prism.skeleton_types import split_source_lines
 
@@ -1341,32 +1342,99 @@ def _lint_domain(
                 line=start_line,
             ))
 
+    # 1b. DISJOINT_GRAB_BAG_DOMAIN (WARN)
+    if len(laws) >= 2:
+        law_key_sets: list[set[str]] = []
+        for law in laws:
+            ks: set[str] = set(law.defaults.keys())
+            for x, y in law.cases:
+                ks.update(x.keys())
+                ks.update(y.keys())
+            law_key_sets.append(ks)
+        key_to_laws: dict[str, list[int]] = {}
+        for idx, ks in enumerate(law_key_sets):
+            for k in ks:
+                key_to_laws.setdefault(k, []).append(idx)
+        visited: set[int] = set()
+        law_groups: list[list[int]] = []
+        for start in range(len(laws)):
+            if start in visited:
+                continue
+            group: list[int] = []
+            queue = [start]
+            visited.add(start)
+            q_idx = 0
+            while q_idx < len(queue):
+                cur = queue[q_idx]
+                q_idx += 1
+                group.append(cur)
+                for k in law_key_sets[cur]:
+                    for nxt in key_to_laws[k]:
+                        if nxt not in visited:
+                            visited.add(nxt)
+                            queue.append(nxt)
+            group.sort()
+            law_groups.append(group)
+        if len(law_groups) >= 2:
+            group_strs = [
+                "[" + ", ".join(laws[i].name for i in grp[:4]) + ("..." if len(grp) > 4 else "") + "]"
+                for grp in law_groups[:6]
+            ]
+            extra = f" (+{len(law_groups) - 6} more)" if len(law_groups) > 6 else ""
+            findings.append(_finding(
+                "DISJOINT_GRAB_BAG_DOMAIN",
+                "WARN",
+                f"Domain `{dom}` packs {len(law_groups)} disconnected law groups sharing zero input/output keys: {', '.join(group_strs)}{extra}.",
+                "Split disconnected law groups into separate 'domain <name>' blocks (one domain = one shared input/output schema).",
+                domain=dom,
+                line=start_line,
+            ))
+
     # 2. PER_LAW_1D_CHECKLIST (WARN)
-    flagged_domain_1d = False
+    law_profiles: list[
+        tuple[frozenset[str], dict[str, set[tuple[str, Any]]], list[tuple[str, set[tuple[str, Any]]]]]
+    ] = []
+    schema_union_vals: dict[frozenset[str], dict[str, set[tuple[str, Any]]]] = {}
     for law in laws:
-        law_file_line = start_line + law.line - 1
-        law_axis_vals: dict[str, list] = {}
+        law_axis_vals: dict[str, set[tuple[str, Any]]] = {}
         for x, _ in law.cases:
             for k, v in x.items():
-                law_axis_vals.setdefault(k, []).append(v)
-        varying = []
-        for k, vals in sorted(law_axis_vals.items()):
-            uniq = {(type(v).__name__, v) for v in vals}
-            if len(uniq) >= 2:
-                varying.append((k, uniq))
+                law_axis_vals.setdefault(k, set()).add((type(v).__name__, v))
+        axis_set = frozenset(law_axis_vals.keys())
+        varying = [(k, uniq) for k, uniq in sorted(law_axis_vals.items()) if len(uniq) >= 2]
+        law_profiles.append((axis_set, law_axis_vals, varying))
+        union_map = schema_union_vals.setdefault(axis_set, {})
+        for k, uniq in law_axis_vals.items():
+            union_map.setdefault(k, set()).update(uniq)
+
+    flagged_domain_1d = False
+    for idx, (law, (axis_set, _law_axis_vals, varying)) in enumerate(zip(laws, law_profiles)):
+        law_file_line = start_line + law.line - 1
         if len(varying) == 1:
             ax_name, uniq = varying[0]
             if all(t == "str" for t, _ in uniq):
-                findings.append(_finding(
-                    "PER_LAW_1D_CHECKLIST",
-                    "WARN",
-                    f"Law `{law.name}` varies only 1 string axis (`{ax_name}` with {len(uniq)} values) — flat 1D checklist tests zero cross-axis interactions.",
-                    f"Vary >=2 orthogonal axes inside `law {law.name}` (e.g. merge sibling singleton splits into a 2D/3D Cartesian law).",
-                    domain=dom,
-                    law=law.name,
-                    line=law_file_line,
-                ))
-                flagged_domain_1d = True
+                has_2d_sibling = len(axis_set) >= 2 and any(
+                    j != idx and sib_axes == axis_set and len(sib_varying) >= 2
+                    for j, (sib_axes, _, sib_varying) in enumerate(law_profiles)
+                )
+                union_map = schema_union_vals[axis_set]
+                has_active_pinned = any(
+                    k != ax_name
+                    and k not in inert_axes
+                    and len(union_map.get(k, ())) >= 2
+                    for k in axis_set
+                )
+                if not (has_2d_sibling and has_active_pinned):
+                    findings.append(_finding(
+                        "PER_LAW_1D_CHECKLIST",
+                        "WARN",
+                        f"Law `{law.name}` varies only 1 string axis (`{ax_name}` with {len(uniq)} values) — flat 1D checklist tests zero cross-axis interactions.",
+                        f"Vary >=2 orthogonal axes inside `law {law.name}` (e.g. merge sibling singleton splits into a 2D/3D Cartesian law).",
+                        domain=dom,
+                        law=law.name,
+                        line=law_file_line,
+                    ))
+                    flagged_domain_1d = True
 
     domain_varying = [k for k, st in sens.items() if st["values"] >= 2]
     is_single_numeric_axis = (
@@ -1385,7 +1453,7 @@ def _lint_domain(
             line=start_line,
         ))
 
-    # 3. CONSTANT_LAW (WARN when every output is constant; INFO for companion universal safety invariant)
+    # 3. CONSTANT_LAW (WARN when no co-occurring sibling output varies; INFO for companion universal safety invariant)
     # 3a. Domain-level tautology: output observed >=2 times yet never varies
     const_outputs: set[str] = set()
     if len(rows) >= 2:
@@ -1397,16 +1465,21 @@ def _lint_domain(
             ]
             for out_k in sorted(program.get("outputs") or ())
         }
-        any_output_varies = any(len(set(obs)) >= 2 for obs in per_out_obs.values())
         for out_k, obs in per_out_obs.items():
             if len(obs) >= 2 and len(set(obs)) == 1:
                 only_val = obs[0][1]
                 const_outputs.add(out_k)
-                if any_output_varies:
+                co_rows = [y for _, y in rows if out_k in y]
+                siblings = {sib for y in co_rows for sib in y if sib != out_k}
+                has_varying_sibling = any(
+                    len({(type(y[sib]).__name__, y[sib]) for y in co_rows if sib in y}) >= 2
+                    for sib in siblings
+                )
+                if has_varying_sibling:
                     findings.append(_finding(
                         "CONSTANT_LAW",
                         "INFO",
-                        f"Companion output `{out_k}` stays constant ({_ac_literal(only_val)}) across all {len(obs)} observations in `{dom}` while sibling output(s) vary (universal safety invariant).",
+                        f"Companion output `{out_k}` stays constant ({_ac_literal(only_val)}) across all {len(obs)} observations in `{dom}` while co-occurring sibling output(s) vary (universal safety invariant).",
                         f"If `{out_k}` models a bug-vs-fix invariant, consider adding a `patch_applied in [false, true]` contrast axis; otherwise this INFO note can be left as-is.",
                         domain=dom,
                         line=start_line,

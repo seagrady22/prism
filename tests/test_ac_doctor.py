@@ -1068,5 +1068,142 @@ def test_round4_dhspl_regressions():
     assert "works on numbers only" in rep_untaken["findings"][0]["fix"]
 
 
+def test_slice4a_precision_lints_and_exemptions():
+    # 1. DISJOINT_GRAB_BAG_DOMAIN: fires on disconnected law groups (2 and 3 groups)
+    grab_bag = (
+        "domain mixed_utils\n"
+        "  law auth_check\n"
+        "    for has_token in [false, true]\n"
+        "    for is_admin in [false, true]\n"
+        '    expect auth_out = "admin" if (has_token and is_admin) else ("user" if has_token else "deny")\n'
+        "  law cache_check\n"
+        "    for is_warm in [false, true]\n"
+        "    for is_fresh in [false, true]\n"
+        '    expect cache_out = "hit" if (is_warm and is_fresh) else ("stale" if is_warm else "miss")\n'
+    )
+    rep_gb = diagnose_ac(grab_bag)
+    gb_hits = [f for f in rep_gb["findings"] if f["code"] == "DISJOINT_GRAB_BAG_DOMAIN"]
+    assert len(gb_hits) == 1 and gb_hits[0]["severity"] == "WARN"
+    assert "[auth_check]" in gb_hits[0]["message"] and "[cache_check]" in gb_hits[0]["message"]
+
+    # Transitive connection via bridge law -> 1 connected component (zero false alarm)
+    connected = (
+        "domain linked_chain\n"
+        "  law part_a\n"
+        "    for x in [false, true]\n"
+        "    expect out_a = x\n"
+        "  law part_b\n"
+        "    for y in [false, true]\n"
+        "    expect out_b = y\n"
+        "  law bridge\n"
+        "    for x in [false, true]\n"
+        "    for y in [false, true]\n"
+        "    expect out_ab = x and y\n"
+    )
+    rep_conn = diagnose_ac(connected)
+    assert not any(f["code"] == "DISJOINT_GRAB_BAG_DOMAIN" for f in rep_conn["findings"])
+
+    # 2. CONSTANT_LAW: same-law / co-occurring-row sibling scoping (#74 crosshair / #75 dolma)
+    masked_const = (
+        "domain qualname_and_options\n"
+        "  law load_by_qualname\n"
+        '    for mod_state in ["ok", "missing", "bad_syntax"]\n'
+        "    for has_attr in [false, true]\n"
+        '    expect raises_nf = (mod_state == "missing")\n'
+        '    expect raises_imp = (mod_state == "bad_syntax")\n'
+        "    expect safe_guard = true\n"
+        "  law collect_options\n"
+        "    for has_name in [false, true]\n"
+        "    for in_sys in [false, true]\n"
+        "    expect raises_err = false\n"
+        "    expect returns_set = true\n"
+    )
+    rep_mc = diagnose_ac(masked_const)
+    assert any(f["code"] == "DISJOINT_GRAB_BAG_DOMAIN" for f in rep_mc["findings"])
+    const_by_msg = {f["message"]: f["severity"] for f in rep_mc["findings"] if f["code"] == "CONSTANT_LAW"}
+    assert any("`safe_guard`" in m and sev == "INFO" for m, sev in const_by_msg.items())
+    assert any("`raises_err`" in m and sev == "WARN" for m, sev in const_by_msg.items())
+    assert any("`returns_set`" in m and sev == "WARN" for m, sev in const_by_msg.items())
+
+    # Partial-observation sibling laws sharing exact same x rows keep companion invariant as INFO
+    partial_obs = (
+        "domain partial_companion\n"
+        "  law safety_layer\n"
+        "    for a in [false, true]\n"
+        "    for b in [false, true]\n"
+        "    expect never_crashes = true\n"
+        "  law outcome_layer\n"
+        "    for a in [false, true]\n"
+        "    for b in [false, true]\n"
+        '    expect route = "both" if (a and b) else ("a" if a else ("b" if b else "none"))\n'
+    )
+    rep_po = diagnose_ac(partial_obs)
+    po_const = [f for f in rep_po["findings"] if f["code"] == "CONSTANT_LAW"]
+    assert len(po_const) == 1 and po_const[0]["severity"] == "INFO"
+
+    # 3. PER_LAW_1D_CHECKLIST shared-axis-set sibling exemption:
+    # (a) Vol. 036 Linear B 2x2 + 1x2 overflow split -> EXEMPTED (0 PER_LAW_1D_CHECKLIST)
+    linear_b_split = (
+        "domain pylos_ta641\n"
+        "  law tripod_and_handled\n"
+        '    for clause in ["tripod", "handled"]\n'
+        '    for lens in ["greek", "unicode"]\n'
+        '    expect out = ("t_gr" if lens == "greek" else "t_uc") if clause == "tripod" else ("h_gr" if lens == "greek" else "h_uc")\n'
+        "  law handleless_overflow\n"
+        '    for clause in ["handleless"]\n'
+        '    for lens in ["greek", "unicode"]\n'
+        '    expect out = "hl_gr" if lens == "greek" else "hl_uc"\n'
+    )
+    rep_lb = diagnose_ac(linear_b_split)
+    assert rep_lb["verdict"] == "PASS"
+    assert not any(f["code"] == "PER_LAW_1D_CHECKLIST" for f in rep_lb["findings"])
+
+    # (b) Vol. 013 Hubble double singleton split (neither law varies >=2 axes) -> STILL FLAGGED
+    hubble_split = (
+        "domain psf\n"
+        "  law aberrated_only\n"
+        "    for aberrated in [true]\n"
+        '    for mode in ["bright", "spec", "faint"]\n'
+        '    expect out = "core" if mode == "bright" else ("loss" if mode == "spec" else "blocked")\n'
+        "  law clean_only\n"
+        "    for aberrated in [false]\n"
+        '    for mode in ["bright", "spec", "faint"]\n'
+        '    expect out = "design_psf"\n'
+    )
+    rep_hb = diagnose_ac(hubble_split)
+    hb_1d = {f["law"] for f in rep_hb["findings"] if f["code"] == "PER_LAW_1D_CHECKLIST"}
+    assert hb_1d == {"aberrated_only", "clean_only"}
+
+    # (c) Flat 1-axis law (len(axis_set) == 1) -> STILL FLAGGED
+    flat_1d = (
+        "domain flat_members\n"
+        "  law member_kind_list\n"
+        '    for member_kind in ["alpha", "beta", "gamma"]\n'
+        '    expect tag = "a" if member_kind == "alpha" else ("b" if member_kind == "beta" else "g")\n'
+    )
+    rep_flat = diagnose_ac(flat_1d)
+    assert any(f["code"] == "PER_LAW_1D_CHECKLIST" for f in rep_flat["findings"])
+
+    # (d) Inert pinned-column bypass attempt -> STILL FLAGGED (pinned axis is inert)
+    inert_bypass = (
+        "domain inert_bypass_try\n"
+        "  law main_2d\n"
+        '    for dead_col in ["d1", "d2"]\n'
+        '    for mode in ["m1", "m2"]\n'
+        '    expect out = "x" if mode == "m1" else "y"\n'
+        "  law slice_1d\n"
+        '    for dead_col in ["d3"]\n'
+        '    for mode in ["m1", "m2"]\n'
+        '    expect out = "x" if mode == "m1" else "y"\n'
+    )
+    rep_ib = diagnose_ac(inert_bypass)
+    assert any(f["code"] == "INERT_AXIS" for f in rep_ib["findings"])
+    assert any(
+        f["code"] == "PER_LAW_1D_CHECKLIST" and f["law"] == "slice_1d"
+        for f in rep_ib["findings"]
+    )
+
+
+
 
 
