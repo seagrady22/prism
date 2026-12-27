@@ -490,6 +490,77 @@ def test_slice2_round2_dhspl_regressions(tmp_path, monkeypatch):
         load_ledger(nest_file)
 
 
+def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
+    import errno
+    import prism.ac.hindsight as hs
+
+    # #56 #2: Verify POSIX dir-fd pinning is genuinely active on macOS/Linux (not silently False!)
+    if os.name == "posix":
+        assert hs._SUPPORTS_DIR_FD is True
+
+    # #56 #1: ENOSYS on fcntl.flock falls back cleanly to O_CREAT|O_EXCL lockfile and cleans up
+    if hs.fcntl is not None:
+        def _raise_enosys(_fd, _op):
+            raise OSError(errno.ENOSYS, "Function not implemented")
+
+        monkeypatch.setattr(hs.fcntl, "flock", _raise_enosys)
+        enosys_ledger = tmp_path / "enosys.jsonl"
+        res_en = record_scar(
+            before_text=BAD_INERT,
+            after_text=GOOD_INERT,
+            title="SPL ENOSYS flock fallback",
+            preflight_rule="Fallback cleanly when flock returns ENOSYS.",
+            ledger_path=enosys_ledger,
+        )
+        assert res_en["recorded"] is True
+        assert not (tmp_path / ".ac_scars.lock").exists()
+        assert len(load_ledger(enosys_ledger)) == 1
+
+    # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
+    mixed_holey = (
+        "domain demo_float\n"
+        "  law num_part\n"
+        "    for x in [1, 2, 3]\n"
+        "    for z in [1, 2]\n"
+        "    expect y = (1/2) * x + z\n"
+        "  law disc_hole_a\n"
+        "    for flag_a in [true]\n"
+        "    for flag_b in [false, true]\n"
+        '    expect gate = "yes"\n'
+        "  law disc_hole_b\n"
+        "    for flag_a in [false]\n"
+        "    for flag_b in [false]\n"
+        '    expect gate = "no"\n'
+    )
+    with pytest.raises(ValueError, match="0 discrete/structural WARNs"):
+        record_scar(
+            before_text=BAD_SYNTAX,
+            after_text=mixed_holey,
+            title="Mixed numeric plus discrete hole",
+            preflight_rule="Do not hide discrete holes behind a numeric output.",
+            ledger_path=tmp_path / "mixed_rej.jsonl",
+        )
+
+    # #56 #4: verify_scar with doctor_code=None accepts FAIL -> clean continuous numeric law fix
+    num_good = (
+        "domain demo_float\n"
+        "  law check\n"
+        "    for x in [1, 2, 3]\n"
+        "    for z in [1, 2]\n"
+        "    expect y = (1/2) * x + z\n"
+    )
+    none_num_scar = dict(
+        BUILTIN_SCARS[-1],
+        id="none_fail_to_num",
+        doctor_code=None,
+        bad_ac=BAD_SYNTAX,
+        good_ac=num_good,
+    )
+    none_num_scar["sha256"] = _compute_scar_sha256(none_num_scar)
+    assert verify_scar(none_num_scar)["ok"] is True
+
+
+
 
 def test_hindsight_verify_cli_exits_1_on_failing_ledger_and_strict_header_budget(tmp_path, capsys):
     # Ledger containing a valid-schema scar whose bad_ac does NOT trigger its claimed doctor_code -> exit 1

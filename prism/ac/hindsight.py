@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+import errno
 try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows fallback
@@ -25,8 +26,11 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import tempfile
+import threading
+import time
 from typing import Any
 
 from prism._safe_io import safe_collect_source_files, safe_read_regular_file
@@ -130,6 +134,21 @@ _HARVEST_SKIP_DIRS = frozenset({
     "node_modules",
     ".pytest_cache",
 })
+_INPROC_LOCK = threading.Lock()
+_SUPPORTS_DIR_FD = (
+    os.open in os.supports_dir_fd
+    and os.stat in os.supports_dir_fd
+    and os.rename in os.supports_dir_fd
+    and os.unlink in os.supports_dir_fd
+)
+_FLOCK_FALLBACK_ERRNOS = frozenset(
+    e for e in (
+        getattr(errno, "ENOSYS", None),
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "ENOTSUP", None),
+    )
+    if e is not None
+)
 _DOCTOR_CODE_PRIORITY: tuple[str, ...] = (
     "SYNTAX_FIX",
     "LAW_CONFLICT",
@@ -783,6 +802,80 @@ def _check_path_str(path: str | Path) -> Path:
     return Path(raw)
 
 
+def _parse_ledger_text(text: str) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for lineno, raw_line in enumerate(text.removeprefix("\ufeff").split("\n"), 1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if len(raw_line.encode("utf-8")) > MAX_RECORD_BYTES:
+            raise ValueError(f"ledger line {lineno} exceeds {MAX_RECORD_BYTES}-byte record cap")
+        try:
+            obj = _strict_json_loads(line)
+        except (ValueError, json.JSONDecodeError, RecursionError) as exc:
+            raise ValueError(f"ledger line {lineno}: invalid JSON ({exc})") from exc
+        errs = _validate_scar_record(obj, context=f"ledger:{lineno}")
+        if errs:
+            raise ValueError("; ".join(errs))
+        records.append(_clone_scar(obj))
+        if len(records) > MAX_LEDGER_SCARS:
+            raise ValueError(f"ledger exceeds MAX_LEDGER_SCARS ({MAX_LEDGER_SCARS})")
+    return records
+
+
+def _read_ledger_dir_fd(dir_fd: int, name: str, label: Path) -> list[dict[str, Any]]:
+    """Read and validate ledger *name* strictly relative to locked *dir_fd* (zero pathname re-resolution)."""
+    try:
+        st_entry = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise ValueError(f"cannot stat ledger {label}: {exc}") from exc
+    if stat.S_ISLNK(st_entry.st_mode):
+        raise ValueError(f"ledger path must not be a symlink: {label}")
+    if not stat.S_ISREG(st_entry.st_mode):
+        raise ValueError(f"ledger path is not a regular file: {label}")
+
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise ValueError(f"cannot open ledger {label}: {exc}") from exc
+
+    try:
+        st_fd = os.fstat(fd)
+        if not stat.S_ISREG(st_fd.st_mode):
+            raise ValueError(f"ledger path is not a regular file: {label}")
+        if st_fd.st_size > MAX_LEDGER_BYTES:
+            raise ValueError(f"ledger {label} exceeds {MAX_LEDGER_BYTES} B cap")
+        buf = bytearray()
+        limit = MAX_LEDGER_BYTES + 1
+        while len(buf) < limit:
+            chunk = os.read(fd, min(65536, limit - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if len(buf) > MAX_LEDGER_BYTES:
+            raise ValueError(f"ledger {label} exceeds {MAX_LEDGER_BYTES} B cap")
+        try:
+            text = buf.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"cannot decode ledger {label}: {exc}") from exc
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return _parse_ledger_text(text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
 def load_ledger(path: str | Path, *, allow_missing: bool = False) -> list[dict[str, Any]]:
     """Fail-closed reader for a `prism-ac-scar-v1` JSONL scar ledger."""
     fp = _check_path_str(path)
@@ -809,24 +902,7 @@ def load_ledger(path: str | Path, *, allow_missing: bool = False) -> list[dict[s
     if err is not None or text is None:
         raise ValueError(f"cannot read ledger: {err or fp}")
 
-    records: list[dict[str, Any]] = []
-    for lineno, raw_line in enumerate(text.removeprefix("\ufeff").split("\n"), 1):
-        line = raw_line.strip()
-        if not line:
-            continue
-        if len(raw_line.encode("utf-8")) > MAX_RECORD_BYTES:
-            raise ValueError(f"ledger line {lineno} exceeds {MAX_RECORD_BYTES}-byte record cap")
-        try:
-            obj = _strict_json_loads(line)
-        except (ValueError, json.JSONDecodeError, RecursionError) as exc:
-            raise ValueError(f"ledger line {lineno}: invalid JSON ({exc})") from exc
-        errs = _validate_scar_record(obj, context=f"ledger:{lineno}")
-        if errs:
-            raise ValueError("; ".join(errs))
-        records.append(_clone_scar(obj))
-        if len(records) > MAX_LEDGER_SCARS:
-            raise ValueError(f"ledger exceeds MAX_LEDGER_SCARS ({MAX_LEDGER_SCARS})")
-    return records
+    return _parse_ledger_text(text)
 
 
 def _shared_domain_diff_summary(
@@ -865,7 +941,7 @@ def _shared_domain_diff_summary(
 
 
 def _is_continuous_numeric_probe(finding: Mapping[str, Any], diag: Mapping[str, Any]) -> bool:
-    """Return True iff *finding* is an expected continuous-space probe on a numeric algebraic law."""
+    """Return True iff *finding* is purely a continuous-space probe on a numeric algebraic law."""
     if finding.get("code") != "EMPTY_SPACE_HOLES":
         return False
     dname = finding.get("domain")
@@ -875,7 +951,15 @@ def _is_continuous_numeric_probe(finding: Mapping[str, Any], diag: Mapping[str, 
     if not isinstance(drep, Mapping) or not drep.get("ok"):
         return False
     outs = drep.get("outputs") or {}
-    return any(st.get("form") in _NUMERIC_LAW_FORMS for st in outs.values())
+    if not any(st.get("form") in _NUMERIC_LAW_FORMS for st in outs.values()):
+        return False
+    probes = drep.get("probes") or ()
+    if not probes:
+        return False
+    return not any(
+        pr.get("kind") == "cartesian_swap" or bool(pr.get("unknown_holes"))
+        for pr in probes
+    )
 
 
 def _check_pair_regression(diag_before: Mapping[str, Any], diag_after: Mapping[str, Any]) -> list[str]:
@@ -970,10 +1054,19 @@ def verify_scar(scar: Mapping[str, Any]) -> dict[str, Any]:
         if dcode in good_codes:
             verify_errors.append(f"good_ac still triggers doctor_code {dcode!r}")
     else:
+        cleared_fail = (
+            rep_bad["summary"]["fail_count"] > 0
+            and rep_good["summary"]["fail_count"] == 0
+        )
         bad_sev = rep_bad["summary"]["fail_count"] + rep_bad["summary"]["warn_count"]
         good_sev = rep_good["summary"]["fail_count"] + rep_good["summary"]["warn_count"]
         invs_gained, _, _ = _shared_domain_diff_summary(bad_ac, good_ac, rep_bad, rep_good)
-        if bad_sev <= good_sev and rep_bad["summary"]["holes"] <= rep_good["summary"]["holes"] and not invs_gained:
+        if (
+            not cleared_fail
+            and bad_sev <= good_sev
+            and rep_bad["summary"]["holes"] <= rep_good["summary"]["holes"]
+            and not invs_gained
+        ):
             verify_errors.append("bad_ac did not produce strictly more FAIL/WARN findings, holes, or fewer invariants than good_ac")
 
     return {
@@ -1172,60 +1265,108 @@ def _check_parent_dir(ledger_path: Path) -> Path:
     return parent
 
 
+def _acquire_exclusive_lockfile(parent: Path, dir_fd: int | None) -> str:
+    """Fallback exclusive lockfile via O_CREAT|O_EXCL when flock returns ENOSYS/EOPNOTSUPP."""
+    lock_name = ".ac_scars.lock"
+    flags = (
+        os.O_CREAT
+        | os.O_EXCL
+        | os.O_WRONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    use_dfd = dir_fd is not None and _SUPPORTS_DIR_FD
+    for _ in range(200):
+        try:
+            lfd = (
+                os.open(lock_name, flags, 0o600, dir_fd=dir_fd)
+                if use_dfd
+                else os.open(os.fspath(parent / lock_name), flags, 0o600)
+            )
+            os.close(lfd)
+            return lock_name
+        except FileExistsError:
+            time.sleep(0.01)
+    raise ValueError(f"timed out waiting for ledger lock in {parent}")
+
+
 @contextmanager
 def _ledger_dir_lock(parent: Path) -> Iterator[tuple[int | None, tuple[int, int] | None]]:
-    """Acquire an exclusive lock on *parent* (POSIX dir-fd flock or Windows msvcrt lock)."""
-    if fcntl is not None:
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        try:
-            dir_fd = os.open(os.fspath(parent), flags)
-        except OSError as exc:
-            raise ValueError(f"cannot lock ledger directory {parent}: {exc}") from exc
-        locked = False
-        try:
-            st_dir = os.fstat(dir_fd)
-            if not stat.S_ISDIR(st_dir.st_mode):
-                raise ValueError(f"ledger parent is not a directory: {parent}")
-            fcntl.flock(dir_fd, fcntl.LOCK_EX)
-            locked = True
-            st_cur = os.lstat(parent)
-            if stat.S_ISLNK(st_cur.st_mode) or (st_cur.st_dev, st_cur.st_ino) != (st_dir.st_dev, st_dir.st_ino):
-                raise ValueError(f"ledger parent directory changed concurrently: {parent}")
-            yield dir_fd, (st_dir.st_dev, st_dir.st_ino)
-        finally:
-            if locked:
+    """Acquire an exclusive lock on *parent* (POSIX dir-fd flock, ENOSYS O_EXCL lockfile, or Windows msvcrt)."""
+    with _INPROC_LOCK:
+        if fcntl is not None:
+            flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                dir_fd = os.open(os.fspath(parent), flags)
+            except OSError as exc:
+                raise ValueError(f"cannot lock ledger directory {parent}: {exc}") from exc
+            flocked = False
+            lockfile_name: str | None = None
+            try:
+                st_dir = os.fstat(dir_fd)
+                if not stat.S_ISDIR(st_dir.st_mode):
+                    raise ValueError(f"ledger parent is not a directory: {parent}")
                 try:
-                    fcntl.flock(dir_fd, fcntl.LOCK_UN)
+                    fcntl.flock(dir_fd, fcntl.LOCK_EX)
+                    flocked = True
+                except OSError as exc:
+                    if exc.errno in _FLOCK_FALLBACK_ERRNOS:
+                        lockfile_name = _acquire_exclusive_lockfile(parent, dir_fd)
+                    else:
+                        raise ValueError(f"cannot flock ledger directory {parent}: {exc}") from exc
+                st_cur = os.lstat(parent)
+                if stat.S_ISLNK(st_cur.st_mode) or (st_cur.st_dev, st_cur.st_ino) != (st_dir.st_dev, st_dir.st_ino):
+                    raise ValueError(f"ledger parent directory changed concurrently: {parent}")
+                yield dir_fd, (st_dir.st_dev, st_dir.st_ino)
+            finally:
+                if lockfile_name is not None:
+                    try:
+                        if _SUPPORTS_DIR_FD:
+                            os.unlink(lockfile_name, dir_fd=dir_fd)
+                        else:
+                            os.unlink(parent / lockfile_name)
+                    except OSError:
+                        pass
+                if flocked:
+                    try:
+                        fcntl.flock(dir_fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                try:
+                    os.close(dir_fd)
                 except OSError:
                     pass
-            try:
-                os.close(dir_fd)
-            except OSError:
-                pass
-        return
+            return
 
-    if msvcrt is not None:  # pragma: no cover - Windows path
-        lock_file = parent / ".ac_scars.lock"
-        lock_fd = os.open(os.fspath(lock_file), os.O_CREAT | os.O_RDWR)
-        locked = False
+        if msvcrt is not None:  # pragma: no cover - Windows path
+            lock_file = parent / ".ac_scars.lock"
+            lock_fd = os.open(os.fspath(lock_file), os.O_CREAT | os.O_RDWR)
+            locked = False
+            try:
+                msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
+                locked = True
+                yield None, None
+            finally:
+                if locked:
+                    try:
+                        os.lseek(lock_fd, 0, os.SEEK_SET)
+                        msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                try:
+                    os.close(lock_fd)
+                except OSError:
+                    pass
+            return
+
+        lockfile_name = _acquire_exclusive_lockfile(parent, None)
         try:
-            msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
-            locked = True
             yield None, None
         finally:
-            if locked:
-                try:
-                    os.lseek(lock_fd, 0, os.SEEK_SET)
-                    msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
-                except OSError:
-                    pass
             try:
-                os.close(lock_fd)
+                os.unlink(parent / lockfile_name)
             except OSError:
                 pass
-        return
-
-    yield None, None
 
 
 def _verify_parent_inode(parent: Path, expected_parent_id: tuple[int, int] | None) -> None:
@@ -1283,18 +1424,38 @@ def _atomic_write_ledger(
     if len(payload) > MAX_LEDGER_BYTES:
         raise ValueError(f"ledger exceeds MAX_LEDGER_BYTES ({MAX_LEDGER_BYTES})")
 
-    fd, tmp_name = tempfile.mkstemp(
-        dir=os.fspath(parent),
-        prefix=".ac_scars_",
-        suffix=".tmp",
-    )
-    tmp_path = Path(tmp_name)
+    use_dir_fd = dir_fd is not None and _SUPPORTS_DIR_FD
+    if use_dir_fd:
+        open_flags = (
+            os.O_CREAT
+            | os.O_EXCL
+            | os.O_WRONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        fd = -1
+        tmp_name = ""
+        for _ in range(16):
+            cand = f".ac_scars_{secrets.token_hex(8)}.tmp"
+            try:
+                fd = os.open(cand, open_flags, 0o600, dir_fd=dir_fd)
+                tmp_name = cand
+                break
+            except FileExistsError:
+                continue
+        if fd < 0:
+            raise ValueError(f"could not create unique temporary ledger file in {parent}")
+        tmp_path = parent / tmp_name
+    else:
+        fd, full_tmp = tempfile.mkstemp(
+            dir=os.fspath(parent),
+            prefix=".ac_scars_",
+            suffix=".tmp",
+        )
+        tmp_path = Path(full_tmp)
+        tmp_name = tmp_path.name
+
     replaced = False
-    use_dir_fd = (
-        dir_fd is not None
-        and os.lstat in os.supports_dir_fd
-        and os.replace in os.supports_dir_fd
-    )
     try:
         if hasattr(os, "fchmod"):
             try:
@@ -1306,10 +1467,9 @@ def _atomic_write_ledger(
             fh.flush()
             os.fsync(fh.fileno())
         _verify_parent_inode(parent, expected_parent_id)
-        # Re-check destination immediately before atomic replace, pinned to locked dir_fd when supported
         try:
             st_dest = (
-                os.lstat(ledger_path.name, dir_fd=dir_fd)
+                os.stat(ledger_path.name, dir_fd=dir_fd, follow_symlinks=False)
                 if use_dir_fd
                 else os.lstat(ledger_path)
             )
@@ -1321,15 +1481,15 @@ def _atomic_write_ledger(
             if not stat.S_ISREG(st_dest.st_mode):
                 raise ValueError(f"ledger path is not a regular file: {ledger_path}")
         if use_dir_fd:
-            os.replace(tmp_path.name, ledger_path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.replace(tmp_name, ledger_path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         else:
             os.replace(tmp_path, ledger_path)
         replaced = True
     finally:
         if not replaced:
             try:
-                if dir_fd is not None and os.unlink in os.supports_dir_fd:
-                    os.unlink(tmp_path.name, dir_fd=dir_fd)
+                if use_dir_fd:
+                    os.unlink(tmp_name, dir_fd=dir_fd)
                 else:
                     os.unlink(tmp_path)
             except OSError:
@@ -1518,7 +1678,10 @@ def record_scar(
 
     with _ledger_dir_lock(parent) as (dir_fd, parent_id):
         _verify_parent_inode(parent, parent_id)
-        existing = load_ledger(fp, allow_missing=True)
+        if dir_fd is not None and _SUPPORTS_DIR_FD:
+            existing = _read_ledger_dir_fd(dir_fd, fp.name, fp)
+        else:
+            existing = load_ledger(fp, allow_missing=True)
         existing_match = next((r for r in existing if r["sha256"] == scar["sha256"]), None)
         if existing_match is not None:
             persisted = _clone_scar(existing_match)
