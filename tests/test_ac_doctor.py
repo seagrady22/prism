@@ -606,3 +606,265 @@ def test_prism_ac_module_imports_are_strictly_acyclic():
     for m in sorted(graph):
         if color[m] == 0:
             dfs(m)
+
+
+# ---------------------------------------------------------------------------
+# 4. Round-1 DHSPL (#19) & Tick-4 (#21) regression tests
+# ---------------------------------------------------------------------------
+
+def test_axis_sensitivity_ignores_rows_missing_axis():
+    # Defect #1: rows missing `b` must not contaminate `b`'s 1-hop context buckets
+    src = """\
+domain partial_axis
+  law base
+    for a in [1, 2]
+    expect out = 10
+  law extra
+    for a in [1, 2]
+    for b in [false, true]
+    expect out = 20
+"""
+    _, laws = parse(src)
+    sens = axis_sensitivity(laws)
+    assert sens["b"] == {"values": 2, "pairs": 2, "flips": 0, "flip_rate": 0.0, "inert": True}
+    rep = diagnose_ac(src)
+    assert any(f["code"] == "INERT_AXIS" and "`b`" in f["message"] for f in rep["findings"])
+
+
+def test_axis_sensitivity_large_partial_outputs_no_cross_keyset_blindspot():
+    # Defect #2: m > 64 with differing output keysets must not drop cross-keyset flips
+    lo_vals = ", ".join(str(i) for i in range(35))
+    hi_vals = ", ".join(str(i) for i in range(35, 70))
+    src = (
+        "domain large_partial\n"
+        f"  law lo\n    for x in [{lo_vals}]\n    expect a = 0\n"
+        f"  law hi\n    for x in [{hi_vals}]\n    expect a = 1\n    expect b = 1\n"
+    )
+    _, laws = parse(src)
+    sens = axis_sensitivity(laws)
+    assert sens["x"]["pairs"] == 70 * 69 // 2
+    assert sens["x"]["flips"] == 35 * 35
+    assert sens["x"]["inert"] is False
+
+    # Also: changing which outputs are observed (`{a}` vs `{a, b}`) is a real flip, not inert
+    src2 = """\
+domain keyset_change
+  law zero
+    given x = 0
+    expect a = true
+  law one
+    given x = 1
+    expect a = true
+    expect b = false
+"""
+    _, laws2 = parse(src2)
+    sens2 = axis_sensitivity(laws2)
+    assert sens2["x"]["pairs"] == 1 and sens2["x"]["flips"] == 1 and sens2["x"]["inert"] is False
+
+
+def test_diagnose_where_before_for_two_pass_pinpoints_real_error():
+    # Defect #3: `where` written before `for` must not mask a later error on line 5
+    src = (
+        "domain p1\n"
+        "  law l1\n"
+        "    where x > 0\n"
+        "    for x in [1, 2]\n"
+        "    expect y = 0.5\n"
+    )
+    rep = diagnose_ac(src)
+    assert rep["verdict"] == "FAIL"
+    f = rep["findings"][0]
+    assert f["line"] == 5
+    assert "(1/2)" in f["fix"]
+
+
+def test_1d_numeric_predicate_not_flagged_as_1d_checklist():
+    # Defect #4: 1D numeric ordered threshold predicate is NOT a non-numeric checklist
+    src = """\
+domain p4
+  law threshold
+    for x in [-2, -1, 0, 1, 2]
+    expect positive = x > 0
+"""
+    rep = diagnose_ac(src)
+    assert not any(f["code"] == "PER_LAW_1D_CHECKLIST" for f in rep["findings"])
+
+
+def test_constant_law_singleton_partial_and_both_branches_executed_and_companion_info():
+    # Defect #5a: output observed only ONCE must not be flagged as constant
+    src_single = """\
+domain single_obs
+  law l1
+    given x = 0
+    expect a = true
+  law l2
+    given x = 1
+    expect b = false
+"""
+    rep_s = diagnose_ac(src_single)
+    assert not any(f["code"] == "CONSTANT_LAW" for f in rep_s["findings"])
+
+    # Defect #5b: IfExp where BOTH branches execute (yielding same output) is NOT a dead branch
+    src_both = """\
+domain abs_sym
+  law sym
+    for x in [-1, 1]
+    expect y = x if x > 0 else -x
+  law two
+    given x = 2
+    expect y = 2
+"""
+    rep_b = diagnose_ac(src_both)
+    assert not any(f["code"] == "CONSTANT_LAW" for f in rep_b["findings"])
+
+    # #21 item 2: companion universal safety invariant alongside varying output -> INFO (not WARN)
+    src_comp = """\
+domain parser_safety
+  law parse_case
+    for kind in ["iso", "leap"]
+    for mod in ["prev", "next"]
+    expect valid_offset = kind == "iso" and mod == "next"
+    expect crashes_value_error = false
+"""
+    rep_c = diagnose_ac(src_comp)
+    const_f = [f for f in rep_c["findings"] if f["code"] == "CONSTANT_LAW"]
+    assert len(const_f) == 1
+    assert const_f[0]["severity"] == "INFO"
+    assert rep_c["verdict"] == "PASS"
+
+
+def test_posture_calibration_requires_full_per_output_coverage():
+    # Defect #6: partial output `y` (fewer rows than full cube) must not be promoted to CLOSED_FINITE_TABLE
+    src = """\
+domain partial_posture
+  law a_only
+    for a in [false, true]
+    for b in [false, true]
+    for c in [false, true]
+    where a
+    expect z = "z1" if (b and c) else ("z2" if b else ("z3" if c else "z4"))
+    expect y = "y1" if (b and c) else ("y2" if b else ("y3" if c else "y4"))
+  law not_a
+    for a in [false]
+    for b in [false, true]
+    for c in [false, true]
+    expect z = "z5" if (b and c) else ("z6" if b else ("z7" if c else "z8"))
+"""
+    rep = diagnose_ac(src)
+    outs = rep["domains"]["partial_posture"]["outputs"]
+    assert outs["z"]["posture"] == "CLOSED_FINITE_TABLE"
+    assert outs["y"]["posture"] != "CLOSED_FINITE_TABLE"
+
+
+def test_hole_stubs_avoid_existing_law_name_collision_and_keep_unicode():
+    # Defect #7: existing `fill_gap_1` must not collide with generated stub name; non-ASCII stays unescaped
+    src = """\
+domain gap
+  law fill_gap_1
+    for x in [1, 3]
+    for label in ["café"]
+    expect y = x * 2
+"""
+    rep = diagnose_ac(src)
+    stub_names = [s["law_name"] for s in rep["hole_stubs"]]
+    assert stub_names and "fill_gap_1" not in stub_names
+    assert stub_names[0] == "fill_gap_2"
+    assert "café" in rep["hole_stubs"][0]["stub"]
+    assert "\\u00e9" not in rep["hole_stubs"][0]["stub"]
+    # Paste stub right back into original contract -> parses with 0 duplicate-law errors
+    combined = src + "\n" + rep["hole_stubs"][0]["stub"]
+    dom, laws = parse(combined)
+    assert dom == "gap" and len(laws) == 2
+
+
+def test_rewrite_accuracy_and_ifexp_test_ordering_skip():
+    # Defect #8a: parenthesized fraction `(1/2)`, non-finite float `1e999` doesn't fabricate `1/2`
+    rep_frac = diagnose_ac("domain d\nlaw a\n  for x in [1, 2]\n  expect y = 4 / 0.5\n")
+    assert "(1/2)" in rep_frac["findings"][0]["fix"]
+
+    rep_inf = diagnose_ac("domain d\nlaw a\n  for x in [1, 2]\n  expect y = 1e999\n")
+    assert "Non-finite" in rep_inf["findings"][0]["message"]
+    assert "Rewrite `inf` as exact" not in rep_inf["findings"][0]["fix"]
+
+    # Defect #8b: parenthesized lhs on `in [...]` and no silent truncation of >4 items
+    rep_in = diagnose_ac(
+        "domain d\nlaw a\n  for f in [false, true]\n  expect y = (1 if f else 2) in [1, 2, 3, 4, 5]\n"
+    )
+    fix_in = rep_in["findings"][0]["fix"]
+    assert "(1 if f else 2) == 1" in fix_in and "== 5" in fix_in
+
+    # Defect #8c: IfExp.test inside `>` does NOT suppress DISCRETE_INT_TRAP on `mode`
+    rep_ord = diagnose_ac(
+        "domain d\nlaw a\n  for mode in [0, 1]\n  for flag in [false, true]\n  expect ok = ((10 if mode == 0 else 20) > 15) and flag\n"
+    )
+    trap_f = [f for f in rep_ord["findings"] if f["code"] == "DISCRETE_INT_TRAP"]
+    assert len(trap_f) == 1
+    assert "mode == 1" in trap_f[0]["fix"]
+
+
+def test_line_numbers_default_conflict_dup_law_reserved_key_empty_domain_where():
+    # Defect #9a: DEFAULT_CONFLICT points to the offending default line
+    rep_def = diagnose_ac(
+        "domain d\nlaw l1\n  for x in [1, 2]\n  default x = 1\n  expect y = x\n"
+        "law l2\n  for x in [3, 4]\n  default x = 2\n  expect y = x\n"
+    )
+    assert rep_def["findings"][0]["code"] == "DEFAULT_CONFLICT"
+    assert rep_def["findings"][0]["line"] == 8
+
+    # Defect #9b: duplicate law with extra spaces points to first duplicate (hits[1])
+    rep_dup = diagnose_ac(
+        "domain d\nlaw dup\n  for x in [1]\n  expect y = x\n"
+        "law  dup\n  for x in [2]\n  expect y = x\n"
+        "law dup\n  for x in [3]\n  expect y = x\n"
+    )
+    assert rep_dup["findings"][0]["line"] == 5
+
+    # Defect #9c: `for True in [0, 1]` does not suggest reserved `true`
+    rep_res = diagnose_ac("domain d\nlaw a\n  for True in [0, 1]\n  expect y = 1\n")
+    assert "`is_true`" in rep_res["findings"][0]["fix"]
+
+    # Defect #9d: empty domain gives actionable law suggestion
+    rep_empty = diagnose_ac("domain empty_dom\n")
+    assert "no `law` blocks" in rep_empty["findings"][0]["message"]
+
+    # Defect #9e: `where needs a Boolean` points to the exact `where` line
+    rep_where = diagnose_ac("domain d\nlaw a\n  for x in [1, 2]\n  where x + 1\n  expect y = x\n")
+    assert rep_where["findings"][0]["line"] == 4
+
+
+def test_cli_diff_domain_on_added_or_removed_domain_and_module_entrypoint(tmp_path, capsys):
+    # Defect #10: `diff --domain` on an added or removed domain works cleanly; missing from both fails closed
+    f1 = tmp_path / "v1.ac"
+    f2 = tmp_path / "v2.ac"
+    f1.write_text(MULTI_DOMAIN_CLOSED, encoding="utf-8")
+    f2.write_text(
+        MULTI_DOMAIN_CLOSED
+        + "\ndomain gate_new\n  law n\n    for p in [false, true]\n    for q in [false, true]\n    expect z = p or q\n",
+        encoding="utf-8",
+    )
+    assert cli.main(["diff", str(f1), str(f2), "--domain", "gate_new", "--json"]) == 0
+    js_add = json.loads(capsys.readouterr().out)
+    assert js_add == {"multi_domain": True, "added_domains": ["gate_new"], "removed_domains": [], "domains": {}}
+
+    assert cli.main(["diff", str(f2), str(f1), "--domain", "gate_new"]) == 0
+    txt_rem = capsys.readouterr().out
+    assert "- domain gate_new" in txt_rem
+
+    assert cli.main(["diff", str(f1), str(f2), "--domain", "absent_in_both"]) == 1
+    assert "unknown domain" in capsys.readouterr().err
+
+    # #21 item 1: `python -m prism.ac.cli doctor ...` executes main() and emits output
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "prism.ac.cli", "doctor", str(f1), "--json"],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    out_js = json.loads(proc.stdout)
+    assert out_js["verdict"] == "PASS" and out_js["summary"]["domains"] == 2
+

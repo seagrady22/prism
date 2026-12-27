@@ -19,7 +19,7 @@ from prism.skeleton_types import split_source_lines
 
 from .compiler import compile_release, formula
 from .evidence import output_invariants, probe_empty_space, rule_compression
-from .syntax import MAX_CASES, _identity, combine, parse, parse_domains
+from .syntax import MAX_CASES, _identity, _value as _syntax_value, combine, parse, parse_domains
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _CLAUSE_RE = re.compile(r"^(for|given|default|expect)\s+([A-Za-z0-9_-]+)\s*(in|=)\s*(.+)$")
@@ -52,6 +52,11 @@ def _to_snake(name: str) -> str:
     return s
 
 
+def _safe_field_name(name: str) -> str:
+    cand = _to_snake(name)
+    return f"is_{cand}" if cand in _CONSTANTS else cand
+
+
 def _ac_literal(v) -> str:
     if type(v) is Fraction:
         return str(v)
@@ -61,15 +66,19 @@ def _ac_literal(v) -> str:
         return "null"
     if type(v) is int:
         return str(v)
-    return json.dumps(v, ensure_ascii=True)
+    return json.dumps(v, ensure_ascii=False)
 
 
-def _float_to_rational_hint(val: float) -> str:
+def _float_to_rational_hint(val: float) -> str | None:
+    if not math.isfinite(val):
+        return None
     try:
         frac = Fraction(str(val))
-        return str(frac)
     except (ValueError, ZeroDivisionError):
-        return "1/2"
+        return None
+    if frac.denominator == 1:
+        return str(frac.numerator)
+    return f"({frac.numerator}/{frac.denominator})"
 
 
 def _strip_inline_comment(line: str) -> tuple[str, bool]:
@@ -167,9 +176,14 @@ def _inspect_expression_issue(
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and type(node.value) is float:
             rat = _float_to_rational_hint(node.value)
+            if rat is None:
+                return (
+                    f"Non-finite float literal `{node.value}` is not allowed in `.ac`.",
+                    "Replace with a finite integer or exact rational ratio (e.g. `1/2`), or model overflow as an explicit string/Boolean regime.",
+                )
             return (
                 f"Float literal `{node.value}` is not allowed in `.ac` (exact rationals only).",
-                f"Rewrite `{node.value}` as exact integer ratio `{rat}` (or scale inputs to integers).",
+                f"Rewrite `{node.value}` as exact rational `{rat}` (or scale inputs to integers).",
             )
         if isinstance(node, ast.Constant) and (type(node.value) is bool or node.value is None):
             py_name = repr(node.value)
@@ -181,13 +195,19 @@ def _inspect_expression_issue(
         if isinstance(node, ast.Compare):
             if any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
                 lhs = ast.unparse(node.left) if hasattr(ast, "unparse") else "x"
+                if isinstance(node.left, (ast.IfExp, ast.BoolOp, ast.Compare)):
+                    lhs = f"({lhs})"
                 is_not = any(isinstance(op, ast.NotIn) for op in node.ops)
                 op_s = "!=" if is_not else "=="
                 join_s = " and " if is_not else " or "
                 if len(node.comparators) == 1 and isinstance(node.comparators[0], (ast.List, ast.Tuple, ast.Set)):
                     elts = node.comparators[0].elts
                     if elts and hasattr(ast, "unparse"):
-                        rewrite = join_s.join(f"{lhs} {op_s} {ast.unparse(e)}" for e in elts[:4])
+                        if len(elts) <= 8:
+                            rewrite = join_s.join(f"{lhs} {op_s} {ast.unparse(e)}" for e in elts)
+                        else:
+                            head = join_s.join(f"{lhs} {op_s} {ast.unparse(e)}" for e in elts[:6])
+                            rewrite = f"{head}{join_s}... ({len(elts)} items total)"
                         return (
                             "Membership operator `in` / `not in` is unsupported in `.ac` expressions.",
                             f"Rewrite as explicit comparisons: `{rewrite}`.",
@@ -372,6 +392,18 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
     m_def = re.fullmatch(r"([a-z][a-z0-9_]*) changed the default for ([a-z][a-z0-9_]*)", msg)
     if m_def:
         law_name, field = m_def.groups()
+        def_line = start_line
+        in_target = False
+        for idx, raw in enumerate(lines, 1):
+            st = raw.strip()
+            if re.fullmatch(rf"law +{re.escape(law_name)}", st):
+                in_target = True
+                def_line = _to_file_line(idx)
+            elif in_target and st.startswith("law "):
+                break
+            elif in_target and re.match(rf"default +{re.escape(field)}\b", st):
+                def_line = _to_file_line(idx)
+                break
         return [_finding(
             "DEFAULT_CONFLICT",
             "FAIL",
@@ -379,7 +411,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
             f"Keep `default {field} = ...` identical across laws in `{domain_name}`, or remove the conflicting default in `{law_name}`.",
             domain=domain_name,
             law=law_name,
-            line=start_line,
+            line=def_line,
         )]
 
     # 2. Check law header errors (`expected law on line N`, `duplicate law X`)
@@ -421,8 +453,8 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
     m_dup_law = re.search(r"duplicate law ([a-z][a-z0-9_]*)", msg)
     if m_dup_law:
         lname = m_dup_law.group(1)
-        hits = [idx for idx, raw in enumerate(lines, 1) if raw.strip() == f"law {lname}"]
-        fln = _to_file_line(hits[-1] if hits else 1)
+        hits = [idx for idx, raw in enumerate(lines, 1) if re.fullmatch(rf"law +{re.escape(lname)}", raw.strip())]
+        fln = _to_file_line(hits[1] if len(hits) >= 2 else (hits[0] if hits else 1))
         return [_finding(
             "SYNTAX_FIX",
             "FAIL",
@@ -476,12 +508,13 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
         m_c = _CLAUSE_RE.match(raw)
         if m_c:
             op, key, sym, rhs = m_c.groups()
+            safe_k = _safe_field_name(key)
             if op == "for" and sym == "=":
                 return [_finding(
                     "SYNTAX_FIX",
                     "FAIL",
                     f"`for` clause on line {file_ln} uses `=` instead of `in`.",
-                    f"Rewrite as `for {_to_snake(key)} in {rhs}`.",
+                    f"Rewrite as `for {safe_k} in {rhs}`.",
                     domain=domain_name,
                     law=law_name,
                     line=file_ln,
@@ -491,7 +524,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
                     "SYNTAX_FIX",
                     "FAIL",
                     f"`{op}` clause on line {file_ln} uses `in` instead of `=`.",
-                    f"Rewrite as `{op} {_to_snake(key)} = {rhs}` (or use `for` for a list of values).",
+                    f"Rewrite as `{op} {safe_k} = {rhs}` (or use `for` for a list of values).",
                     domain=domain_name,
                     law=law_name,
                     line=file_ln,
@@ -511,7 +544,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
                     "SYNTAX_FIX",
                     "FAIL",
                     f"Invalid field identifier `{key}` on line {file_ln} (must match `[a-z][a-z0-9_]*`).",
-                    f"Rename `{key}` to lowercase snake_case `{_to_snake(key)}`.",
+                    f"Rename `{key}` to lowercase snake_case `{safe_k}`.",
                     domain=domain_name,
                     law=law_name,
                     line=file_ln,
@@ -596,23 +629,15 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
             line=_to_file_line(law_local_start),
         )]
 
-    # 3c. Scan expressions inside the failing law to pinpoint exact clause line & rewrite
+    # 3c. Two-pass scan over the failing law so `where` before `for` still resolves all inputs.
     known_inputs: set[str] = set()
     string_inputs: set[str] = set()
-    prior_outputs: set[str] = set()
+    all_outputs: set[str] = set()
+    deferred_checks: list[tuple[str, str | None, str, int]] = []
+
     for local_ln, st in body:
         if st.startswith("where "):
-            issue = _inspect_expression_issue(st[6:], known_inputs, prior_outputs, string_inputs)
-            if issue:
-                return [_finding(
-                    "SYNTAX_FIX",
-                    "FAIL",
-                    issue[0],
-                    issue[1],
-                    domain=domain_name,
-                    law=law_name,
-                    line=_to_file_line(local_ln),
-                )]
+            deferred_checks.append(("where", None, st[6:], local_ln))
             continue
         m_c = _CLAUSE_RE.match(st)
         if not m_c:
@@ -667,22 +692,39 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
             except SyntaxError:
                 pass
         elif op == "expect":
-            issue = _inspect_expression_issue(rhs, known_inputs, prior_outputs, string_inputs)
-            if issue:
-                return [_finding(
-                    "SYNTAX_FIX",
-                    "FAIL",
-                    issue[0],
-                    issue[1],
-                    domain=domain_name,
-                    law=law_name,
-                    line=_to_file_line(local_ln),
-                )]
-            prior_outputs.add(key)
+            all_outputs.add(key)
+            deferred_checks.append(("expect", key, rhs, local_ln))
+
+    for op, key, rhs, local_ln in deferred_checks:
+        issue = _inspect_expression_issue(rhs, known_inputs, all_outputs, string_inputs)
+        if issue:
+            return [_finding(
+                "SYNTAX_FIX",
+                "FAIL",
+                issue[0],
+                issue[1],
+                domain=domain_name,
+                law=law_name,
+                line=_to_file_line(local_ln),
+            )]
 
     # Fallback: preserve original error with accurate file line and general guidance
+    has_any_law = any(raw.strip().startswith("law ") for raw in lines)
+    if not has_any_law and "supply 1 to " in reason:
+        return [_finding(
+            "SYNTAX_FIX",
+            "FAIL",
+            f"Domain `{domain_name}` has no `law` blocks.",
+            f"Add at least one `law <name>` block with `for`/`given` axes and an `expect <out> = <expr>` clause under `domain {domain_name}`.",
+            domain=domain_name,
+            line=start_line,
+        )]
+    fallback_line = _to_file_line(law_local_start)
     fix = "Check `.ac` expression rules: lowercase `true`/`false`/`null`, exact integers/rationals, `==`/`!=`/`<`/`<=`/`>`/`>=`, `and`/`or`/`not`, and `a if cond else b`."
     if "where needs a Boolean" in reason:
+        where_ln = next((ln for ln, st in body if st.startswith("where ")), None)
+        if where_ln is not None:
+            fallback_line = _to_file_line(where_ln)
         fix = "Ensure every `where` clause evaluates to a Boolean (`true`/`false`), e.g. `where x > 0`."
     elif "Boolean and numeric values cannot be compared" in reason:
         fix = "Compare Booleans only with `true`/`false` (`==`/`!=`) and numbers only with numbers."
@@ -695,15 +737,16 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
         fix,
         domain=domain_name,
         law=law_name,
-        line=_to_file_line(law_local_start),
+        line=fallback_line,
     )]
 
 
 def axis_sensitivity(laws) -> dict[str, dict]:
     """Compute exact 1-hop counterfactual outcome-flip sensitivity for every input axis.
 
-    Uses O(m) bucket counting per fixed-context slice so even large (up to MAX_CASES)
-    contracts evaluate deterministically in milliseconds.
+    Uses exact O(m) output-signature bucket counting per fixed-context slice (filtering
+    to rows where *axis* is present) so partial-output and large (up to MAX_CASES)
+    contracts evaluate deterministically in milliseconds with zero cross-keyset blind spots.
     """
     _, rows = combine(laws)
     all_keys = sorted({k for x, _ in rows for k in x})
@@ -713,22 +756,19 @@ def axis_sensitivity(laws) -> dict[str, dict]:
     def _out_sig(y: dict) -> tuple:
         return tuple((k, type(v).__name__, v) for k, v in sorted(y.items()))
 
-    def _same_val(a, b) -> bool:
-        return type(a) is type(b) and a == b
-
     # Check whether the entire domain is constant across all rows
     all_out_sigs = {_out_sig(y) for _, y in rows}
     domain_all_constant = len(all_out_sigs) <= 1
 
     result: dict[str, dict] = {}
     for axis in all_keys:
+        present_rows = [(x, y) for x, y in rows if axis in x]
         distinct_vals = {
             (type(x[axis]).__name__, x[axis])
-            for x, _ in rows
-            if axis in x
+            for x, _ in present_rows
         }
         buckets: dict[tuple, list[dict]] = {}
-        for x, y in rows:
+        for x, y in present_rows:
             ctx = _identity({k: v for k, v in x.items() if k != axis})
             buckets.setdefault(ctx, []).append(y)
 
@@ -738,44 +778,14 @@ def axis_sensitivity(laws) -> dict[str, dict]:
             m = len(ys)
             if m < 2:
                 continue
-            key_sets = {frozenset(y.keys()) for y in ys}
-            if len(key_sets) == 1:
-                counts: dict[tuple, int] = {}
-                for y in ys:
-                    s = _out_sig(y)
-                    counts[s] = counts.get(s, 0) + 1
-                total = m * (m - 1) // 2
-                same = sum(c * (c - 1) // 2 for c in counts.values())
-                pairs += total
-                flips += total - same
-            elif m <= 64:
-                for i in range(m):
-                    yi = ys[i]
-                    for j in range(i + 1, m):
-                        yj = ys[j]
-                        shared = yi.keys() & yj.keys()
-                        if not shared:
-                            continue
-                        pairs += 1
-                        if any(not _same_val(yi[k], yj[k]) for k in shared):
-                            flips += 1
-            else:
-                # Partition by output key-set for large partial-observation buckets
-                by_ks: dict[frozenset, list[dict]] = {}
-                for y in ys:
-                    by_ks.setdefault(frozenset(y.keys()), []).append(y)
-                for group in by_ks.values():
-                    gm = len(group)
-                    if gm < 2:
-                        continue
-                    counts = {}
-                    for y in group:
-                        s = _out_sig(y)
-                        counts[s] = counts.get(s, 0) + 1
-                    total = gm * (gm - 1) // 2
-                    same = sum(c * (c - 1) // 2 for c in counts.values())
-                    pairs += total
-                    flips += total - same
+            counts: dict[tuple, int] = {}
+            for y in ys:
+                s = _out_sig(y)
+                counts[s] = counts.get(s, 0) + 1
+            total = m * (m - 1) // 2
+            same = sum(c * (c - 1) // 2 for c in counts.values())
+            pairs += total
+            flips += total - same
 
         if pairs > 0:
             inert = (flips == 0)
@@ -834,16 +844,63 @@ def _parse_domain_clauses(dsrc: str, start_line: int) -> list[dict]:
     return law_blocks
 
 
+def _collect_direct_value_names(expr: ast.AST, out: set[str]) -> None:
+    """Collect field names contributing to a numeric/ordered value, skipping IfExp.test guards."""
+    if isinstance(expr, ast.Name):
+        if expr.id not in _CONSTANTS:
+            out.add(expr.id)
+    elif isinstance(expr, ast.IfExp):
+        _collect_direct_value_names(expr.body, out)
+        _collect_direct_value_names(expr.orelse, out)
+    elif isinstance(expr, ast.BinOp):
+        _collect_direct_value_names(expr.left, out)
+        _collect_direct_value_names(expr.right, out)
+    elif isinstance(expr, ast.UnaryOp):
+        _collect_direct_value_names(expr.operand, out)
+
+
+def _has_dead_ifexp_branch(expr: ast.AST, active_xs: list[dict]) -> bool:
+    """Return True if any reachable IfExp branch never executes across *active_xs*."""
+    if not active_xs:
+        return False
+    if isinstance(expr, ast.IfExp):
+        true_xs = []
+        false_xs = []
+        for x in active_xs:
+            try:
+                cond = _syntax_value(expr.test, x)
+            except (ValueError, ArithmeticError, TypeError):
+                return False
+            if cond is True:
+                true_xs.append(x)
+            elif cond is False:
+                false_xs.append(x)
+        if not true_xs or not false_xs:
+            return True
+        return _has_dead_ifexp_branch(expr.body, true_xs) or _has_dead_ifexp_branch(expr.orelse, false_xs)
+    for child in ast.iter_child_nodes(expr):
+        if _has_dead_ifexp_branch(child, active_xs):
+            return True
+    return False
+
+
 def _build_hole_stubs(
     domain_name: str,
     probes: list[dict],
     outputs: list[str],
     bindings: dict[str, list[str]] | None = None,
+    existing_law_names: set[str] | frozenset[str] = frozenset(),
 ) -> list[dict]:
     stubs = []
     bindings = bindings or {}
-    for idx, pr in enumerate(probes, 1):
-        law_name = f"fill_{domain_name}_{idx}"
+    used_names = set(existing_law_names)
+    next_idx = 1
+    for pr in probes:
+        while f"fill_{domain_name}_{next_idx}" in used_names:
+            next_idx += 1
+        law_name = f"fill_{domain_name}_{next_idx}"
+        used_names.add(law_name)
+        next_idx += 1
         tags = []
         if pr.get("unknown_holes"):
             tags.append("POLE:" + ",".join(pr["unknown_holes"]))
@@ -969,19 +1026,16 @@ def _lint_domain(
             if op in ("expect", "where"):
                 for sub in ast.walk(node):
                     if isinstance(sub, ast.BinOp):
-                        for name_node in ast.walk(sub):
-                            if isinstance(name_node, ast.Name) and name_node.id not in _CONSTANTS:
-                                numeric_or_ordered_axes.add(name_node.id)
+                        _collect_direct_value_names(sub.left, numeric_or_ordered_axes)
+                        _collect_direct_value_names(sub.right, numeric_or_ordered_axes)
                     elif isinstance(sub, ast.UnaryOp) and isinstance(sub.op, (ast.USub, ast.UAdd)):
-                        for name_node in ast.walk(sub.operand):
-                            if isinstance(name_node, ast.Name) and name_node.id not in _CONSTANTS:
-                                numeric_or_ordered_axes.add(name_node.id)
+                        _collect_direct_value_names(sub.operand, numeric_or_ordered_axes)
                     elif isinstance(sub, ast.Compare) and any(
                         isinstance(cmp_op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for cmp_op in sub.ops
                     ):
-                        for name_node in ast.walk(sub):
-                            if isinstance(name_node, ast.Name) and name_node.id not in _CONSTANTS:
-                                numeric_or_ordered_axes.add(name_node.id)
+                        _collect_direct_value_names(sub.left, numeric_or_ordered_axes)
+                        for comp_arg in sub.comparators:
+                            _collect_direct_value_names(comp_arg, numeric_or_ordered_axes)
 
     if len(rows) > _HEADROOM_CASES_WARN:
         findings.append(_finding(
@@ -1053,7 +1107,12 @@ def _lint_domain(
                 flagged_domain_1d = True
 
     domain_varying = [k for k, st in sens.items() if st["values"] >= 2]
-    if not flagged_domain_1d and len(domain_varying) <= 1 and not has_numeric_law:
+    is_single_numeric_axis = (
+        len(domain_varying) == 1
+        and axis_types.get(domain_varying[0]) == {"Fraction"}
+        and domain_varying[0] in numeric_or_ordered_axes
+    )
+    if not flagged_domain_1d and len(domain_varying) <= 1 and not has_numeric_law and not is_single_numeric_axis:
         ax_desc = f"`{domain_varying[0]}`" if domain_varying else "0 varying axes"
         findings.append(_finding(
             "PER_LAW_1D_CHECKLIST",
@@ -1064,35 +1123,50 @@ def _lint_domain(
             line=start_line,
         ))
 
-    # 3. CONSTANT_LAW (WARN)
-    # 3a. Domain-level tautology: output never varies across >=2 domain records
+    # 3. CONSTANT_LAW (WARN when every output is constant; INFO for companion universal safety invariant)
+    # 3a. Domain-level tautology: output observed >=2 times yet never varies
     const_outputs: set[str] = set()
     if len(rows) >= 2:
-        for out_k in sorted(program.get("outputs") or ()):
-            out_vals = {
+        per_out_obs = {
+            out_k: [
                 (type(y[out_k]).__name__, y[out_k])
                 for _, y in rows
                 if out_k in y
-            }
-            if len(out_vals) == 1:
-                only_val = next(iter(out_vals))[1]
+            ]
+            for out_k in sorted(program.get("outputs") or ())
+        }
+        any_output_varies = any(len(set(obs)) >= 2 for obs in per_out_obs.values())
+        for out_k, obs in per_out_obs.items():
+            if len(obs) >= 2 and len(set(obs)) == 1:
+                only_val = obs[0][1]
                 const_outputs.add(out_k)
-                findings.append(_finding(
-                    "CONSTANT_LAW",
-                    "WARN",
-                    f"Output `{out_k}` is constant ({_ac_literal(only_val)}) across all {len(rows)} records in `{dom}` (tautological contract).",
-                    f"Add counterexample / failure-mode cases where `{out_k}` takes a contrasting outcome.",
-                    domain=dom,
-                    line=start_line,
-                ))
+                if any_output_varies:
+                    findings.append(_finding(
+                        "CONSTANT_LAW",
+                        "INFO",
+                        f"Companion output `{out_k}` stays constant ({_ac_literal(only_val)}) across all {len(obs)} observations in `{dom}` while sibling output(s) vary (universal safety invariant).",
+                        f"If `{out_k}` models a bug-vs-fix invariant, consider adding a `patch_applied in [false, true]` contrast axis; otherwise this INFO note can be left as-is.",
+                        domain=dom,
+                        line=start_line,
+                    ))
+                else:
+                    findings.append(_finding(
+                        "CONSTANT_LAW",
+                        "WARN",
+                        f"Output `{out_k}` is constant ({_ac_literal(only_val)}) across all {len(obs)} observations in `{dom}` (tautological contract).",
+                        f"Add counterexample / failure-mode cases where `{out_k}` takes a contrasting outcome.",
+                        domain=dom,
+                        line=start_line,
+                    ))
 
-    # 3b. Per-law dead-branch conditional: expect uses IfExp/BoolOp/Compare yet collapses to 1 constant across >=2 rows
+    # 3b. Per-law dead-branch conditional: IfExp leaves a branch unevaluated, or BoolOp/Compare collapses to 1 constant
     for law in laws:
         if len(law.cases) < 2:
             continue
         blk = law_by_name.get(law.name)
         if not blk:
             continue
+        law_xs = [x for x, _ in law.cases]
         for op, key, expr_s, fln in blk["clauses"]:
             if op != "expect" or key in const_outputs:
                 continue
@@ -1100,25 +1174,29 @@ def _lint_domain(
                 node = ast.parse(expr_s, mode="eval").body
             except SyntaxError:
                 continue
-            has_branch = any(isinstance(sub, (ast.IfExp, ast.BoolOp, ast.Compare)) for sub in ast.walk(node))
-            if not has_branch:
+            has_ifexp = any(isinstance(sub, ast.IfExp) for sub in ast.walk(node))
+            has_bool_branch = any(isinstance(sub, (ast.BoolOp, ast.Compare)) for sub in ast.walk(node))
+            if not has_ifexp and not has_bool_branch:
                 continue
             law_out_vals = {
                 (type(y[key]).__name__, y[key])
                 for _, y in law.cases
                 if key in y
             }
-            if len(law_out_vals) == 1:
-                only_val = next(iter(law_out_vals))[1]
-                findings.append(_finding(
-                    "CONSTANT_LAW",
-                    "WARN",
-                    f"Conditional expression for `{key}` in law `{law.name}` collapses to constant {_ac_literal(only_val)} across all {len(law.cases)} rows (dead branch).",
-                    f"Broaden the `for` axes or remove the unreachable conditional branch in `expect {key}`.",
-                    domain=dom,
-                    law=law.name,
-                    line=fln,
-                ))
+            if len(law_out_vals) != 1:
+                continue
+            if has_ifexp and not _has_dead_ifexp_branch(node, law_xs):
+                continue
+            only_val = next(iter(law_out_vals))[1]
+            findings.append(_finding(
+                "CONSTANT_LAW",
+                "WARN",
+                f"Conditional expression for `{key}` in law `{law.name}` collapses to constant {_ac_literal(only_val)} across all {len(law.cases)} rows (dead branch).",
+                f"Broaden the `for` axes or remove the unreachable conditional branch in `expect {key}`.",
+                domain=dom,
+                law=law.name,
+                line=fln,
+            ))
 
     # 4. COMPOUND_AXIS_NAME (WARN)
     for axis in sorted(sens):
@@ -1158,7 +1236,11 @@ def _lint_domain(
         ):
             continue
         if ints == [0, 1]:
-            suggestion = f"Rewrite `for {axis} in [0, 1]` as `for {axis} in [false, true]` to prevent phantom rational midpoint probes (`1/2`, `-1`, `2`)."
+            suggestion = (
+                f"Rewrite `for {axis} in [0, 1]` as `for {axis} in [false, true]` "
+                f"(and update `{axis} == 1` / `{axis} == 0` to `{axis}` / `not {axis}`) "
+                "to prevent phantom rational midpoint probes (`1/2`, `-1`, `2`)."
+            )
         else:
             suggestion = f"Rewrite `for {axis} in {ints}` as descriptive string enum values (e.g. `[\"mode_0\", ...]`) so `probe_empty_space` does not emit rational midpoints."
         findings.append(_finding(
@@ -1190,7 +1272,13 @@ def _lint_domain(
             ))
 
     # 7. EMPTY_SPACE_HOLES (WARN) + copy-pasteable stubs
-    hole_stubs = _build_hole_stubs(dom, probes, list((program.get("outputs") or {}).keys()), bindings=bindings)
+    hole_stubs = _build_hole_stubs(
+        dom,
+        probes,
+        list((program.get("outputs") or {}).keys()),
+        bindings=bindings,
+        existing_law_names={law.name for law in laws},
+    )
     if probes:
         poles = sum(1 for pr in probes if pr.get("unknown_holes"))
         flips = sum(1 for pr in probes if pr.get("sign_inversions"))
@@ -1230,7 +1318,11 @@ def _lint_domain(
     for out_k, rule in sorted((program.get("outputs") or {}).items()):
         st = comp["outputs"][out_k]
         raw_posture = st["posture"]
-        calibrated = "CLOSED_FINITE_TABLE" if (raw_posture == "MEMORIZING_CHAIN" and is_closed_healthy_cube) else raw_posture
+        calibrated = (
+            "CLOSED_FINITE_TABLE"
+            if (raw_posture == "MEMORIZING_CHAIN" and is_closed_healthy_cube and st["records"] == cartesian_size)
+            else raw_posture
+        )
         if calibrated != raw_posture:
             calibrated_outs.append(out_k)
         outputs_summary[out_k] = {

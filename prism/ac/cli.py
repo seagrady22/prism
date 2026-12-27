@@ -495,9 +495,43 @@ def main(argv=None):
                             print()
                         _print_audit_text(payload)
         elif args.action == "diff":
-            old_entries, old_multi = _load_source_entries(args.source, domain_filter=args.domain)
-            new_entries, new_multi = _load_source_entries(args.revised_source, domain_filter=args.domain)
-            if not old_multi and not new_multi:
+            old_entries, old_multi = _load_source_entries(args.source)
+            new_entries, new_multi = _load_source_entries(args.revised_source)
+            old_map = {dom: (prog, laws) for dom, prog, laws, _ in old_entries}
+            new_map = {dom: (prog, laws) for dom, prog, laws, _ in new_entries}
+            if args.domain is not None:
+                d = args.domain
+                if d not in old_map and d not in new_map:
+                    avail = sorted(set(old_map) | set(new_map))
+                    raise ValueError(f"unknown domain {d!r} (available: {', '.join(avail)})")
+                if d in old_map and d in new_map:
+                    old_prog, old_laws = old_map[d]
+                    new_prog, new_laws = new_map[d]
+                    rep = diff_releases(old_prog, old_laws, new_prog, new_laws, limit=args.limit)
+                    payload = dict(old_domain=d, new_domain=d, **rep)
+                    if args.json:
+                        _emit(payload)
+                    else:
+                        _print_diff_text(d, d, rep)
+                else:
+                    added_domains = [d] if d in new_map else []
+                    removed_domains = [d] if d in old_map else []
+                    if args.json:
+                        _emit(dict(
+                            multi_domain=True,
+                            added_domains=added_domains,
+                            removed_domains=removed_domains,
+                            domains={},
+                        ))
+                    else:
+                        print(
+                            f"PRISM AC DIFF (multi-domain) | +{len(added_domains)} -{len(removed_domains)} common=0"
+                        )
+                        for ad in added_domains:
+                            print(f"  + domain {ad}")
+                        for rd in removed_domains:
+                            print(f"  - domain {rd}")
+            elif not old_multi and not new_multi:
                 old_dom, old_prog, old_laws, _ = old_entries[0]
                 new_dom, new_prog, new_laws, _ = new_entries[0]
                 rep = diff_releases(old_prog, old_laws, new_prog, new_laws, limit=args.limit)
@@ -507,8 +541,6 @@ def main(argv=None):
                 else:
                     _print_diff_text(old_dom, new_dom, rep)
             else:
-                old_map = {dom: (prog, laws) for dom, prog, laws, _ in old_entries}
-                new_map = {dom: (prog, laws) for dom, prog, laws, _ in new_entries}
                 added_domains = [d for d in new_map if d not in old_map]
                 removed_domains = [d for d in old_map if d not in new_map]
                 common_domains = [d for d in new_map if d in old_map]
@@ -604,3 +636,7 @@ def main(argv=None):
     except (ValueError, ArithmeticError, OSError, RecursionError) as exc:
         print(f"prism ac {args.action} — {exc}", file=sys.stderr)
         return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
