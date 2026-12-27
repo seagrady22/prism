@@ -490,31 +490,53 @@ def test_slice2_round2_dhspl_regressions(tmp_path, monkeypatch):
         load_ledger(nest_file)
 
 
-def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
-    import errno
+def test_slice2_round3_dhspl_regressions(tmp_path):
+    import time
     import prism.ac.hindsight as hs
 
     # #56 #2: Verify POSIX dir-fd pinning is genuinely active on macOS/Linux (not silently False!)
     if os.name == "posix":
         assert hs._SUPPORTS_DIR_FD is True
 
-    # #56 #1: ENOSYS on fcntl.flock falls back cleanly to O_CREAT|O_EXCL lockfile and cleans up
-    if hs.fcntl is not None:
-        def _raise_enosys(_fd, _op):
-            raise OSError(errno.ENOSYS, "Function not implemented")
+    # #59 #1: Ledger named `.ac_scars.lock` is isolated from its derived lock `.(.ac_scars.lock).ac_lock`
+    # and reserved `.ac_lock` / `.stale` ledger names fail closed
+    colliding_name = tmp_path / ".ac_scars.lock"
+    res_col = record_scar(
+        before_text=BAD_INERT,
+        after_text=GOOD_INERT,
+        title="Dot-lock ledger filename safe",
+        preflight_rule="Derive lock names from ledger filenames so unlock never deletes the ledger.",
+        ledger_path=colliding_name,
+    )
+    assert res_col["recorded"] is True
+    assert colliding_name.exists() and len(load_ledger(colliding_name)) == 1
+    assert not (tmp_path / "..ac_scars.lock.ac_lock").exists()
 
-        monkeypatch.setattr(hs.fcntl, "flock", _raise_enosys)
-        enosys_ledger = tmp_path / "enosys.jsonl"
-        res_en = record_scar(
+    with pytest.raises(ValueError, match="reserved lock suffix"):
+        record_scar(
             before_text=BAD_INERT,
             after_text=GOOD_INERT,
-            title="SPL ENOSYS flock fallback",
-            preflight_rule="Fallback cleanly when flock returns ENOSYS.",
-            ledger_path=enosys_ledger,
+            title="Reserved suffix",
+            preflight_rule="Reject .ac_lock ledger path.",
+            ledger_path=tmp_path / "bad.ac_lock",
         )
-        assert res_en["recorded"] is True
-        assert not (tmp_path / ".ac_scars.lock").exists()
-        assert len(load_ledger(enosys_ledger)) == 1
+
+    # #59 #2 & #3: Unified O_EXCL lockfile reclaims a stale lock left by a dead PID cleanly
+    stale_ledger = tmp_path / "stale_test.jsonl"
+    stale_lock = tmp_path / ".stale_test.jsonl.ac_lock"
+    stale_lock.write_text("99999999\n", encoding="ascii")
+    old_ts = time.time() - 5.0
+    os.utime(stale_lock, (old_ts, old_ts))
+    res_rec = record_scar(
+        before_text=BAD_INERT,
+        after_text=GOOD_INERT,
+        title="Reclaim stale dead-PID lock",
+        preflight_rule="Reclaim stale lockfiles atomically via rename+unlink.",
+        ledger_path=stale_ledger,
+    )
+    assert res_rec["recorded"] is True
+    assert not stale_lock.exists()
+    assert len(load_ledger(stale_ledger)) == 1
 
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (

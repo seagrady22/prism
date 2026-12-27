@@ -11,15 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-import errno
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - Windows fallback
-    fcntl = None  # type: ignore[assignment]
-try:
-    import msvcrt
-except ImportError:  # pragma: no cover - POSIX
-    msvcrt = None  # type: ignore[assignment]
 import hashlib
 import json
 import math
@@ -141,14 +132,8 @@ _SUPPORTS_DIR_FD = (
     and os.rename in os.supports_dir_fd
     and os.unlink in os.supports_dir_fd
 )
-_FLOCK_FALLBACK_ERRNOS = frozenset(
-    e for e in (
-        getattr(errno, "ENOSYS", None),
-        getattr(errno, "EOPNOTSUPP", None),
-        getattr(errno, "ENOTSUP", None),
-    )
-    if e is not None
-)
+_LOCK_STALE_SECONDS = 30.0
+_LOCK_DEAD_PID_MIN_AGE = 0.2
 _DOCTOR_CODE_PRIORITY: tuple[str, ...] = (
     "SYNTAX_FIX",
     "LAW_CONFLICT",
@@ -1265,9 +1250,108 @@ def _check_parent_dir(ledger_path: Path) -> Path:
     return parent
 
 
-def _acquire_exclusive_lockfile(parent: Path, dir_fd: int | None) -> str:
-    """Fallback exclusive lockfile via O_CREAT|O_EXCL when flock returns ENOSYS/EOPNOTSUPP."""
-    lock_name = ".ac_scars.lock"
+def _lock_name_for(ledger_path: Path) -> str:
+    name = ledger_path.name
+    if not name or name in (".", "..") or name.endswith(".ac_lock") or name.endswith(".stale"):
+        raise ValueError(f"invalid ledger filename (reserved lock suffix): {name!r}")
+    lock_name = f".{name}.ac_lock"
+    if lock_name == name:
+        raise ValueError(f"lock filename collides with ledger filename: {name!r}")
+    return lock_name
+
+
+def _pid_is_dead(pid: int) -> bool:
+    if pid <= 0:
+        return True
+    if os.name != "posix":  # pragma: no cover - Windows relies on age timeout
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    except OSError:
+        return False
+    return False
+
+
+def _try_reclaim_stale_lock(parent: Path, dir_fd: int | None, lock_name: str, use_dfd: bool) -> bool:
+    """Atomically rename+unlink a stale lockfile (dead PID or age > 30s) without racing live holders."""
+    try:
+        st = (
+            os.stat(lock_name, dir_fd=dir_fd, follow_symlinks=False)
+            if use_dfd
+            else os.lstat(parent / lock_name)
+        )
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+    age = time.time() - st.st_mtime
+    pid: int | None = None
+    if not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode):
+        rflags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        try:
+            rfd = (
+                os.open(lock_name, rflags, dir_fd=dir_fd)
+                if use_dfd
+                else os.open(os.fspath(parent / lock_name), rflags)
+            )
+            try:
+                raw = os.read(rfd, 64).decode("ascii", errors="ignore").strip()
+            finally:
+                os.close(rfd)
+            if raw:
+                first_tok = raw.splitlines()[0].strip()
+                if re.fullmatch(r"-?[0-9]{1,12}", first_tok):
+                    pid = int(first_tok)
+        except OSError:
+            pass
+
+    is_stale = (age > _LOCK_STALE_SECONDS) or (
+        age > _LOCK_DEAD_PID_MIN_AGE and pid is not None and _pid_is_dead(pid)
+    )
+    if not is_stale:
+        return False
+
+    stale_name = f"{lock_name}.{secrets.token_hex(6)}.stale"
+    try:
+        st2 = (
+            os.stat(lock_name, dir_fd=dir_fd, follow_symlinks=False)
+            if use_dfd
+            else os.lstat(parent / lock_name)
+        )
+        if (st2.st_dev, st2.st_ino) != (st.st_dev, st.st_ino):
+            return False
+        if use_dfd:
+            os.rename(lock_name, stale_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        else:
+            os.rename(parent / lock_name, parent / stale_name)
+    except OSError:
+        return False
+    try:
+        if use_dfd:
+            os.unlink(stale_name, dir_fd=dir_fd)
+        else:
+            os.unlink(parent / stale_name)
+    except OSError:
+        pass
+    return True
+
+
+def _acquire_exclusive_lockfile(
+    parent: Path,
+    dir_fd: int | None,
+    lock_name: str,
+) -> tuple[int, int]:
+    """Acquire exclusive `lock_name` via O_CREAT|O_EXCL, writing PID and reclaiming stale locks."""
     flags = (
         os.O_CREAT
         | os.O_EXCL
@@ -1276,6 +1360,7 @@ def _acquire_exclusive_lockfile(parent: Path, dir_fd: int | None) -> str:
         | getattr(os, "O_CLOEXEC", 0)
     )
     use_dfd = dir_fd is not None and _SUPPORTS_DIR_FD
+    pid_payload = f"{os.getpid()}\n".encode("ascii")
     for _ in range(200):
         try:
             lfd = (
@@ -1283,90 +1368,83 @@ def _acquire_exclusive_lockfile(parent: Path, dir_fd: int | None) -> str:
                 if use_dfd
                 else os.open(os.fspath(parent / lock_name), flags, 0o600)
             )
-            os.close(lfd)
-            return lock_name
+            try:
+                st_own = os.fstat(lfd)
+                lock_id = (st_own.st_dev, st_own.st_ino)
+                with os.fdopen(lfd, "wb") as fh:
+                    fh.write(pid_payload)
+                    fh.flush()
+            except BaseException:
+                try:
+                    if use_dfd:
+                        os.unlink(lock_name, dir_fd=dir_fd)
+                    else:
+                        os.unlink(parent / lock_name)
+                except OSError:
+                    pass
+                raise
+            return lock_id
         except FileExistsError:
-            time.sleep(0.01)
-    raise ValueError(f"timed out waiting for ledger lock in {parent}")
+            if not _try_reclaim_stale_lock(parent, dir_fd, lock_name, use_dfd):
+                time.sleep(0.01)
+    raise ValueError(f"timed out waiting for ledger lock {lock_name} in {parent}")
 
 
 @contextmanager
-def _ledger_dir_lock(parent: Path) -> Iterator[tuple[int | None, tuple[int, int] | None]]:
-    """Acquire an exclusive lock on *parent* (POSIX dir-fd flock, ENOSYS O_EXCL lockfile, or Windows msvcrt)."""
+def _ledger_dir_lock(
+    parent: Path,
+    lock_name: str,
+) -> Iterator[tuple[int | None, tuple[int, int] | None]]:
+    """Uniform cross-platform exclusive ledger lock (in-process lock + dir_fd-pinned O_EXCL lockfile)."""
     with _INPROC_LOCK:
-        if fcntl is not None:
-            flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        dir_fd: int | None = None
+        parent_id: tuple[int, int] | None = None
+        if os.name == "posix" and _SUPPORTS_DIR_FD:
+            dflags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
             try:
-                dir_fd = os.open(os.fspath(parent), flags)
+                dir_fd = os.open(os.fspath(parent), dflags)
             except OSError as exc:
-                raise ValueError(f"cannot lock ledger directory {parent}: {exc}") from exc
-            flocked = False
-            lockfile_name: str | None = None
+                raise ValueError(f"cannot open ledger directory {parent}: {exc}") from exc
             try:
                 st_dir = os.fstat(dir_fd)
                 if not stat.S_ISDIR(st_dir.st_mode):
                     raise ValueError(f"ledger parent is not a directory: {parent}")
-                try:
-                    fcntl.flock(dir_fd, fcntl.LOCK_EX)
-                    flocked = True
-                except OSError as exc:
-                    if exc.errno in _FLOCK_FALLBACK_ERRNOS:
-                        lockfile_name = _acquire_exclusive_lockfile(parent, dir_fd)
-                    else:
-                        raise ValueError(f"cannot flock ledger directory {parent}: {exc}") from exc
                 st_cur = os.lstat(parent)
                 if stat.S_ISLNK(st_cur.st_mode) or (st_cur.st_dev, st_cur.st_ino) != (st_dir.st_dev, st_dir.st_ino):
                     raise ValueError(f"ledger parent directory changed concurrently: {parent}")
-                yield dir_fd, (st_dir.st_dev, st_dir.st_ino)
-            finally:
-                if lockfile_name is not None:
-                    try:
-                        if _SUPPORTS_DIR_FD:
-                            os.unlink(lockfile_name, dir_fd=dir_fd)
-                        else:
-                            os.unlink(parent / lockfile_name)
-                    except OSError:
-                        pass
-                if flocked:
-                    try:
-                        fcntl.flock(dir_fd, fcntl.LOCK_UN)
-                    except OSError:
-                        pass
+                parent_id = (st_dir.st_dev, st_dir.st_ino)
+            except BaseException:
                 try:
                     os.close(dir_fd)
                 except OSError:
                     pass
-            return
+                raise
 
-        if msvcrt is not None:  # pragma: no cover - Windows path
-            lock_file = parent / ".ac_scars.lock"
-            lock_fd = os.open(os.fspath(lock_file), os.O_CREAT | os.O_RDWR)
-            locked = False
-            try:
-                msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
-                locked = True
-                yield None, None
-            finally:
-                if locked:
-                    try:
-                        os.lseek(lock_fd, 0, os.SEEK_SET)
-                        msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
-                    except OSError:
-                        pass
+        use_dfd = dir_fd is not None and _SUPPORTS_DIR_FD
+        own_lock_id: tuple[int, int] | None = None
+        try:
+            own_lock_id = _acquire_exclusive_lockfile(parent, dir_fd, lock_name)
+            yield dir_fd, parent_id
+        finally:
+            if own_lock_id is not None:
                 try:
-                    os.close(lock_fd)
+                    st_chk = (
+                        os.stat(lock_name, dir_fd=dir_fd, follow_symlinks=False)
+                        if use_dfd
+                        else os.lstat(parent / lock_name)
+                    )
+                    if (st_chk.st_dev, st_chk.st_ino) == own_lock_id:
+                        if use_dfd:
+                            os.unlink(lock_name, dir_fd=dir_fd)
+                        else:
+                            os.unlink(parent / lock_name)
                 except OSError:
                     pass
-            return
-
-        lockfile_name = _acquire_exclusive_lockfile(parent, None)
-        try:
-            yield None, None
-        finally:
-            try:
-                os.unlink(parent / lockfile_name)
-            except OSError:
-                pass
+            if dir_fd is not None:
+                try:
+                    os.close(dir_fd)
+                except OSError:
+                    pass
 
 
 def _verify_parent_inode(parent: Path, expected_parent_id: tuple[int, int] | None) -> None:
@@ -1524,6 +1602,7 @@ def record_scar(
 
     norm_topology = _normalize_topology(topology)
     fp = _check_path_str(ledger_path)
+    lock_name = _lock_name_for(fp)
     parent = _check_parent_dir(fp)
 
     diag_before = diagnose_ac(before_norm)
@@ -1676,7 +1755,7 @@ def record_scar(
         "changed_formulas": changed_formulas,
     }
 
-    with _ledger_dir_lock(parent) as (dir_fd, parent_id):
+    with _ledger_dir_lock(parent, lock_name) as (dir_fd, parent_id):
         _verify_parent_inode(parent, parent_id)
         if dir_fd is not None and _SUPPORTS_DIR_FD:
             existing = _read_ledger_dir_fd(dir_fd, fp.name, fp)
