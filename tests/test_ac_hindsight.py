@@ -498,8 +498,7 @@ def test_slice2_round3_dhspl_regressions(tmp_path):
     if os.name == "posix":
         assert hs._SUPPORTS_DIR_FD is True
 
-    # #59 #1: Ledger named `.ac_scars.lock` is isolated from its derived lock `.(.ac_scars.lock).ac_lock`
-    # and reserved `.ac_lock` / `.stale` ledger names fail closed
+    # #59 #1 & #63 #1: Derived hashed lock name isolates `.ac_scars.lock` AND case-insensitive reserved suffixes fail closed
     colliding_name = tmp_path / ".ac_scars.lock"
     res_col = record_scar(
         before_text=BAD_INERT,
@@ -510,33 +509,80 @@ def test_slice2_round3_dhspl_regressions(tmp_path):
     )
     assert res_col["recorded"] is True
     assert colliding_name.exists() and len(load_ledger(colliding_name)) == 1
-    assert not (tmp_path / "..ac_scars.lock.ac_lock").exists()
+    assert not (tmp_path / hs._lock_name_for(colliding_name)).exists()
 
-    with pytest.raises(ValueError, match="reserved lock suffix"):
-        record_scar(
-            before_text=BAD_INERT,
-            after_text=GOOD_INERT,
-            title="Reserved suffix",
-            preflight_rule="Reject .ac_lock ledger path.",
-            ledger_path=tmp_path / "bad.ac_lock",
-        )
+    for bad_name in ("bad.ac_lock", ".foo.AC_LOCK", "x.AC_LOCKTMP", "y.STALE", "z.AC_LOCK.reclaim.abc"):
+        with pytest.raises(ValueError, match="reserved lock suffix"):
+            record_scar(
+                before_text=BAD_INERT,
+                after_text=GOOD_INERT,
+                title="Reserved suffix",
+                preflight_rule="Reject reserved lock suffixes case-insensitively.",
+                ledger_path=tmp_path / bad_name,
+            )
 
-    # #59 #2 & #3: Unified O_EXCL lockfile reclaims a stale lock left by a dead PID cleanly
+    # #63 #1b: Non-sentinel file at lock path is NEVER renamed or deleted
+    nonsent_ledger = tmp_path / "nonsent.jsonl"
+    nonsent_lock = tmp_path / hs._lock_name_for(nonsent_ledger)
+    nonsent_lock.write_text("USER_DATA_DO_NOT_DELETE\n", encoding="utf-8")
+    old_ts = time.time() - 120.0
+    os.utime(nonsent_lock, (old_ts, old_ts))
+    assert hs._try_reclaim_stale_lock(tmp_path, None, nonsent_lock.name, False) is False
+    assert nonsent_lock.read_text(encoding="utf-8") == "USER_DATA_DO_NOT_DELETE\n"
+
+    # #63 #2: Live-PID sentinel lock aged >30s is NEVER stolen; commit verifies lock still held
+    live_ledger = tmp_path / "live_lock.jsonl"
+    live_lock = tmp_path / hs._lock_name_for(live_ledger)
+    live_tok = "a" * 32
+    live_lock.write_text(f"PRISM_AC_LOCK v1 pid={os.getpid()} token={live_tok}\n", encoding="ascii")
+    os.utime(live_lock, (old_ts, old_ts))
+    assert hs._try_reclaim_stale_lock(tmp_path, None, live_lock.name, False) is False
+    assert live_lock.exists()
+    with pytest.raises(ValueError, match="ledger lock lost before commit"):
+        hs._verify_lock_still_held(tmp_path, None, live_lock.name, (0, 0), "b" * 32, False)
+
+    # #59 #3 & #63 #3: Valid dead-PID sentinel lockfile IS reclaimed atomically via per-token mutex
     stale_ledger = tmp_path / "stale_test.jsonl"
-    stale_lock = tmp_path / ".stale_test.jsonl.ac_lock"
-    stale_lock.write_text("99999999\n", encoding="ascii")
-    old_ts = time.time() - 5.0
-    os.utime(stale_lock, (old_ts, old_ts))
+    stale_lock = tmp_path / hs._lock_name_for(stale_ledger)
+    dead_tok = "0123456789abcdef0123456789abcdef"
+    stale_lock.write_text(f"PRISM_AC_LOCK v1 pid=99999999 token={dead_tok}\n", encoding="ascii")
     res_rec = record_scar(
         before_text=BAD_INERT,
         after_text=GOOD_INERT,
-        title="Reclaim stale dead-PID lock",
-        preflight_rule="Reclaim stale lockfiles atomically via rename+unlink.",
+        title="Reclaim stale dead-PID sentinel lock",
+        preflight_rule="Reclaim dead-PID sentinel lockfiles atomically via per-token mutex.",
         ledger_path=stale_ledger,
     )
     assert res_rec["recorded"] is True
     assert not stale_lock.exists()
     assert len(load_ledger(stale_ledger)) == 1
+
+    # #63 #3 concurrent reclaimers racing on same dead token never clobber a newly acquired live lock
+    from concurrent.futures import ThreadPoolExecutor
+
+    race_dir = tmp_path / "reclaim_race"
+    race_dir.mkdir()
+    race_ledger = race_dir / "race.jsonl"
+    race_lock = race_dir / hs._lock_name_for(race_ledger)
+    race_lock.write_text(f"PRISM_AC_LOCK v1 pid=99999999 token={dead_tok}\n", encoding="ascii")
+
+    def _race_write(i: int):
+        b = f"domain rd_{i}\n  law l\n    for a in [false, true]\n    for dead_{i} in [false, true]\n    expect out = a\n"
+        g = f'domain rd_{i}\n  law l\n    for a in [false, true]\n    for b in [false, true]\n    expect out = "ab" if (a and b) else ("a" if a else ("b" if b else "n"))\n'
+        return record_scar(
+            before_text=b,
+            after_text=g,
+            scar_id=f"race_scar_{i}",
+            title=f"Race scar {i}",
+            preflight_rule=f"Race rule {i}.",
+            ledger_path=race_ledger,
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        race_results = list(pool.map(_race_write, range(8)))
+    assert all(r["recorded"] is True for r in race_results)
+    assert len(load_ledger(race_ledger)) == 8
+    assert not race_lock.exists()
 
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (
