@@ -1824,18 +1824,17 @@ def record_scar(
             parts.append("Recorded manual/epistemic refinement")
         final_symptom = ("; ".join(parts) + ".")[:240]
 
-    store_snippets = chosen_code is not None or not allow_unverified
     scar = {
         "schema": SCAR_SCHEMA,
         "id": final_id,
         "title": title,
         "topology": final_topology,
         "tags": norm_tags,
-        "doctor_code": chosen_code if store_snippets else None,
+        "doctor_code": chosen_code,
         "preflight_rule": preflight_rule,
         "symptom": final_symptom,
-        "bad_ac": before_norm if store_snippets else None,
-        "good_ac": after_norm if store_snippets else None,
+        "bad_ac": before_norm,
+        "good_ac": after_norm,
         "provenance": provenance,
         "sha256": "",
     }

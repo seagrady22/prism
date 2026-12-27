@@ -470,6 +470,28 @@ def test_slice2_round2_dhspl_regressions(tmp_path, monkeypatch):
     assert "Unverified Delta (epistemic)" in res_unv["pr_snippet"]
     assert "Verified Delta" not in res_unv["pr_snippet"]
     assert verify_scar(res_unv["scar"])["ok"] is True
+
+    # #100: allow_unverified=True MUST preserve verifiable snippets when chosen_code is None (e.g. 2->1 HEADROOM_WARNING)
+    headroom_sc = next(sc for sc in BUILTIN_SCARS if sc["id"] == "expr_headroom_ternary_bloat")
+    hd_bad_a = headroom_sc["bad_ac"]
+    hd_good_a = headroom_sc["good_ac"]
+    assert hd_bad_a is not None and hd_good_a is not None
+    hd_bad_b = hd_bad_a.replace("domain ", "domain second_", 1)
+    res_part = record_scar(
+        before_text=hd_bad_a + "\n" + hd_bad_b,
+        after_text=hd_good_a + "\n" + hd_bad_b,
+        scar_id="partial_headroom_fix",
+        title="Partial headroom fix across two domains",
+        preflight_rule="Split long expect expressions even when fixing one domain at a time.",
+        ledger_path=ep_ledger,
+        allow_unverified=True,
+    )
+    assert res_part["recorded"] is True
+    assert res_part["scar"]["doctor_code"] is None
+    assert res_part["scar"]["bad_ac"] is not None and res_part["scar"]["good_ac"] is not None
+    assert res_part["delta"]["verified"] is True
+    assert "Verified Delta:" in res_part["pr_snippet"]
+    assert verify_scar(res_part["scar"])["ok"] is True
     assert all(verify_scar(sc)["ok"] for sc in load_ledger(ep_ledger))
 
     # #52 #4: Lone Unicode surrogate fails closed in validation & load_ledger
