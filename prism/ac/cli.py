@@ -394,7 +394,7 @@ def main(argv=None):
                 ))
         elif args.action == "doctor":
             if args.source.is_dir():
-                _, _, _, text = _load_learned_dir(args.source, domain_filter=args.domain)
+                _, _, _, text = _load_learned_dir(args.source)
             else:
                 text = _read(args.source)
             report = diagnose_ac(text, domain=args.domain, probe_limit=args.limit)

@@ -191,6 +191,13 @@ def _inspect_expression_issue(
             "Split nested conditionals into multiple sibling laws with `where` filters.",
         )
 
+    def _fmt_subexpr(sub) -> str:
+        raw = ast.get_source_segment(code, sub) if hasattr(ast, "get_source_segment") else None
+        s = raw.strip() if isinstance(raw, str) and raw.strip() else (ast.unparse(sub) if hasattr(ast, "unparse") else "x")
+        if isinstance(sub, (ast.IfExp, ast.BoolOp, ast.Compare)):
+            return f"({s})"
+        return s
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and type(node.value) is float:
             raw_tok = ast.get_source_segment(code, node) if hasattr(ast, "get_source_segment") else None
@@ -213,9 +220,7 @@ def _inspect_expression_issue(
             )
         if isinstance(node, ast.Compare):
             if any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
-                lhs = ast.unparse(node.left) if hasattr(ast, "unparse") else "x"
-                if isinstance(node.left, (ast.IfExp, ast.BoolOp, ast.Compare)):
-                    lhs = f"({lhs})"
+                lhs = _fmt_subexpr(node.left)
                 is_not = any(isinstance(op, ast.NotIn) for op in node.ops)
                 op_s = "!=" if is_not else "=="
                 join_s = " and " if is_not else " or "
@@ -223,9 +228,9 @@ def _inspect_expression_issue(
                     elts = node.comparators[0].elts
                     if elts and hasattr(ast, "unparse"):
                         if len(elts) <= 8:
-                            rewrite = "(" + join_s.join(f"{lhs} {op_s} {ast.unparse(e)}" for e in elts) + ")"
+                            rewrite = "(" + join_s.join(f"{lhs} {op_s} {_fmt_subexpr(e)}" for e in elts) + ")"
                         else:
-                            head = join_s.join(f"{lhs} {op_s} {ast.unparse(e)}" for e in elts[:6])
+                            head = join_s.join(f"{lhs} {op_s} {_fmt_subexpr(e)}" for e in elts[:6])
                             rewrite = f"({head}{join_s}... /* {len(elts)} items total */)"
                         return (
                             "Membership operator `in` / `not in` is unsupported in `.ac` expressions.",
@@ -242,25 +247,20 @@ def _inspect_expression_issue(
                     for op, right in zip(node.ops, node.comparators):
                         parts.append(ast.unparse(ast.Compare(left=left, ops=[op], comparators=[right])))
                         left = right
-                    rewrite = " and ".join(parts)
+                    rewrite = "(" + " and ".join(parts) + ")"
                 else:
-                    rewrite = "a <= x and x <= b"
+                    rewrite = "(a <= x and x <= b)"
                 return (
                     "Chained comparisons are unsupported in `.ac` expressions.",
                     f"Split into a conjunction: `{rewrite}`.",
                 )
         if isinstance(node, ast.Call):
             fn = node.func.id if isinstance(node.func, ast.Name) else "func"
-
-            def _fmt_arg(arg_node) -> str:
-                s = ast.unparse(arg_node)
-                return f"({s})" if isinstance(arg_node, (ast.IfExp, ast.BoolOp, ast.Compare)) else s
-
             if fn == "abs" and len(node.args) == 1 and hasattr(ast, "unparse"):
-                a = _fmt_arg(node.args[0])
+                a = _fmt_subexpr(node.args[0])
                 fix = f"Rewrite `abs(...)` as `({a} if {a} >= 0 else -({a}))`."
             elif fn in ("min", "max") and len(node.args) == 2 and hasattr(ast, "unparse"):
-                a, b = _fmt_arg(node.args[0]), _fmt_arg(node.args[1])
+                a, b = _fmt_subexpr(node.args[0]), _fmt_subexpr(node.args[1])
                 cmp_op = "<=" if fn == "min" else ">="
                 fix = f"Rewrite `{fn}(...)` as `({a} if {a} {cmp_op} {b} else {b})`."
             else:
@@ -764,7 +764,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
                 except (SyntaxError, ValueError, ArithmeticError, TypeError):
                     pass
             sample_rows = (
-                [dict(zip(dims, vals)) for vals in islice(product(*dims.values()), 64)]
+                [dict(zip(dims, vals)) for vals in islice(product(*dims.values()), MAX_CASES)]
                 if dims
                 else [{}]
             )
@@ -819,9 +819,6 @@ def axis_sensitivity(laws) -> dict[str, dict]:
     def _out_sig(y: dict) -> tuple:
         return tuple((k, type(v).__name__, v) for k, v in sorted(y.items()))
 
-    def _same_val(a, b) -> bool:
-        return type(a) is type(b) and a == b
-
     # Check whether the entire domain is constant across all rows
     all_out_sigs = {_out_sig(y) for _, y in rows}
     domain_all_constant = len(all_out_sigs) <= 1
@@ -844,63 +841,40 @@ def axis_sensitivity(laws) -> dict[str, dict]:
             m = len(ys)
             if m < 2:
                 continue
-            key_sets = {frozenset(y.keys()) for y in ys}
-            if len(key_sets) == 1:
-                counts: dict[tuple, int] = {}
-                for y in ys:
-                    s = _out_sig(y)
-                    counts[s] = counts.get(s, 0) + 1
-                total = m * (m - 1) // 2
-                same = sum(c * (c - 1) // 2 for c in counts.values())
-                pairs += total
-                flips += total - same
-            else:
-                # Partial observations: aggregate identical (keyset, sig) entries and compare
-                # strictly on shared output keys so missing keys never fabricate flips.
-                grouped: dict[tuple[frozenset, tuple], list] = {}
-                for y in ys:
-                    gkey = (frozenset(y.keys()), _out_sig(y))
-                    if gkey in grouped:
-                        grouped[gkey][2] += 1
-                    else:
-                        grouped[gkey] = [gkey[0], y, 1]
-                groups = list(grouped.values())
-                if len(groups) <= 64:
-                    for i, (ks_i, y_i, c_i) in enumerate(groups):
-                        if ks_i:
-                            pairs += c_i * (c_i - 1) // 2
-                        for j in range(i + 1, len(groups)):
-                            ks_j, y_j, c_j = groups[j]
-                            shared = ks_i & ks_j
-                            if not shared:
-                                continue
-                            w = c_i * c_j
-                            pairs += w
-                            if any(not _same_val(y_i[k], y_j[k]) for k in shared):
-                                flips += w
-                else:
-                    # High-cardinality partial bucket: O(m) per-output-key exact flip check.
-                    per_key: dict[str, dict[tuple, int]] = {}
-                    for y in ys:
-                        for k, v in y.items():
-                            vc = per_key.setdefault(k, {})
-                            vk = (type(v).__name__, v)
-                            vc[vk] = vc.get(vk, 0) + 1
-                    best_pairs = 0
-                    best_flips = 0
-                    for vc in per_key.values():
-                        mk = sum(vc.values())
-                        if mk < 2:
-                            continue
-                        tot_k = mk * (mk - 1) // 2
-                        same_k = sum(c * (c - 1) // 2 for c in vc.values())
-                        flips_k = tot_k - same_k
-                        if tot_k > best_pairs:
-                            best_pairs = tot_k
-                        if flips_k > best_flips:
-                            best_flips = flips_k
-                    pairs += best_pairs
-                    flips += min(best_flips, best_pairs)
+            by_ks: dict[frozenset, list[dict]] = {}
+            for y in ys:
+                by_ks.setdefault(frozenset(y.keys()), []).append(y)
+            ks_items = list(by_ks.items())
+            for i, (ks_i, rows_i) in enumerate(ks_items):
+                if not ks_i:
+                    continue
+                m_i = len(rows_i)
+                if m_i >= 2:
+                    counts_i: dict[tuple, int] = {}
+                    for y in rows_i:
+                        s = _out_sig(y)
+                        counts_i[s] = counts_i.get(s, 0) + 1
+                    tot = m_i * (m_i - 1) // 2
+                    same = sum(c * (c - 1) // 2 for c in counts_i.values())
+                    pairs += tot
+                    flips += tot - same
+                for j in range(i + 1, len(ks_items)):
+                    ks_j, rows_j = ks_items[j]
+                    shared = sorted(ks_i & ks_j)
+                    if not shared:
+                        continue
+                    proj_i: dict[tuple, int] = {}
+                    for y in rows_i:
+                        s = tuple((k, type(y[k]).__name__, y[k]) for k in shared)
+                        proj_i[s] = proj_i.get(s, 0) + 1
+                    proj_j: dict[tuple, int] = {}
+                    for y in rows_j:
+                        s = tuple((k, type(y[k]).__name__, y[k]) for k in shared)
+                        proj_j[s] = proj_j.get(s, 0) + 1
+                    tot = m_i * len(rows_j)
+                    same = sum(c * proj_j.get(s, 0) for s, c in proj_i.items())
+                    pairs += tot
+                    flips += tot - same
 
         if pairs > 0:
             inert = (flips == 0)

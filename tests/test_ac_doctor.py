@@ -83,7 +83,7 @@ domain gate_b
         ),
         (
             "domain d\nlaw a\n  for mode in [\"a\", \"b\", \"c\"]\n  expect y = mode in [\"a\", \"b\"]\n",
-            "mode == 'a' or mode == 'b'",
+            '(mode == "a" or mode == "b")',
             4,
         ),
         (
@@ -949,5 +949,68 @@ def test_round2_dhspl_regressions(tmp_path, capsys):
     )
     trap = [f for f in rep_01["findings"] if f["code"] == "DISCRETE_INT_TRAP"]
     assert trap and "flag != 0" in trap[0]["fix"] and "flag != 1" in trap[0]["fix"]
+
+
+def test_round3_dhspl_regressions(tmp_path, capsys):
+    # #26 #1: Exact O(m*K) partial-observation sensitivity (65 distinct values -> exact 1024/2080)
+    b_vals = ", ".join(str(i) for i in range(33))
+    c_vals = ", ".join(str(i) for i in range(33, 65))
+    src = (
+        "domain exact_partial\n"
+        f"  law ab\n    for x in [{b_vals}]\n    expect a = 0\n    expect b = x\n"
+        f"  law ac\n    for x in [{c_vals}]\n    expect a = 0\n    expect c = x\n"
+    )
+    _, laws = parse(src)
+    sens = axis_sensitivity(laws)
+    assert sens["x"]["pairs"] == 2080
+    assert sens["x"]["flips"] == 1024
+    assert sens["x"]["inert"] is False
+
+    # #26 #2: Multi-`where` attribution beyond 64 combinations pinpoints line 6 (second `where`)
+    src_w = (
+        "domain multi_where\n"
+        "  law big\n"
+        "    for x in [0, 1, 2, 3, 4, 5, 6, 7, 8]\n"
+        "    for y in [0, 1, 2, 3, 4, 5, 6, 7]\n"
+        "    where x >= 0\n"
+        "    where true if x < 8 else 1\n"
+        "    expect out = x + y\n"
+    )
+    rep_w = diagnose_ac(src_w)
+    assert rep_w["findings"][0]["line"] == 6
+
+    # #26 #3: `in [...]` element parens on complex IfExp element
+    rep_in_e = diagnose_ac(
+        "domain d\nlaw a\n  for flag in [false, true]\n  for x in [false, true]\n  expect ok = x in [true if flag else false]\n"
+    )
+    assert "(x == (true if flag else false))" in rep_in_e["findings"][0]["fix"]
+
+    # #26 #4: Chained comparison outer parens preserve `not` precedence
+    rep_ch = diagnose_ac(
+        "domain d\nlaw a\n  for x in [0, 5, 10]\n  expect ok = not 0 < x < 10\n"
+    )
+    assert "(0 < x and x < 10)" in rep_ch["findings"][0]["fix"]
+
+    # #26 #5: `abs(9007199254740993.0)` preserves exact float token without rounding
+    rep_abs_f = diagnose_ac("domain d\nlaw a\n  for x in [1, 2]\n  expect y = abs(9007199254740993.0)\n")
+    assert "9007199254740993.0" in rep_abs_f["findings"][0]["fix"]
+    assert "9007199254740992" not in rep_abs_f["findings"][0]["fix"]
+
+    # #26 #6: `doctor <learned_dir> --domain nonexistent --json` emits structured UNKNOWN_DOMAIN JSON
+    src_f = tmp_path / "s.ac"
+    src_f.write_text(
+        "domain d\nlaw l1\n  for x in [1, 2, 3]\n  expect y = x + 1\n"
+        "law l2\n  for x in [4, 5]\n  expect y = x * 2\n",
+        encoding="utf-8",
+    )
+    ev_f = tmp_path / "ev.json"
+    ev_f.write_text(json.dumps([{"inputs": {"x": 1}, "expected": {"y": 2}}, {"inputs": {"x": 4}, "expected": {"y": 8}}]))
+    out_dir = tmp_path / "learned_unk"
+    assert cli.main(["learn", str(src_f), "--base", "1", "--evidence", str(ev_f), "--output", str(out_dir)]) == 0
+    capsys.readouterr()
+    assert cli.main(["doctor", str(out_dir), "--domain", "nonexistent", "--json"]) == 1
+    unk_js = json.loads(capsys.readouterr().out)
+    assert unk_js["verdict"] == "FAIL" and unk_js["findings"][0]["code"] == "UNKNOWN_DOMAIN"
+
 
 
