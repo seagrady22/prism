@@ -6,6 +6,7 @@ import codecs
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -68,11 +69,13 @@ def _write_stdout(text: str) -> None:
 
 
 def _write_pr_snippet(snippet: str, scar: dict, ledger_path: Path) -> None:
-    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
-    try:
-        is_utf8 = codecs.lookup(enc).name == "utf-8"
-    except LookupError:
-        is_utf8 = False
+    enc = getattr(sys.stdout, "encoding", None)
+    is_utf8 = isinstance(sys.stdout, io.StringIO)
+    if not is_utf8 and isinstance(enc, str) and enc:
+        try:
+            is_utf8 = codecs.lookup(enc).name == "utf-8"
+        except LookupError:
+            is_utf8 = False
     if is_utf8:
         try:
             snippet.encode("utf-8", errors="strict")

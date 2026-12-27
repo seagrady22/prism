@@ -1546,11 +1546,17 @@ def _serialize_scar_jsonl(rec: Mapping[str, Any]) -> str:
 def _build_pr_snippet(scar: Mapping[str, Any], delta: Mapping[str, Any]) -> str:
     jsonl_line = _serialize_scar_jsonl(scar)
     cleared = delta.get("cleared_codes") or ["none"]
+    is_verified = (
+        bool(delta.get("verified", True))
+        and scar.get("bad_ac") is not None
+        and scar.get("good_ac") is not None
+    )
+    delta_label = "Verified Delta" if is_verified else "Unverified Delta (epistemic)"
     return (
         f"### Prism `.ac` Hindsight Scar: `{scar['id']}`\n"
         f"- **Topology:** `{scar['topology']}` | **Doctor code:** `{scar['doctor_code'] or 'epistemic'}`\n"
         f"- **Rule:** {scar['preflight_rule']}\n"
-        f"- **Verified Delta:** {delta['before_verdict']} -> {delta['after_verdict']} "
+        f"- **{delta_label}:** {delta['before_verdict']} -> {delta['after_verdict']} "
         f"(cleared={cleared}, holes {delta['holes_before']}->{delta['holes_after']})\n"
         f"```json\n{jsonl_line}\n```\n"
     )
@@ -1853,6 +1859,7 @@ def record_scar(
             raise ValueError("; ".join(errs2))
 
     delta = {
+        "verified": bool(vrep["ok"]) and scar["bad_ac"] is not None and scar["good_ac"] is not None,
         "before_verdict": diag_before["verdict"],
         "after_verdict": diag_after["verdict"],
         "cleared_codes": cleared_codes,

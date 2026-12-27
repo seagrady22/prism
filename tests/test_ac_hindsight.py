@@ -466,6 +466,9 @@ def test_slice2_round2_dhspl_regressions(tmp_path, monkeypatch):
     )
     assert res_unv["recorded"] is True
     assert res_unv["scar"]["doctor_code"] is None and res_unv["scar"]["bad_ac"] is None
+    assert res_unv["delta"]["verified"] is False
+    assert "Unverified Delta (epistemic)" in res_unv["pr_snippet"]
+    assert "Verified Delta" not in res_unv["pr_snippet"]
     assert verify_scar(res_unv["scar"])["ok"] is True
     assert all(verify_scar(sc)["ok"] for sc in load_ledger(ep_ledger))
 
@@ -1115,6 +1118,30 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     assert len(json_lines_sjis) == 1
     assert "\\u00a5" in json_lines_sjis[0]
     assert json.loads(json_lines_sjis[0])["preflight_rule"] == "Use ¥ amounts as exact integers."
+
+    # #96 #1: Stream without .encoding (codecs.getwriter("ascii")(..., errors="backslashreplace")) falls back to \u00e9 JSON
+    import codecs
+
+    raw_buf_gw = io.BytesIO()
+    gw_out = codecs.getwriter("ascii")(raw_buf_gw, errors="backslashreplace")
+    assert not hasattr(gw_out, "encoding")
+    u_ledger_gw = tmp_path / "gw_stdout.jsonl"
+    with monkeypatch.context() as mp:
+        mp.setattr(cli.sys, "stdout", gw_out)
+        rc_gw = cli.main([
+            "hindsight", "record",
+            "--before", str(f_bad_u),
+            "--after", str(f_good_u),
+            "--title", "Café",
+            "--rule", "Streams without encoding attribute must emit ASCII JSON escapes.",
+            "--ledger", str(u_ledger_gw),
+        ])
+    assert rc_gw == 0
+    out_gw = raw_buf_gw.getvalue().decode("ascii")
+    json_lines_gw = [ln for ln in out_gw.splitlines() if ln.startswith("{")]
+    assert len(json_lines_gw) == 1
+    assert "\\u00e9" in json_lines_gw[0] and "\\xe9" not in json_lines_gw[0]
+    assert json.loads(json_lines_gw[0])["title"] == "Café"
 
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (
