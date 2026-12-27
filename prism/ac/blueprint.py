@@ -937,6 +937,10 @@ def blueprint_from_python(
             or funcs[0]
         )
         target_qname, _, target_fn = chosen
+        exact = [f for f in funcs if f[0] == target_qname]
+        if len(exact) > 1:
+            lines = ", ".join(str(getattr(f[2], "lineno", "?")) for f in exact[:6])
+            raise ValueError(f"ambiguous symbol {target_qname!r}: multiple definitions found (lines {lines})")
 
     final_domain = (
         _validate_ident(domain, kind="domain")

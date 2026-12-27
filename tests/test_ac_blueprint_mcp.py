@@ -1037,6 +1037,13 @@ def test_slice3_round3_dhspl_regressions(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="multiple definitions found"):
         blueprint_from_python(dup_cls_src, symbol="f")
 
+    # #133: Auto-selection (symbol=None) also rejects duplicate qualified definitions
+    dup_auto_src = "if False:\n    def f(a, b): pass\ndef f(x, y): pass\n"
+    with pytest.raises(ValueError, match=r"ambiguous symbol 'f': multiple definitions found \(lines 2, 3\)"):
+        blueprint_from_python(dup_auto_src)
+    with pytest.raises(ValueError, match=r"ambiguous symbol 'C\.f': multiple definitions found"):
+        blueprint_from_python(dup_cls_src)
+
     if sys.version_info >= (3, 11):
         trystar_src = (
             "try:\n"
