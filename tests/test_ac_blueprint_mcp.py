@@ -963,8 +963,7 @@ def test_slice3_round3_dhspl_regressions(tmp_path, monkeypatch):
     assert bp_auto["extracted_axes"] == ["a", "b"]
     assert bp_auto["doctor"]["verdict"] == "PASS"
 
-    # #123 #3 & #125 #2: write_new_blueprint_file stages via temp + os.link (never unlinks fp, leaves zero orphan .tmp)
-    import errno as _errno
+    # #123 #3, #125 #2, #127 #1: write_new_blueprint_file uses pure fd-bound O_CREAT|O_EXCL (never calls os.unlink, zero .tmp files)
     import prism.ac.blueprint as bp_mod
 
     stage_dir = tmp_path / "stage_pub"
@@ -981,24 +980,10 @@ def test_slice3_round3_dhspl_regressions(tmp_path, monkeypatch):
         mp.setattr(bp_mod.os, "fsync", _race_and_fail_fsync)
         with pytest.raises(OSError, match="simulated fsync failure"):
             write_new_blueprint_file(repl_target, GOOD_AC)
-    # Concurrent replacement file MUST survive AND zero orphan .prism-bp-*.tmp remain!
+    # Concurrent replacement file MUST survive untouched AND zero .tmp files exist!
     assert repl_target.exists()
     assert repl_target.read_text(encoding="utf-8") == "# CONCURRENT_REPLACEMENT\n"
     assert [p.name for p in stage_dir.iterdir()] == ["raced_out.ac"]
-
-    # Staging fallback when os.link raises EPERM/EOPNOTSUPP still creates atomically and leaves zero orphan .tmp
-    fb_dir = tmp_path / "link_fallback"
-    fb_dir.mkdir()
-    fb_out = fb_dir / "fallback_bp.ac"
-
-    def _raise_eperm(*_args, **_kwargs):
-        raise OSError(_errno.EPERM, "Operation not permitted")
-
-    with monkeypatch.context() as mp:
-        mp.setattr(bp_mod.os, "link", _raise_eperm)
-        write_new_blueprint_file(fb_out, GOOD_AC)
-    assert fb_out.read_text(encoding="utf-8") == GOOD_AC
-    assert [p.name for p in fb_dir.iterdir()] == ["fallback_bp.ac"]
 
     # #125 #1: *vararg and **kwarg participate in auto-symbol priority and parameter extraction
     vararg_src = "def empty():\n    pass\n\ndef process(*items, **options):\n    pass\n"

@@ -10,13 +10,11 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping, Sequence
-import errno
 import json
 import keyword
 import os
 from pathlib import Path
 import re
-import secrets
 import stat
 from typing import Any
 
@@ -84,22 +82,7 @@ _RESERVED_IDENTS: frozenset[str] = frozenset({
     "where",
     "in",
 })
-_SUPPORTS_CREATE_DIR_FD = (
-    os.open in os.supports_dir_fd
-    and os.stat in os.supports_dir_fd
-    and os.unlink in os.supports_dir_fd
-)
-_SUPPORTS_LINK_DIR_FD = _SUPPORTS_CREATE_DIR_FD and (os.link in os.supports_dir_fd)
-_LINK_FALLBACK_ERRNOS = frozenset(
-    e for e in (
-        getattr(errno, "EPERM", None),
-        getattr(errno, "EOPNOTSUPP", None),
-        getattr(errno, "ENOTSUP", None),
-        getattr(errno, "ENOSYS", None),
-        getattr(errno, "EXDEV", None),
-    )
-    if e is not None
-)
+_SUPPORTS_CREATE_DIR_FD = os.open in os.supports_dir_fd
 
 
 def _normalize_topology_spec(topology: str) -> tuple[str, str]:
@@ -1066,7 +1049,13 @@ def blueprint_from_python(
 
 
 def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
-    """Atomically create a brand-new `.ac` file without ever overwriting or following symlinks."""
+    """Create a brand-new `.ac` file via fd-bound `O_CREAT | O_EXCL` without overwriting or following symlinks.
+
+    Matches Python ``open(..., "xb")`` and Rust ``OpenOptions::create_new(true)``:
+    all I/O operates strictly on the exclusively created file descriptor (pinned
+    to ``dir_fd`` on POSIX) and deliberately never calls ``os.unlink`` on I/O
+    failure so a concurrently replaced destination can never be deleted.
+    """
     if type(content) is not str:
         raise ValueError("blueprint content must be a string")
     if type(output_path) is str and output_path.rstrip() != "" and output_path.endswith(("/", "\\")):
@@ -1117,8 +1106,6 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
         except OSError as exc:
             raise ValueError(f"cannot open output directory {parent}: {exc}") from exc
         fd = -1
-        tmp_name = ""
-        tmp_created = False
         try:
             st_dir = os.fstat(dir_fd)
             if not stat.S_ISDIR(st_dir.st_mode):
@@ -1130,70 +1117,18 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
                 or (st_cur.st_dev, st_cur.st_ino) != (st_dir.st_dev, st_dir.st_ino)
             ):
                 raise ValueError(f"output parent directory changed concurrently: {parent}")
-            # Fast early rejection if destination already exists (regular, dir, or dangling symlink)
             try:
-                os.stat(fp.name, dir_fd=dir_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
+                fd = os.open(fp.name, open_flags, 0o644, dir_fd=dir_fd)
+            except FileExistsError as exc:
+                raise ValueError(f"refusing to overwrite existing path: {fp}") from exc
             except OSError as exc:
-                raise ValueError(f"cannot inspect output path {fp}: {exc}") from exc
-            else:
-                raise ValueError(f"refusing to overwrite existing path: {fp}")
-
-            # Stage full fsynced content in a private temp file, then atomically publish via os.link
-            # so partial bytes are never exposed at fp and cleanup NEVER unlinks fp.
-            for _ in range(16):
-                cand = f".prism-bp-{os.getpid()}-{secrets.token_hex(8)}.tmp"
-                try:
-                    fd = os.open(cand, open_flags, 0o644, dir_fd=dir_fd)
-                    tmp_name = cand
-                    tmp_created = True
-                    break
-                except FileExistsError:
-                    continue
-                except OSError as exc:
-                    raise ValueError(f"cannot create staging file in {parent}: {exc}") from exc
-            if not tmp_created:
-                raise ValueError(f"could not create unique staging file in {parent}")
-
+                raise ValueError(f"cannot create output file {fp}: {exc}") from exc
             fh = os.fdopen(fd, "wb")
             fd = -1
             with fh:
                 fh.write(payload)
                 fh.flush()
                 os.fsync(fh.fileno())
-
-            st_cur2 = os.lstat(parent)
-            if (
-                stat.S_ISLNK(st_cur2.st_mode)
-                or getattr(st_cur2, "st_reparse_tag", 0) != 0
-                or (st_cur2.st_dev, st_cur2.st_ino) != (st_dir.st_dev, st_dir.st_ino)
-            ):
-                raise ValueError(f"output parent directory changed concurrently: {parent}")
-
-            try:
-                if _SUPPORTS_LINK_DIR_FD:
-                    os.link(tmp_name, fp.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-                else:
-                    os.link(parent / tmp_name, fp)
-            except FileExistsError as exc:
-                raise ValueError(f"refusing to overwrite existing path: {fp}") from exc
-            except OSError as exc:
-                if exc.errno not in _LINK_FALLBACK_ERRNOS:
-                    raise ValueError(f"cannot publish output file {fp}: {exc}") from exc
-                # Filesystem/sandbox without hardlinks: direct O_CREAT|O_EXCL without ever unlinking fp
-                try:
-                    fd = os.open(fp.name, open_flags, 0o644, dir_fd=dir_fd)
-                except FileExistsError as fexc:
-                    raise ValueError(f"refusing to overwrite existing path: {fp}") from fexc
-                except OSError as oexc:
-                    raise ValueError(f"cannot create output file {fp}: {oexc}") from oexc
-                fh_fb = os.fdopen(fd, "wb")
-                fd = -1
-                with fh_fb:
-                    fh_fb.write(payload)
-                    fh_fb.flush()
-                    os.fsync(fh_fb.fileno())
             try:
                 os.fsync(dir_fd)
             except OSError:
@@ -1204,18 +1139,13 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
                     os.close(fd)
                 except OSError:
                     pass
-            if tmp_created:
-                try:
-                    os.unlink(tmp_name, dir_fd=dir_fd)
-                except OSError:
-                    pass
             try:
                 os.close(dir_fd)
             except OSError:
                 pass
         return fp
 
-    # Non-dir_fd / Windows path: atomic staging via unique temp file + os.link (never unlinks fp)
+    # Non-dir_fd / Windows path: pure fd-bound O_CREAT | O_EXCL (never calls os.unlink)
     try:
         os.lstat(fp)
     except FileNotFoundError:
@@ -1226,56 +1156,23 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
         raise ValueError(f"refusing to overwrite existing path: {fp}")
 
     fd = -1
-    tmp_path: Path | None = None
-    tmp_created = False
     try:
-        for _ in range(16):
-            cand_p = parent / f".prism-bp-{os.getpid()}-{secrets.token_hex(8)}.tmp"
-            try:
-                fd = os.open(os.fspath(cand_p), open_flags, 0o644)
-                tmp_path = cand_p
-                tmp_created = True
-                break
-            except FileExistsError:
-                continue
-            except OSError as exc:
-                raise ValueError(f"cannot create staging file in {parent}: {exc}") from exc
-        if not tmp_created or tmp_path is None:
-            raise ValueError(f"could not create unique staging file in {parent}")
+        try:
+            fd = os.open(os.fspath(fp), open_flags, 0o644)
+        except FileExistsError as exc:
+            raise ValueError(f"refusing to overwrite existing path: {fp}") from exc
+        except OSError as exc:
+            raise ValueError(f"cannot create output file {fp}: {exc}") from exc
         fh = os.fdopen(fd, "wb")
         fd = -1
         with fh:
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
-        try:
-            os.link(tmp_path, fp)
-        except FileExistsError as exc:
-            raise ValueError(f"refusing to overwrite existing path: {fp}") from exc
-        except OSError as exc:
-            if exc.errno not in _LINK_FALLBACK_ERRNOS:
-                raise ValueError(f"cannot publish output file {fp}: {exc}") from exc
-            try:
-                fd = os.open(os.fspath(fp), open_flags, 0o644)
-            except FileExistsError as fexc:
-                raise ValueError(f"refusing to overwrite existing path: {fp}") from fexc
-            except OSError as oexc:
-                raise ValueError(f"cannot create output file {fp}: {oexc}") from oexc
-            fh_fb = os.fdopen(fd, "wb")
-            fd = -1
-            with fh_fb:
-                fh_fb.write(payload)
-                fh_fb.flush()
-                os.fsync(fh_fb.fileno())
     finally:
         if fd >= 0:
             try:
                 os.close(fd)
-            except OSError:
-                pass
-        if tmp_created and tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
             except OSError:
                 pass
     return fp
