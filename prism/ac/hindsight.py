@@ -9,6 +9,7 @@ and Python 3.10+ stdlib (zero dependency on `learning.py`, zero cycles).
 """
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 import errno
@@ -36,7 +37,7 @@ try:
 except ImportError:  # pragma: no cover - non-Windows
     msvcrt = None  # type: ignore[assignment]
 
-from prism._safe_io import safe_read_regular_file, walk_folders
+from prism._safe_io import safe_read_regular_file
 
 from .compiler import compile_release
 from .doctor import diagnose_ac
@@ -50,6 +51,7 @@ MAX_LEDGER_BYTES = 1_048_576  # 1 MiB
 MAX_LEDGER_SCARS = 512
 MAX_RECORD_BYTES = 12_288  # 12 KiB per JSONL line
 MAX_HARVEST_FILES = 256
+_MAX_HARVEST_DIRS = 4096
 _MAX_HARVEST_UNREADABLE = 256
 MAX_AC_FILE_BYTES = 262_144  # 256 KiB per .ac file
 MAX_SNIPPET_CHARS = 4_096
@@ -137,6 +139,10 @@ _HARVEST_SKIP_DIRS = frozenset({
     "venv",
     "node_modules",
     ".pytest_cache",
+})
+_HARVEST_PACKAGE_DIRS = frozenset({
+    "site-packages",
+    "dist-packages",
 })
 _RLOCK_TYPE = type(threading.RLock())
 if "_INPROC_LOCK" not in globals():
@@ -1891,31 +1897,40 @@ def record_scar(
     }
 
 
+def _is_harvest_env_dir(cur_dir: Path) -> bool:
+    for marker in ("pyvenv.cfg", "conda-meta"):
+        try:
+            os.lstat(cur_dir / marker)
+            return True
+        except OSError:
+            pass
+    return False
+
+
 def _collect_harvest_candidates(
     paths: Sequence[str | Path],
     *,
     max_files: int = MAX_HARVEST_FILES,
 ) -> tuple[list[tuple[str, Path, bool]], list[str], bool]:
-    """Bounded-memory metadata-only walk collecting up to ``max_files`` unique `.ac` files.
+    """Streaming bounded-memory `os.scandir` walk collecting up to ``max_files`` unique `.ac` files.
 
-    Stops walking immediately upon encountering the ``(max_files + 1)``-th unique `.ac`
-    candidate, returning ``(sorted_candidates, unreadable, truncated)`` without reading
-    file contents or retaining unbounded metadata in memory.
+    Never materializes full directory filename lists; stops immediately on encountering
+    the ``(max_files + 1)``-th unique `.ac` candidate or exceeding ``_MAX_HARVEST_DIRS``,
+    returning ``(sorted_candidates, unreadable, truncated)``.
     """
     candidates_by_key: dict[str, tuple[Path, bool]] = {}
     unreadable: list[str] = []
     unreadable_seen: set[str] = set()
     seen_inodes: set[tuple[int, int]] = set()
+    visited_dirs: set[tuple[int, int]] = set()
+    pending_dirs: deque[tuple[Path, bool]] = deque()
+    dir_count = 0
     truncated = False
 
     def _note_unreadable(entry: str) -> None:
         if entry not in unreadable_seen and len(unreadable) < _MAX_HARVEST_UNREADABLE:
             unreadable_seen.add(entry)
             unreadable.append(entry)
-
-    def _walk_err(err: OSError) -> None:
-        bad_p = getattr(err, "filename", None)
-        _note_unreadable(f"{Path(os.fsdecode(bad_p))} ({type(err).__name__})" if bad_p else str(err))
 
     def _try_add(fp: Path, st_obj: os.stat_result, follow_sym: bool) -> bool:
         nonlocal truncated
@@ -1930,6 +1945,19 @@ def _collect_harvest_candidates(
         if st_obj.st_ino:
             seen_inodes.add((st_obj.st_dev, st_obj.st_ino))
         candidates_by_key[key] = (fp, follow_sym)
+        return True
+
+    def _enqueue_dir(dpath: Path, st_obj: os.stat_result, is_root: bool) -> bool:
+        nonlocal dir_count, truncated
+        if st_obj.st_ino and (st_obj.st_dev, st_obj.st_ino) in visited_dirs:
+            return True
+        if dir_count >= _MAX_HARVEST_DIRS:
+            truncated = True
+            return False
+        if st_obj.st_ino:
+            visited_dirs.add((st_obj.st_dev, st_obj.st_ino))
+        dir_count += 1
+        pending_dirs.append((dpath, is_root))
         return True
 
     for raw_p in paths:
@@ -1955,27 +1983,49 @@ def _collect_harvest_candidates(
             if not _try_add(p, st_root, True):
                 break
         elif stat.S_ISDIR(st_root.st_mode):
-            for root_dir, dirnames, filenames in walk_folders(p, onerror=_walk_err):
-                dirnames[:] = sorted(
-                    d for d in dirnames if d not in _HARVEST_SKIP_DIRS and not d.startswith(".")
-                )
-                for fn in sorted(filenames):
-                    fp = Path(root_dir) / fn
-                    if fp.suffix.lower() != ".ac":
-                        continue
-                    try:
-                        st_l = fp.lstat()
-                    except (OSError, ValueError):
-                        _note_unreadable(str(fp))
-                        continue
-                    if not stat.S_ISREG(st_l.st_mode):
-                        continue
-                    if not _try_add(fp, st_l, False):
-                        break
-                if truncated:
-                    break
+            if not _enqueue_dir(p, st_root, True):
+                break
         else:
             _note_unreadable(f"{raw_p} (not a regular file or directory)")
+
+    while pending_dirs and not truncated:
+        cur_dir, is_root = pending_dirs.popleft()
+        if not is_root and _is_harvest_env_dir(cur_dir):
+            continue
+        try:
+            scandir_it = os.scandir(cur_dir)
+        except OSError as exc:
+            _note_unreadable(f"{cur_dir} ({type(exc).__name__})")
+            continue
+        with scandir_it:
+            try:
+                for entry in scandir_it:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        st_l = entry.stat(follow_symlinks=False)
+                    except (OSError, ValueError):
+                        _note_unreadable(entry.path)
+                        continue
+                    if getattr(st_l, "st_reparse_tag", 0) != 0:
+                        continue
+                    if stat.S_ISDIR(st_l.st_mode):
+                        name = entry.name
+                        if (
+                            name in _HARVEST_SKIP_DIRS
+                            or name.startswith(".")
+                            or name.casefold() in _HARVEST_PACKAGE_DIRS
+                        ):
+                            continue
+                        if not _enqueue_dir(Path(entry.path), st_l, False):
+                            break
+                    elif stat.S_ISREG(st_l.st_mode):
+                        if Path(entry.name).suffix.lower() != ".ac":
+                            continue
+                        if not _try_add(Path(entry.path), st_l, False):
+                            break
+            except OSError as exc:
+                _note_unreadable(f"{cur_dir} ({type(exc).__name__})")
 
     ordered = [
         (key, candidates_by_key[key][0], candidates_by_key[key][1])
@@ -1991,7 +2041,8 @@ def harvest_patterns(
 ) -> dict[str, Any]:
     """Read-only bounded-memory corpus harvester over `.ac` files producing deterministic shape stats.
 
-    Stops walking immediately upon seeing the ``(max_files + 1)``-th unique `.ac` candidate
+    Streams directory entries via `os.scandir` and stops walking immediately upon seeing
+    the ``(max_files + 1)``-th unique `.ac` candidate or exceeding ``_MAX_HARVEST_DIRS``
     (setting ``truncated=True`` and ``files_total_found=len(candidates)``; rendered as
     ``files=N/N+`` by ``format_harvest_report``).
     """
@@ -2001,6 +2052,7 @@ def harvest_patterns(
         raise ValueError(f"max_files must be an integer between 1 and {MAX_HARVEST_FILES}")
 
     selected, unreadable, truncated = _collect_harvest_candidates(paths, max_files=max_files)
+    unreadable_seen: set[str] = set(unreadable)
     files_total_found = len(selected)
 
     files_scanned = 0
@@ -2026,7 +2078,10 @@ def harvest_patterns(
             strict_utf8=True,
         )
         if err is not None or text is None:
-            unreadable.append(err or str(fp))
+            entry = err or str(fp)
+            if entry not in unreadable_seen and len(unreadable) < _MAX_HARVEST_UNREADABLE:
+                unreadable_seen.add(entry)
+                unreadable.append(entry)
             continue
         if open_inode is not None and open_inode[1]:
             if open_inode in seen_open_inodes:

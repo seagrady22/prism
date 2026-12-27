@@ -876,13 +876,39 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     assert len(loaded_utf8) == 2
     assert loaded_utf8[0]["sha256"] == res_utf8_first["scar"]["sha256"]
 
-    # #75 #3 & #79 #2: _collect_harvest_candidates & harvest_patterns stop early at max_files=1 (bounded RAM)
+    # #75 #3, #79 #2, #82 #1: streaming os.scandir early-stop at max_files=1 without listing all entries
     many_dir = tmp_path / "many_ac"
     many_dir.mkdir()
-    for idx in range(5):
+    for idx in range(10):
         (many_dir / f"c_{idx}.ac").write_text(GOOD_INERT, encoding="utf-8")
-    cands, _, is_trunc = hs._collect_harvest_candidates([many_dir], max_files=1)
+
+    yielded_count = {"n": 0}
+    orig_scandir = os.scandir
+
+    class _CountingScandir:
+        def __init__(self, path):
+            self._inner = orig_scandir(path)
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            item = next(self._inner)
+            yielded_count["n"] += 1
+            return item
+
+    with monkeypatch.context() as mp:
+        mp.setattr(hs.os, "scandir", _CountingScandir)
+        cands, _, is_trunc = hs._collect_harvest_candidates([many_dir], max_files=1)
     assert len(cands) == 1 and is_trunc is True
+    assert yielded_count["n"] == 2  # stopped immediately on 2nd entry without scanning all 10!
 
     read_calls: list[Path] = []
     orig_safe_read = hs.safe_read_regular_file
@@ -900,6 +926,42 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     assert h_rep["files_scanned"] == 1
     assert h_rep["files_ok"] + h_rep["files_failed"] == 1
     assert "files=1/1+" in format_harvest_report(h_rep)
+
+    # #82 #2: unreadable list stays capped at _MAX_HARVEST_UNREADABLE across walk + read phases combined
+    bad_dir = tmp_path / "bad_unreadable"
+    bad_dir.mkdir()
+    oversized_bytes = b"x" * (hs.MAX_AC_FILE_BYTES + 8)
+    for idx in range(10):
+        (bad_dir / f"big_{idx}.ac").write_bytes(oversized_bytes)
+    missing_paths = [tmp_path / f"missing_{i}.ac" for i in range(hs._MAX_HARVEST_UNREADABLE + 5)]
+    rep_unr = hs.harvest_patterns([*missing_paths, bad_dir], max_files=16)
+    assert len(rep_unr["unreadable"]) <= hs._MAX_HARVEST_UNREADABLE
+
+    # #82 #3: CLI hindsight record with non-ASCII title writes safely to ASCII-strict stdout (exit 0)
+    import io
+
+    f_bad_u = tmp_path / "u_bad.ac"
+    f_good_u = tmp_path / "u_good.ac"
+    f_bad_u.write_text(BAD_INERT, encoding="utf-8")
+    f_good_u.write_text(GOOD_INERT, encoding="utf-8")
+    u_ledger = tmp_path / "ascii_stdout.jsonl"
+    raw_buf = io.BytesIO()
+    ascii_out = io.TextIOWrapper(raw_buf, encoding="ascii", errors="strict")
+    with monkeypatch.context() as mp:
+        mp.setattr(cli.sys, "stdout", ascii_out)
+        rc = cli.main([
+            "hindsight", "record",
+            "--before", str(f_bad_u),
+            "--after", str(f_good_u),
+            "--title", "Fix 雪",
+            "--rule", "Keep non-ASCII output safe on ASCII stdout.",
+            "--ledger", str(u_ledger),
+        ])
+    ascii_out.flush()
+    assert rc == 0
+    out_text = raw_buf.getvalue().decode("ascii")
+    assert "\\u96ea" in out_text
+    assert len(load_ledger(u_ledger)) == 1
 
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (

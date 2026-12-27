@@ -53,6 +53,18 @@ def _dump(value):
     return json.dumps(value, default=serial, sort_keys=True, indent=2, allow_nan=False) + "\n"
 
 
+def _write_stdout(text: str) -> None:
+    try:
+        sys.stdout.write(text)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "ascii"
+        try:
+            safe = text.encode(enc, errors="backslashreplace").decode(enc, errors="strict")
+        except LookupError:
+            safe = text.encode("ascii", errors="backslashreplace").decode("ascii", errors="strict")
+        sys.stdout.write(safe)
+
+
 def _records(text):
     """Read user-supplied exact scalars without rounding through binary floats."""
     def decimal(token):
@@ -681,7 +693,7 @@ def main(argv=None):
             if args.json:
                 _emit(report)
             else:
-                sys.stdout.write(report["card_text"])
+                _write_stdout(report["card_text"])
             return 0
         elif args.action == "hindsight":
             if args.hindsight_action == "verify":
@@ -700,12 +712,12 @@ def main(argv=None):
                 if args.json:
                     _emit(payload)
                 else:
-                    print(
+                    _write_stdout(
                         f"PRISM AC HINDSIGHT VERIFY | ok={payload['ok']} | "
-                        f"passed={payload['passed']}/{payload['total']}"
+                        f"passed={payload['passed']}/{payload['total']}\n"
                     )
                     for r in failed:
-                        print(f"  [FAIL] {r['id']}: {'; '.join(r['errors'])}")
+                        _write_stdout(f"  [FAIL] {r['id']}: {'; '.join(r['errors'])}\n")
                 return 0 if payload["ok"] else 1
             if args.hindsight_action == "record":
                 before_text = _read(args.before)
@@ -728,18 +740,18 @@ def main(argv=None):
                     _emit(res)
                 else:
                     status = "DUPLICATE (no-op)" if res["duplicate"] else "RECORDED"
-                    print(
+                    _write_stdout(
                         f"PRISM AC HINDSIGHT RECORD | {status} | id={res['scar']['id']} | "
-                        f"sha256={res['scar']['sha256'][:16]}"
+                        f"sha256={res['scar']['sha256'][:16]}\n"
                     )
-                    print(res["pr_snippet"], end="")
+                    _write_stdout(res["pr_snippet"])
                 return 0
             if args.hindsight_action == "harvest":
                 rep = harvest_patterns(args.paths, max_files=args.max_files)
                 if args.json:
                     _emit(rep)
                 else:
-                    sys.stdout.write(format_harvest_report(rep))
+                    _write_stdout(format_harvest_report(rep))
                 return 0
         elif args.action == "learn":
             _learn(args)
