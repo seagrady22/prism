@@ -279,7 +279,9 @@ def _infer_se_band_by_path(path: str) -> tuple[str, bool]:
     return ("MODEL", False)
 
 
-_AUTOCONF_SIG_RX = re.compile(r"^\s*(?:AC|AM|AS|AX|LT|m4)_[A-Za-z0-9_]+\b")
+_AUTOCONF_SIG_RX = re.compile(
+    r"^\s*(?:(?:AC|AH|AM|AS|AT|AU|AX|LT|m4)_[A-Za-z0-9_]+\b|(?:m4_)?(?:define|undefine|include|sinclude|changequote|ifdef|ifelse)\s*\(|dnl\b)"
+)
 
 
 def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:

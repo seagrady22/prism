@@ -308,6 +308,12 @@ def test_ac_files_route_to_contract_band_without_breaking_tests_or_sql():
     assert infer_se_band("tests/configure.ac") == "DEVOPS"
     assert infer_se_band("macros.ac", signature="AC_DEFUN([MY_MACRO], [ok])") == "MODEL"
     assert infer_se_band("macros.ac", signature="m4_define([FOO], [1])") == "MODEL"
+    # #177: Complete GNU Autoconf/Autoheader/Autoupdate/Autotest & M4 built-in signatures -> MODEL
+    assert infer_se_band("macros.ac", signature="AH_TEMPLATE([HAVE_FOO], [Define if available])") == "MODEL"
+    assert infer_se_band("macros.ac", signature="AU_DEFUN([OLD_MACRO], [NEW_MACRO])") == "MODEL"
+    assert infer_se_band("macros.ac", signature="AT_CHECK([./run], [0])") == "MODEL"
+    assert infer_se_band("macros.ac", signature="dnl comment header") == "MODEL"
+    assert infer_se_band("macros.ac", signature="define([BAR], [2])") == "MODEL"
     # Prism .ac laws mentioning "dataclass" stay CONTRACT (protected by fixed=True)
     assert infer_se_band("books/042/contract.ac", signature="law dataclass_policy(x) -> ok") == "CONTRACT"
     # Test paths stay UNIT/INTEGRATION; SQL stays TYPES
