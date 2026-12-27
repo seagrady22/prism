@@ -490,7 +490,11 @@ def test_slice2_round2_dhspl_regressions(tmp_path, monkeypatch):
         load_ledger(nest_file)
 
 
-def test_slice2_round3_dhspl_regressions(tmp_path):
+def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import errno
+    import socket
+    import threading
     import time
     import prism.ac.hindsight as hs
 
@@ -498,91 +502,183 @@ def test_slice2_round3_dhspl_regressions(tmp_path):
     if os.name == "posix":
         assert hs._SUPPORTS_DIR_FD is True
 
-    # #59 #1 & #63 #1: Derived hashed lock name isolates `.ac_scars.lock` AND case-insensitive reserved suffixes fail closed
-    colliding_name = tmp_path / ".ac_scars.lock"
+    # #66: Zero lockfiles created on POSIX — even while lock is actively held and after writes!
+    clean_dir = tmp_path / "zero_lockfiles"
+    clean_dir.mkdir()
+    if os.name == "posix":
+        with hs._ledger_dir_lock(clean_dir):
+            assert list(clean_dir.iterdir()) == []
+    colliding_name = clean_dir / ".ac_scars.lock"
     res_col = record_scar(
         before_text=BAD_INERT,
         after_text=GOOD_INERT,
         title="Dot-lock ledger filename safe",
-        preflight_rule="Derive lock names from ledger filenames so unlock never deletes the ledger.",
+        preflight_rule="Use kernel directory locking so zero lockfiles exist on POSIX.",
         ledger_path=colliding_name,
     )
     assert res_col["recorded"] is True
     assert colliding_name.exists() and len(load_ledger(colliding_name)) == 1
-    assert not (tmp_path / hs._lock_name_for(colliding_name)).exists()
+    if os.name == "posix":
+        assert [p.name for p in clean_dir.iterdir()] == [".ac_scars.lock"]
 
-    for bad_name in ("bad.ac_lock", ".foo.AC_LOCK", "x.AC_LOCKTMP", "y.STALE", "z.AC_LOCK.reclaim.abc"):
-        with pytest.raises(ValueError, match="reserved lock suffix"):
+    # #66: Reserved Windows lock filename (.prism_ac_ledger.ac_lock) rejected case- & Unicode-insensitively
+    for bad_name in (
+        ".prism_ac_ledger.ac_lock",
+        ".PRISM_AC_LEDGER.AC_LOCK",
+        ".Prism_Ac_Ledger.ac_lock",
+        "..",
+    ):
+        with pytest.raises(ValueError, match="invalid ledger filename"):
             record_scar(
                 before_text=BAD_INERT,
                 after_text=GOOD_INERT,
-                title="Reserved suffix",
-                preflight_rule="Reject reserved lock suffixes case-insensitively.",
+                title="Reserved lock filename",
+                preflight_rule="Reject reserved Windows lock filename case-insensitively.",
                 ledger_path=tmp_path / bad_name,
             )
 
-    # #63 #1b: Non-sentinel file at lock path is NEVER renamed or deleted
-    nonsent_ledger = tmp_path / "nonsent.jsonl"
-    nonsent_lock = tmp_path / hs._lock_name_for(nonsent_ledger)
-    nonsent_lock.write_text("USER_DATA_DO_NOT_DELETE\n", encoding="utf-8")
-    old_ts = time.time() - 120.0
-    os.utime(nonsent_lock, (old_ts, old_ts))
-    assert hs._try_reclaim_stale_lock(tmp_path, None, nonsent_lock.name, False) is False
-    assert nonsent_lock.read_text(encoding="utf-8") == "USER_DATA_DO_NOT_DELETE\n"
+    # #66: NFC vs NFD concurrent writes serialize cleanly on macOS APFS (zero lost updates, zero lockfiles)
+    unicode_dir = tmp_path / "unicode_race"
+    unicode_dir.mkdir()
+    nfc_path = unicode_dir / "caf\u00e9.jsonl"
+    nfd_path = unicode_dir / "cafe\u0301.jsonl"
 
-    # #63 #2: Live-PID sentinel lock aged >30s is NEVER stolen; commit verifies lock still held
-    live_ledger = tmp_path / "live_lock.jsonl"
-    live_lock = tmp_path / hs._lock_name_for(live_ledger)
-    live_tok = "a" * 32
-    live_lock.write_text(f"PRISM_AC_LOCK v1 pid={os.getpid()} token={live_tok}\n", encoding="ascii")
-    os.utime(live_lock, (old_ts, old_ts))
-    assert hs._try_reclaim_stale_lock(tmp_path, None, live_lock.name, False) is False
-    assert live_lock.exists()
-    with pytest.raises(ValueError, match="ledger lock lost before commit"):
-        hs._verify_lock_still_held(tmp_path, None, live_lock.name, (0, 0), "b" * 32, False)
-
-    # #59 #3 & #63 #3: Valid dead-PID sentinel lockfile IS reclaimed atomically via per-token mutex
-    stale_ledger = tmp_path / "stale_test.jsonl"
-    stale_lock = tmp_path / hs._lock_name_for(stale_ledger)
-    dead_tok = "0123456789abcdef0123456789abcdef"
-    stale_lock.write_text(f"PRISM_AC_LOCK v1 pid=99999999 token={dead_tok}\n", encoding="ascii")
-    res_rec = record_scar(
-        before_text=BAD_INERT,
-        after_text=GOOD_INERT,
-        title="Reclaim stale dead-PID sentinel lock",
-        preflight_rule="Reclaim dead-PID sentinel lockfiles atomically via per-token mutex.",
-        ledger_path=stale_ledger,
-    )
-    assert res_rec["recorded"] is True
-    assert not stale_lock.exists()
-    assert len(load_ledger(stale_ledger)) == 1
-
-    # #63 #3 concurrent reclaimers racing on same dead token never clobber a newly acquired live lock
-    from concurrent.futures import ThreadPoolExecutor
-
-    race_dir = tmp_path / "reclaim_race"
-    race_dir.mkdir()
-    race_ledger = race_dir / "race.jsonl"
-    race_lock = race_dir / hs._lock_name_for(race_ledger)
-    race_lock.write_text(f"PRISM_AC_LOCK v1 pid=99999999 token={dead_tok}\n", encoding="ascii")
-
-    def _race_write(i: int):
-        b = f"domain rd_{i}\n  law l\n    for a in [false, true]\n    for dead_{i} in [false, true]\n    expect out = a\n"
-        g = f'domain rd_{i}\n  law l\n    for a in [false, true]\n    for b in [false, true]\n    expect out = "ab" if (a and b) else ("a" if a else ("b" if b else "n"))\n'
+    def _unicode_write(i: int):
+        b = f"domain ud_{i}\n  law l\n    for a in [false, true]\n    for dead_{i} in [false, true]\n    expect out = a\n"
+        g = f'domain ud_{i}\n  law l\n    for a in [false, true]\n    for b in [false, true]\n    expect out = "ab" if (a and b) else ("a" if a else ("b" if b else "n"))\n'
+        target = nfc_path if (i % 2 == 0) else nfd_path
         return record_scar(
             before_text=b,
             after_text=g,
-            scar_id=f"race_scar_{i}",
-            title=f"Race scar {i}",
-            preflight_rule=f"Race rule {i}.",
-            ledger_path=race_ledger,
+            scar_id=f"unicode_scar_{i}",
+            title=f"Unicode scar {i}",
+            preflight_rule=f"Unicode rule {i}.",
+            ledger_path=target,
         )
 
     with ThreadPoolExecutor(max_workers=6) as pool:
-        race_results = list(pool.map(_race_write, range(8)))
-    assert all(r["recorded"] is True for r in race_results)
-    assert len(load_ledger(race_ledger)) == 8
-    assert not race_lock.exists()
+        u_results = list(pool.map(_unicode_write, range(8)))
+    assert all(r["recorded"] is True for r in u_results)
+    if nfc_path.exists() and nfd_path.exists() and os.path.samefile(nfc_path, nfd_path):
+        assert len(load_ledger(nfc_path)) == 8
+        if os.name == "posix":
+            assert len(list(unicode_dir.iterdir())) == 1
+    else:
+        total_u = len(load_ledger(nfc_path, allow_missing=True)) + len(load_ledger(nfd_path, allow_missing=True))
+        assert total_u == 8
+        if os.name == "posix":
+            assert len(list(unicode_dir.iterdir())) == 2
+
+    # #66: Real kernel lock contention (flock(dir_fd) on macOS/Linux; abstract AF_UNIX on ENOSYS Linux)
+    if os.name == "posix" and hs.fcntl is not None:
+        contend_dir = tmp_path / "contend_dir"
+        contend_dir.mkdir()
+        ext_fd = os.open(
+            os.fspath(contend_dir),
+            os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0),
+        )
+        ext_sock = None
+        flocked_ext = False
+        try:
+            try:
+                hs.fcntl.flock(ext_fd, hs.fcntl.LOCK_EX | hs.fcntl.LOCK_NB)
+                flocked_ext = True
+            except OSError as exc:
+                if exc.errno == errno.ENOSYS and hs.sys.platform == "linux":
+                    st_c = os.fstat(ext_fd)
+                    ext_sock = socket.socket(
+                        socket.AF_UNIX,
+                        socket.SOCK_STREAM | getattr(socket, "SOCK_CLOEXEC", 0),
+                    )
+                    ext_sock.bind(f"\0prism_ac_dirlock_{st_c.st_dev}_{st_c.st_ino}".encode("ascii"))
+                else:
+                    raise
+
+            # Holding kernel lock externally causes _ledger_dir_lock to time out cleanly
+            with pytest.raises(ValueError, match="timed out waiting for ledger directory lock"):
+                with hs._ledger_dir_lock(contend_dir, timeout=0.08):
+                    pass
+
+            # Releasing external lock from another thread unblocks waiter cleanly
+            def _release_soon() -> None:
+                time.sleep(0.04)
+                if flocked_ext:
+                    hs.fcntl.flock(ext_fd, hs.fcntl.LOCK_UN)
+                elif ext_sock is not None:
+                    ext_sock.close()
+
+            t = threading.Thread(target=_release_soon, daemon=True)
+            t.start()
+            with hs._ledger_dir_lock(contend_dir, timeout=2.0) as (dfd, pid_pair):
+                assert dfd is not None and pid_pair is not None
+            t.join(timeout=2.0)
+            flocked_ext = False
+            ext_sock = None
+        finally:
+            if ext_sock is not None:
+                try:
+                    ext_sock.close()
+                except OSError:
+                    pass
+            if flocked_ext:
+                try:
+                    hs.fcntl.flock(ext_fd, hs.fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            os.close(ext_fd)
+
+        # #66: Fail closed on non-Linux ENOSYS and non-ENOSYS flock errors; test Linux ENOSYS abstract-socket fallback
+        mock_dir = tmp_path / "mock_lock"
+        mock_dir.mkdir()
+        st_m = os.stat(mock_dir)
+        expected_addr = f"\0prism_ac_dirlock_{st_m.st_dev}_{st_m.st_ino}".encode("ascii")
+
+        def _raise_enosys(_fd: int, _op: int) -> None:
+            raise OSError(errno.ENOSYS, "Function not implemented")
+
+        def _raise_eopnotsupp(_fd: int, _op: int) -> None:
+            raise OSError(errno.EOPNOTSUPP, "Operation not supported")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(hs.fcntl, "flock", _raise_enosys)
+            mp.setattr(hs.sys, "platform", "darwin")
+            with pytest.raises(ValueError, match="cannot lock ledger directory"):
+                with hs._ledger_dir_lock(mock_dir, timeout=0.2):
+                    pass
+
+        with monkeypatch.context() as mp:
+            mp.setattr(hs.fcntl, "flock", _raise_eopnotsupp)
+            mp.setattr(hs.sys, "platform", "linux")
+            with pytest.raises(ValueError, match="cannot lock ledger directory"):
+                with hs._ledger_dir_lock(mock_dir, timeout=0.2):
+                    pass
+
+        events: list[tuple[str, object]] = []
+        attempts = {"n": 0}
+
+        class _FakeAbstractSock:
+            def __init__(self, family: int, stype: int) -> None:
+                assert family == socket.AF_UNIX
+                assert (stype & socket.SOCK_STREAM) == socket.SOCK_STREAM
+
+            def bind(self, addr: bytes) -> None:
+                attempts["n"] += 1
+                events.append(("bind", addr))
+                if attempts["n"] == 1:
+                    raise OSError(errno.EADDRINUSE, "Address already in use")
+
+            def close(self) -> None:
+                events.append(("close", None))
+
+        with monkeypatch.context() as mp:
+            mp.setattr(hs.fcntl, "flock", _raise_enosys)
+            mp.setattr(hs.sys, "platform", "linux")
+            mp.setattr(hs.socket, "socket", _FakeAbstractSock)
+            with hs._ledger_dir_lock(mock_dir, timeout=1.0) as (dfd, _):
+                assert dfd is not None
+                assert ("bind", expected_addr) in events
+                assert attempts["n"] == 2
+        assert events[-1] == ("close", None)
 
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (
