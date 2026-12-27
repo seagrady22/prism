@@ -816,7 +816,7 @@ def test_slice3_round2_dhspl_regressions(tmp_path, capsys):
     assert is_e_rem is True
 
 
-def test_slice3_round3_dhspl_regressions(tmp_path):
+def test_slice3_round3_dhspl_regressions(tmp_path, monkeypatch):
     # #115 #1: equivalence with 3-5 custom axes emits true N-way equivalence (all_pass & all_reject both agree)
     eq3 = blueprint_from_topology("equivalence", domain="tri_eq", axes=["a", "b", "c"])
     assert eq3["doctor"]["verdict"] == "PASS"
@@ -947,6 +947,41 @@ def test_slice3_round3_dhspl_regressions(tmp_path):
     assert bp_lam["doctor"]["verdict"] == "PASS"
     assert bp_lam["topology"] != "classification"
     assert bp_lam["axes"] == ["ready", "ok"]
+
+    # #123 #1: 1,000 colliding 40-char params terminates cleanly (zero infinite loop at n >= 1000)
+    many_params = ",".join(("a" * 40) + str(i) for i in range(1005))
+    bp_1000 = blueprint_from_python(f"def big({many_params}):\n    pass\n")
+    assert bp_1000["doctor"]["verdict"] == "PASS"
+    assert len(bp_1000["extracted_axes"]) == 1005
+    assert len(set(bp_1000["extracted_axes"])) == 1005
+    assert all(len(ax) <= 40 for ax in bp_1000["extracted_axes"])
+
+    # #123 #2: Auto-symbol skips empty 0-arg noop in favor of check(a, b) with guards/params
+    auto_src = "def noop():\n    pass\n\ndef check(a, b):\n    if a and b:\n        return True\n    return False\n"
+    bp_auto = blueprint_from_python(auto_src)
+    assert bp_auto["symbol"] == "check"
+    assert bp_auto["extracted_axes"] == ["a", "b"]
+    assert bp_auto["doctor"]["verdict"] == "PASS"
+
+    # #123 #3: write_new_blueprint_file cleanup verifies inode before unlinking so a replaced file is preserved
+    import prism.ac.blueprint as bp_mod
+
+    repl_target = tmp_path / "raced_out.ac"
+    replacement_src = tmp_path / "replacement_src.ac"
+    replacement_src.write_text("# CONCURRENT_REPLACEMENT\n", encoding="utf-8")
+
+    def _replace_and_fail_fsync(_fd: int) -> None:
+        os.replace(replacement_src, repl_target)
+        raise OSError("simulated fsync failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(bp_mod.os, "fsync", _replace_and_fail_fsync)
+        with pytest.raises(OSError, match="simulated fsync failure"):
+            write_new_blueprint_file(repl_target, GOOD_AC)
+    # Concurrent replacement file MUST survive (different inode from our created fd!)
+    assert repl_target.exists()
+    assert repl_target.read_text(encoding="utf-8") == "# CONCURRENT_REPLACEMENT\n"
+
 
 
 

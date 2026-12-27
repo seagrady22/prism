@@ -713,11 +713,23 @@ def _bind_raw_axis(
     base = _sanitize_ident(display_base, fallback=fallback, is_axis=True)
     cand = base
     if cand in used_axis_names:
-        stem = base[:36].rstrip("_") or fallback
         n = 2
         while True:
-            cand = _sanitize_ident(f"{stem}_{n}", fallback=f"{fallback}_{n}", is_axis=True)
-            if cand not in used_axis_names and not _COMPOUND_RE.search(cand):
+            suffix = f"_{n}"
+            max_stem = max(1, 40 - len(suffix))
+            stem = base[:max_stem].rstrip("_")
+            while stem.endswith(("_or", "_and")):
+                stem = stem.rsplit("_", 1)[0].rstrip("_")
+            if not stem or not stem[0].isalpha():
+                stem = fallback[:max_stem].rstrip("_") or "x"
+            cand = f"{stem}{suffix}"
+            if (
+                cand not in used_axis_names
+                and cand not in _RESERVED_IDENTS
+                and not keyword.iskeyword(cand)
+                and not cand.startswith(("true_", "false_"))
+                and not _COMPOUND_RE.search(cand)
+            ):
                 break
             n += 1
     used_axis_names.add(cand)
@@ -855,14 +867,26 @@ def blueprint_from_python(
                 avail = ", ".join(f[0] for f in funcs[:8])
                 raise ValueError(f"symbol {sym!r} not found in Python source (available: {avail})")
     else:
-        # Prefer first non-private function with guards or parameters
-        chosen = None
-        for entry in funcs:
-            qname, bname, fn = entry
-            if not bname.startswith("_"):
-                chosen = entry
-                break
-        target_qname, _, target_fn = chosen if chosen is not None else funcs[0]
+        def _has_signal(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+            if any(
+                a.arg not in ("self", "cls")
+                for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
+            ):
+                return True
+            return any(
+                isinstance(n, (ast.If, ast.IfExp, ast.Assert))
+                for n in _iter_function_local_nodes(fn)
+            )
+
+        # Priority: (1) non-private with guards/params, (2) private with guards/params,
+        # (3) first non-private, (4) first function in module.
+        chosen = (
+            next((e for e in funcs if not e[1].startswith("_") and _has_signal(e[2])), None)
+            or next((e for e in funcs if _has_signal(e[2])), None)
+            or next((e for e in funcs if not e[1].startswith("_")), None)
+            or funcs[0]
+        )
+        target_qname, _, target_fn = chosen
 
     final_domain = (
         _validate_ident(domain, kind="domain")
@@ -1078,6 +1102,7 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
         fd = -1
         created = False
         finished = False
+        own_id: tuple[int, int] | None = None
         try:
             st_dir = os.fstat(dir_fd)
             if not stat.S_ISDIR(st_dir.st_mode):
@@ -1092,6 +1117,8 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
                 raise ValueError(f"refusing to overwrite existing path: {fp}") from exc
             except OSError as exc:
                 raise ValueError(f"cannot create output file {fp}: {exc}") from exc
+            st_own = os.fstat(fd)
+            own_id = (st_own.st_dev, st_own.st_ino)
             fh = os.fdopen(fd, "wb")
             fd = -1
             with fh:
@@ -1109,9 +1136,11 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
                     os.close(fd)
                 except OSError:
                     pass
-            if created and not finished:
+            if created and not finished and own_id is not None and own_id[1] != 0:
                 try:
-                    os.unlink(fp.name, dir_fd=dir_fd)
+                    st_now = os.stat(fp.name, dir_fd=dir_fd, follow_symlinks=False)
+                    if (st_now.st_dev, st_now.st_ino) == own_id:
+                        os.unlink(fp.name, dir_fd=dir_fd)
                 except OSError:
                     pass
             try:
@@ -1133,6 +1162,7 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
     fd = -1
     created = False
     finished = False
+    own_id = None
     try:
         try:
             fd = os.open(os.fspath(fp), open_flags, 0o644)
@@ -1141,6 +1171,8 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
             raise ValueError(f"refusing to overwrite existing path: {fp}") from exc
         except OSError as exc:
             raise ValueError(f"cannot create output file {fp}: {exc}") from exc
+        st_own = os.fstat(fd)
+        own_id = (st_own.st_dev, st_own.st_ino)
         fh = os.fdopen(fd, "wb")
         fd = -1
         with fh:
@@ -1154,9 +1186,11 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
                 os.close(fd)
             except OSError:
                 pass
-        if created and not finished:
+        if created and not finished and own_id is not None and own_id[1] != 0:
             try:
-                os.unlink(fp)
+                st_now = os.lstat(fp)
+                if (st_now.st_dev, st_now.st_ino) == own_id:
+                    os.unlink(fp)
             except OSError:
                 pass
     return fp
