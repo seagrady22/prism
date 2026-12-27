@@ -306,13 +306,43 @@ def test_slice4bii_round2_regressions(tmp_path: Path):
     pi_out = render_skeleton(t_comp, {"exc.py": tiny_src}, position_independent=True, verbatim_on_bloat=True)
     assert pi_out.startswith("# PRISM SKELETON:")
 
-    # #183 #5: multi-file verbatim preserves exact trailing newlines per file
+    # #183 #5 + #185 #1: multi-file verbatim preserves exact trailing newlines & omits final \n when absent
     src_nl_a = "x = 1\n\n"
     src_nl_b = "y = 2\n"
     evs_nl = extract_skeleton(src_nl_a, "a.py") + extract_skeleton(src_nl_b, "b.py")
     comp_nl = compress_skeleton(evs_nl)
     nb_nl = render_skeleton(comp_nl, {"a.py": src_nl_a, "b.py": src_nl_b}, verbatim_on_bloat=True)
     assert "## a.py\nx = 1\n\n\n## b.py\ny = 2\n" == nb_nl
+
+    src_no_eof_a = "x = 1\n"
+    src_no_eof_b = "y = 2"
+    evs_no_eof = extract_skeleton(src_no_eof_a, "a.py") + extract_skeleton(src_no_eof_b, "b.py")
+    nb_no_eof = render_skeleton(
+        compress_skeleton(evs_no_eof),
+        {"a.py": src_no_eof_a, "b.py": src_no_eof_b},
+        verbatim_on_bloat=True,
+    )
+    assert nb_no_eof == "## a.py\nx = 1\n\n## b.py\ny = 2"
+
+    # #185 #2: mixed skeleton (verbatim) + passthrough preserves exact trailing spaces & newlines
+    repo_mix = tmp_path / "repo_mix"
+    repo_mix.mkdir()
+    pt_src = "a = 1\n"
+    sk_src = "def tiny_helper():\n    return 1\n\nx = 1  \n\n\n"
+    (repo_mix / "pt.py").write_text(pt_src, encoding="utf-8")
+    (repo_mix / "sk.py").write_text(sk_src, encoding="utf-8")
+    srv_mix = PrismMCPServer(allowed_roots=[str(repo_mix)])
+    res_mix = srv_mix.tool_prism_skeleton({"paths": ["pt.py", "sk.py"], "passthrough_below_tokens": 5})
+    assert res_mix["ok"] is True
+    assert res_mix["mode"] == "mixed"
+    assert res_mix["skeleton"].startswith(f"## sk.py\n{sk_src}\n")
+
+    sk_no_nl = "def tiny_helper():\n    return 1\n\nx = 1  "
+    (repo_mix / "sk_nonl.py").write_text(sk_no_nl, encoding="utf-8")
+    res_mix2 = srv_mix.tool_prism_skeleton({"paths": ["pt.py", "sk_nonl.py"], "passthrough_below_tokens": 5})
+    assert res_mix2["ok"] is True
+    assert res_mix2["mode"] == "mixed"
+    assert res_mix2["skeleton"].startswith(f"## sk_nonl.py\n{sk_no_nl}\n\n")
 
 
 # ---------------------------------------------------------------------------

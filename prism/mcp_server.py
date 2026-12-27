@@ -2815,7 +2815,15 @@ class PrismMCPServer:
                         call_edges=skel_directed_edges,
                         verbatim_on_bloat=False,
                     )
-        rendered = f"{rendered_skel.rstrip()}\n\n{pt_text}\n" if pt_text else rendered_skel
+        if pt_text:
+            is_verbatim_skel = use_verbatim_on_bloat and not rendered_skel.startswith("# PRISM SKELETON: ")
+            if is_verbatim_skel:
+                sep = "\n" if rendered_skel.endswith(("\n", "\r")) else "\n\n"
+                rendered = f"{rendered_skel}{sep}{pt_text}\n"
+            else:
+                rendered = f"{rendered_skel.rstrip()}\n\n{pt_text}\n"
+        else:
+            rendered = rendered_skel
         skel_tokens = estimate_tokens(rendered)
         if skel_tokens > max_tokens:
             max_chars_s = max(64, max_tokens * 4 - 28)

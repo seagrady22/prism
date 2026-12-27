@@ -3300,11 +3300,14 @@ def render_skeleton(
                     if len(comp_paths) == 1:
                         verbatim = raw_sources[0]
                     else:
-                        verbatim = "\n".join(
-                            f"## {p}\n{sources_by_path[p]}"
-                            + ("" if sources_by_path[p].endswith(("\n", "\r")) else "\n")
-                            for p in comp_paths
-                        )
+                        comp_path_list = list(comp_paths)
+                        parts: list[str] = []
+                        for idx, p in enumerate(comp_path_list):
+                            src_p = sources_by_path[p]
+                            parts.append(f"## {p}\n{src_p}")
+                            if idx + 1 < len(comp_path_list):
+                                parts.append("\n" if src_p.endswith(("\n", "\r")) else "\n\n")
+                        verbatim = "".join(parts)
                     verbatim_tok = estimate_tokens(verbatim)
                     rendered_tok = estimate_tokens(text)
                     if rendered_tok > verbatim_tok or (
