@@ -5225,6 +5225,7 @@ class PrismMCPServer:
             rule_compression,
             serial,
         )
+        from prism.ac.blueprint import _TOPOLOGY_SPEC
 
         allowed_keys = frozenset({
             "op",
@@ -5242,7 +5243,8 @@ class PrismMCPServer:
             "max_tokens",
             "ledger_path",
         })
-        arguments = _strip_none_args(arguments)
+        if not isinstance(arguments, dict):
+            raise ValueError("'arguments' must be a JSON object.")
         extra = sorted(set(arguments) - allowed_keys)
         if extra:
             raise ValueError(f"Unknown prism_ac argument(s): {', '.join(extra)}.")
@@ -5263,36 +5265,61 @@ class PrismMCPServer:
         if bad_for_op:
             raise ValueError(f"Unsupported argument(s) for prism_ac op={op!r}: {', '.join(bad_for_op)}.")
 
-        domain = arguments.get("domain")
-        if domain is not None and (type(domain) is not str or not domain.strip()):
-            raise ValueError("'domain' must be a non-empty string.")
-        topology = arguments.get("topology")
-        if topology is not None and (type(topology) is not str or not topology.strip()):
-            raise ValueError("'topology' must be a non-empty string.")
-        symbol = arguments.get("symbol")
-        if symbol is not None and (type(symbol) is not str or not symbol.strip()):
-            raise ValueError("'symbol' must be a non-empty string.")
-        strict = arguments.get("strict", False)
-        if type(strict) is not bool:
-            raise ValueError("'strict' must be a boolean.")
-        emit_stubs = arguments.get("emit_stubs", False)
-        if type(emit_stubs) is not bool:
-            raise ValueError("'emit_stubs' must be a boolean.")
+        domain: str | None = None
+        if "domain" in arguments:
+            raw_dom = arguments["domain"]
+            if type(raw_dom) is not str or not raw_dom.strip():
+                raise ValueError("'domain' must be a non-empty string.")
+            domain = raw_dom
 
-        raw_limit = arguments.get("limit")
-        if raw_limit is not None:
-            if type(raw_limit) is not int or not (1 <= raw_limit <= 64):
+        topology: str | None = None
+        if "topology" in arguments:
+            raw_topo = arguments["topology"]
+            if type(raw_topo) is not str or not raw_topo.strip():
+                raise ValueError("'topology' must be a non-empty string.")
+            topology = raw_topo
+
+        symbol: str | None = None
+        if "symbol" in arguments:
+            raw_sym = arguments["symbol"]
+            if type(raw_sym) is not str or not raw_sym.strip():
+                raise ValueError("'symbol' must be a non-empty string.")
+            symbol = raw_sym
+
+        strict = False
+        if "strict" in arguments:
+            raw_strict = arguments["strict"]
+            if type(raw_strict) is not bool:
+                raise ValueError("'strict' must be a boolean.")
+            strict = raw_strict
+
+        emit_stubs = False
+        if "emit_stubs" in arguments:
+            raw_stubs = arguments["emit_stubs"]
+            if type(raw_stubs) is not bool:
+                raise ValueError("'emit_stubs' must be a boolean.")
+            emit_stubs = raw_stubs
+
+        raw_limit: int | None = None
+        if "limit" in arguments:
+            val_lim = arguments["limit"]
+            if type(val_lim) is not int or not (1 <= val_lim <= 64):
                 raise ValueError("'limit' must be an integer between 1 and 64.")
+            raw_limit = val_lim
 
-        raw_max_tokens = arguments.get("max_tokens")
-        if raw_max_tokens is not None:
-            if type(raw_max_tokens) is not int or not (64 <= raw_max_tokens <= 8192):
+        raw_max_tokens: int | None = None
+        if "max_tokens" in arguments:
+            val_mt = arguments["max_tokens"]
+            if type(val_mt) is not int or not (64 <= val_mt <= 8192):
                 raise ValueError("'max_tokens' must be an integer between 64 and 8192.")
+            raw_max_tokens = val_mt
 
-        raw_axes = arguments.get("axes")
-        if raw_axes is not None:
-            if not isinstance(raw_axes, list) or not all(type(a) is str for a in raw_axes):
+        raw_axes: list[str] | None = None
+        if "axes" in arguments:
+            val_axes = arguments["axes"]
+            if not isinstance(val_axes, list) or not all(type(a) is str for a in val_axes):
                 raise ValueError("'axes' must be a list of strings.")
+            raw_axes = val_axes
 
         def _read_text_arg(path_key: str, source_key: str, *, required: bool) -> tuple[str | None, str | None]:
             has_p = path_key in arguments
@@ -5341,9 +5368,13 @@ class PrismMCPServer:
             src_text, lbl = _read_text_arg("path", "source", required=False)
             if domain is not None and src_text is None:
                 raise ValueError("'domain' requires 'path' or 'source'.")
+            adv_topology = "all"
+            if topology is not None:
+                spec = _TOPOLOGY_SPEC.get(topology.strip().lower())
+                adv_topology = spec[1] if spec is not None else topology
             try:
                 rep = advise_ac(
-                    topology=topology if topology is not None else "all",
+                    topology=adv_topology,
                     text=src_text,
                     domain=domain,
                     ledger_path=ledger_real,

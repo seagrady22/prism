@@ -815,3 +815,98 @@ def test_slice3_round2_dhspl_regressions(tmp_path, capsys):
     d_diff_rem, is_e_rem = _call({"op": "diff", "source": broken_added, "revised_source": GOOD_AC})
     assert is_e_rem is True
 
+
+def test_slice3_round3_dhspl_regressions(tmp_path):
+    # #115 #1: equivalence with 3-5 custom axes emits true N-way equivalence (all_pass & all_reject both agree)
+    eq3 = blueprint_from_topology("equivalence", domain="tri_eq", axes=["a", "b", "c"])
+    assert eq3["doctor"]["verdict"] == "PASS"
+    assert "paths_agree" in eq3["ac_text"]
+    assert '"all_pass"' in eq3["ac_text"] and '"all_reject"' in eq3["ac_text"]
+    eq5_long = blueprint_from_topology(
+        "equivalence",
+        domain="five_eq",
+        axes=["a" * 60, "b" * 60, "c" * 60, "d" * 60, "e" * 60],
+    )
+    assert eq5_long["doctor"]["verdict"] == "PASS"
+
+    # #115 #2: self.ready + local param ready stay distinct instead of collapsing and padding input_valid
+    self_src = (
+        "class C:\n"
+        "    def f(self, ready):\n"
+        "        if self.ready and ready:\n"
+        "            return True\n"
+        "        return False\n"
+    )
+    bp_self = blueprint_from_python(self_src, symbol="C.f")
+    assert bp_self["extracted_axes"] == ["ready", "ready_2"]
+    assert bp_self["padded_axes"] == []
+    assert bp_self["doctor"]["verdict"] == "PASS"
+
+    # #115 #3: knowledge_contract & precedence fallback labels stay strictly unique under collision
+    kc_col = blueprint_from_topology(
+        "knowledge_contract",
+        domain="col_kc",
+        axes=["miss_3", "abcdefghijklmnop_a", "abcdefghijklmnop_b"],
+    )
+    assert kc_col["doctor"]["verdict"] == "PASS"
+    assert kc_col["ac_text"].count('"counterfactual_miss_3"') == 1
+
+    # #115 #4: 4th known literal "other" does NOT collide with the unknown sentinel fallback
+    enum4_src = (
+        'def f(kind, enabled):\n'
+        '    if kind in ("a", "b", "c", "other") and enabled:\n'
+        '        return True\n'
+        '    return False\n'
+    )
+    bp_e4 = blueprint_from_python(enum4_src)
+    assert bp_e4["doctor"]["verdict"] == "PASS"
+    assert bp_e4["topology"] == "classification"
+    assert '"fallback_other_1"' in bp_e4["ac_text"]
+    assert '"other"' not in bp_e4["ac_text"]
+
+    # #115 #5: Long 40-char axes + three 32-char enum strings never exceed 768c headroom ceiling
+    long_ax1 = "a" * 40
+    long_ax2 = "b" * 40
+    long_e_src = (
+        f"def f({long_ax1}, {long_ax2}):\n"
+        f'    if {long_ax1} in ("{"x"*32}", "{"y"*32}", "{"z"*32}") and {long_ax2}:\n'
+        f"        return 1\n"
+        f"    return 0\n"
+    )
+    bp_long_e = blueprint_from_python(long_e_src)
+    assert bp_long_e["doctor"]["verdict"] == "PASS"
+    assert bp_long_e["doctor"]["warn_count"] == 0
+
+    # #115 #6: prism_ac rejects null values for unknown keys and non-nullable typed args (no _strip_none_args bypass)
+    ws = tmp_path / "ws_null"
+    ws.mkdir()
+    srv = PrismMCPServer(allowed_roots=[str(ws)], enable_ac_tool=True, env={})
+
+    def _call(args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        resp = srv.handle_message({
+            "jsonrpc": "2.0",
+            "id": 300,
+            "method": "tools/call",
+            "params": {"name": "prism_ac", "arguments": args},
+        })
+        assert resp is not None
+        return _tool_payload(resp)
+
+    for bad_null in (
+        {"op": "advise", "unknown": None},
+        {"op": "advise", "limit": None},
+        {"op": "advise", "domain": None},
+        {"op": "advise", "topology": None},
+        {"op": "doctor", "source": GOOD_AC, "strict": None},
+        {"op": "init", "topology": "equivalence", "axes": None},
+    ):
+        _, is_e = _call(bad_null)
+        assert is_e is True, f"Expected null rejection for {bad_null!r}"
+
+    # Bonus consistency: prism_ac op="advise" accepts canonical TOPOLOGIES like "conservation" & "state_machine"
+    d_cons, is_e_c = _call({"op": "advise", "topology": "conservation"})
+    assert is_e_c is False and d_cons["inferred_topology"] == "numeric_law"
+    d_fsm, is_e_f = _call({"op": "advise", "topology": "state_machine"})
+    assert is_e_f is False and d_fsm["inferred_topology"] == "state_gate"
+
+

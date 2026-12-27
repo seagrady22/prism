@@ -199,20 +199,37 @@ def _render_custom_bool_precedence(
     equivalence_pair: bool = False,
 ) -> str:
     used = set(axes)
-    if equivalence_pair and len(axes) == 2:
-        a, b = axes
+    if equivalence_pair:
+        if len(axes) == 2:
+            a, b = axes
+            agree_out = _pick_output_name("paths_agree", used)
+            used.add(agree_out)
+            outcome_out = _pick_output_name("outcome", used)
+            return (
+                f"domain {domain}\n"
+                f"  law {law_name}\n"
+                f"    for {a} in [false, true]\n"
+                f"    for {b} in [false, true]\n"
+                f"    expect {agree_out} = ({a} == {b})\n"
+                f'    expect {outcome_out} = "both_pass" if ({a} and {b}) else '
+                f'("left_only" if {a} else ("right_only" if {b} else "both_reject"))\n'
+            )
+        ref = axes[0]
+        rest = axes[1:]
         agree_out = _pick_output_name("paths_agree", used)
         used.add(agree_out)
         outcome_out = _pick_output_name("outcome", used)
-        return (
-            f"domain {domain}\n"
-            f"  law {law_name}\n"
-            f"    for {a} in [false, true]\n"
-            f"    for {b} in [false, true]\n"
-            f"    expect {agree_out} = ({a} == {b})\n"
-            f'    expect {outcome_out} = "both_pass" if ({a} and {b}) else '
-            f'("left_only" if {a} else ("right_only" if {b} else "both_reject"))\n'
-        )
+        agree_expr = " and ".join(f"({ref} == {ax})" for ax in rest)
+        out_expr = f'"all_pass" if {ref} else "all_reject"'
+        for idx in range(len(rest) - 1, -1, -1):
+            ax = rest[idx]
+            out_expr = f'"mismatch_{idx + 2}" if ({ax} != {ref}) else ({out_expr})'
+        lines = [f"domain {domain}", f"  law {law_name}"]
+        for ax in axes:
+            lines.append(f"    for {ax} in [false, true]")
+        lines.append(f"    expect {agree_out} = {agree_expr}")
+        lines.append(f"    expect {outcome_out} = {out_expr}")
+        return "\n".join(lines) + "\n"
 
     compact_labels = sum(len(ax) for ax in axes) > 120
     allow_out = _pick_output_name("allow_exec", used)
@@ -225,7 +242,10 @@ def _render_custom_bool_precedence(
     for idx, ax in enumerate(axes):
         lbl = f"deny_{idx + 1}" if compact_labels else f"deny_{ax[:20]}"
         if lbl in used_labels:
-            lbl = f"deny_{idx + 1}"
+            k = 1
+            while f"deny_{k}" in used_labels:
+                k += 1
+            lbl = f"deny_{k}"
         used_labels.add(lbl)
         labels.append(lbl)
     for idx in range(len(axes) - 1, -1, -1):
@@ -262,7 +282,10 @@ def _wrap_extra_guard_cascade(extra_guards: list[str], inner_expr: str) -> str:
     for idx, g in enumerate(extra_guards):
         lbl = f"guard_deny_{idx + 1}" if compact else f"deny_{g[:18]}"
         if lbl in used_lbls:
-            lbl = f"guard_deny_{idx + 1}"
+            k = 1
+            while f"guard_deny_{k}" in used_lbls:
+                k += 1
+            lbl = f"guard_deny_{k}"
         used_lbls.add(lbl)
         labels.append(lbl)
     expr = inner_expr
@@ -301,7 +324,10 @@ def _render_epistemic_bool_grid(
         for idx, ax in enumerate(axes):
             lbl = f"{prefix_fail}_miss_{idx + 1}" if compact else f"{prefix_fail}_{ax[:16]}"
             if lbl in used_lbls:
-                lbl = f"{prefix_fail}_miss_{idx + 1}"
+                k = 1
+                while f"{prefix_fail}_miss_{k}" in used_lbls:
+                    k += 1
+                lbl = f"{prefix_fail}_miss_{k}"
             used_lbls.add(lbl)
             labels.append(lbl)
         for idx in range(len(axes) - 1, -1, -1):
@@ -321,7 +347,7 @@ def _render_topology_body(template_key: str, domain: str, custom_axes: list[str]
         axes = custom_axes if custom_axes else ["fast_path_ok", "oracle_ok"]
         return (
             _render_custom_bool_precedence(
-                domain, axes, law_name="equivalence_check", equivalence_pair=(len(axes) == 2)
+                domain, axes, law_name="equivalence_check", equivalence_pair=True
             ),
             axes,
             [domain],
@@ -633,7 +659,8 @@ def _iter_function_local_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> li
     return out
 
 
-def _expr_base_name(node: ast.AST) -> str | None:
+def _expr_base_name(node: ast.AST) -> tuple[str, str] | None:
+    """Return ``(raw_key, display_base)`` so ``self.ready`` and local ``ready`` stay distinct."""
     cur: ast.AST = node
     wrap_nonempty = False
     while (
@@ -644,18 +671,24 @@ def _expr_base_name(node: ast.AST) -> str | None:
     ):
         wrap_nonempty = True
         cur = cur.args[0]
-    base: str | None = None
+    raw_key: str | None = None
+    display: str | None = None
     if isinstance(cur, ast.Name):
-        base = cur.id
+        raw_key = cur.id
+        display = cur.id
     elif isinstance(cur, ast.Attribute) and isinstance(cur.value, ast.Name):
-        base = cur.attr if cur.value.id in ("self", "cls") else f"{cur.value.id}_{cur.attr}"
-    if base is None:
+        raw_key = f"{cur.value.id}.{cur.attr}"
+        display = cur.attr if cur.value.id in ("self", "cls") else f"{cur.value.id}_{cur.attr}"
+    if raw_key is None or display is None:
         return None
-    return f"{base}_nonempty" if wrap_nonempty else base
+    if wrap_nonempty:
+        return f"len:{raw_key}", f"{display}_nonempty"
+    return raw_key, display
 
 
 def _bind_raw_axis(
     raw_key: str,
+    display_base: str,
     raw_to_axis: dict[str, str],
     used_axis_names: set[str],
     *,
@@ -665,7 +698,7 @@ def _bind_raw_axis(
     existing = raw_to_axis.get(raw_key)
     if existing is not None:
         return existing
-    base = _sanitize_ident(raw_key, fallback=fallback, is_axis=True)
+    base = _sanitize_ident(display_base, fallback=fallback, is_axis=True)
     cand = base
     if cand in used_axis_names:
         n = 2
@@ -687,19 +720,18 @@ def _extract_guard_signals(
     used_axis_names: set[str],
 ) -> None:
     """Iteratively decompose a Python branch guard into disambiguated axes & string enums (zero recursion)."""
-    def _record_axis(raw_name: str, *, key_prefix: str = "") -> str:
-        raw_key = f"{key_prefix}{raw_name}"
-        norm = _bind_raw_axis(raw_key, raw_to_axis, used_axis_names, fallback="cond")
+    def _record_axis(raw_key: str, display_base: str) -> str:
+        norm = _bind_raw_axis(raw_key, display_base, raw_to_axis, used_axis_names, fallback="cond")
         if norm not in axes_order:
             axes_order.append(norm)
         return norm
 
-    def _record_str_enum(raw_name: str, vals: list[str]) -> None:
-        norm = _record_axis(raw_name)
+    def _record_str_enum(raw_key: str, display_base: str, vals: list[str]) -> None:
+        norm = _record_axis(raw_key, display_base)
         bucket = str_enums.setdefault(norm, [])
         for v in vals:
             if type(v) is str and 1 <= len(v) <= 32 and v.isprintable() and "\n" not in v and "\r" not in v:
-                if v not in bucket and len(bucket) < 4:
+                if v not in bucket and len(bucket) < 64:
                     bucket.append(v)
 
     work: list[ast.AST] = [test_node]
@@ -714,22 +746,23 @@ def _extract_guard_signals(
             work.append(cur.operand)
             continue
         if isinstance(cur, ast.Compare) and len(cur.ops) >= 1:
-            lhs_name = _expr_base_name(cur.left)
+            lhs = _expr_base_name(cur.left)
             op0 = cur.ops[0]
             rhs = cur.comparators[0]
-            if lhs_name:
+            if lhs is not None:
+                lhs_raw, lhs_disp = lhs
                 if isinstance(op0, (ast.Is, ast.IsNot)) and isinstance(rhs, ast.Constant) and rhs.value is None:
-                    _record_axis(f"has_{lhs_name}")
+                    _record_axis(f"has:{lhs_raw}", f"has_{lhs_disp}")
                     continue
                 if isinstance(op0, (ast.Eq, ast.NotEq)) and isinstance(rhs, ast.Constant):
                     if type(rhs.value) is str:
-                        _record_str_enum(lhs_name, [rhs.value])
+                        _record_str_enum(lhs_raw, lhs_disp, [rhs.value])
                         continue
                     if type(rhs.value) is bool:
-                        _record_axis(lhs_name)
+                        _record_axis(lhs_raw, lhs_disp)
                         continue
                     if rhs.value is None:
-                        _record_axis(f"has_{lhs_name}")
+                        _record_axis(f"has:{lhs_raw}", f"has_{lhs_disp}")
                         continue
                 if isinstance(op0, (ast.In, ast.NotIn)) and isinstance(rhs, (ast.Tuple, ast.List, ast.Set)):
                     str_vals = [
@@ -737,17 +770,17 @@ def _extract_guard_signals(
                         if isinstance(el, ast.Constant) and type(el.value) is str
                     ]
                     if str_vals:
-                        _record_str_enum(lhs_name, str_vals)
+                        _record_str_enum(lhs_raw, lhs_disp, str_vals)
                         continue
-                _record_axis(lhs_name)
+                _record_axis(lhs_raw, lhs_disp)
                 continue
-            rhs_name = _expr_base_name(rhs)
-            if rhs_name:
-                _record_axis(rhs_name)
+            rhs_pair = _expr_base_name(rhs)
+            if rhs_pair is not None:
+                _record_axis(rhs_pair[0], rhs_pair[1])
             continue
         base = _expr_base_name(cur)
-        if base:
-            _record_axis(base)
+        if base is not None:
+            _record_axis(base[0], base[1])
 
 
 def blueprint_from_python(
@@ -835,7 +868,7 @@ def blueprint_from_python(
     for arg in all_args:
         if arg.arg in ("self", "cls"):
             continue
-        norm = _bind_raw_axis(arg.arg, raw_to_axis, used_axis_names, fallback="arg")
+        norm = _bind_raw_axis(arg.arg, arg.arg, raw_to_axis, used_axis_names, fallback="arg")
         if norm not in param_axes:
             param_axes.append(norm)
 
@@ -854,62 +887,74 @@ def blueprint_from_python(
             selected_axes.append(pad)
             padded_axes.append(pad)
 
-    # Choose topology & render clean Round-1 PASS body
+    # Choose topology & render clean Round-1 PASS body (respecting <= 740c headroom)
     enum_axis = next((ax for ax in selected_axes if len(str_enums.get(ax, ())) >= 2), None)
+    body: str | None = None
+    canonical_topo = ""
+    hs_topo = ""
     if enum_axis is not None and len(selected_axes) == 2:
-        canonical_topo = "classification"
-        hs_topo = "categorical_dispatch"
         other_ax = next(ax for ax in selected_axes if ax != enum_axis)
-        known_vals = list(str_enums[enum_axis][:3])
+        all_seen = set(str_enums[enum_axis])
         other_lit = "other"
         suffix_i = 1
-        while other_lit in known_vals:
+        while other_lit in all_seen:
             other_lit = f"fallback_other_{suffix_i}"
             suffix_i += 1
-        enum_vals = [*known_vals, other_lit]
-        vals_lit = ", ".join(json.dumps(v, ensure_ascii=False) for v in enum_vals)
+        other_q = json.dumps(other_lit, ensure_ascii=False)
         used = {enum_axis, other_ax}
         flag_out = _pick_output_name("matched_known", used)
         used.add(flag_out)
         route_out = _pick_output_name("outcome", used)
-        other_q = json.dumps(other_lit, ensure_ascii=False)
-        used_route_lbls: set[str] = {f"{other_lit}_on", f"{other_lit}_off"}
-        expr = f'"{other_lit}_on" if {other_ax} else "{other_lit}_off"'
-        for idx in range(len(known_vals) - 1, -1, -1):
-            v = known_vals[idx]
-            vq = json.dumps(v, ensure_ascii=False)
-            safe_lbl = _sanitize_ident(v, fallback="val", is_axis=False)[:18]
-            if f"{safe_lbl}_on" in used_route_lbls or f"{safe_lbl}_off" in used_route_lbls:
-                k = 1
-                while f"val_{k}_on" in used_route_lbls or f"val_{k}_off" in used_route_lbls:
-                    k += 1
-                safe_lbl = f"val_{k}"
-            used_route_lbls.add(f"{safe_lbl}_on")
-            used_route_lbls.add(f"{safe_lbl}_off")
-            expr = (
-                f'"{safe_lbl}_on" if ({enum_axis} == {vq} and {other_ax}) '
-                f'else ("{safe_lbl}_off" if {enum_axis} == {vq} else ({expr}))'
+        flag_expr = f"({enum_axis} != {other_q}) and {other_ax}"
+        for max_known in (3, 2):
+            known_vals = list(str_enums[enum_axis][:max_known])
+            if len(known_vals) < 2:
+                continue
+            enum_vals = [*known_vals, other_lit]
+            vals_lit = ", ".join(json.dumps(v, ensure_ascii=False) for v in enum_vals)
+            used_route_lbls: set[str] = {f"{other_lit}_on", f"{other_lit}_off"}
+            expr = f'"{other_lit}_on" if {other_ax} else "{other_lit}_off"'
+            for idx in range(len(known_vals) - 1, -1, -1):
+                v = known_vals[idx]
+                vq = json.dumps(v, ensure_ascii=False)
+                safe_lbl = _sanitize_ident(v, fallback="val", is_axis=False)[:18]
+                if f"{safe_lbl}_on" in used_route_lbls or f"{safe_lbl}_off" in used_route_lbls:
+                    k = 1
+                    while f"val_{k}_on" in used_route_lbls or f"val_{k}_off" in used_route_lbls:
+                        k += 1
+                    safe_lbl = f"val_{k}"
+                used_route_lbls.add(f"{safe_lbl}_on")
+                used_route_lbls.add(f"{safe_lbl}_off")
+                expr = (
+                    f'("{safe_lbl}_on" if {other_ax} else "{safe_lbl}_off") '
+                    f"if {enum_axis} == {vq} else ({expr})"
+                )
+            if len(expr) <= 740 and len(flag_expr) <= 740 and len(vals_lit) <= 700:
+                canonical_topo = "classification"
+                hs_topo = "categorical_dispatch"
+                body = (
+                    f"domain {final_domain}\n"
+                    "  law extracted_dispatch\n"
+                    f"    for {enum_axis} in [{vals_lit}]\n"
+                    f"    for {other_ax} in [false, true]\n"
+                    f"    expect {flag_out} = {flag_expr}\n"
+                    f"    expect {route_out} = {expr}\n"
+                )
+                break
+
+    if body is None:
+        if branch_count >= 2 or len(selected_axes) >= 3:
+            canonical_topo = "precedence"
+            hs_topo = "state_gate"
+            body = _render_custom_bool_precedence(
+                final_domain, selected_axes, law_name="extracted_guards", equivalence_pair=False
             )
-        body = (
-            f"domain {final_domain}\n"
-            "  law extracted_dispatch\n"
-            f"    for {enum_axis} in [{vals_lit}]\n"
-            f"    for {other_ax} in [false, true]\n"
-            f"    expect {flag_out} = ({enum_axis} != {other_q}) and {other_ax}\n"
-            f"    expect {route_out} = {expr}\n"
-        )
-    elif branch_count >= 2 or len(selected_axes) >= 3:
-        canonical_topo = "precedence"
-        hs_topo = "state_gate"
-        body = _render_custom_bool_precedence(
-            final_domain, selected_axes, law_name="extracted_guards", equivalence_pair=False
-        )
-    else:
-        canonical_topo = "equivalence"
-        hs_topo = "bool_cube"
-        body = _render_custom_bool_precedence(
-            final_domain, selected_axes, law_name="extracted_guards", equivalence_pair=(len(selected_axes) == 2)
-        )
+        else:
+            canonical_topo = "equivalence"
+            hs_topo = "bool_cube"
+            body = _render_custom_bool_precedence(
+                final_domain, selected_axes, law_name="extracted_guards", equivalence_pair=(len(selected_axes) == 2)
+            )
 
     advice = advise_ac(
         topology=hs_topo,
