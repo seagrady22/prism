@@ -2880,23 +2880,33 @@ def _is_metamath(body: str) -> bool:
     toks = body[:_SNIFF_SCAN_CHARS].split()
     if not toks:
         return False
+    code_toks: list[str] = []
     i, n = 0, len(toks)
-    saw_comment = False
-    while i < n and toks[i] == "$(":
-        saw_comment = True
-        i += 1
-        while i < n and toks[i] != "$)":
+    saw_leading_comment = False
+    while i < n:
+        if toks[i] == "$(":
+            if not code_toks:
+                saw_leading_comment = True
             i += 1
-        if i >= n:
-            return True  # leading Metamath comment spans entire scan window
+            while i < n and toks[i] != "$)":
+                i += 1
+            if i >= n:
+                break
+            i += 1
+            continue
+        code_toks.append(toks[i])
         i += 1
-    if i >= n:
-        return saw_comment
-    first = toks[i]
+    if not code_toks:
+        return saw_leading_comment
+    first = code_toks[0]
     if first in ("$c", "$v", "$d", "${", "$["):
-        return saw_comment or any(t in ("$.", "$]", "${", "$}") for t in toks[i + 1 :])
-    if i + 1 < n and toks[i + 1] in ("$f", "$e", "$a", "$p") and all(c.isalnum() or c in "_-." for c in first):
-        return any(t == "$." for t in toks[i + 2 :])
+        return saw_leading_comment or any(t in ("$.", "$]", "${", "$}") for t in code_toks[1:])
+    if (
+        len(code_toks) >= 2
+        and code_toks[1] in ("$f", "$e", "$a", "$p")
+        and all(c.isalnum() or c in "_-." for c in first)
+    ):
+        return any(t == "$." for t in code_toks[2:])
     return False
 
 

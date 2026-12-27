@@ -96,6 +96,8 @@ def test_collision_05_mm_objcpp_vs_metamath_and_freemind():
     assert resolve_extractor_name("b.mm", "// $(\n#include <vector>\n// $)\n") == "extract_objcpp_skeleton"
     assert resolve_extractor_name("c.mm", "int x;// $(\n#include <vector>\nint y;// $)\n") == "extract_objcpp_skeleton"
     assert resolve_extractor_name("slash.mm", "$c // $.\n") is None
+    # #174: Metamath comment between label and $a/$f/$e/$p still detected as Metamath
+    assert resolve_extractor_name("ax.mm", "ax $( note $) $a |- T $.\n") is None
 
 
 def test_collision_06_epd_musescore_metafont_vs_chess_fen_epd():
