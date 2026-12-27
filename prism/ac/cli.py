@@ -261,7 +261,7 @@ def _parser():
     p_init.add_argument("--domain", default=None, help="override generated .ac domain name")
     p_init.add_argument("--axes", default=None, help="comma-separated custom axis names (with --topology)")
     p_init.add_argument("--ledger", type=Path, default=None, help="optional prism-ac-scar-v1 JSONL ledger for hindsight header rules")
-    p_init.add_argument("--output", type=Path, default=None, help="new .ac file path to write exclusively (never overwrites)")
+    p_init.add_argument("--output", type=str, default=None, help="new .ac file path to write exclusively (never overwrites)")
     p_init.add_argument("--json", action="store_true", help="emit machine-readable JSON blueprint payload")
     return parser
 

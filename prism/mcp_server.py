@@ -3582,8 +3582,11 @@ class PrismMCPServer:
                 )
                 if len(src_text) > MAX_AC_INLINE_CHARS:
                     raise ValueError(f"AC file {lbl!r} exceeds {MAX_AC_INLINE_CHARS:,}-char cap.")
-                diag = json.loads(json.dumps(diagnose_ac(src_text), default=serial, allow_nan=False))
-                adv = advise_ac(text=src_text, limit=5, max_tokens=450)
+                try:
+                    diag = json.loads(json.dumps(diagnose_ac(src_text), default=serial, allow_nan=False))
+                    adv = advise_ac(text=src_text, limit=5, max_tokens=450)
+                except (ValueError, ArithmeticError, RecursionError) as exc:
+                    raise ValueError(str(exc)) from exc
                 ac_reports.append({
                     "path": lbl,
                     "verdict": diag["verdict"],
@@ -5140,39 +5143,67 @@ class PrismMCPServer:
     # -----------------------------------------------------------------------
 
     def _resolve_confined_ac_ledger(self, raw_path: str) -> tuple[str, str]:
-        """Resolve a root-confined, non-symlink regular ledger path for read-only MCP use."""
+        """Resolve a root-confined, symlink-free regular ledger path for read-only MCP use."""
         if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
             raise ValueError("'ledger_path' must be a non-empty string without NUL bytes.")
         label, real, matched_root = self._resolve_allowed_file_with_root(raw_path)
-        # Reject a symlink at the final path component even when pointing inside allowed_roots
+
+        # Reject symlinks / Windows reparse points on EVERY path component from matched_root to leaf
         cleaned = _drive_path(raw_path.strip()).rstrip("/\\")
         expanded = os.path.expanduser(cleaned)
+        rel_parts: list[str]
         if os.path.isabs(expanded):
+            # Locate the prefix whose realpath equals matched_root (handles macOS /var -> /private/var
+            # above matched_root while inspecting EVERY component at or below matched_root).
+            p_obj = Path(expanded)
+            parts = list(p_obj.parts)
+            matched_idx: int | None = None
+            prefix = ""
+            for idx, part in enumerate(parts):
+                prefix = part if idx == 0 else os.path.join(prefix, part)
+                if os.path.realpath(prefix) == matched_root:
+                    matched_idx = idx
+                    break
+            if matched_idx is None:
+                raise self._outside_roots_error()
             try:
-                if os.path.islink(expanded):
-                    raise ValueError(f"ledger path must not be a symlink: {label}")
-            except OSError:
-                pass
+                st_root_match = os.lstat(prefix)
+            except OSError as exc:
+                raise FileNotFoundError(f"Unable to inspect ledger: {label}") from exc
+            if stat.S_ISLNK(st_root_match.st_mode) or getattr(st_root_match, "st_reparse_tag", 0) != 0:
+                raise ValueError(f"ledger path must not traverse or target a symlink: {label}")
+            rel_parts = [p for p in parts[matched_idx + 1 :] if p not in ("", ".")]
         else:
             norm_rel = cleaned.replace("\\", "/")
-            cand = os.path.join(matched_root, norm_rel)
             if len(self.allowed_roots) > 1:
                 alias = self._root_aliases[matched_root]
                 if norm_rel.startswith(alias + "/"):
-                    alt = os.path.join(matched_root, norm_rel[len(alias) + 1 :])
-                    if os.path.lexists(alt):
-                        cand = alt
+                    alt_rel = norm_rel[len(alias) + 1 :]
+                    if os.path.lexists(os.path.join(matched_root, alt_rel)):
+                        norm_rel = alt_rel
+            rel_parts = [p for p in norm_rel.split("/") if p not in ("", ".")]
+
+        cur = matched_root
+        for part in rel_parts:
+            if part == "..":
+                cur = os.path.dirname(cur)
+                if not _is_within_root(cur, matched_root):
+                    raise self._outside_roots_error()
+                continue
+            cur = os.path.join(cur, part)
             try:
-                if os.path.islink(cand.rstrip("/\\")):
-                    raise ValueError(f"ledger path must not be a symlink: {label}")
-            except OSError:
-                pass
+                st_c = os.lstat(cur)
+            except OSError as exc:
+                raise FileNotFoundError(f"Unable to inspect ledger: {label}") from exc
+            if stat.S_ISLNK(st_c.st_mode) or getattr(st_c, "st_reparse_tag", 0) != 0:
+                raise ValueError(f"ledger path must not traverse or target a symlink: {label}")
+
         try:
             st = os.lstat(real)
         except OSError as exc:
             raise FileNotFoundError(f"Unable to inspect ledger: {label}") from exc
-        if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"ledger path must not be a symlink: {label}")
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) != 0:
+            raise ValueError(f"ledger path must not traverse or target a symlink: {label}")
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"ledger path is not a regular file: {label}")
         return label, real
@@ -5319,7 +5350,7 @@ class PrismMCPServer:
                     limit=raw_limit if raw_limit is not None else 7,
                     max_tokens=raw_max_tokens if raw_max_tokens is not None else 450,
                 )
-            except ValueError as exc:
+            except (ValueError, ArithmeticError, RecursionError) as exc:
                 raise _scrub_host_path(exc) from exc
             out: dict[str, Any] = {"ok": True, "op": "advise", **rep}
             if lbl is not None:
@@ -5476,6 +5507,12 @@ class PrismMCPServer:
                         shared_diffs[dname] = _json_safe(
                             diff_releases(compile_release(olaws), olaws, compile_release(nlaws), nlaws, limit=probe_lim)
                         )
+                    for dname in added_names:
+                        _, nlaws = parse(new_doms[dname])
+                        compile_release(nlaws)
+                    for dname in removed_names:
+                        _, olaws = parse(old_doms[dname])
+                        compile_release(olaws)
                     out = {
                         "ok": True,
                         "op": "diff",
@@ -5518,7 +5555,7 @@ class PrismMCPServer:
                     domain=domain,
                     ledger_path=ledger_real,
                 )
-        except ValueError as exc:
+        except (ValueError, ArithmeticError, RecursionError) as exc:
             raise _scrub_host_path(exc) from exc
         out = {"ok": True, "op": "init", **rep}
         if py_lbl is not None:

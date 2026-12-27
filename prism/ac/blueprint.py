@@ -242,269 +242,303 @@ def _render_custom_bool_precedence(
     return "\n".join(lines) + "\n"
 
 
-def _render_topology_body(template_key: str, domain: str, custom_axes: list[str]) -> tuple[str, list[str]]:
-    """Render `.ac` body for *template_key* and return ``(body_text, used_axes)``."""
+def _derive_companion_domain(primary: str, suffix: str, alt_suffix: str) -> str:
+    stem = primary[: MAX_IDENT_LEN - len(suffix)].rstrip("_") or "contract"
+    cand = f"{stem}{suffix}"
+    if cand == primary or not _IDENT_RE.fullmatch(cand):
+        stem2 = primary[: MAX_IDENT_LEN - len(alt_suffix)].rstrip("_") or "contract"
+        cand = f"{stem2}{alt_suffix}"
+    if cand == primary:
+        cand = f"{primary[: MAX_IDENT_LEN - 2].rstrip('_') or 'contract'}_2"
+    return cand
+
+
+def _wrap_extra_guard_cascade(extra_guards: list[str], inner_expr: str) -> str:
+    if not extra_guards:
+        return inner_expr
+    compact = sum(len(g) for g in extra_guards) > 90
+    used_lbls: set[str] = set()
+    labels: list[str] = []
+    for idx, g in enumerate(extra_guards):
+        lbl = f"guard_deny_{idx + 1}" if compact else f"deny_{g[:18]}"
+        if lbl in used_lbls:
+            lbl = f"guard_deny_{idx + 1}"
+        used_lbls.add(lbl)
+        labels.append(lbl)
+    expr = inner_expr
+    for idx in range(len(extra_guards) - 1, -1, -1):
+        expr = f'"{labels[idx]}" if not {extra_guards[idx]} else ({expr})'
+    return expr
+
+
+def _render_epistemic_bool_grid(
+    domain: str,
+    axes: list[str],
+    *,
+    law_name: str,
+    prefix_ok: str = "empirical",
+    prefix_fail: str = "counterfactual",
+) -> str:
+    used = set(axes)
+    attested_out = _pick_output_name("claim_attested", used)
+    used.add(attested_out)
+    needs_out = _pick_output_name("needs_primary_check", used)
+    used.add(needs_out)
+    outcome_out = _pick_output_name("outcome", used)
+    conj = " and ".join(axes)
+    if len(axes) == 2:
+        a, b = axes
+        out_expr = (
+            f'"{prefix_ok}_attested" if ({a} and {b}) '
+            f'else ("{prefix_ok}_refuted" if {a} else '
+            f'("{prefix_fail}_unattested" if {b} else "{prefix_fail}_rejected"))'
+        )
+    else:
+        compact = sum(len(ax) for ax in axes) > 100
+        out_expr = f'"{prefix_ok}_attested"'
+        used_lbls: set[str] = {f"{prefix_ok}_attested"}
+        labels: list[str] = []
+        for idx, ax in enumerate(axes):
+            lbl = f"{prefix_fail}_miss_{idx + 1}" if compact else f"{prefix_fail}_{ax[:16]}"
+            if lbl in used_lbls:
+                lbl = f"{prefix_fail}_miss_{idx + 1}"
+            used_lbls.add(lbl)
+            labels.append(lbl)
+        for idx in range(len(axes) - 1, -1, -1):
+            out_expr = f'"{labels[idx]}" if not {axes[idx]} else ({out_expr})'
+    lines = [f"domain {domain}", f"  law {law_name}"]
+    for ax in axes:
+        lines.append(f"    for {ax} in [false, true]")
+    lines.append(f"    expect {attested_out} = {conj}")
+    lines.append(f"    expect {needs_out} = not {axes[0]}")
+    lines.append(f"    expect {outcome_out} = {out_expr}")
+    return "\n".join(lines) + "\n"
+
+
+def _render_topology_body(template_key: str, domain: str, custom_axes: list[str]) -> tuple[str, list[str], list[str]]:
+    """Render `.ac` body for *template_key* and return ``(body_text, used_axes, emitted_domains)``."""
     if template_key == "equivalence":
         axes = custom_axes if custom_axes else ["fast_path_ok", "oracle_ok"]
-        return _render_custom_bool_precedence(
-            domain, axes, law_name="equivalence_check", equivalence_pair=(len(axes) == 2)
-        ), axes
+        return (
+            _render_custom_bool_precedence(
+                domain, axes, law_name="equivalence_check", equivalence_pair=(len(axes) == 2)
+            ),
+            axes,
+            [domain],
+        )
 
     if template_key == "conservation":
-        if custom_axes:
-            if len(custom_axes) == 2:
-                flow_ax, guard_ax = custom_axes
-                used = {flow_ax, guard_ax}
-                conserved_out = _pick_output_name("net_conserved", used)
-                used.add(conserved_out)
-                delta_out = _pick_output_name("ledger_delta", used)
-                used.add(delta_out)
-                comp_out = _pick_output_name("balance_complement", used)
-                used.add(comp_out)
-                state_out = _pick_output_name("outcome", used)
-                body = (
-                    f"domain {domain}\n"
-                    "  law conservation_balance\n"
-                    f'    for {flow_ax} in ["inflow", "neutral", "outflow"]\n'
-                    f"    for {guard_ax} in [false, true]\n"
-                    f"    expect {conserved_out} = {guard_ax}\n"
-                    f'    expect {delta_out} = (1/2) if ({guard_ax} and {flow_ax} == "inflow") '
-                    f'else ((-1/2) if ({guard_ax} and {flow_ax} == "outflow") else 0)\n'
-                    f'    expect {comp_out} = 10 - ((1/2) if ({guard_ax} and {flow_ax} == "inflow") '
-                    f'else ((-1/2) if ({guard_ax} and {flow_ax} == "outflow") else 0))\n'
-                    f'    expect {state_out} = "committed_in" if ({guard_ax} and {flow_ax} == "inflow") '
-                    f'else ("committed_out" if ({guard_ax} and {flow_ax} == "outflow") '
-                    f'else ("no_op" if {guard_ax} else "rejected_guard"))\n'
-                )
-                return body, custom_axes
-            return _render_custom_bool_precedence(domain, custom_axes, law_name="conservation_gate"), custom_axes
-
-        axes = ["transfer_dir", "capacity_ok"]
-        body = (
-            f"domain {domain}\n"
-            "  law conservation_balance\n"
-            '    for transfer_dir in ["inflow", "neutral", "outflow"]\n'
-            "    for capacity_ok in [false, true]\n"
-            "    expect net_conserved = capacity_ok\n"
-            '    expect ledger_delta = (1/2) if (capacity_ok and transfer_dir == "inflow") '
-            'else ((-1/2) if (capacity_ok and transfer_dir == "outflow") else 0)\n'
-            '    expect balance_complement = 10 - ((1/2) if (capacity_ok and transfer_dir == "inflow") '
-            'else ((-1/2) if (capacity_ok and transfer_dir == "outflow") else 0))\n'
-            '    expect outcome = "committed_in" if (capacity_ok and transfer_dir == "inflow") '
-            'else ("committed_out" if (capacity_ok and transfer_dir == "outflow") '
-            'else ("no_op" if capacity_ok else "rejected_capacity"))\n'
+        axes = custom_axes if custom_axes else ["transfer_dir", "capacity_ok"]
+        flow_ax, guards = axes[0], axes[1:]
+        used = set(axes)
+        conserved_out = _pick_output_name("net_conserved", used)
+        used.add(conserved_out)
+        delta_out = _pick_output_name("ledger_delta", used)
+        used.add(delta_out)
+        comp_out = _pick_output_name("balance_complement", used)
+        used.add(comp_out)
+        state_out = _pick_output_name("outcome", used)
+        guards_ok = " and ".join(guards)
+        guards_expr = f"({guards_ok})" if len(guards) > 1 else guards_ok
+        inner_outcome = (
+            f'"committed_in" if {flow_ax} == "inflow" '
+            f'else ("committed_out" if {flow_ax} == "outflow" else "no_op")'
         )
-        return body, axes
+        outcome_expr = _wrap_extra_guard_cascade(guards, inner_outcome)
+        lines = [
+            f"domain {domain}",
+            "  law conservation_balance",
+            f'    for {flow_ax} in ["inflow", "neutral", "outflow"]',
+        ]
+        for g in guards:
+            lines.append(f"    for {g} in [false, true]")
+        lines.extend([
+            f"    expect {conserved_out} = {guards_ok}",
+            f'    expect {delta_out} = 0 if not {guards_expr} else '
+            f'((1/2) if {flow_ax} == "inflow" else ((-1/2) if {flow_ax} == "outflow" else 0))',
+            f'    expect {comp_out} = 10 if not {guards_expr} else '
+            f'((19/2) if {flow_ax} == "inflow" else ((21/2) if {flow_ax} == "outflow" else 10))',
+            f"    expect {state_out} = {outcome_expr}",
+        ])
+        return "\n".join(lines) + "\n", axes, [domain]
 
     if template_key == "state_machine":
-        if custom_axes:
-            if len(custom_axes) == 2:
-                st_ax, ev_ax = custom_axes
-                used = {st_ax, ev_ax}
-                valid_out = _pick_output_name("transition_valid", used)
-                used.add(valid_out)
-                next_out = _pick_output_name("next_state", used)
-                body = (
-                    f"domain {domain}\n"
-                    "  law transition_table\n"
-                    f'    for {st_ax} in ["idle", "active", "closed"]\n'
-                    f'    for {ev_ax} in ["open", "step", "close"]\n'
-                    f'    expect {valid_out} = ({st_ax} == "idle" and {ev_ax} == "open") '
-                    f'or ({st_ax} == "active" and {ev_ax} != "open")\n'
-                    f'    expect {next_out} = "active" if (({st_ax} == "idle" and {ev_ax} == "open") '
-                    f'or ({st_ax} == "active" and {ev_ax} == "step")) '
-                    f'else ("closed" if ({st_ax} == "active" and {ev_ax} == "close") else "reject")\n'
-                )
-                return body, custom_axes
-            return _render_custom_bool_precedence(domain, custom_axes, law_name="state_transition"), custom_axes
-
-        axes = ["current_state", "event_kind"]
-        body = (
-            f"domain {domain}\n"
-            "  law transition_table\n"
-            '    for current_state in ["idle", "active", "closed"]\n'
-            '    for event_kind in ["open", "step", "close"]\n'
-            '    expect transition_valid = (current_state == "idle" and event_kind == "open") '
-            'or (current_state == "active" and event_kind != "open")\n'
-            '    expect next_state = "active" if ((current_state == "idle" and event_kind == "open") '
-            'or (current_state == "active" and event_kind == "step")) '
-            'else ("closed" if (current_state == "active" and event_kind == "close") else "reject")\n'
+        axes = custom_axes if custom_axes else ["current_state", "event_kind"]
+        st_ax, ev_ax, extra = axes[0], axes[1], axes[2:]
+        used = set(axes)
+        valid_out = _pick_output_name("transition_valid", used)
+        used.add(valid_out)
+        next_out = _pick_output_name("next_state", used)
+        base_valid = f'({st_ax} == "idle" and {ev_ax} == "open") or ({st_ax} == "active" and {ev_ax} != "open")'
+        valid_expr = f"({' and '.join(extra)}) and ({base_valid})" if extra else base_valid
+        inner_next = (
+            f'("active" if {ev_ax} == "open" else "reject") if {st_ax} == "idle" '
+            f'else (("active" if {ev_ax} == "step" else ("closed" if {ev_ax} == "close" else "reject")) '
+            f'if {st_ax} == "active" else "reject")'
         )
-        return body, axes
+        next_expr = _wrap_extra_guard_cascade(extra, inner_next)
+        lines = [
+            f"domain {domain}",
+            "  law transition_table",
+            f'    for {st_ax} in ["idle", "active", "closed"]',
+            f'    for {ev_ax} in ["open", "step", "close"]',
+        ]
+        for g in extra:
+            lines.append(f"    for {g} in [false, true]")
+        lines.extend([
+            f"    expect {valid_out} = {valid_expr}",
+            f"    expect {next_out} = {next_expr}",
+        ])
+        return "\n".join(lines) + "\n", axes, [domain]
 
     if template_key == "precedence":
         axes = custom_axes if custom_axes else ["auth_ok", "quota_ok", "payload_ok"]
-        return _render_custom_bool_precedence(domain, axes, law_name="priority_cascade"), axes
+        return _render_custom_bool_precedence(domain, axes, law_name="priority_cascade"), axes, [domain]
 
     if template_key == "boundary":
-        if custom_axes:
-            if len(custom_axes) == 2:
-                reg_ax, inc_ax = custom_axes
-                used = {reg_ax, inc_ax}
-                acc_out = _pick_output_name("accepted", used)
-                used.add(acc_out)
-                act_out = _pick_output_name("boundary_action", used)
-                body = (
-                    f"domain {domain}\n"
-                    "  law boundary_regime\n"
-                    f'    for {reg_ax} in ["below_min", "on_edge", "in_range", "above_max"]\n'
-                    f"    for {inc_ax} in [false, true]\n"
-                    f'    expect {acc_out} = ({reg_ax} == "in_range") or ({reg_ax} == "on_edge" and {inc_ax})\n'
-                    f'    expect {act_out} = "accept_interior" if {reg_ax} == "in_range" '
-                    f'else ("accept_edge" if ({reg_ax} == "on_edge" and {inc_ax}) '
-                    f'else ("reject_edge" if {reg_ax} == "on_edge" else '
-                    f'("clamp_low" if {reg_ax} == "below_min" else "clamp_high")))\n'
-                )
-                return body, custom_axes
-            return _render_custom_bool_precedence(domain, custom_axes, law_name="boundary_gate"), custom_axes
-
-        axes = ["region", "inclusive_edge"]
-        body = (
-            f"domain {domain}\n"
-            "  law boundary_regime\n"
-            '    for region in ["below_min", "on_edge", "in_range", "above_max"]\n'
-            "    for inclusive_edge in [false, true]\n"
-            '    expect accepted = (region == "in_range") or (region == "on_edge" and inclusive_edge)\n'
-            '    expect boundary_action = "accept_interior" if region == "in_range" '
-            'else ("accept_edge" if (region == "on_edge" and inclusive_edge) '
-            'else ("reject_edge" if region == "on_edge" else '
-            '("clamp_low" if region == "below_min" else "clamp_high")))\n'
+        axes = custom_axes if custom_axes else ["region", "inclusive_edge"]
+        reg_ax, inc_ax, extra = axes[0], axes[1], axes[2:]
+        used = set(axes)
+        acc_out = _pick_output_name("accepted", used)
+        used.add(acc_out)
+        act_out = _pick_output_name("boundary_action", used)
+        base_acc = f'({reg_ax} == "in_range") or ({reg_ax} == "on_edge" and {inc_ax})'
+        acc_expr = f"({' and '.join(extra)}) and ({base_acc})" if extra else base_acc
+        inner_act = (
+            f'"accept_interior" if {reg_ax} == "in_range" '
+            f'else (("accept_edge" if {inc_ax} else "reject_edge") if {reg_ax} == "on_edge" '
+            f'else ("clamp_low" if {reg_ax} == "below_min" else "clamp_high"))'
         )
-        return body, axes
+        act_expr = _wrap_extra_guard_cascade(extra, inner_act)
+        lines = [
+            f"domain {domain}",
+            "  law boundary_regime",
+            f'    for {reg_ax} in ["below_min", "on_edge", "in_range", "above_max"]',
+            f"    for {inc_ax} in [false, true]",
+        ]
+        for g in extra:
+            lines.append(f"    for {g} in [false, true]")
+        lines.extend([
+            f"    expect {acc_out} = {acc_expr}",
+            f"    expect {act_out} = {act_expr}",
+        ])
+        return "\n".join(lines) + "\n", axes, [domain]
 
     if template_key == "paradox":
-        if custom_axes:
-            if len(custom_axes) == 2:
-                src_ax, emp_ax = custom_axes
-                used = {src_ax, emp_ax}
-                holds_out = _pick_output_name("claim_holds", used)
-                used.add(holds_out)
-                outcome_out = _pick_output_name("outcome", used)
-                body = (
-                    f"domain {domain}\n"
-                    "  law paradox_resolution\n"
-                    f'    for {src_ax} in ["broad_rule", "strict_rule"]\n'
-                    f'    for {emp_ax} in ["confirmed", "exception"]\n'
-                    f'    expect {holds_out} = ({emp_ax} == "confirmed")\n'
-                    f'    expect {outcome_out} = "empirical_confirmed_broad" if ({src_ax} == "broad_rule" and {emp_ax} == "confirmed") '
-                    f'else ("empirical_confirmed_strict" if ({src_ax} == "strict_rule" and {emp_ax} == "confirmed") '
-                    f'else ("textual_exception_broad" if {src_ax} == "broad_rule" else "textual_exception_strict"))\n'
-                )
-                return body, custom_axes
-            return _render_custom_bool_precedence(domain, custom_axes, law_name="paradox_resolution"), custom_axes
-
-        axes = ["source_claim", "empirical_check"]
-        body = (
-            f"domain {domain}\n"
-            "  law paradox_resolution\n"
-            '    for source_claim in ["broad_rule", "strict_rule"]\n'
-            '    for empirical_check in ["confirmed", "exception"]\n'
-            '    expect claim_holds = (empirical_check == "confirmed")\n'
-            '    expect outcome = "empirical_confirmed_broad" if (source_claim == "broad_rule" and empirical_check == "confirmed") '
-            'else ("empirical_confirmed_strict" if (source_claim == "strict_rule" and empirical_check == "confirmed") '
-            'else ("textual_exception_broad" if source_claim == "broad_rule" else "textual_exception_strict"))\n'
+        axes = custom_axes if custom_axes else ["source_claim", "empirical_check"]
+        src_ax, emp_ax, extra = axes[0], axes[1], axes[2:]
+        used = set(axes)
+        holds_out = _pick_output_name("claim_holds", used)
+        used.add(holds_out)
+        outcome_out = _pick_output_name("outcome", used)
+        holds_expr = f'({" and ".join(extra)}) and ({emp_ax} == "confirmed")' if extra else f'({emp_ax} == "confirmed")'
+        inner_out = (
+            f'("empirical_confirmed_broad" if {src_ax} == "broad_rule" else "empirical_confirmed_strict") '
+            f'if {emp_ax} == "confirmed" '
+            f'else ("textual_exception_broad" if {src_ax} == "broad_rule" else "textual_exception_strict")'
         )
-        return body, axes
+        out_expr = _wrap_extra_guard_cascade(extra, inner_out)
+        lines = [
+            f"domain {domain}",
+            "  law paradox_resolution",
+            f'    for {src_ax} in ["broad_rule", "strict_rule"]',
+            f'    for {emp_ax} in ["confirmed", "exception"]',
+        ]
+        for g in extra:
+            lines.append(f"    for {g} in [false, true]")
+        lines.extend([
+            f"    expect {holds_out} = {holds_expr}",
+            f"    expect {outcome_out} = {out_expr}",
+        ])
+        return "\n".join(lines) + "\n", axes, [domain]
 
     if template_key == "classification":
-        if custom_axes:
-            if len(custom_axes) == 2:
-                kind_ax, mode_ax = custom_axes
-                used = {kind_ax, mode_ax}
-                val_out = _pick_output_name("requires_validation", used)
-                used.add(val_out)
-                route_out = _pick_output_name("dispatch_route", used)
-                body = (
-                    f"domain {domain}\n"
-                    "  law dispatch_matrix\n"
-                    f'    for {kind_ax} in ["scalar", "sequence", "mapping"]\n'
-                    f"    for {mode_ax} in [false, true]\n"
-                    f'    expect {val_out} = {mode_ax} or ({kind_ax} == "mapping")\n'
-                    f'    expect {route_out} = "strict_scalar" if ({kind_ax} == "scalar" and {mode_ax}) '
-                    f'else ("fast_scalar" if {kind_ax} == "scalar" else '
-                    f'("strict_seq" if ({kind_ax} == "sequence" and {mode_ax}) else '
-                    f'("fast_seq" if {kind_ax} == "sequence" else '
-                    f'("strict_map" if {mode_ax} else "checked_map"))))\n'
-                )
-                return body, custom_axes
-            return _render_custom_bool_precedence(domain, custom_axes, law_name="dispatch_matrix"), custom_axes
-
-        axes = ["input_kind", "strict_mode"]
-        body = (
-            f"domain {domain}\n"
-            "  law dispatch_matrix\n"
-            '    for input_kind in ["scalar", "sequence", "mapping"]\n'
-            "    for strict_mode in [false, true]\n"
-            '    expect requires_validation = strict_mode or (input_kind == "mapping")\n'
-            '    expect dispatch_route = "strict_scalar" if (input_kind == "scalar" and strict_mode) '
-            'else ("fast_scalar" if input_kind == "scalar" else '
-            '("strict_seq" if (input_kind == "sequence" and strict_mode) else '
-            '("fast_seq" if input_kind == "sequence" else '
-            '("strict_map" if strict_mode else "checked_map"))))\n'
+        axes = custom_axes if custom_axes else ["input_kind", "strict_mode"]
+        kind_ax, mode_ax, extra = axes[0], axes[1], axes[2:]
+        used = set(axes)
+        val_out = _pick_output_name("requires_validation", used)
+        used.add(val_out)
+        route_out = _pick_output_name("dispatch_route", used)
+        base_val = f'{mode_ax} or ({kind_ax} == "mapping")'
+        val_expr = f"({' and '.join(extra)}) and ({base_val})" if extra else base_val
+        inner_route = (
+            f'("strict_scalar" if {mode_ax} else "fast_scalar") if {kind_ax} == "scalar" '
+            f'else (("strict_seq" if {mode_ax} else "fast_seq") if {kind_ax} == "sequence" '
+            f'else ("strict_map" if {mode_ax} else "checked_map"))'
         )
-        return body, axes
+        route_expr = _wrap_extra_guard_cascade(extra, inner_route)
+        lines = [
+            f"domain {domain}",
+            "  law dispatch_matrix",
+            f'    for {kind_ax} in ["scalar", "sequence", "mapping"]',
+            f"    for {mode_ax} in [false, true]",
+        ]
+        for g in extra:
+            lines.append(f"    for {g} in [false, true]")
+        lines.extend([
+            f"    expect {val_out} = {val_expr}",
+            f"    expect {route_out} = {route_expr}",
+        ])
+        return "\n".join(lines) + "\n", axes, [domain]
 
     if template_key == "knowledge_contract":
         # Models Basque Vol. 042 (#67 §2) Round-1 HOLDS recipe:
-        # compact 2x2 + 3x2 closed grids, dual-output typed Booleans + epistemic outcome strings.
-        if custom_axes:
-            return _render_custom_bool_precedence(domain, custom_axes, law_name="empirical_grid"), custom_axes
-        stem = domain[:52].rstrip("_") or "knowledge"
-        d1 = f"{stem}_primary"
-        d2 = f"{stem}_audit"
-        axes = ["has_primary_source", "passes_spl_audit", "source_tier", "matches_empirical"]
-        body = (
-            f"domain {d1}\n"
-            "  law primary_vs_counterfactual\n"
-            "    for has_primary_source in [false, true]\n"
-            "    for passes_spl_audit in [false, true]\n"
-            "    expect claim_attested = has_primary_source and passes_spl_audit\n"
-            "    expect needs_primary_check = not has_primary_source\n"
-            '    expect outcome = "empirical_attested" if (has_primary_source and passes_spl_audit) '
-            'else ("empirical_refuted" if has_primary_source else '
-            '("counterfactual_unattested" if passes_spl_audit else "counterfactual_rejected"))\n'
-            "\n"
+        # compact 2-domain closed grids, dual-output typed Booleans + epistemic outcome strings.
+        d1 = domain
+        d2 = _derive_companion_domain(domain, "_audit", "_verify")
+        default_d2 = (
             f"domain {d2}\n"
             "  law source_reconciliation\n"
             '    for source_tier in ["primary", "secondary", "derived"]\n'
             "    for matches_empirical in [false, true]\n"
             '    expect authoritative = (source_tier == "primary") and matches_empirical\n'
             "    expect requires_correction = not matches_empirical\n"
-            '    expect outcome = "empirical_primary_match" if (source_tier == "primary" and matches_empirical) '
-            'else ("empirical_primary_drift" if source_tier == "primary" else '
-            '("textual_secondary_match" if (source_tier == "secondary" and matches_empirical) else '
-            '("textual_secondary_drift" if source_tier == "secondary" else '
-            '("dataset_derived_match" if matches_empirical else "dataset_derived_drift"))))\n'
+            '    expect outcome = ("empirical_primary_match" if matches_empirical else "empirical_primary_drift") '
+            'if source_tier == "primary" else (("textual_secondary_match" if matches_empirical else "textual_secondary_drift") '
+            'if source_tier == "secondary" else ("dataset_derived_match" if matches_empirical else "dataset_derived_drift"))\n'
         )
-        return body, axes
+        if custom_axes:
+            if len(custom_axes) >= 4:
+                d1_axes, d2_axes = custom_axes[:2], custom_axes[2:]
+                part1 = _render_epistemic_bool_grid(d1, d1_axes, law_name="primary_vs_counterfactual")
+                part2 = _render_epistemic_bool_grid(
+                    d2, d2_axes, law_name="source_reconciliation", prefix_ok="empirical", prefix_fail="textual"
+                )
+                return f"{part1}\n{part2}", custom_axes, [d1, d2]
+            part1 = _render_epistemic_bool_grid(d1, custom_axes, law_name="primary_vs_counterfactual")
+            return f"{part1}\n{default_d2}", [*custom_axes, "source_tier", "matches_empirical"], [d1, d2]
+
+        axes = ["has_primary_source", "passes_spl_audit", "source_tier", "matches_empirical"]
+        part1 = _render_epistemic_bool_grid(
+            d1, ["has_primary_source", "passes_spl_audit"], law_name="primary_vs_counterfactual"
+        )
+        return f"{part1}\n{default_d2}", axes, [d1, d2]
 
     if template_key == "multi_domain":
-        if custom_axes:
-            return _render_custom_bool_precedence(domain, custom_axes, law_name="primary_gate"), custom_axes
-        stem = domain[:54].rstrip("_") or "multi"
-        d1 = f"{stem}_gate"
-        d2 = f"{stem}_route"
-        axes = ["auth_ok", "quota_ok", "route_tier", "strict_mode"]
-        body = (
-            f"domain {d1}\n"
-            "  law admission_gate\n"
-            "    for auth_ok in [false, true]\n"
-            "    for quota_ok in [false, true]\n"
-            "    expect allow_request = auth_ok and quota_ok\n"
-            '    expect decision = "deny_auth" if not auth_ok else ("deny_quota" if not quota_ok else "allow_exec")\n'
-            "\n"
+        d1 = domain
+        d2 = _derive_companion_domain(domain, "_route", "_dispatch")
+        default_d2 = (
             f"domain {d2}\n"
             "  law route_dispatch\n"
             '    for route_tier in ["fast", "standard", "fallback"]\n'
             "    for strict_mode in [false, true]\n"
             '    expect audited = strict_mode or (route_tier == "fallback")\n'
-            '    expect target = "fast_strict" if (route_tier == "fast" and strict_mode) '
-            'else ("fast_open" if route_tier == "fast" else '
-            '("std_strict" if (route_tier == "standard" and strict_mode) else '
-            '("std_open" if route_tier == "standard" else '
-            '("fallback_strict" if strict_mode else "fallback_checked"))))\n'
+            '    expect target = ("fast_strict" if strict_mode else "fast_open") if route_tier == "fast" '
+            'else (("std_strict" if strict_mode else "std_open") if route_tier == "standard" '
+            'else ("fallback_strict" if strict_mode else "fallback_checked"))\n'
         )
-        return body, axes
+        if custom_axes:
+            if len(custom_axes) >= 4:
+                d1_axes, d2_axes = custom_axes[:2], custom_axes[2:]
+                part1 = _render_custom_bool_precedence(d1, d1_axes, law_name="admission_gate")
+                part2 = _render_custom_bool_precedence(d2, d2_axes, law_name="route_dispatch")
+                return f"{part1}\n{part2}", custom_axes, [d1, d2]
+            part1 = _render_custom_bool_precedence(d1, custom_axes, law_name="admission_gate")
+            return f"{part1}\n{default_d2}", [*custom_axes, "route_tier", "strict_mode"], [d1, d2]
+
+        axes = ["auth_ok", "quota_ok", "route_tier", "strict_mode"]
+        part1 = _render_custom_bool_precedence(d1, ["auth_ok", "quota_ok"], law_name="admission_gate")
+        return f"{part1}\n{default_d2}", axes, [d1, d2]
 
     raise ValueError(f"unsupported blueprint template: {template_key!r}")
 
@@ -527,7 +561,7 @@ def blueprint_from_topology(
         limit=3,
         max_tokens=450,
     )
-    body, used_axes = _render_topology_body(template_key, valid_domain, custom_axes)
+    body, used_axes, emitted_domains = _render_topology_body(template_key, valid_domain, custom_axes)
     header = _header_comments(title=f"domain={valid_domain}", topology=template_key, advice=advice)
     ac_text = "\n".join(header) + body
 
@@ -542,7 +576,8 @@ def blueprint_from_topology(
         "schema": BLUEPRINT_SCHEMA,
         "source_kind": "topology",
         "symbol": None,
-        "domain": valid_domain,
+        "domain": emitted_domains[0],
+        "domains": emitted_domains,
         "topology": template_key,
         "hindsight_topology": hs_topology,
         "extracted_axes": [],
@@ -562,20 +597,24 @@ def blueprint_from_topology(
 
 
 def _collect_functions(tree: ast.AST) -> list[tuple[str, str, ast.FunctionDef | ast.AsyncFunctionDef]]:
-    """Collect module-level and class-level function definitions as ``(qualname, bare_name, node)``."""
+    """Iteratively collect module-level and class-level function definitions (zero recursion)."""
     found: list[tuple[str, str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
-
-    def _visit_body(stmts: list[ast.stmt], prefix: str) -> None:
-        for stmt in stmts:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                qname = f"{prefix}.{stmt.name}" if prefix else stmt.name
-                found.append((qname, stmt.name, stmt))
-            elif isinstance(stmt, ast.ClassDef):
-                cprefix = f"{prefix}.{stmt.name}" if prefix else stmt.name
-                _visit_body(stmt.body, cprefix)
-
-    if isinstance(tree, ast.Module):
-        _visit_body(tree.body, "")
+    if not isinstance(tree, ast.Module):
+        return found
+    stack: list[tuple[list[ast.stmt], int, str]] = [(tree.body, 0, "")]
+    while stack:
+        stmts, idx, prefix = stack[-1]
+        if idx >= len(stmts):
+            stack.pop()
+            continue
+        stack[-1] = (stmts, idx + 1, prefix)
+        stmt = stmts[idx]
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            qname = f"{prefix}.{stmt.name}" if prefix else stmt.name
+            found.append((qname, stmt.name, stmt))
+        elif isinstance(stmt, ast.ClassDef):
+            cprefix = f"{prefix}.{stmt.name}" if prefix else stmt.name
+            stack.append((stmt.body, 0, cprefix))
     return found
 
 
@@ -595,26 +634,62 @@ def _iter_function_local_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> li
 
 
 def _expr_base_name(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-        if node.value.id in ("self", "cls"):
-            return node.attr
-        return f"{node.value.id}_{node.attr}"
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len" and len(node.args) == 1:
-        inner = _expr_base_name(node.args[0])
-        return f"{inner}_nonempty" if inner else None
-    return None
+    cur: ast.AST = node
+    wrap_nonempty = False
+    while (
+        isinstance(cur, ast.Call)
+        and isinstance(cur.func, ast.Name)
+        and cur.func.id == "len"
+        and len(cur.args) == 1
+    ):
+        wrap_nonempty = True
+        cur = cur.args[0]
+    base: str | None = None
+    if isinstance(cur, ast.Name):
+        base = cur.id
+    elif isinstance(cur, ast.Attribute) and isinstance(cur.value, ast.Name):
+        base = cur.attr if cur.value.id in ("self", "cls") else f"{cur.value.id}_{cur.attr}"
+    if base is None:
+        return None
+    return f"{base}_nonempty" if wrap_nonempty else base
+
+
+def _bind_raw_axis(
+    raw_key: str,
+    raw_to_axis: dict[str, str],
+    used_axis_names: set[str],
+    *,
+    fallback: str,
+) -> str:
+    """Bind raw Python identifier to a unique sanitized `.ac` axis name without collapsing distinct inputs."""
+    existing = raw_to_axis.get(raw_key)
+    if existing is not None:
+        return existing
+    base = _sanitize_ident(raw_key, fallback=fallback, is_axis=True)
+    cand = base
+    if cand in used_axis_names:
+        n = 2
+        while True:
+            cand = f"{base[:36].rstrip('_') or fallback}_{n}"
+            if cand not in used_axis_names:
+                break
+            n += 1
+    used_axis_names.add(cand)
+    raw_to_axis[raw_key] = cand
+    return cand
 
 
 def _extract_guard_signals(
     test_node: ast.AST,
     axes_order: list[str],
     str_enums: dict[str, list[str]],
+    raw_to_axis: dict[str, str],
+    used_axis_names: set[str],
 ) -> None:
-    """Recursively decompose a Python branch guard into normalized candidate axes & string enums."""
-    def _record_axis(raw_name: str) -> str:
-        norm = _sanitize_ident(raw_name, fallback="cond", is_axis=True)
+    """Iteratively decompose a Python branch guard into disambiguated axes & string enums (zero recursion)."""
+    def _record_axis(raw_name: str, *, key_prefix: str = "") -> str:
+        raw_key = f"{key_prefix}{raw_name}"
+        norm = _bind_raw_axis(raw_key, raw_to_axis, used_axis_names, fallback="cond")
         if norm not in axes_order:
             axes_order.append(norm)
         return norm
@@ -627,49 +702,52 @@ def _extract_guard_signals(
                 if v not in bucket and len(bucket) < 4:
                     bucket.append(v)
 
-    if isinstance(test_node, ast.BoolOp):
-        for val in test_node.values:
-            _extract_guard_signals(val, axes_order, str_enums)
-        return
-    if isinstance(test_node, ast.UnaryOp) and isinstance(test_node.op, ast.Not):
-        # Collapse `not x` into the exact positive axis `x`
-        _extract_guard_signals(test_node.operand, axes_order, str_enums)
-        return
-    if isinstance(test_node, ast.Compare) and len(test_node.ops) >= 1:
-        lhs_name = _expr_base_name(test_node.left)
-        op0 = test_node.ops[0]
-        rhs = test_node.comparators[0]
-        if lhs_name:
-            if isinstance(op0, (ast.Is, ast.IsNot)) and isinstance(rhs, ast.Constant) and rhs.value is None:
-                _record_axis(f"has_{lhs_name}")
-                return
-            if isinstance(op0, (ast.Eq, ast.NotEq)) and isinstance(rhs, ast.Constant):
-                if type(rhs.value) is str:
-                    _record_str_enum(lhs_name, [rhs.value])
-                    return
-                if type(rhs.value) is bool:
-                    _record_axis(lhs_name)
-                    return
-                if rhs.value is None:
+    work: list[ast.AST] = [test_node]
+    while work:
+        cur = work.pop()
+        if isinstance(cur, ast.BoolOp):
+            for val in reversed(cur.values):
+                work.append(val)
+            continue
+        if isinstance(cur, ast.UnaryOp) and isinstance(cur.op, ast.Not):
+            # Collapse arbitrarily deep `not not ... x` chains iteratively to positive `x`
+            work.append(cur.operand)
+            continue
+        if isinstance(cur, ast.Compare) and len(cur.ops) >= 1:
+            lhs_name = _expr_base_name(cur.left)
+            op0 = cur.ops[0]
+            rhs = cur.comparators[0]
+            if lhs_name:
+                if isinstance(op0, (ast.Is, ast.IsNot)) and isinstance(rhs, ast.Constant) and rhs.value is None:
                     _record_axis(f"has_{lhs_name}")
-                    return
-            if isinstance(op0, (ast.In, ast.NotIn)) and isinstance(rhs, (ast.Tuple, ast.List, ast.Set)):
-                str_vals = [
-                    el.value for el in rhs.elts
-                    if isinstance(el, ast.Constant) and type(el.value) is str
-                ]
-                if str_vals:
-                    _record_str_enum(lhs_name, str_vals)
-                    return
-            _record_axis(lhs_name)
-            return
-        rhs_name = _expr_base_name(rhs)
-        if rhs_name:
-            _record_axis(rhs_name)
-        return
-    base = _expr_base_name(test_node)
-    if base:
-        _record_axis(base)
+                    continue
+                if isinstance(op0, (ast.Eq, ast.NotEq)) and isinstance(rhs, ast.Constant):
+                    if type(rhs.value) is str:
+                        _record_str_enum(lhs_name, [rhs.value])
+                        continue
+                    if type(rhs.value) is bool:
+                        _record_axis(lhs_name)
+                        continue
+                    if rhs.value is None:
+                        _record_axis(f"has_{lhs_name}")
+                        continue
+                if isinstance(op0, (ast.In, ast.NotIn)) and isinstance(rhs, (ast.Tuple, ast.List, ast.Set)):
+                    str_vals = [
+                        el.value for el in rhs.elts
+                        if isinstance(el, ast.Constant) and type(el.value) is str
+                    ]
+                    if str_vals:
+                        _record_str_enum(lhs_name, str_vals)
+                        continue
+                _record_axis(lhs_name)
+                continue
+            rhs_name = _expr_base_name(rhs)
+            if rhs_name:
+                _record_axis(rhs_name)
+            continue
+        base = _expr_base_name(cur)
+        if base:
+            _record_axis(base)
 
 
 def blueprint_from_python(
@@ -737,14 +815,16 @@ def blueprint_from_python(
 
     guard_axes: list[str] = []
     str_enums: dict[str, list[str]] = {}
+    raw_to_axis: dict[str, str] = {}
+    used_axis_names: set[str] = set()
     branch_count = 0
     for node in _iter_function_local_nodes(target_fn):
         if isinstance(node, (ast.If, ast.IfExp)):
             branch_count += 1
-            _extract_guard_signals(node.test, guard_axes, str_enums)
+            _extract_guard_signals(node.test, guard_axes, str_enums, raw_to_axis, used_axis_names)
         elif isinstance(node, ast.Assert):
             branch_count += 1
-            _extract_guard_signals(node.test, guard_axes, str_enums)
+            _extract_guard_signals(node.test, guard_axes, str_enums, raw_to_axis, used_axis_names)
 
     param_axes: list[str] = []
     all_args = [
@@ -755,7 +835,7 @@ def blueprint_from_python(
     for arg in all_args:
         if arg.arg in ("self", "cls"):
             continue
-        norm = _sanitize_ident(arg.arg, fallback="arg", is_axis=True)
+        norm = _bind_raw_axis(arg.arg, raw_to_axis, used_axis_names, fallback="arg")
         if norm not in param_axes:
             param_axes.append(norm)
 
@@ -798,9 +878,12 @@ def blueprint_from_python(
         for idx in range(len(known_vals) - 1, -1, -1):
             v = known_vals[idx]
             vq = json.dumps(v, ensure_ascii=False)
-            safe_lbl = _sanitize_ident(v, fallback=f"val_{idx + 1}", is_axis=False)[:18]
+            safe_lbl = _sanitize_ident(v, fallback="val", is_axis=False)[:18]
             if f"{safe_lbl}_on" in used_route_lbls or f"{safe_lbl}_off" in used_route_lbls:
-                safe_lbl = f"val_{idx + 1}"
+                k = 1
+                while f"val_{k}_on" in used_route_lbls or f"val_{k}_off" in used_route_lbls:
+                    k += 1
+                safe_lbl = f"val_{k}"
             used_route_lbls.add(f"{safe_lbl}_on")
             used_route_lbls.add(f"{safe_lbl}_off")
             expr = (
@@ -853,6 +936,7 @@ def blueprint_from_python(
         "source_kind": "python",
         "symbol": target_qname,
         "domain": final_domain,
+        "domains": [final_domain],
         "topology": canonical_topo,
         "hindsight_topology": hs_topo,
         "extracted_axes": extracted_axes,
@@ -896,7 +980,7 @@ def write_new_blueprint_file(output_path: str | Path, content: str) -> Path:
         st_parent = os.lstat(parent)
     except OSError as exc:
         raise ValueError(f"output parent directory does not exist: {parent}") from exc
-    if stat.S_ISLNK(st_parent.st_mode):
+    if stat.S_ISLNK(st_parent.st_mode) or getattr(st_parent, "st_reparse_tag", 0) != 0:
         raise ValueError(f"output parent directory must not be a symlink: {parent}")
     if not stat.S_ISDIR(st_parent.st_mode):
         raise ValueError(f"output parent is not a directory: {parent}")

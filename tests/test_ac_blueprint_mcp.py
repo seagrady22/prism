@@ -697,3 +697,121 @@ def test_ac_blueprint_layering_and_zero_import_cycles():
         if node not in indices:
             strongconnect(node)
     assert cycles == []
+
+
+# ---------------------------------------------------------------------------
+# 6. Slice 3 Round-2 DHSPL Regressions (#112: all 9 findings)
+# ---------------------------------------------------------------------------
+
+def test_slice3_round2_dhspl_regressions(tmp_path, capsys):
+    # #112 #1: 1200-deep `not` guard extracted iteratively with zero RecursionError (Python & MCP)
+    deep_py = "def f(a):\n    if " + ("not " * 1200) + "a:\n        return 1\n    return 0\n"
+    bp_deep = blueprint_from_python(deep_py)
+    assert bp_deep["doctor"]["verdict"] == "PASS"
+    assert "a" in bp_deep["extracted_axes"]
+
+    # #112 #3 & #4: multi_domain & knowledge_contract keep 2 domains with custom axes AND emit rep["domain"] literally
+    for topo in ("multi_domain", "knowledge_contract"):
+        for axes_in in ((), ["auth", "quota"], ["auth", "quota", "rate_ok"], ["a1", "a2", "b1", "b2"]):
+            rep = blueprint_from_topology(topo, domain="shop", axes=axes_in)
+            assert rep["doctor"]["verdict"] == "PASS"
+            assert rep["doctor"]["domains"] == 2
+            assert rep["domain"] == "shop"
+            assert len(rep["domains"]) == 2 and rep["domains"][0] == "shop"
+            diag_dom = diagnose_ac(rep["ac_text"], domain=rep["domain"])
+            assert diag_dom["verdict"] == "PASS"
+
+    # #112 #5: 3-5 custom axes preserve defining semantics for conservation, state_machine, boundary, paradox, classification
+    rc3 = blueprint_from_topology("conservation", domain="bal", axes=["flow", "cap_ok", "audit_ok"])
+    assert rc3["doctor"]["verdict"] == "PASS"
+    invs3 = diagnose_ac(rc3["ac_text"])["domains"]["bal"]["invariants"]
+    assert any(i["kind"] == "affine_conservation" for i in invs3)
+
+    rsm3 = blueprint_from_topology("state_machine", domain="fsm", axes=["state", "event", "enabled"])
+    assert rsm3["doctor"]["verdict"] == "PASS"
+    assert '"idle"' in rsm3["ac_text"] and '"closed"' in rsm3["ac_text"] and "next_state" in rsm3["ac_text"]
+
+    rb3 = blueprint_from_topology("boundary", domain="bnd", axes=["pos", "inc", "active"])
+    assert rb3["doctor"]["verdict"] == "PASS" and '"on_edge"' in rb3["ac_text"] and "boundary_action" in rb3["ac_text"]
+
+    rp3 = blueprint_from_topology("paradox", domain="pdx", axes=["claim", "emp", "verified"])
+    assert rp3["doctor"]["verdict"] == "PASS" and "empirical_confirmed_broad" in rp3["ac_text"]
+
+    rcl3 = blueprint_from_topology("classification", domain="cls", axes=["kind", "strict", "enabled"])
+    assert rcl3["doctor"]["verdict"] == "PASS" and '"mapping"' in rcl3["ac_text"] and "dispatch_route" in rcl3["ac_text"]
+
+    # #112 #6: (isReady, is_ready) disambiguates distinct Python params instead of collapsing & padding
+    bp_dis = blueprint_from_python("def f(isReady, is_ready):\n    return isReady and is_ready\n")
+    assert bp_dis["extracted_axes"] == ["is_ready", "is_ready_2"]
+    assert bp_dis["padded_axes"] == []
+    assert bp_dis["doctor"]["verdict"] == "PASS"
+
+    # #112 #7: ("A", "a", "val_1") assigns strictly unique route labels without duplicate val_1_on/val_1_off
+    bp_lbl = blueprint_from_python('def f(kind, enabled):\n    if kind in ("A", "a", "val_1"):\n        return enabled\n')
+    assert bp_lbl["doctor"]["verdict"] == "PASS"
+    assert bp_lbl["ac_text"].count('"val_1_on"') == 1
+    assert bp_lbl["ac_text"].count('"val_2_on"') == 1
+
+    # #112 #9: CLI `init --output /tmp/newdir/` rejects trailing-slash directory path cleanly
+    trailing_dir = str(tmp_path / "newdir") + "/"
+    assert cli.main(["init", "--topology", "equivalence", "--output", trailing_dir]) == 1
+    assert "not a directory" in capsys.readouterr().err
+    assert not (tmp_path / "newdir").exists()
+
+    # #112 #2, #4, #8: MCP intermediate dir symlink ledger_path rejected, rep["domain"] accepted by audit,
+    # and broken added/removed domains rejected in multi-domain diff (domain=None)
+    ws = tmp_path / "mcp_r2"
+    ws.mkdir()
+    real_sub = ws / "sub"
+    real_sub.mkdir()
+    led = real_sub / "led.jsonl"
+    record_scar(
+        before_text=BAD_INERT_AC,
+        after_text=GOOD_AC,
+        scar_id="sub_led_scar",
+        topology="bool_cube",
+        title="Sub ledger scar",
+        preflight_rule="Reject symlinked intermediate ledger directories.",
+        ledger_path=led,
+    )
+    symdir = ws / "symdir"
+    symdir.symlink_to(real_sub)
+
+    srv = PrismMCPServer(allowed_roots=[str(ws)], enable_ac_tool=True, env={})
+
+    def _call(args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        resp = srv.handle_message({
+            "jsonrpc": "2.0",
+            "id": 200,
+            "method": "tools/call",
+            "params": {"name": "prism_ac", "arguments": args},
+        })
+        assert resp is not None
+        return _tool_payload(resp)
+
+    # #112 #2: relative AND absolute paths traversing symdir are rejected!
+    for bad_led in ("symdir/led.jsonl", str(symdir / "led.jsonl")):
+        d_sym, is_e = _call({"op": "advise", "ledger_path": bad_led})
+        assert is_e is True and "symlink" in d_sym["error"]
+        assert str(ws) not in d_sym["error"]
+    # Direct non-symlink path sub/led.jsonl succeeds!
+    d_ok, is_e_ok = _call({"op": "advise", "ledger_path": "sub/led.jsonl"})
+    assert is_e_ok is False and d_ok["ok"] is True
+
+    # #112 #1 via MCP: deep 1200-not guard works via MCP op="init" (never Internal tool error)
+    d_deep, is_e_deep = _call({"op": "init", "source": deep_py})
+    assert is_e_deep is False and d_deep["doctor"]["verdict"] == "PASS"
+
+    # #112 #4 via MCP: multi_domain rep["domain"] works directly in op="audit"
+    d_md, is_e_md = _call({"op": "init", "topology": "multi_domain", "domain": "shop"})
+    assert is_e_md is False and d_md["domain"] == "shop" and len(d_md["domains"]) == 2
+    d_aud, is_e_aud = _call({"op": "audit", "source": d_md["ac_text"], "domain": d_md["domain"]})
+    assert is_e_aud is False and "shop" in d_aud["domains"]
+
+    # #112 #8 via MCP: multi-domain diff (domain=None) rejects broken added OR removed domains
+    broken_added = GOOD_AC + "\ndomain broken_new\n  law bad\n    expect x = ???\n"
+    d_diff_add, is_e_add = _call({"op": "diff", "source": GOOD_AC, "revised_source": broken_added})
+    assert is_e_add is True
+    d_diff_rem, is_e_rem = _call({"op": "diff", "source": broken_added, "revised_source": GOOD_AC})
+    assert is_e_rem is True
+
