@@ -814,17 +814,24 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
             zdiv_ln = None
             zdiv_in_where = False
             for srow in sample_rows:
+                all_passed = True
                 for w_ln, w_node in parsed_wheres:
                     try:
-                        _syntax_value(w_node, srow)
+                        val = _syntax_value(w_node, srow)
                     except ZeroDivisionError:
                         zdiv_ln = w_ln
                         zdiv_in_where = True
+                        all_passed = False
                         break
                     except (ValueError, ArithmeticError, TypeError):
+                        all_passed = False
                         continue
+                    if val is not True:
+                        all_passed = False
                 if zdiv_ln is not None:
                     break
+                if not all_passed:
+                    continue
                 for ln, st in body:
                     m_c = _CLAUSE_RE.match(st)
                     if not m_c or m_c.group(1) != "expect":

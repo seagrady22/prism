@@ -1038,6 +1038,13 @@ def test_round4_dhspl_regressions():
     assert rep_mw2["findings"][0]["line"] == 5
     assert "Boolean" in rep_mw2["findings"][0]["fix"]
 
+    # #33: `expect` must NOT be evaluated on rows filtered out by `where` during ZeroDivisionError scan
+    rep_mw3 = diagnose_ac(
+        "domain d\nlaw example\n  for x in [0, 1]\n  where x != 0\n  where 1 / (1 - x) > 0\n  expect y = 1 / x\n"
+    )
+    assert rep_mw3["findings"][0]["line"] == 5
+    assert "where" in rep_mw3["findings"][0]["fix"]
+
 
 
 
