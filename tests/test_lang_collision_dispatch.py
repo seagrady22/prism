@@ -91,6 +91,8 @@ def test_collision_05_mm_objcpp_vs_metamath_and_freemind():
     assert resolve_extractor_name("mm_inc.mm", metamath_with_include_comment) is None
     assert resolve_extractor_name("x.mm", metamath_after_decl_include) is None
     assert resolve_extractor_name("mid.mm", metamath_midline_include) is None
+    # #165 #1: ObjC++ with `// $(` and `// $)` comments before `#include` stays ObjC++
+    assert resolve_extractor_name("a.mm", "int x; // $(\n// $)\n#include <vector>\n") == "extract_objcpp_skeleton"
 
 
 def test_collision_06_epd_musescore_metafont_vs_chess_fen_epd():
@@ -139,6 +141,16 @@ def test_collision_07_sdf_vlsi_vs_pubchem_mdl_molfile():
     cevs = extract_skeleton(mdl_cell_title, "cell_assay.sdf")
     assert any("mol:_CELL__assay" in e.event_id for e in cevs) and any("mol_blk:L4" in e.event_id for e in cevs)
     assert not any("xyz:" in e.event_id for e in cevs)
+
+    # #165 #2: Multi-record MDL .sdf where record 2 is titled "(CELL assay)" still routes to MDL mol
+    multi_cell_rec2 = (
+        "A\n  RDKit\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"
+        "(CELL assay)\n  RDKit\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"
+    )
+    assert resolve_extractor_name("multi_cell.sdf", multi_cell_rec2) == "extract_fasta_bed_xyz_mol_skeleton"
+    m2evs = extract_skeleton(multi_cell_rec2, "multi_cell.sdf")
+    assert any("mol:A" in e.event_id for e in m2evs) and any("mol:_CELL_assay_" in e.event_id for e in m2evs)
+    assert not any("xyz:" in e.event_id for e in m2evs)
 
 
 def test_collision_08_09_10_spice_net_lib_ckt_vs_native():

@@ -2975,16 +2975,19 @@ def _sniff_colliding_suffix(suf: str, body: str) -> tuple[int, str] | None:
         stripped_mm = raw_head.lstrip(" \t\n")
         if stripped_mm.startswith("$(") and (len(stripped_mm) == 2 or stripped_mm[2] in " \t\n"):
             return None
-        if _is_metamath(raw_head) and not _OBJCPP_RX.search(_strip_metamath_comments(code_head)):
-            return None
+        if _is_metamath(raw_head):
+            mm_norm = body[:_SNIFF_SCAN_CHARS].replace("\r\n", "\n").replace("\r", "\n")
+            mm_code = _extract_code_head(_strip_metamath_comments(mm_norm), suf)
+            if not _OBJCPP_RX.search(mm_code):
+                return None
         return default_hit
     if suf == ".epd":
         return None if (_CHESS_EPD_RX.search(raw_head) or _CHESS_EPD_RX.search(code_head)) else default_hit
     if suf == ".sdf":
         raw_lines = raw_head.split("\n", 4)
-        has_mdl_header = len(raw_lines) >= 4 and bool(_MDL_CTAB_COUNTS_RX.match(raw_lines[3]))
-        vlsi_target = raw_lines[3] + ("\n" + raw_lines[4] if len(raw_lines) > 4 else "") if has_mdl_header else code_head
-        if not _VLSI_SDF_RX.search(vlsi_target) and (has_mdl_header or _MDL_SDF_RX.search(raw_head) or _MDL_SDF_RX.search(code_head)):
+        if len(raw_lines) >= 4 and _MDL_CTAB_COUNTS_RX.match(raw_lines[3]):
+            return (_SUFFIX_RANK[".mol"], "extract_fasta_bed_xyz_mol_skeleton")
+        if not _VLSI_SDF_RX.search(code_head) and (_MDL_SDF_RX.search(raw_head) or _MDL_SDF_RX.search(code_head)):
             return (_SUFFIX_RANK[".mol"], "extract_fasta_bed_xyz_mol_skeleton")
         return default_hit
     if suf == ".net":
