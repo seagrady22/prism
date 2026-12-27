@@ -2711,15 +2711,6 @@ _APT_LIST_RX = re.compile(
     r"^[ \t]*(?:deb(?:-src)?[ \t]+(?:\[[^\n\]]+\][ \t]+)?[a-z][a-z0-9+.-]*:|Types[ \t]*:[ \t]*deb(?:-src)?\b)",
     re.M,
 )
-_OBJCPP_RX = re.compile(
-    r"^[ \t]*(?:#[ \t]*(?:import|include|define|pragma)\b|"
-    r"@(?:interface|implementation|protocol|class|property|synthesize|autoreleasepool)\b)",
-    re.M,
-)
-_CPP_LINE_TAIL_RX = re.compile(r"(?:^|[ \t])//[^\n]*", re.M)
-_MM_OPEN_RX = re.compile(r"(?:^|[ \t\n])\$\((?:[ \t\n]|$)")
-_MM_CLOSE_RX = re.compile(r"(?:^|[ \t\n])\$\)(?:[ \t\n]|$)")
-_MM_STMT_RX = re.compile(r"(?:^|[ \t\n])\$(?:c|v|f|e|a|p|d|\.|\[|\]|\{|\})(?:[ \t\n]|$)")
 _CHESS_EPD_RX = re.compile(
     r"^[ \t]*[pnbrqkPNBRQK1-8]{1,8}(?:/[pnbrqkPNBRQK1-8]{1,8}){7}[ \t]+[wb][ \t]+(?:[KQkqA-Ha-h]{1,4}|-)(?:[ \t]+(?:[a-h][36]|-))?(?:[ \t]|$)",
     re.M,
@@ -2792,7 +2783,6 @@ _SNIFF_COMMENT_SPEC: dict[str, tuple[tuple[str, ...], tuple[tuple[str, str], ...
     ".prt": (("--", "//", "#"), (("/*", "*/"),), False),
     ".scl": (("//",), (("(*", "*)"), ("/*", "*/")), False),
     ".list": (("#",), (), False),
-    ".mm": (("//",), (("/*", "*/"),), False),
     ".epd": (("#",), (), False),
     ".sdf": (("//",), (("/*", "*/"),), False),
     ".net": (("*", ";", "//"), (("/*", "*/"),), False),
@@ -2885,53 +2875,29 @@ def _is_freemind_xml(body: str) -> bool:
     return False
 
 
-def _is_metamath(head: str) -> bool:
-    stripped = head.lstrip(" \t\n")
-    if stripped.startswith("$(") and (len(stripped) == 2 or stripped[2] in " \t\n"):
-        return True
-    if _MM_OPEN_RX.search(head) and _MM_CLOSE_RX.search(head):
-        return True
-    return len(_MM_STMT_RX.findall(head)) >= 2
-
-
-def _strip_metamath_comments(text: str) -> str:
-    """Strip whitespace-delimited Metamath ``$( ... $)`` comments in O(N)."""
-    parts: list[str] = []
-    pos = 0
-    n = len(text)
-    while pos < n:
-        idx = text.find("$(", pos)
-        if idx == -1:
-            parts.append(text[pos:])
-            break
-        prev_ok = idx == 0 or text[idx - 1] in " \t\n"
-        after_open = idx + 2
-        next_ok = after_open == n or text[after_open] in " \t\n"
-        if not (prev_ok and next_ok):
-            parts.append(text[pos:after_open])
-            pos = after_open
-            continue
-        parts.append(text[pos:idx])
-        scan = after_open
-        closed = False
-        while scan < n:
-            cidx = text.find("$)", scan)
-            if cidx == -1:
-                pos = n
-                closed = True
-                break
-            c_prev_ok = cidx == after_open or text[cidx - 1] in " \t\n"
-            c_after = cidx + 2
-            c_next_ok = c_after == n or text[c_after] in " \t\n"
-            if c_prev_ok and c_next_ok:
-                parts.append("\n")
-                pos = c_after
-                closed = True
-                break
-            scan = c_after
-        if not closed:
-            pos = n
-    return "".join(parts)
+def _is_metamath(body: str) -> bool:
+    """True iff ``body[:_SNIFF_SCAN_CHARS]`` opens as a valid Metamath token stream."""
+    toks = body[:_SNIFF_SCAN_CHARS].split()
+    if not toks:
+        return False
+    i, n = 0, len(toks)
+    saw_comment = False
+    while i < n and toks[i] == "$(":
+        saw_comment = True
+        i += 1
+        while i < n and toks[i] != "$)":
+            i += 1
+        if i >= n:
+            return True  # leading Metamath comment spans entire scan window
+        i += 1
+    if i >= n:
+        return saw_comment
+    first = toks[i]
+    if first in ("$c", "$v", "$d", "${", "$["):
+        return saw_comment or any(t in ("$.", "$]", "${", "$}") for t in toks[i + 1 :])
+    if i + 1 < n and toks[i + 1] in ("$f", "$e", "$a", "$p") and all(c.isalnum() or c in "_-." for c in first):
+        return any(t == "$." for t in toks[i + 2 :])
+    return False
 
 
 def _is_debian_symbols(head: str) -> bool:
@@ -2960,6 +2926,8 @@ def _is_debian_symbols(head: str) -> bool:
 def _sniff_colliding_suffix(suf: str, body: str) -> tuple[int, str] | None:
     """Content-sniff colliding file extensions using bounded raw + comment-skipped prefixes."""
     default_hit = (_SUFFIX_RANK[suf], SUFFIX_DISPATCH[suf])
+    if suf == ".mm":
+        return None if (_is_freemind_xml(body) or _is_metamath(body)) else default_hit
     raw_head = body[:_SNIFF_PREFIX_CHARS].replace("\r\n", "\n").replace("\r", "\n")
     code_head = _extract_code_head(body, suf)
     if suf == ".prt":
@@ -2974,16 +2942,6 @@ def _sniff_colliding_suffix(suf: str, body: str) -> tuple[int, str] | None:
         return None
     if suf == ".list":
         return default_hit if _APT_LIST_RX.search(code_head) else None
-    if suf == ".mm":
-        if _is_freemind_xml(body):
-            return None
-        stripped_mm = raw_head.lstrip(" \t\n")
-        if stripped_mm.startswith("$(") and (len(stripped_mm) == 2 or stripped_mm[2] in " \t\n"):
-            return None
-        mm_head = _CPP_LINE_TAIL_RX.sub("", code_head)
-        if _is_metamath(mm_head) and not _OBJCPP_RX.search(_strip_metamath_comments(mm_head)):
-            return None
-        return default_hit
     if suf == ".epd":
         return None if (_CHESS_EPD_RX.search(raw_head) or _CHESS_EPD_RX.search(code_head)) else default_hit
     if suf == ".sdf":

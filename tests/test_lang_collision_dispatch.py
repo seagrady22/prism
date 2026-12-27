@@ -91,9 +91,11 @@ def test_collision_05_mm_objcpp_vs_metamath_and_freemind():
     assert resolve_extractor_name("mm_inc.mm", metamath_with_include_comment) is None
     assert resolve_extractor_name("x.mm", metamath_after_decl_include) is None
     assert resolve_extractor_name("mid.mm", metamath_midline_include) is None
-    # #165 #1 & #169 #1: ObjC++ with `// $(` / `// $)` comments around `#include` stays ObjC++
+    # #165 #1, #169 #1, #172: ObjC++ with `// $(` / `// $)` stays ObjC++, while Metamath `$c // $.` returns None
     assert resolve_extractor_name("a.mm", "int x; // $(\n// $)\n#include <vector>\n") == "extract_objcpp_skeleton"
     assert resolve_extractor_name("b.mm", "// $(\n#include <vector>\n// $)\n") == "extract_objcpp_skeleton"
+    assert resolve_extractor_name("c.mm", "int x;// $(\n#include <vector>\nint y;// $)\n") == "extract_objcpp_skeleton"
+    assert resolve_extractor_name("slash.mm", "$c // $.\n") is None
 
 
 def test_collision_06_epd_musescore_metafont_vs_chess_fen_epd():
