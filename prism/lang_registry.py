@@ -2929,7 +2929,12 @@ def _sniff_colliding_suffix(suf: str, body: str) -> tuple[int, str] | None:
     if suf == ".list":
         return default_hit if _APT_LIST_RX.search(code_head) else None
     if suf == ".mm":
-        if not _OBJCPP_RX.search(code_head) and (_is_freemind_xml(body) or _is_metamath(raw_head)):
+        if _is_freemind_xml(body):
+            return None
+        stripped_mm = raw_head.lstrip(" \t\n")
+        if stripped_mm.startswith("$(") and (len(stripped_mm) == 2 or stripped_mm[2] in " \t\n"):
+            return None
+        if not _OBJCPP_RX.search(code_head) and _is_metamath(raw_head):
             return None
         return default_hit
     if suf == ".epd":

@@ -75,6 +75,8 @@ def test_collision_05_mm_objcpp_vs_metamath_and_freemind():
     freemind_xml = '<?xml version="1.0" encoding="UTF-8"?>\n<map version="1.0.1"><node TEXT="Root"/></map>\n'
     freemind_map = '<map version="0.9.0">\n  <node TEXT="Mindmap"/>\n</map>\n'
     freemind_commented = '<!-- header -->\n<map version="1.0.1"><node TEXT="root"/></map>\n'
+    freemind_with_include_comment = '<!--\n#include <stdio.h>\n-->\n<map version="1.0.1"/>\n'
+    metamath_with_include_comment = "$( Note:\n#include <stdio.h>\n$)\n$c a $.\n"
     assert resolve_extractor_name("View.mm", objcpp) == "extract_objcpp_skeleton"
     assert resolve_extractor_name("View.mm", plain_cpp_mm) == "extract_objcpp_skeleton"
     assert resolve_extractor_name("demo0.mm", metamath_hdr) is None
@@ -83,6 +85,8 @@ def test_collision_05_mm_objcpp_vs_metamath_and_freemind():
     assert resolve_extractor_name("notes.mm", freemind_xml) is None
     assert resolve_extractor_name("outline.mm", freemind_map) is None
     assert resolve_extractor_name("mind.mm", freemind_commented) is None
+    assert resolve_extractor_name("mind_inc.mm", freemind_with_include_comment) is None
+    assert resolve_extractor_name("mm_inc.mm", metamath_with_include_comment) is None
 
 
 def test_collision_06_epd_musescore_metafont_vs_chess_fen_epd():
@@ -112,6 +116,16 @@ def test_collision_07_sdf_vlsi_vs_pubchem_mdl_molfile():
     assert any("sdf_prop:FORMULA" in e.event_id for e in wevs)
     assert any("sdf_prop:ID" in e.event_id for e in wevs)
     assert not any("xyz:" in e.event_id for e in wevs)
+
+    # #161 #2: Multi-record SDF emits molecule titles for every record separated by $$$$
+    multi_sdf = (
+        "Water\n  RDKit\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"
+        "Methane\n  RDKit\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"
+    )
+    mevs = extract_skeleton(multi_sdf, "multi.sdf")
+    assert any("mol:Water" in e.event_id for e in mevs)
+    assert any("mol:Methane" in e.event_id for e in mevs)
+    assert not any("xyz:" in e.event_id for e in mevs)
 
 
 def test_collision_08_09_10_spice_net_lib_ckt_vs_native():
@@ -250,6 +264,7 @@ def test_ac_files_route_to_contract_band_without_breaking_tests_or_sql():
     assert infer_se_band("configure.ac", signature="AC_INIT([foo], [1.0])") == "DEVOPS"
     assert infer_se_band("sub/configure.ac") == "DEVOPS"
     assert infer_se_band("router/configure.ac") == "DEVOPS"
+    assert infer_se_band("tests/configure.ac") == "DEVOPS"
     assert infer_se_band("macros.ac", signature="AC_DEFUN([MY_MACRO], [ok])") == "MODEL"
     assert infer_se_band("macros.ac", signature="m4_define([FOO], [1])") == "MODEL"
     # Prism .ac laws mentioning "dataclass" stay CONTRACT (protected by fixed=True)

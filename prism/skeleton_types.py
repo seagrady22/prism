@@ -244,6 +244,8 @@ def _infer_se_band_by_path(path: str) -> tuple[str, bool]:
     if low.endswith(".sql"):
         return ("TYPES", True)
     name = parts[-1]
+    if name == "configure.ac":
+        return ("DEVOPS", True)
     is_test = (
         name in ("tests.py", "test.py", "conftest.py")
         or name.startswith("test_")
@@ -255,8 +257,6 @@ def _infer_se_band_by_path(path: str) -> tuple[str, bool]:
     )
     if is_test:
         return ("INTEGRATION" if _path_has(words, ("e2e", "smoke", "integration")) else "UNIT", True)
-    if name == "configure.ac":
-        return ("DEVOPS", True)
     if low.endswith(".ac"):
         return ("CONTRACT", True)
     dirs = set(parts[:-1])

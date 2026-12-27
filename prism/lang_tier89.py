@@ -237,11 +237,18 @@ def extract_fasta_bed_xyz_mol_skeleton(source: str, path: str, *, band: str | No
                     anchors.append((idx + 1, "const", f"chr:{re.sub(r'[^A-Za-z0-9_]', '_', ch)[:24]}", st))
                     last_chr = ch
     elif ext in (".mol", ".sdf"):
+        record_start = True
         for idx, ln in enumerate(lines):
             st = ln.strip()
-            if idx == 0 and st:
-                anchors.append((1, "class", f"mol:{re.sub(r'[^A-Za-z0-9_]', '_', st)[:24] or 'hdr'}", st))
-            elif "V2000" in st or "V3000" in st or st.startswith("M  "):
+            if ext == ".sdf" and st == "$$$$":
+                record_start = True
+                continue
+            if record_start:
+                record_start = False
+                if st:
+                    anchors.append((idx + 1, "class", f"mol:{re.sub(r'[^A-Za-z0-9_]', '_', st)[:24] or 'hdr'}", st))
+                continue
+            if "V2000" in st or "V3000" in st or st.startswith("M  "):
                 anchors.append((idx + 1, "const", f"mol_blk:L{idx+1}", st))
             elif ext == ".sdf" and st.startswith(">"):
                 after = st[1:].lstrip(" \t")
