@@ -1120,12 +1120,14 @@ def _demote_compressed_to_budget(
     peak_rel = max(rel_sym, default=0.0)
     gate_thresh = min(0.18, 0.25 * peak_rel) if peak_rel > 0.0 else 0.0
 
-    # Pass 1A: Demote below-gate unpinned full -> stub first
+    # Pass 1A: Demote below-gate unpinned full -> stub first (skip when stub is not cheaper than full)
     low_full = [
         i for i, ce in enumerate(items)
         if ce.mode == "full" and orig_reason[i] not in _protected_reasons and rel_sym[i] <= gate_thresh
     ]
     for idx in _drop_order(low_full):
+        if _compact_entry_tokens(items[idx].event, "stub") >= est_tokens[idx]:
+            continue
         _set_mode(idx, "stub")
         fitted = _fits(items)
         if fitted is not None:
@@ -1145,17 +1147,26 @@ def _demote_compressed_to_budget(
             key=lambda i: (-items[i].event.full_tokens, orig_pri[i]),
         )
         for idx in oversized_full:
+            if _compact_entry_tokens(items[idx].event, "stub") >= est_tokens[idx]:
+                continue
             _set_mode(idx, "stub")
             fitted = _fits(items)
             if fitted is not None:
                 return fitted, [], False
 
-    # Pass 2A: Demote below-gate unpinned stub -> addr (non-substantive first, preserving callable stubs longer)
+    # Pass 2A: Demote below-gate unpinned stub (or full whose stub>=full) -> addr
     unmatched_stubs = [
         i for i, ce in enumerate(items)
-        if ce.mode == "stub" and orig_reason[i] not in _protected_reasons and rel_sym[i] <= gate_thresh
+        if (
+            ce.mode == "stub"
+            or (ce.mode == "full" and _compact_entry_tokens(ce.event, "stub") >= est_tokens[i])
+        )
+        and orig_reason[i] not in _protected_reasons
+        and rel_sym[i] <= gate_thresh
     ]
     for idx in _drop_order(unmatched_stubs):
+        if _compact_entry_tokens(items[idx].event, "addr") >= est_tokens[idx]:
+            continue
         _set_mode(idx, "addr")
         fitted = _fits(items)
         if fitted is not None:
@@ -1190,6 +1201,8 @@ def _demote_compressed_to_budget(
         if keep_flags[i] and ce.mode == "full" and orig_reason[i] != "sidechain_key"
     ]
     for idx in _drop_order(rem_full):
+        if _compact_entry_tokens(items[idx].event, "stub") >= est_tokens[idx]:
+            continue
         _set_mode(idx, "stub")
         kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
         fitted = _fits(kept)
@@ -1219,12 +1232,19 @@ def _demote_compressed_to_budget(
             omitted_ids = [items[k].event.event_id for k in range(len(items)) if not keep_flags[k]]
             return fitted, omitted_ids, True
 
-    # Pass 2D: Demote remaining non-key stub -> addr (keep fm_modulator at stub so collapse_gaps never hides primary anchors)
+    # Pass 2D: Demote remaining non-key stub (or full whose stub>=full) -> addr
     rem_stubs = [
         i for i, ce in enumerate(items)
-        if keep_flags[i] and ce.mode == "stub" and orig_reason[i] not in ("sidechain_key", "fm_modulator")
+        if keep_flags[i]
+        and (
+            ce.mode == "stub"
+            or (ce.mode == "full" and _compact_entry_tokens(ce.event, "stub") >= est_tokens[i])
+        )
+        and orig_reason[i] not in ("sidechain_key", "fm_modulator")
     ]
     for idx in _drop_order(rem_stubs):
+        if _compact_entry_tokens(items[idx].event, "addr") >= est_tokens[idx]:
+            continue
         _set_mode(idx, "addr")
         kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
         fitted = _fits(kept)
@@ -2762,6 +2782,7 @@ class PrismMCPServer:
         use_verbatim_on_bloat = (
             (not blind_mode)
             and (not raw_keys)
+            and (not task.strip())
             and (not comp.sidechain_active)
             and (band_gains is None)
             and (not truncated)

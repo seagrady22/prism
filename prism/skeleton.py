@@ -3182,10 +3182,12 @@ def render_skeleton(
     `# [-{n_lines}L: L{s}-L{e}, {count} elided]`. Without `all_events_by_path`, contiguous runs of
     two or more `addr` entries collapse into markers.
 
-    `verbatim_on_bloat` (opt-in, off by default): when `not blind` and `not compressed.sidechain_active`,
-    if the rendered skeleton would use more tokens (or equal tokens with more UTF-8 bytes) than the
-    raw source(s), emit the raw source verbatim (clean raw text for a single file; minimal `## path`
-    sections for multiple files) so effective compression never drops below `1.00x`.
+    `verbatim_on_bloat` (opt-in, off by default): when `not blind`, `not compressed.sidechain_active`,
+    `not position_independent`, no focused/task-pinned entries are present, and no events in
+    `all_events_by_path` were omitted, compares the rendered skeleton against raw source(s):
+    for a single file, emits clean raw source with zero wrapper (guaranteeing a `>= 1.00x` floor);
+    for multiple files, emits `## path` sections preserving trailing newlines only when strictly
+    cheaper (by tokens, or UTF-8 bytes on a tie) than the rendered skeleton.
     """
     if blind:
         from prism.blind_prime import render_blind_skeleton
@@ -3272,19 +3274,43 @@ def render_skeleton(
         if counted == shown:
             break
         shown = counted
-    if verbatim_on_bloat and not compressed.sidechain_active and paths and all(p in sources_by_path for p in paths):
-        raw_sources = [sources_by_path[p] for p in paths]
-        if any(s for s in raw_sources):
-            if len(paths) == 1:
-                verbatim = raw_sources[0]
-            else:
-                verbatim = "\n\n".join(f"## {p}\n{sources_by_path[p].rstrip(chr(13) + chr(10))}" for p in paths) + "\n"
-            verbatim_tok = estimate_tokens(verbatim)
-            rendered_tok = estimate_tokens(text)
-            if rendered_tok > verbatim_tok or (
-                rendered_tok == verbatim_tok and len(text.encode("utf-8")) > len(verbatim.encode("utf-8"))
-            ):
-                return verbatim
+    if (
+        verbatim_on_bloat
+        and not compressed.sidechain_active
+        and not position_independent
+        and compressed.events
+        and all(ce.reason in ("multiband_fit", "multiband_limit", "full_cheaper_than_stub") for ce in compressed.events)
+    ):
+        comp_paths = dict.fromkeys(ce.event.path for ce in compressed.events)
+        if set(paths) == set(comp_paths) and all(p in sources_by_path for p in comp_paths):
+            complete_events = True
+            if all_events_by_path is not None:
+                kept_ids = {ce.event.event_id for ce in compressed.events}
+                for raw_evs in all_events_by_path.values():
+                    for raw_ev in raw_evs:
+                        ev_id = raw_ev.event.event_id if isinstance(raw_ev, CompressedEvent) else raw_ev.event_id
+                        if ev_id not in kept_ids:
+                            complete_events = False
+                            break
+                    if not complete_events:
+                        break
+            if complete_events:
+                raw_sources = [sources_by_path[p] for p in comp_paths]
+                if any(s for s in raw_sources):
+                    if len(comp_paths) == 1:
+                        verbatim = raw_sources[0]
+                    else:
+                        verbatim = "\n".join(
+                            f"## {p}\n{sources_by_path[p]}"
+                            + ("" if sources_by_path[p].endswith(("\n", "\r")) else "\n")
+                            for p in comp_paths
+                        )
+                    verbatim_tok = estimate_tokens(verbatim)
+                    rendered_tok = estimate_tokens(text)
+                    if rendered_tok > verbatim_tok or (
+                        rendered_tok == verbatim_tok and len(text.encode("utf-8")) > len(verbatim.encode("utf-8"))
+                    ):
+                        return verbatim
     return text
 
 

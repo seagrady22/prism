@@ -196,6 +196,125 @@ def test_level2_verbatim_on_bloat_guards_sidechain_blind_missing_and_multifile()
     assert estimate_tokens(nb_ab) < estimate_tokens(leg_ab)
 
 
+def test_slice4bii_round2_regressions(tmp_path: Path):
+    from prism.mcp_server import _demote_compressed_to_budget
+    from prism.skeleton import CompressedEvent, CompressedSkeleton
+
+    # #183 #1: verbatim_on_bloat MUST NOT restore deliberately omitted events/paths
+    src_a = "x = 1\n"
+    evs_a = extract_skeleton(src_a, "a.py")
+    empty_comp = CompressedSkeleton(
+        events=(),
+        raw_total_tokens=estimate_tokens(src_a),
+        compressed_total_tokens=0,
+        compression_ratio=1.0,
+        per_band_raw={},
+        per_band_compressed={},
+        sidechain_active=False,
+    )
+    omitted_out = render_skeleton(
+        empty_comp,
+        {"a.py": src_a},
+        collapse_gaps=True,
+        all_events_by_path={"a.py": evs_a},
+        verbatim_on_bloat=True,
+    )
+    assert omitted_out.startswith("# PRISM SKELETON:")
+    assert "elided]" in omitted_out
+
+    two_src = "def keep_fn():\n    return 1\n\ndef drop_fn():\n    return 2\n"
+    two_evs = extract_skeleton(two_src, "two.py")
+    assert len(two_evs) == 2
+    sub_comp = compress_skeleton([two_evs[0]])
+    sub_out = render_skeleton(
+        sub_comp,
+        {"two.py": two_src},
+        collapse_gaps=True,
+        all_events_by_path={"two.py": two_evs},
+        verbatim_on_bloat=True,
+    )
+    assert sub_out.startswith("# PRISM SKELETON:")
+    assert "def drop_fn" not in sub_out
+    # Also when collapse_gaps=False and an entire sibling path in all_events_by_path was omitted
+    sib_src = "y = 2\n"
+    sib_evs = extract_skeleton(sib_src, "sib.py")
+    sib_out = render_skeleton(
+        compress_skeleton(evs_a),
+        {"a.py": src_a, "sib.py": sib_src},
+        collapse_gaps=False,
+        all_events_by_path={"a.py": evs_a, "sib.py": sib_evs},
+        verbatim_on_bloat=True,
+    )
+    assert sib_out.startswith("# PRISM SKELETON:")
+
+    # #183 #2: _demote_compressed_to_budget never demotes full_cheaper_than_stub -> more-expensive stub
+    cheap_full_ev = _make_synthetic_event(
+        "m.py::tiny_fn",
+        path="m.py",
+        signature="def tiny_fn(very_long_param_one, very_long_param_two, very_long_param_three) -> int",
+        full_tokens=8,
+        stub_tokens=24,
+        addr_tokens=5,
+        raw_tokens=8,
+    )
+    big_ev = _make_synthetic_event(
+        "m.py::big_fn",
+        path="m.py",
+        start_line=2,
+        end_line=25,
+        signature="def big_fn():",
+        full_tokens=120,
+        stub_tokens=10,
+        addr_tokens=6,
+        raw_tokens=120,
+    )
+    src_m = "def tiny_fn(): return 1\n" + ("def big_fn():\n" + "    x = 1\n" * 23)
+    comp_dem = CompressedSkeleton(
+        events=(
+            CompressedEvent(cheap_full_ev, "full", 8, "full_cheaper_than_stub"),
+            CompressedEvent(big_ev, "full", 120, "multiband_fit"),
+        ),
+        raw_total_tokens=128,
+        compressed_total_tokens=128,
+        compression_ratio=1.0,
+        per_band_raw={"MODEL": 128},
+        per_band_compressed={"MODEL": 128},
+        sidechain_active=False,
+    )
+    demoted, _, _ = _demote_compressed_to_budget(comp_dem, {"m.py": src_m}, max_tokens=45)
+    tiny_ce = next((ce for ce in demoted.events if ce.event.event_id == "m.py::tiny_fn"), None)
+    assert tiny_ce is None or tiny_ce.mode != "stub"
+
+    # #183 #3: Active task / focus disables verbatim_on_bloat in both render_skeleton & tool_prism_skeleton
+    focused_src = "def target_calc(x):\n    return x + 1\n\ndef unrelated_other(y):\n    return y * 2\n"
+    f_evs = extract_skeleton(focused_src, "f.py")
+    f_comp_task = compress_skeleton(f_evs, task="target_calc")
+    assert render_skeleton(f_comp_task, {"f.py": focused_src}, verbatim_on_bloat=True).startswith("# PRISM SKELETON:")
+    f_comp_focus = compress_skeleton(f_evs, focus_ids=("f.py::target_calc",))
+    assert render_skeleton(f_comp_focus, {"f.py": focused_src}, verbatim_on_bloat=True).startswith("# PRISM SKELETON:")
+
+    repo = tmp_path / "repo_task"
+    repo.mkdir()
+    (repo / "f.py").write_text(focused_src, encoding="utf-8")
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    sk_task = srv.tool_prism_skeleton({"paths": ["f.py"], "task": "target_calc", "passthrough_below_tokens": 0})
+    assert sk_task["skeleton"].startswith("# PRISM SKELETON:")
+
+    # #183 #4: position_independent=True disables verbatim_on_bloat even for direct render_skeleton callers
+    tiny_src = "class ParseException(Exception):\n    pass\n"
+    t_comp = compress_skeleton(extract_skeleton(tiny_src, "exc.py"))
+    pi_out = render_skeleton(t_comp, {"exc.py": tiny_src}, position_independent=True, verbatim_on_bloat=True)
+    assert pi_out.startswith("# PRISM SKELETON:")
+
+    # #183 #5: multi-file verbatim preserves exact trailing newlines per file
+    src_nl_a = "x = 1\n\n"
+    src_nl_b = "y = 2\n"
+    evs_nl = extract_skeleton(src_nl_a, "a.py") + extract_skeleton(src_nl_b, "b.py")
+    comp_nl = compress_skeleton(evs_nl)
+    nb_nl = render_skeleton(comp_nl, {"a.py": src_nl_a, "b.py": src_nl_b}, verbatim_on_bloat=True)
+    assert "## a.py\nx = 1\n\n\n## b.py\ny = 2\n" == nb_nl
+
+
 # ---------------------------------------------------------------------------
 # 3. MCP tool_prism_skeleton Integration & CLM-02 Default Budget Guard
 # ---------------------------------------------------------------------------
