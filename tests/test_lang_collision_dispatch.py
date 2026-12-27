@@ -77,6 +77,8 @@ def test_collision_05_mm_objcpp_vs_metamath_and_freemind():
     freemind_commented = '<!-- header -->\n<map version="1.0.1"><node TEXT="root"/></map>\n'
     freemind_with_include_comment = '<!--\n#include <stdio.h>\n-->\n<map version="1.0.1"/>\n'
     metamath_with_include_comment = "$( Note:\n#include <stdio.h>\n$)\n$c a $.\n"
+    metamath_after_decl_include = "$c x $.\n$(\n#include <x>\n$)\n"
+    metamath_midline_include = "$c x $. $(\n#include <x>\n$)\n"
     assert resolve_extractor_name("View.mm", objcpp) == "extract_objcpp_skeleton"
     assert resolve_extractor_name("View.mm", plain_cpp_mm) == "extract_objcpp_skeleton"
     assert resolve_extractor_name("demo0.mm", metamath_hdr) is None
@@ -87,6 +89,8 @@ def test_collision_05_mm_objcpp_vs_metamath_and_freemind():
     assert resolve_extractor_name("mind.mm", freemind_commented) is None
     assert resolve_extractor_name("mind_inc.mm", freemind_with_include_comment) is None
     assert resolve_extractor_name("mm_inc.mm", metamath_with_include_comment) is None
+    assert resolve_extractor_name("x.mm", metamath_after_decl_include) is None
+    assert resolve_extractor_name("mid.mm", metamath_midline_include) is None
 
 
 def test_collision_06_epd_musescore_metafont_vs_chess_fen_epd():
@@ -126,6 +130,15 @@ def test_collision_07_sdf_vlsi_vs_pubchem_mdl_molfile():
     assert any("mol:Water" in e.event_id for e in mevs)
     assert any("mol:Methane" in e.event_id for e in mevs)
     assert not any("xyz:" in e.event_id for e in mevs)
+
+    # #163 #2: MDL .sdf titled "(CELL) assay" or "(CELL assay)" routes to MDL mol (never VLSI SDF)
+    mdl_cell_title = "(CELL) assay\n  RDKit\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"
+    mdl_cell_space = "(CELL assay)\n  RDKit\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"
+    assert resolve_extractor_name("cell_assay.sdf", mdl_cell_title) == "extract_fasta_bed_xyz_mol_skeleton"
+    assert resolve_extractor_name("cell_space.sdf", mdl_cell_space) == "extract_fasta_bed_xyz_mol_skeleton"
+    cevs = extract_skeleton(mdl_cell_title, "cell_assay.sdf")
+    assert any("mol:_CELL__assay" in e.event_id for e in cevs) and any("mol_blk:L4" in e.event_id for e in cevs)
+    assert not any("xyz:" in e.event_id for e in cevs)
 
 
 def test_collision_08_09_10_spice_net_lib_ckt_vs_native():

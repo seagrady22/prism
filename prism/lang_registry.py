@@ -2724,9 +2724,10 @@ _CHESS_EPD_RX = re.compile(
     re.M,
 )
 _VLSI_SDF_RX = re.compile(
-    r"^[ \t]*\([ \t]*(?:DELAYFILE|SDFVERSION|DESIGN|CELL|TIMINGCHECK|IOPATH)\b",
+    r"^[ \t]*\([ \t]*(?:DELAYFILE|SDFVERSION|DESIGN|CELL|TIMINGCHECK|IOPATH)(?:[ \t]+[^)\n]|[ \t]*$)",
     re.M,
 )
+_MDL_CTAB_COUNTS_RX = re.compile(r"^[ \t]*\d{1,6}(?:[ \t]+\d{1,6})?[^\n]{0,80}\bV[23]000\b")
 _MDL_SDF_RX = re.compile(
     r"(?:^[ \t]*\d{1,6}(?:[ \t]+\d{1,6})?[^\n]{0,80}\bV[23]000\b|^[ \t]*M  (?:END|V30)\b|^\$\$\$\$[ \t]*$|^>[ \t]*<[^>\n]+>)",
     re.M,
@@ -2888,6 +2889,46 @@ def _is_metamath(head: str) -> bool:
     return len(_MM_STMT_RX.findall(head)) >= 2
 
 
+def _strip_metamath_comments(text: str) -> str:
+    """Strip whitespace-delimited Metamath ``$( ... $)`` comments in O(N)."""
+    parts: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        idx = text.find("$(", pos)
+        if idx == -1:
+            parts.append(text[pos:])
+            break
+        prev_ok = idx == 0 or text[idx - 1] in " \t\n"
+        after_open = idx + 2
+        next_ok = after_open == n or text[after_open] in " \t\n"
+        if not (prev_ok and next_ok):
+            parts.append(text[pos:after_open])
+            pos = after_open
+            continue
+        parts.append(text[pos:idx])
+        scan = after_open
+        closed = False
+        while scan < n:
+            cidx = text.find("$)", scan)
+            if cidx == -1:
+                pos = n
+                closed = True
+                break
+            c_prev_ok = cidx == after_open or text[cidx - 1] in " \t\n"
+            c_after = cidx + 2
+            c_next_ok = c_after == n or text[c_after] in " \t\n"
+            if c_prev_ok and c_next_ok:
+                parts.append("\n")
+                pos = c_after
+                closed = True
+                break
+            scan = c_after
+        if not closed:
+            pos = n
+    return "".join(parts)
+
+
 def _is_debian_symbols(head: str) -> bool:
     for line in head.split("\n"):
         st = line.strip()
@@ -2934,13 +2975,16 @@ def _sniff_colliding_suffix(suf: str, body: str) -> tuple[int, str] | None:
         stripped_mm = raw_head.lstrip(" \t\n")
         if stripped_mm.startswith("$(") and (len(stripped_mm) == 2 or stripped_mm[2] in " \t\n"):
             return None
-        if not _OBJCPP_RX.search(code_head) and _is_metamath(raw_head):
+        if _is_metamath(raw_head) and not _OBJCPP_RX.search(_strip_metamath_comments(code_head)):
             return None
         return default_hit
     if suf == ".epd":
         return None if (_CHESS_EPD_RX.search(raw_head) or _CHESS_EPD_RX.search(code_head)) else default_hit
     if suf == ".sdf":
-        if not _VLSI_SDF_RX.search(code_head) and (_MDL_SDF_RX.search(raw_head) or _MDL_SDF_RX.search(code_head)):
+        raw_lines = raw_head.split("\n", 4)
+        has_mdl_header = len(raw_lines) >= 4 and bool(_MDL_CTAB_COUNTS_RX.match(raw_lines[3]))
+        vlsi_target = raw_lines[3] + ("\n" + raw_lines[4] if len(raw_lines) > 4 else "") if has_mdl_header else code_head
+        if not _VLSI_SDF_RX.search(vlsi_target) and (has_mdl_header or _MDL_SDF_RX.search(raw_head) or _MDL_SDF_RX.search(code_head)):
             return (_SUFFIX_RANK[".mol"], "extract_fasta_bed_xyz_mol_skeleton")
         return default_hit
     if suf == ".net":
