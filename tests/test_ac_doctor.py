@@ -646,20 +646,46 @@ def test_axis_sensitivity_large_partial_outputs_no_cross_keyset_blindspot():
     assert sens["x"]["flips"] == 35 * 35
     assert sens["x"]["inert"] is False
 
-    # Also: changing which outputs are observed (`{a}` vs `{a, b}`) is a real flip, not inert
+    # Partial observation where shared output `a` never changes value MUST report 0 flips (inert),
+    # never counting an unshared output key `b` as a fake flip.
     src2 = """\
-domain keyset_change
+domain partial_no_flip
+  law both_x
+    for x in [0, 1]
+    expect a = true
+  law extra_b
+    given x = 1
+    expect b = false
+"""
+    _, laws2 = parse(src2)
+    sens2 = axis_sensitivity(laws2)
+    assert sens2["x"]["pairs"] == 1 and sens2["x"]["flips"] == 0 and sens2["x"]["inert"] is True
+
+    # Disjoint partial outputs (`x=0 -> {a}`, `x=1 -> {b}`) share no output keys -> 0 pairs, 0 flips
+    src3 = """\
+domain disjoint_partial
   law zero
     given x = 0
     expect a = true
   law one
     given x = 1
-    expect a = true
     expect b = false
 """
-    _, laws2 = parse(src2)
-    sens2 = axis_sensitivity(laws2)
-    assert sens2["x"]["pairs"] == 1 and sens2["x"]["flips"] == 1 and sens2["x"]["inert"] is False
+    _, laws3 = parse(src3)
+    sens3 = axis_sensitivity(laws3)
+    assert sens3["x"]["pairs"] == 0 and sens3["x"]["flips"] == 0
+
+    # High-cardinality (>64 unique signatures) partial-output bucket still detects real flips cleanly
+    hi_vals_a = ", ".join(str(i) for i in range(70))
+    hi_vals_b = ", ".join(str(i) for i in range(35, 70))
+    src4 = (
+        "domain high_card_partial\n"
+        f"  law a_vals\n    for x in [{hi_vals_a}]\n    expect a = x\n"
+        f"  law b_vals\n    for x in [{hi_vals_b}]\n    expect b = x * 2\n"
+    )
+    _, laws4 = parse(src4)
+    sens4 = axis_sensitivity(laws4)
+    assert sens4["x"]["pairs"] > 0 and sens4["x"]["flips"] > 0 and sens4["x"]["inert"] is False
 
 
 def test_diagnose_where_before_for_two_pass_pinpoints_real_error():
@@ -867,4 +893,61 @@ def test_cli_diff_domain_on_added_or_removed_domain_and_module_entrypoint(tmp_pa
     assert proc.returncode == 0
     out_js = json.loads(proc.stdout)
     assert out_js["verdict"] == "PASS" and out_js["summary"]["domains"] == 2
+
+
+def test_round2_dhspl_regressions(tmp_path, capsys):
+    # #24 #1: `diff --domain target` must NOT parse/compile an unrelated broken sibling domain
+    broken_v1 = tmp_path / "broken_v1.ac"
+    broken_v2 = tmp_path / "broken_v2.ac"
+    broken_v1.write_text(
+        "domain target\n  law a\n    for x in [false, true]\n    for y in [false, true]\n    expect out = x and y\n"
+        "domain unrelated_broken\n  law no_expect\n    for z in [1, 2]\n",
+        encoding="utf-8",
+    )
+    broken_v2.write_text(
+        "domain target\n  law a\n    for x in [false, true]\n    for y in [false, true]\n    expect out = x or y\n"
+        "domain unrelated_broken\n  law also_broken\n    for z in [1, 2]\n",
+        encoding="utf-8",
+    )
+    assert cli.main(["diff", str(broken_v1), str(broken_v2), "--domain", "target", "--json"]) == 0
+    diff_js = json.loads(capsys.readouterr().out)
+    assert diff_js["old_domain"] == "target" and "out" in diff_js["formulas"]["changed"]
+
+    # #24 #3: Exact float token extraction preserves 9007199254740993.0 without float rounding
+    rep_bigf = diagnose_ac("domain d\nlaw a\n  for x in [1, 2]\n  expect y = 9007199254740993.0\n")
+    assert "9007199254740993" in rep_bigf["findings"][0]["fix"]
+    assert "9007199254740992" not in rep_bigf["findings"][0]["fix"]
+
+    # #24 #4: `in [...]` rewrite wrapped in outer parens for precedence safety
+    rep_in = diagnose_ac(
+        "domain d\nlaw a\n  for enabled in [false, true]\n  for x in [1, 2, 3]\n  expect ok = enabled and x in [1, 2]\n"
+    )
+    assert "(x == 1 or x == 2)" in rep_in["findings"][0]["fix"]
+
+    # #24 #5: `abs(x if flag else z)` parenthesizes complex IfExp arg in rewrite
+    rep_abs = diagnose_ac(
+        "domain d\nlaw a\n  for flag in [false, true]\n  for x in [-1, 1]\n  for z in [-2, 2]\n  expect y = abs(x if flag else z)\n"
+    )
+    assert "((x if flag else z) if (x if flag else z) >= 0" in rep_abs["findings"][0]["fix"]
+
+    # #24 #6: multi-`where` points to the actual non-Boolean `where` line (line 5, not line 4)
+    rep_w = diagnose_ac(
+        "domain d\nlaw a\n  for x in [1, 2]\n  where x > 0\n  where x + 1\n  expect y = x\n"
+    )
+    assert rep_w["findings"][0]["line"] == 5
+
+    # #24 #7: `_has_dead_ifexp_branch` detects dead branch inside `IfExp.test`
+    rep_dt = diagnose_ac(
+        "domain d\nlaw a\n  for x in [0, 1]\n  expect y = 0 if (x == 0 if x < 2 else false) else 0\n"
+        "law b\n  given x = 2\n  expect y = 1\n"
+    )
+    assert any(f["code"] == "CONSTANT_LAW" and f["law"] == "a" for f in rep_dt["findings"])
+
+    # #24 #8: `[0, 1]` hint mentions `!= 0` / `!= 1`
+    rep_01 = diagnose_ac(
+        "domain d\nlaw a\n  for flag in [0, 1]\n  for other in [false, true]\n  expect ok = (flag != 0) and other\n"
+    )
+    trap = [f for f in rep_01["findings"] if f["code"] == "DISCRETE_INT_TRAP"]
+    assert trap and "flag != 0" in trap[0]["fix"] and "flag != 1" in trap[0]["fix"]
+
 

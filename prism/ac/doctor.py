@@ -8,9 +8,11 @@ without altering core parser or compression semantics.
 from __future__ import annotations
 
 import ast
+from decimal import Decimal, InvalidOperation
 import difflib
 from fractions import Fraction
 import hashlib
+from itertools import islice, product
 import json
 import math
 import re
@@ -69,16 +71,32 @@ def _ac_literal(v) -> str:
     return json.dumps(v, ensure_ascii=False)
 
 
-def _float_to_rational_hint(val: float) -> str | None:
-    if not math.isfinite(val):
-        return None
+def _float_token_to_rational_hint(raw_token: str | None, fallback_val: float) -> tuple[str, str | None]:
+    """Convert an exact float source token (without binary-float rounding) to an `.ac` rational hint."""
+    tok = raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else str(fallback_val)
     try:
-        frac = Fraction(str(val))
-    except (ValueError, ZeroDivisionError):
-        return None
+        dec = Decimal(tok.replace("_", ""))
+    except (InvalidOperation, ValueError):
+        if not math.isfinite(fallback_val):
+            return tok, None
+        try:
+            dec = Decimal(str(fallback_val))
+        except InvalidOperation:
+            return tok, None
+    if not dec.is_finite():
+        return tok, None
+    exp = dec.as_tuple().exponent
+    if not isinstance(exp, int) or abs(exp) > 512:
+        return tok, None
+    try:
+        frac = Fraction(dec)
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return tok, None
+    if max(frac.numerator.bit_length(), frac.denominator.bit_length()) > 512:
+        return tok, None
     if frac.denominator == 1:
-        return str(frac.numerator)
-    return f"({frac.numerator}/{frac.denominator})"
+        return tok, str(frac.numerator)
+    return tok, f"({frac.numerator}/{frac.denominator})"
 
 
 def _strip_inline_comment(line: str) -> tuple[str, bool]:
@@ -175,15 +193,16 @@ def _inspect_expression_issue(
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and type(node.value) is float:
-            rat = _float_to_rational_hint(node.value)
+            raw_tok = ast.get_source_segment(code, node) if hasattr(ast, "get_source_segment") else None
+            disp, rat = _float_token_to_rational_hint(raw_tok, node.value)
             if rat is None:
                 return (
-                    f"Non-finite float literal `{node.value}` is not allowed in `.ac`.",
-                    "Replace with a finite integer or exact rational ratio (e.g. `1/2`), or model overflow as an explicit string/Boolean regime.",
+                    f"Non-finite or out-of-range float literal `{disp}` is not allowed in `.ac`.",
+                    "Replace with a finite integer or exact rational within the 512-bit `.ac` scalar limit, or model overflow as an explicit string/Boolean regime.",
                 )
             return (
-                f"Float literal `{node.value}` is not allowed in `.ac` (exact rationals only).",
-                f"Rewrite `{node.value}` as exact rational `{rat}` (or scale inputs to integers).",
+                f"Float literal `{disp}` is not allowed in `.ac` (exact rationals only).",
+                f"Rewrite `{disp}` as exact rational `{rat}` (or scale inputs to integers).",
             )
         if isinstance(node, ast.Constant) and (type(node.value) is bool or node.value is None):
             py_name = repr(node.value)
@@ -204,10 +223,10 @@ def _inspect_expression_issue(
                     elts = node.comparators[0].elts
                     if elts and hasattr(ast, "unparse"):
                         if len(elts) <= 8:
-                            rewrite = join_s.join(f"{lhs} {op_s} {ast.unparse(e)}" for e in elts)
+                            rewrite = "(" + join_s.join(f"{lhs} {op_s} {ast.unparse(e)}" for e in elts) + ")"
                         else:
                             head = join_s.join(f"{lhs} {op_s} {ast.unparse(e)}" for e in elts[:6])
-                            rewrite = f"{head}{join_s}... ({len(elts)} items total)"
+                            rewrite = f"({head}{join_s}... /* {len(elts)} items total */)"
                         return (
                             "Membership operator `in` / `not in` is unsupported in `.ac` expressions.",
                             f"Rewrite as explicit comparisons: `{rewrite}`.",
@@ -232,13 +251,18 @@ def _inspect_expression_issue(
                 )
         if isinstance(node, ast.Call):
             fn = node.func.id if isinstance(node.func, ast.Name) else "func"
+
+            def _fmt_arg(arg_node) -> str:
+                s = ast.unparse(arg_node)
+                return f"({s})" if isinstance(arg_node, (ast.IfExp, ast.BoolOp, ast.Compare)) else s
+
             if fn == "abs" and len(node.args) == 1 and hasattr(ast, "unparse"):
-                a = ast.unparse(node.args[0])
-                fix = f"Rewrite `abs({a})` as `({a} if {a} >= 0 else -({a}))`."
+                a = _fmt_arg(node.args[0])
+                fix = f"Rewrite `abs(...)` as `({a} if {a} >= 0 else -({a}))`."
             elif fn in ("min", "max") and len(node.args) == 2 and hasattr(ast, "unparse"):
-                a, b = ast.unparse(node.args[0]), ast.unparse(node.args[1])
+                a, b = _fmt_arg(node.args[0]), _fmt_arg(node.args[1])
                 cmp_op = "<=" if fn == "min" else ">="
-                fix = f"Rewrite `{fn}({a}, {b})` as `({a} if {a} {cmp_op} {b} else {b})`."
+                fix = f"Rewrite `{fn}(...)` as `({a} if {a} {cmp_op} {b} else {b})`."
             else:
                 fix = "`.ac` has no function calls; express the rule with arithmetic, comparisons, and `a if cond else b`."
             return (f"Function call `{fn}(...)` is unsupported in `.ac`.", fix)
@@ -722,9 +746,48 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
     fallback_line = _to_file_line(law_local_start)
     fix = "Check `.ac` expression rules: lowercase `true`/`false`/`null`, exact integers/rationals, `==`/`!=`/`<`/`<=`/`>`/`>=`, `and`/`or`/`not`, and `a if cond else b`."
     if "where needs a Boolean" in reason:
-        where_ln = next((ln for ln, st in body if st.startswith("where ")), None)
-        if where_ln is not None:
-            fallback_line = _to_file_line(where_ln)
+        where_clauses = [(ln, st[6:]) for ln, st in body if st.startswith("where ")]
+        offending_ln = where_clauses[0][0] if where_clauses else None
+        if len(where_clauses) > 1:
+            dims: dict[str, list] = {}
+            for _, st in body:
+                m_c = _CLAUSE_RE.match(st)
+                if not m_c:
+                    continue
+                op, key, _, rhs = m_c.groups()
+                try:
+                    n = ast.parse(rhs, mode="eval").body
+                    if op == "for" and isinstance(n, ast.List) and n.elts:
+                        dims[key] = [_syntax_value(e, {}) for e in n.elts]
+                    elif op == "given":
+                        dims[key] = [_syntax_value(n, {})]
+                except (SyntaxError, ValueError, ArithmeticError, TypeError):
+                    pass
+            sample_rows = (
+                [dict(zip(dims, vals)) for vals in islice(product(*dims.values()), 64)]
+                if dims
+                else [{}]
+            )
+            found = None
+            for w_ln, w_src in where_clauses:
+                try:
+                    w_node = ast.parse(w_src, mode="eval").body
+                except SyntaxError:
+                    continue
+                for srow in sample_rows:
+                    try:
+                        val = _syntax_value(w_node, srow)
+                    except (ValueError, ArithmeticError, TypeError):
+                        break
+                    if type(val) is not bool:
+                        found = w_ln
+                        break
+                if found is not None:
+                    break
+            if found is not None:
+                offending_ln = found
+        if offending_ln is not None:
+            fallback_line = _to_file_line(offending_ln)
         fix = "Ensure every `where` clause evaluates to a Boolean (`true`/`false`), e.g. `where x > 0`."
     elif "Boolean and numeric values cannot be compared" in reason:
         fix = "Compare Booleans only with `true`/`false` (`==`/`!=`) and numbers only with numbers."
@@ -756,6 +819,9 @@ def axis_sensitivity(laws) -> dict[str, dict]:
     def _out_sig(y: dict) -> tuple:
         return tuple((k, type(v).__name__, v) for k, v in sorted(y.items()))
 
+    def _same_val(a, b) -> bool:
+        return type(a) is type(b) and a == b
+
     # Check whether the entire domain is constant across all rows
     all_out_sigs = {_out_sig(y) for _, y in rows}
     domain_all_constant = len(all_out_sigs) <= 1
@@ -778,14 +844,63 @@ def axis_sensitivity(laws) -> dict[str, dict]:
             m = len(ys)
             if m < 2:
                 continue
-            counts: dict[tuple, int] = {}
-            for y in ys:
-                s = _out_sig(y)
-                counts[s] = counts.get(s, 0) + 1
-            total = m * (m - 1) // 2
-            same = sum(c * (c - 1) // 2 for c in counts.values())
-            pairs += total
-            flips += total - same
+            key_sets = {frozenset(y.keys()) for y in ys}
+            if len(key_sets) == 1:
+                counts: dict[tuple, int] = {}
+                for y in ys:
+                    s = _out_sig(y)
+                    counts[s] = counts.get(s, 0) + 1
+                total = m * (m - 1) // 2
+                same = sum(c * (c - 1) // 2 for c in counts.values())
+                pairs += total
+                flips += total - same
+            else:
+                # Partial observations: aggregate identical (keyset, sig) entries and compare
+                # strictly on shared output keys so missing keys never fabricate flips.
+                grouped: dict[tuple[frozenset, tuple], list] = {}
+                for y in ys:
+                    gkey = (frozenset(y.keys()), _out_sig(y))
+                    if gkey in grouped:
+                        grouped[gkey][2] += 1
+                    else:
+                        grouped[gkey] = [gkey[0], y, 1]
+                groups = list(grouped.values())
+                if len(groups) <= 64:
+                    for i, (ks_i, y_i, c_i) in enumerate(groups):
+                        if ks_i:
+                            pairs += c_i * (c_i - 1) // 2
+                        for j in range(i + 1, len(groups)):
+                            ks_j, y_j, c_j = groups[j]
+                            shared = ks_i & ks_j
+                            if not shared:
+                                continue
+                            w = c_i * c_j
+                            pairs += w
+                            if any(not _same_val(y_i[k], y_j[k]) for k in shared):
+                                flips += w
+                else:
+                    # High-cardinality partial bucket: O(m) per-output-key exact flip check.
+                    per_key: dict[str, dict[tuple, int]] = {}
+                    for y in ys:
+                        for k, v in y.items():
+                            vc = per_key.setdefault(k, {})
+                            vk = (type(v).__name__, v)
+                            vc[vk] = vc.get(vk, 0) + 1
+                    best_pairs = 0
+                    best_flips = 0
+                    for vc in per_key.values():
+                        mk = sum(vc.values())
+                        if mk < 2:
+                            continue
+                        tot_k = mk * (mk - 1) // 2
+                        same_k = sum(c * (c - 1) // 2 for c in vc.values())
+                        flips_k = tot_k - same_k
+                        if tot_k > best_pairs:
+                            best_pairs = tot_k
+                        if flips_k > best_flips:
+                            best_flips = flips_k
+                    pairs += best_pairs
+                    flips += min(best_flips, best_pairs)
 
         if pairs > 0:
             inert = (flips == 0)
@@ -864,6 +979,8 @@ def _has_dead_ifexp_branch(expr: ast.AST, active_xs: list[dict]) -> bool:
     if not active_xs:
         return False
     if isinstance(expr, ast.IfExp):
+        if _has_dead_ifexp_branch(expr.test, active_xs):
+            return True
         true_xs = []
         false_xs = []
         for x in active_xs:
@@ -1238,7 +1355,7 @@ def _lint_domain(
         if ints == [0, 1]:
             suggestion = (
                 f"Rewrite `for {axis} in [0, 1]` as `for {axis} in [false, true]` "
-                f"(and update `{axis} == 1` / `{axis} == 0` to `{axis}` / `not {axis}`) "
+                f"(and update `{axis} == 1`/`{axis} != 0` to `{axis}` and `{axis} == 0`/`{axis} != 1` to `not {axis}`) "
                 "to prevent phantom rational midpoint probes (`1/2`, `-1`, `2`)."
             )
         else:

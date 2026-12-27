@@ -210,6 +210,20 @@ def _load_source(path, base=None, revised=None, domain_filter=None):
     return _compile_domain_text(dsrc, base=base, revised=revised)
 
 
+def _load_optional_domain(path, domain_name):
+    """Extract and compile ONLY *domain_name* from *path* without compiling sibling domains."""
+    if path.is_dir():
+        dom, prog, laws, _ = _load_learned_dir(path)
+        if dom == domain_name:
+            return prog, laws, [dom]
+        return None, None, [dom]
+    doms = parse_domains(_read(path))
+    if domain_name in doms:
+        _, prog, laws = _compile_domain_text(doms[domain_name])
+        return prog, laws, list(doms)
+    return None, None, list(doms)
+
+
 def _load_source_entries(path, base=None, revised=None, domain_filter=None, *, prior_laws=None):
     """Return ``(entries, is_multi)`` where each entry is ``(domain, program, laws, source_text)``."""
     if path.is_dir():
@@ -495,18 +509,14 @@ def main(argv=None):
                             print()
                         _print_audit_text(payload)
         elif args.action == "diff":
-            old_entries, old_multi = _load_source_entries(args.source)
-            new_entries, new_multi = _load_source_entries(args.revised_source)
-            old_map = {dom: (prog, laws) for dom, prog, laws, _ in old_entries}
-            new_map = {dom: (prog, laws) for dom, prog, laws, _ in new_entries}
             if args.domain is not None:
                 d = args.domain
-                if d not in old_map and d not in new_map:
-                    avail = sorted(set(old_map) | set(new_map))
+                old_prog, old_laws, old_avail = _load_optional_domain(args.source, d)
+                new_prog, new_laws, new_avail = _load_optional_domain(args.revised_source, d)
+                if old_prog is None and new_prog is None:
+                    avail = sorted(set(old_avail) | set(new_avail))
                     raise ValueError(f"unknown domain {d!r} (available: {', '.join(avail)})")
-                if d in old_map and d in new_map:
-                    old_prog, old_laws = old_map[d]
-                    new_prog, new_laws = new_map[d]
+                if old_prog is not None and new_prog is not None:
                     rep = diff_releases(old_prog, old_laws, new_prog, new_laws, limit=args.limit)
                     payload = dict(old_domain=d, new_domain=d, **rep)
                     if args.json:
@@ -514,8 +524,8 @@ def main(argv=None):
                     else:
                         _print_diff_text(d, d, rep)
                 else:
-                    added_domains = [d] if d in new_map else []
-                    removed_domains = [d] if d in old_map else []
+                    added_domains = [d] if new_prog is not None else []
+                    removed_domains = [d] if old_prog is not None else []
                     if args.json:
                         _emit(dict(
                             multi_domain=True,
@@ -531,44 +541,49 @@ def main(argv=None):
                             print(f"  + domain {ad}")
                         for rd in removed_domains:
                             print(f"  - domain {rd}")
-            elif not old_multi and not new_multi:
-                old_dom, old_prog, old_laws, _ = old_entries[0]
-                new_dom, new_prog, new_laws, _ = new_entries[0]
-                rep = diff_releases(old_prog, old_laws, new_prog, new_laws, limit=args.limit)
-                payload = dict(old_domain=old_dom, new_domain=new_dom, **rep)
-                if args.json:
-                    _emit(payload)
-                else:
-                    _print_diff_text(old_dom, new_dom, rep)
             else:
-                added_domains = [d for d in new_map if d not in old_map]
-                removed_domains = [d for d in old_map if d not in new_map]
-                common_domains = [d for d in new_map if d in old_map]
-                dom_diffs = {}
-                for d in common_domains:
-                    old_prog, old_laws = old_map[d]
-                    new_prog, new_laws = new_map[d]
+                old_entries, old_multi = _load_source_entries(args.source)
+                new_entries, new_multi = _load_source_entries(args.revised_source)
+                if not old_multi and not new_multi:
+                    old_dom, old_prog, old_laws, _ = old_entries[0]
+                    new_dom, new_prog, new_laws, _ = new_entries[0]
                     rep = diff_releases(old_prog, old_laws, new_prog, new_laws, limit=args.limit)
-                    dom_diffs[d] = dict(old_domain=d, new_domain=d, **rep)
-                if args.json:
-                    _emit(dict(
-                        multi_domain=True,
-                        added_domains=added_domains,
-                        removed_domains=removed_domains,
-                        domains=dom_diffs,
-                    ))
+                    payload = dict(old_domain=old_dom, new_domain=new_dom, **rep)
+                    if args.json:
+                        _emit(payload)
+                    else:
+                        _print_diff_text(old_dom, new_dom, rep)
                 else:
-                    print(
-                        f"PRISM AC DIFF (multi-domain) | +{len(added_domains)} -{len(removed_domains)} "
-                        f"common={len(common_domains)}"
-                    )
-                    for d in added_domains:
-                        print(f"  + domain {d}")
-                    for d in removed_domains:
-                        print(f"  - domain {d}")
-                    for d, rep in dom_diffs.items():
-                        print()
-                        _print_diff_text(d, d, rep)
+                    old_map = {dom: (prog, laws) for dom, prog, laws, _ in old_entries}
+                    new_map = {dom: (prog, laws) for dom, prog, laws, _ in new_entries}
+                    added_domains = [d for d in new_map if d not in old_map]
+                    removed_domains = [d for d in old_map if d not in new_map]
+                    common_domains = [d for d in new_map if d in old_map]
+                    dom_diffs = {}
+                    for d in common_domains:
+                        old_prog, old_laws = old_map[d]
+                        new_prog, new_laws = new_map[d]
+                        rep = diff_releases(old_prog, old_laws, new_prog, new_laws, limit=args.limit)
+                        dom_diffs[d] = dict(old_domain=d, new_domain=d, **rep)
+                    if args.json:
+                        _emit(dict(
+                            multi_domain=True,
+                            added_domains=added_domains,
+                            removed_domains=removed_domains,
+                            domains=dom_diffs,
+                        ))
+                    else:
+                        print(
+                            f"PRISM AC DIFF (multi-domain) | +{len(added_domains)} -{len(removed_domains)} "
+                            f"common={len(common_domains)}"
+                        )
+                        for d in added_domains:
+                            print(f"  + domain {d}")
+                        for d in removed_domains:
+                            print(f"  - domain {d}")
+                        for d, rep in dom_diffs.items():
+                            print()
+                            _print_diff_text(d, d, rep)
         elif args.action == "codegen":
             from .codegen import _is_c_supported_rule, _is_supported_rule
 
