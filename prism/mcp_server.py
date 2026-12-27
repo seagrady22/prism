@@ -1016,6 +1016,7 @@ def _demote_compressed_to_budget(
         "multiband_fit": 1,
         "unmask_notch": 0,
         "deess_notch": 0,
+        "full_cheaper_than_stub": 0,
         "multiband_limit": 0,
         "sidechain_ducked": 0,
         "synergy_duck": 0,
@@ -2758,6 +2759,14 @@ class PrismMCPServer:
             position_independent=position_independent,
         )
 
+        use_verbatim_on_bloat = (
+            (not blind_mode)
+            and (not raw_keys)
+            and (not comp.sidechain_active)
+            and (band_gains is None)
+            and (not truncated)
+            and (not position_independent)
+        )
         rendered_skel = render_skeleton(
             comp,
             skel_sources,
@@ -2766,7 +2775,25 @@ class PrismMCPServer:
             blind=blind_mode,
             blind_path_order=blind_order_skel,
             call_edges=skel_directed_edges,
+            verbatim_on_bloat=use_verbatim_on_bloat,
         )
+        if use_verbatim_on_bloat and pt_text:
+            skel_paths = list(dict.fromkeys(ce.event.path for ce in comp.events))
+            if len(skel_paths) == 1 and skel_paths[0] in skel_sources and rendered_skel == skel_sources[skel_paths[0]]:
+                with_hdr = f"## {skel_paths[0]}\n{rendered_skel}"
+                if estimate_tokens(with_hdr) <= skel_budget:
+                    rendered_skel = with_hdr
+                else:
+                    rendered_skel = render_skeleton(
+                        comp,
+                        skel_sources,
+                        all_events_by_path=ev_by_skel_lbl_s,
+                        position_independent=position_independent,
+                        blind=blind_mode,
+                        blind_path_order=blind_order_skel,
+                        call_edges=skel_directed_edges,
+                        verbatim_on_bloat=False,
+                    )
         rendered = f"{rendered_skel.rstrip()}\n\n{pt_text}\n" if pt_text else rendered_skel
         skel_tokens = estimate_tokens(rendered)
         if skel_tokens > max_tokens:

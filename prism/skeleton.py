@@ -2420,7 +2420,16 @@ def compress_skeleton(
                 take(i, "full", "multiband_fit")
                 continue
         if rem >= ev.stub_tokens:
-            take(i, "stub", "multiband_limit")
+            if ev.full_tokens < ev.stub_tokens or (
+                ev.full_tokens == ev.stub_tokens
+                and not task_terms
+                and ev.kind not in ("imports", "const", "block")
+            ):
+                take(i, "full", "full_cheaper_than_stub")
+            else:
+                take(i, "stub", "multiband_limit")
+        elif ev.full_tokens < ev.stub_tokens and rem >= ev.full_tokens:
+            take(i, "full", "full_cheaper_than_stub")
         else:
             take(i, "addr", "multiband_limit")
 
@@ -3137,8 +3146,11 @@ def render_skeleton(
     radiation_badges: bool = False,
     call_edges: Mapping[str, Sequence[str]] | None = None,
     branch_guards: Mapping[str, Sequence[tuple[int, str]]] | None = None,
+    verbatim_on_bloat: bool = False,
 ) -> str:
-    """The skeleton as text. Its header gives the files' tokens and the tokens of this text.
+    """Render skeleton text (or verbatim source on bloat).
+
+    Header reports file tokens and rendered tokens unless `verbatim_on_bloat` emits raw source.
 
     `radiation_badges` appends boundary radiation badges to visible stub and addr lines
     when source is available. Blind rendering ignores this option.
@@ -3169,6 +3181,11 @@ def render_skeleton(
     contiguous run of truly dropped/omitted entries becomes one marker
     `# [-{n_lines}L: L{s}-L{e}, {count} elided]`. Without `all_events_by_path`, contiguous runs of
     two or more `addr` entries collapse into markers.
+
+    `verbatim_on_bloat` (opt-in, off by default): when `not blind` and `not compressed.sidechain_active`,
+    if the rendered skeleton would use more tokens (or equal tokens with more UTF-8 bytes) than the
+    raw source(s), emit the raw source verbatim (clean raw text for a single file; minimal `## path`
+    sections for multiple files) so effective compression never drops below `1.00x`.
     """
     if blind:
         from prism.blind_prime import render_blind_skeleton
@@ -3255,6 +3272,19 @@ def render_skeleton(
         if counted == shown:
             break
         shown = counted
+    if verbatim_on_bloat and not compressed.sidechain_active and paths and all(p in sources_by_path for p in paths):
+        raw_sources = [sources_by_path[p] for p in paths]
+        if any(s for s in raw_sources):
+            if len(paths) == 1:
+                verbatim = raw_sources[0]
+            else:
+                verbatim = "\n\n".join(f"## {p}\n{sources_by_path[p].rstrip(chr(13) + chr(10))}" for p in paths) + "\n"
+            verbatim_tok = estimate_tokens(verbatim)
+            rendered_tok = estimate_tokens(text)
+            if rendered_tok > verbatim_tok or (
+                rendered_tok == verbatim_tok and len(text.encode("utf-8")) > len(verbatim.encode("utf-8"))
+            ):
+                return verbatim
     return text
 
 
