@@ -1059,6 +1059,14 @@ def test_round4_dhspl_regressions():
     assert rep_str_exact["findings"][0]["line"] == 6
     assert "String concatenation" in rep_str_exact["findings"][0]["message"]
 
+    # #43: Exact runtime str-add inspection ignores untaken `"free"` branch when `- discount` fails on `null`
+    rep_untaken = diagnose_ac(
+        'domain demo\nlaw amt\n  given rush = true\n  given discount = null\n  expect amount = 100 + (5 if rush else "free") - discount\n'
+    )
+    assert rep_untaken["findings"][0]["line"] == 5
+    assert "String concatenation" not in rep_untaken["findings"][0]["message"]
+    assert "works on numbers only" in rep_untaken["findings"][0]["fix"]
+
 
 
 

@@ -168,22 +168,58 @@ def _finding(
     }
 
 
-def _has_str_add(tree: ast.AST, string_inputs: set[str]) -> bool:
-    """Return True if *tree* contains a `+` node whose operand appears string-typed."""
-    def _looks_str(sub) -> bool:
-        if isinstance(sub, ast.Constant) and type(sub.value) is str:
-            return True
-        if isinstance(sub, ast.Name) and sub.id in string_inputs:
-            return True
-        if isinstance(sub, ast.IfExp):
-            return _looks_str(sub.body) or _looks_str(sub.orelse)
+def _is_runtime_str_add(node: ast.AST, row: dict) -> bool:
+    """Return True iff the exact subexpression throwing 'arithmetic needs numbers' is string `+`."""
+    if isinstance(node, ast.IfExp):
+        try:
+            cond = _syntax_value(node.test, row)
+        except (ValueError, ArithmeticError, TypeError):
+            return _is_runtime_str_add(node.test, row)
+        if type(cond) is not bool:
+            return False
+        return _is_runtime_str_add(node.body if cond else node.orelse, row)
+    if isinstance(node, ast.BinOp):
+        try:
+            lv = _syntax_value(node.left, row)
+        except (ValueError, ArithmeticError, TypeError):
+            return _is_runtime_str_add(node.left, row)
+        try:
+            rv = _syntax_value(node.right, row)
+        except (ValueError, ArithmeticError, TypeError):
+            return _is_runtime_str_add(node.right, row)
+        return isinstance(node.op, ast.Add) and (isinstance(lv, str) or isinstance(rv, str))
+    if isinstance(node, ast.UnaryOp):
+        return _is_runtime_str_add(node.operand, row)
+    if isinstance(node, ast.BoolOp):
+        for part in node.values:
+            try:
+                val = _syntax_value(part, row)
+            except (ValueError, ArithmeticError, TypeError):
+                return _is_runtime_str_add(part, row)
+            if type(val) is not bool:
+                return False
+            if val == isinstance(node.op, ast.Or):
+                return False
         return False
-
-    return any(
-        isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Add)
-        and (_looks_str(sub.left) or _looks_str(sub.right))
-        for sub in ast.walk(tree)
-    )
+    if isinstance(node, ast.Compare):
+        try:
+            _syntax_value(node.left, row)
+        except (ValueError, ArithmeticError, TypeError):
+            return _is_runtime_str_add(node.left, row)
+        for comp in node.comparators:
+            try:
+                _syntax_value(comp, row)
+            except (ValueError, ArithmeticError, TypeError):
+                return _is_runtime_str_add(comp, row)
+        return False
+    if isinstance(node, ast.List):
+        for elt in node.elts:
+            try:
+                _syntax_value(elt, row)
+            except (ValueError, ArithmeticError, TypeError):
+                return _is_runtime_str_add(elt, row)
+        return False
+    return False
 
 
 def _inspect_expression_issue(
@@ -845,6 +881,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
         elif is_arith:
             arith_ln = header_err[0] if header_err else None
             arith_node = header_err[1] if header_err else None
+            arith_row: dict = {}
             if arith_ln is None:
                 for srow in sample_rows:
                     all_passed = True
@@ -854,7 +891,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
                         except ValueError as ve:
                             all_passed = False
                             if "arithmetic needs numbers" in str(ve):
-                                arith_ln, arith_node = w_ln, w_node
+                                arith_ln, arith_node, arith_row = w_ln, w_node, srow
                                 break
                             continue
                         except (ArithmeticError, TypeError):
@@ -871,7 +908,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
                             _syntax_value(e_node, srow)
                         except ValueError as ve:
                             if "arithmetic needs numbers" in str(ve):
-                                arith_ln, arith_node = e_ln, e_node
+                                arith_ln, arith_node, arith_row = e_ln, e_node, srow
                                 break
                             continue
                         except (ArithmeticError, TypeError):
@@ -880,7 +917,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
                         break
             if arith_ln is not None:
                 fallback_line = _to_file_line(arith_ln)
-            if arith_node is not None and _has_str_add(arith_node, string_inputs):
+            if arith_node is not None and _is_runtime_str_add(arith_node, arith_row):
                 fallback_msg = "String concatenation with `+` is unsupported (`+` is numeric-only in `.ac`)."
                 fix = "Return explicit string literals using `\"label_a\" if cond else \"label_b\"`."
             else:
