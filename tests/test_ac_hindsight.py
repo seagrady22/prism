@@ -26,6 +26,7 @@ from prism.ac.hindsight import (
     MAX_RECORD_BYTES,
     SCAR_SCHEMA,
     _compute_scar_sha256,
+    _est_tokens,
 )
 
 
@@ -128,7 +129,8 @@ def test_advise_ac_default_token_budget_and_determinism():
     assert r1 == r2
     assert r1["schema"] == ADVICE_SCHEMA
     assert r1["est_tokens"] <= 450
-    assert math.ceil(len(r1["card_text"]) / 4.0) == r1["est_tokens"]
+    assert r1["est_tokens"] == _est_tokens(r1["card_text"])
+    assert r1["est_tokens"] >= math.ceil(len(r1["card_text"].encode("utf-8")) / 4.0)
     assert 1 <= len(r1["scars"]) <= 7
     assert "PRISM AC HINDSIGHT" in r1["card_text"]
 
@@ -493,7 +495,6 @@ def test_slice2_round2_dhspl_regressions(tmp_path, monkeypatch):
 def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     import errno
-    import socket
     import threading
     import time
     import prism.ac.hindsight as hs
@@ -569,7 +570,7 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
         if os.name == "posix":
             assert len(list(unicode_dir.iterdir())) == 2
 
-    # #66: Real kernel lock contention (flock(dir_fd) on macOS/Linux; abstract AF_UNIX on ENOSYS Linux)
+    # #66 & #69: Real kernel flock(dir_fd) contention + ENOSYS fail-closed default & allow_unlocked=True opt-in
     if os.name == "posix" and hs.fcntl is not None:
         contend_dir = tmp_path / "contend_dir"
         contend_dir.mkdir()
@@ -577,49 +578,33 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
             os.fspath(contend_dir),
             os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0),
         )
-        ext_sock = None
         flocked_ext = False
         try:
             try:
                 hs.fcntl.flock(ext_fd, hs.fcntl.LOCK_EX | hs.fcntl.LOCK_NB)
                 flocked_ext = True
             except OSError as exc:
-                if exc.errno == errno.ENOSYS and hs.sys.platform == "linux":
-                    st_c = os.fstat(ext_fd)
-                    ext_sock = socket.socket(
-                        socket.AF_UNIX,
-                        socket.SOCK_STREAM | getattr(socket, "SOCK_CLOEXEC", 0),
-                    )
-                    ext_sock.bind(f"\0prism_ac_dirlock_{st_c.st_dev}_{st_c.st_ino}".encode("ascii"))
-                else:
+                if exc.errno != errno.ENOSYS:
                     raise
 
-            # Holding kernel lock externally causes _ledger_dir_lock to time out cleanly
-            with pytest.raises(ValueError, match="timed out waiting for ledger directory lock"):
-                with hs._ledger_dir_lock(contend_dir, timeout=0.08):
-                    pass
+            if flocked_ext:
+                # Holding kernel lock externally causes _ledger_dir_lock to time out cleanly
+                with pytest.raises(ValueError, match="timed out waiting for ledger directory lock"):
+                    with hs._ledger_dir_lock(contend_dir, timeout=0.08):
+                        pass
 
-            # Releasing external lock from another thread unblocks waiter cleanly
-            def _release_soon() -> None:
-                time.sleep(0.04)
-                if flocked_ext:
+                # Releasing external lock from another thread unblocks waiter cleanly
+                def _release_soon() -> None:
+                    time.sleep(0.04)
                     hs.fcntl.flock(ext_fd, hs.fcntl.LOCK_UN)
-                elif ext_sock is not None:
-                    ext_sock.close()
 
-            t = threading.Thread(target=_release_soon, daemon=True)
-            t.start()
-            with hs._ledger_dir_lock(contend_dir, timeout=2.0) as (dfd, pid_pair):
-                assert dfd is not None and pid_pair is not None
-            t.join(timeout=2.0)
-            flocked_ext = False
-            ext_sock = None
+                t = threading.Thread(target=_release_soon, daemon=True)
+                t.start()
+                with hs._ledger_dir_lock(contend_dir, timeout=2.0) as (dfd, pid_pair):
+                    assert dfd is not None and pid_pair is not None
+                t.join(timeout=2.0)
+                flocked_ext = False
         finally:
-            if ext_sock is not None:
-                try:
-                    ext_sock.close()
-                except OSError:
-                    pass
             if flocked_ext:
                 try:
                     hs.fcntl.flock(ext_fd, hs.fcntl.LOCK_UN)
@@ -627,11 +612,9 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
                     pass
             os.close(ext_fd)
 
-        # #66: Fail closed on non-Linux ENOSYS and non-ENOSYS flock errors; test Linux ENOSYS abstract-socket fallback
+        # #69 #1: ENOSYS fails closed by default; allow_unlocked=True bypasses ONLY ENOSYS (never EOPNOTSUPP)
         mock_dir = tmp_path / "mock_lock"
         mock_dir.mkdir()
-        st_m = os.stat(mock_dir)
-        expected_addr = f"\0prism_ac_dirlock_{st_m.st_dev}_{st_m.st_ino}".encode("ascii")
 
         def _raise_enosys(_fd: int, _op: int) -> None:
             raise OSError(errno.ENOSYS, "Function not implemented")
@@ -641,44 +624,165 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
 
         with monkeypatch.context() as mp:
             mp.setattr(hs.fcntl, "flock", _raise_enosys)
-            mp.setattr(hs.sys, "platform", "darwin")
             with pytest.raises(ValueError, match="cannot lock ledger directory"):
-                with hs._ledger_dir_lock(mock_dir, timeout=0.2):
-                    pass
+                record_scar(
+                    before_text=BAD_INERT,
+                    after_text=GOOD_INERT,
+                    title="ENOSYS default fail closed",
+                    preflight_rule="Fail closed on ENOSYS by default.",
+                    ledger_path=mock_dir / "enosys_default.jsonl",
+                )
+            res_unlk = record_scar(
+                before_text=BAD_INERT,
+                after_text=GOOD_INERT,
+                title="ENOSYS explicit opt-in",
+                preflight_rule="Allow explicit single-writer opt-in on ENOSYS.",
+                ledger_path=mock_dir / "enosys_optin.jsonl",
+                allow_unlocked=True,
+            )
+            assert res_unlk["recorded"] is True
+            assert [p.name for p in mock_dir.iterdir()] == ["enosys_optin.jsonl"]
 
         with monkeypatch.context() as mp:
             mp.setattr(hs.fcntl, "flock", _raise_eopnotsupp)
-            mp.setattr(hs.sys, "platform", "linux")
             with pytest.raises(ValueError, match="cannot lock ledger directory"):
-                with hs._ledger_dir_lock(mock_dir, timeout=0.2):
+                record_scar(
+                    before_text=BAD_INERT,
+                    after_text=GOOD_INERT,
+                    title="EOPNOTSUPP never bypassed",
+                    preflight_rule="Never bypass non-ENOSYS flock errors even with allow_unlocked.",
+                    ledger_path=mock_dir / "eopnotsupp.jsonl",
+                    allow_unlocked=True,
+                )
+
+        with pytest.raises(ValueError, match="allow_unlocked must be a boolean"):
+            record_scar(
+                before_text=BAD_INERT,
+                after_text=GOOD_INERT,
+                title="Bad allow_unlocked type",
+                preflight_rule="Reject non-bool allow_unlocked.",
+                ledger_path=mock_dir / "bad_bool.jsonl",
+                allow_unlocked="yes",  # type: ignore[arg-type]
+            )
+
+        # #69 #3: os.register_at_fork child handler resets _INPROC_LOCK & closes inherited dir_fd without unlocking parent
+        fork_dir = tmp_path / "fork_dir"
+        fork_dir.mkdir()
+        parent_fd = os.open(
+            os.fspath(fork_dir),
+            os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0),
+        )
+        parent_flocked = False
+        try:
+            try:
+                hs.fcntl.flock(parent_fd, hs.fcntl.LOCK_EX | hs.fcntl.LOCK_NB)
+                parent_flocked = True
+            except OSError as exc:
+                if exc.errno != errno.ENOSYS:
+                    raise
+            dup_child_fd = os.dup(parent_fd)
+            old_inproc = hs._INPROC_LOCK
+            assert old_inproc.acquire(blocking=False)
+            try:
+                hs._ACTIVE_LOCK_FDS.add(dup_child_fd)
+                # Parent before/after hooks leave registry and lock intact
+                hs._at_fork_before()
+                hs._at_fork_parent()
+                assert dup_child_fd in hs._ACTIVE_LOCK_FDS
+
+                # Child hook closes inherited dup fd, clears registry, and installs fresh unlocked locks
+                hs._at_fork_child()
+                assert hs._ACTIVE_LOCK_FDS == set()
+                assert hs._INPROC_LOCK is not old_inproc
+                assert hs._INPROC_LOCK.acquire(blocking=False)
+                hs._INPROC_LOCK.release()
+                with pytest.raises(OSError):
+                    os.fstat(dup_child_fd)
+
+                # Parent's kernel flock on parent_fd must STILL be held!
+                if parent_flocked:
+                    probe_fd = os.open(
+                        os.fspath(fork_dir),
+                        os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0),
+                    )
+                    try:
+                        with pytest.raises(BlockingIOError):
+                            hs.fcntl.flock(probe_fd, hs.fcntl.LOCK_EX | hs.fcntl.LOCK_NB)
+                    finally:
+                        os.close(probe_fd)
+            finally:
+                old_inproc.release()
+        finally:
+            if parent_flocked:
+                try:
+                    hs.fcntl.flock(parent_fd, hs.fcntl.LOCK_UN)
+                except OSError:
                     pass
+            os.close(parent_fd)
 
-        events: list[tuple[str, object]] = []
-        attempts = {"n": 0}
+    # #69 #2: Relative ledger path anchored once at entry resists concurrent os.chdir() without resolving symlinks
+    dir_a = tmp_path / "chdir_a"
+    dir_b = tmp_path / "chdir_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    orig_atomic = hs._atomic_write_ledger
+    orig_fsync = os.fsync
 
-        class _FakeAbstractSock:
-            def __init__(self, family: int, stype: int) -> None:
-                assert family == socket.AF_UNIX
-                assert (stype & socket.SOCK_STREAM) == socket.SOCK_STREAM
+    with monkeypatch.context() as mp:
+        mp.chdir(dir_a)
 
-            def bind(self, addr: bytes) -> None:
-                attempts["n"] += 1
-                events.append(("bind", addr))
-                if attempts["n"] == 1:
-                    raise OSError(errno.EADDRINUSE, "Address already in use")
+        def _chdir_before_write(*args, **kwargs):
+            os.chdir(dir_b)
+            return orig_atomic(*args, **kwargs)
 
-            def close(self) -> None:
-                events.append(("close", None))
+        mp.setattr(hs, "_atomic_write_ledger", _chdir_before_write)
+        res_rel = record_scar(
+            before_text=BAD_INERT,
+            after_text=GOOD_INERT,
+            title="Relative path anchored across chdir",
+            preflight_rule="Anchor relative paths once without resolving symlinks.",
+            ledger_path="rel_ledger.jsonl",
+        )
+        assert res_rel["recorded"] is True
+        assert (dir_a / "rel_ledger.jsonl").exists()
+        assert not (dir_b / "rel_ledger.jsonl").exists()
 
-        with monkeypatch.context() as mp:
-            mp.setattr(hs.fcntl, "flock", _raise_enosys)
-            mp.setattr(hs.sys, "platform", "linux")
-            mp.setattr(hs.socket, "socket", _FakeAbstractSock)
-            with hs._ledger_dir_lock(mock_dir, timeout=1.0) as (dfd, _):
-                assert dfd is not None
-                assert ("bind", expected_addr) in events
-                assert attempts["n"] == 2
-        assert events[-1] == ("close", None)
+    # Exercise non-dir_fd (Windows os.replace) branch directly with relative Path + mid-write os.chdir()
+    with monkeypatch.context() as mp:
+        mp.chdir(dir_a)
+        mp.setattr(hs, "_SUPPORTS_DIR_FD", False)
+
+        def _chdir_on_fsync(fd: int) -> None:
+            orig_fsync(fd)
+            os.chdir(dir_b)
+
+        mp.setattr(hs.os, "fsync", _chdir_on_fsync)
+        hs._atomic_write_ledger(Path("direct_rel.jsonl"), [dict(BUILTIN_SCARS[0])])
+        assert (dir_a / "direct_rel.jsonl").exists()
+        assert not (dir_b / "direct_rel.jsonl").exists()
+
+    # Relative symlink must still be rejected (anchoring must NOT call .resolve())
+    with monkeypatch.context() as mp:
+        mp.chdir(dir_a)
+        (dir_a / "rel_link.jsonl").symlink_to(dir_a / "rel_ledger.jsonl")
+        with pytest.raises(ValueError, match="symlink"):
+            load_ledger("rel_link.jsonl")
+
+    # #69 #4: Conservative BPE token heuristic blocks short-digit/punctuation rules from bypassing max_tokens=64
+    digit_spam_rule = "1 " * 70 + "1"
+    assert _est_tokens(digit_spam_rule) == 141 > 64
+    digit_ledger = tmp_path / "digit_spam.jsonl"
+    digit_scar = dict(
+        BUILTIN_SCARS[-1],
+        id="digit_spam",
+        topology="all",
+        preflight_rule=digit_spam_rule,
+    )
+    digit_scar["sha256"] = _compute_scar_sha256(digit_scar)
+    digit_ledger.write_text(json.dumps(digit_scar, ensure_ascii=True) + "\n", encoding="utf-8")
+    adv_dig = advise_ac(ledger_path=digit_ledger, max_tokens=64)
+    assert adv_dig["est_tokens"] <= 64
+    assert all(s["id"] != "digit_spam" for s in adv_dig["scars"])
 
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (

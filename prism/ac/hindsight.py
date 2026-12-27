@@ -19,9 +19,7 @@ import os
 from pathlib import Path
 import re
 import secrets
-import socket
 import stat
-import sys
 import tempfile
 import threading
 import time
@@ -140,6 +138,8 @@ _HARVEST_SKIP_DIRS = frozenset({
     ".pytest_cache",
 })
 _INPROC_LOCK = threading.Lock()
+_FD_REGISTRY_LOCK = threading.Lock()
+_ACTIVE_LOCK_FDS: set[int] = set()
 _SUPPORTS_DIR_FD = (
     os.open in os.supports_dir_fd
     and os.stat in os.supports_dir_fd
@@ -148,6 +148,35 @@ _SUPPORTS_DIR_FD = (
 )
 _WIN_LOCK_FILENAME = ".prism_ac_ledger.ac_lock"
 _LOCK_TIMEOUT_SEC = 10.0
+_TOKEN_UNIT_RE = re.compile(r" ?[A-Za-z]+|[0-9]|[^\sA-Za-z0-9]|\s+")
+
+
+def _at_fork_before() -> None:
+    _FD_REGISTRY_LOCK.acquire()
+
+
+def _at_fork_parent() -> None:
+    _FD_REGISTRY_LOCK.release()
+
+
+def _at_fork_child() -> None:
+    global _INPROC_LOCK, _FD_REGISTRY_LOCK
+    for fd in list(_ACTIVE_LOCK_FDS):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    _ACTIVE_LOCK_FDS.clear()
+    _FD_REGISTRY_LOCK = threading.Lock()
+    _INPROC_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_at_fork_before,
+        after_in_parent=_at_fork_parent,
+        after_in_child=_at_fork_child,
+    )
 _DOCTOR_CODE_PRIORITY: tuple[str, ...] = (
     "SYNTAX_FIX",
     "LAW_CONFLICT",
@@ -801,6 +830,17 @@ def _check_path_str(path: str | Path) -> Path:
     return Path(raw)
 
 
+def _anchor_path(path: str | Path) -> Path:
+    """Anchor a relative path to an absolute path once without resolving symlinks."""
+    fp = _check_path_str(path)
+    if not fp.is_absolute():
+        if os.name == "nt" and (fp.drive or fp.root):  # pragma: no cover - Windows drive/root relative
+            fp = Path(os.path.abspath(os.fspath(fp)))
+        else:
+            fp = Path(os.getcwd()) / fp
+    return fp
+
+
 def _parse_ledger_text(text: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for lineno, raw_line in enumerate(text.removeprefix("\ufeff").split("\n"), 1):
@@ -877,7 +917,7 @@ def _read_ledger_dir_fd(dir_fd: int, name: str, label: Path) -> list[dict[str, A
 
 def load_ledger(path: str | Path, *, allow_missing: bool = False) -> list[dict[str, Any]]:
     """Fail-closed reader for a `prism-ac-scar-v1` JSONL scar ledger."""
-    fp = _check_path_str(path)
+    fp = _anchor_path(path)
     try:
         st = os.lstat(fp)
     except FileNotFoundError as exc:
@@ -1116,6 +1156,21 @@ def _infer_contract_topology(text: str, diag: Mapping[str, Any]) -> str:
     return _infer_domain_topology(dom_src, drep, dom_findings)
 
 
+def _est_tokens(text: str) -> int:
+    """Conservative stdlib BPE token estimator (no third-party tokenizer dependency)."""
+    units = 0
+    for tok in _TOKEN_UNIT_RE.findall(text):
+        if not tok.isascii():
+            units += len(tok.encode("utf-8"))
+        elif tok[0].isalpha() or (len(tok) > 1 and tok[0] == " " and tok[1].isalpha()):
+            units += max(1, math.ceil(len(tok) / 4.0))
+        elif tok[0].isspace():
+            units += len(tok)
+        else:
+            units += 1
+    return max(math.ceil(len(text.encode("utf-8")) / 4.0), units)
+
+
 def advise_ac(
     *,
     topology: str = "all",
@@ -1125,7 +1180,12 @@ def advise_ac(
     limit: int = 7,
     max_tokens: int = 450,
 ) -> dict[str, Any]:
-    """Return a compact, deterministic pre-flight hindsight card within `<= max_tokens`."""
+    """Return a compact, deterministic pre-flight hindsight card within `est_tokens <= max_tokens`.
+
+    Token budgeting enforces `est_tokens <= max_tokens` using `_est_tokens()`, a
+    conservative stdlib BPE heuristic (accounting for ASCII words, digits,
+    punctuation, whitespace, and UTF-8 bytes) without third-party dependencies.
+    """
     req_topology = _normalize_topology(topology)
     if type(limit) is not int or not (1 <= limit <= 64):
         raise ValueError("limit must be an integer between 1 and 64")
@@ -1197,11 +1257,8 @@ def advise_ac(
     total_candidates = len(ranked)
     candidates = [sc for _, _, sc in ranked[:limit]]
 
-    # Pack complete bullets strictly within `max_tokens` using UTF-8 byte length
+    # Pack complete bullets strictly within `max_tokens` using conservative stdlib BPE heuristic
     active_s = ",".join(active_codes) if active_codes else "none"
-
-    def _est_tokens(s: str) -> int:
-        return math.ceil(len(s.encode("utf-8")) / 4.0)
 
     def _render(items: list[dict[str, Any]], active_label: str = active_s) -> str:
         hdr = (
@@ -1282,21 +1339,28 @@ def _ledger_dir_lock(
     parent: Path,
     *,
     timeout: float = _LOCK_TIMEOUT_SEC,
+    allow_unlocked: bool = False,
 ) -> Iterator[tuple[int | None, tuple[int, int] | None]]:
     """Kernel-managed exclusive directory lock for atomic ledger updates.
 
     - POSIX primary: ``fcntl.flock(dir_fd, LOCK_EX | LOCK_NB)`` directly on the
       parent directory fd (zero lockfiles on disk; immune to APFS NFC/NFD
       equivalence, container PID namespaces, arbitrary pauses, and SIGKILL).
-    - Linux ``ENOSYS``-only fallback (e.g. ``CONFIG_FILE_LOCKING=n``): abstract
-      ``AF_UNIX`` socket keyed by ``(st_dev, st_ino)`` (zero files on disk;
-      kernel auto-released on exit/SIGKILL).
+      Fails closed on ``ENOSYS``/``EOPNOTSUPP``/other errors by default.
+    - Explicit ``allow_unlocked=True`` opt-out: single-writer sandboxes without
+      kernel ``flock`` only (e.g. ``CONFIG_FILE_LOCKING=n`` micro-VMs); unsafe
+      for concurrent multi-process writers. Bypasses ``flock`` ONLY on
+      ``errno.ENOSYS`` while retaining ``_INPROC_LOCK`` and ``dir_fd``-pinned
+      atomic ``os.rename``.
     - Windows: never-unlinked ``.prism_ac_ledger.ac_lock`` with ``msvcrt.locking``.
     """
     if timeout <= 0:
         raise ValueError("lock timeout must be positive")
+    if type(allow_unlocked) is not bool:
+        raise ValueError("allow_unlocked must be a boolean")
     deadline = time.monotonic() + timeout
-    if not _INPROC_LOCK.acquire(timeout=timeout):
+    lock_ref = _INPROC_LOCK
+    if not lock_ref.acquire(timeout=timeout):
         raise ValueError(f"timed out waiting for ledger directory lock on {parent}")
 
     try:
@@ -1309,13 +1373,14 @@ def _ledger_dir_lock(
                 | getattr(os, "O_NOFOLLOW", 0)
                 | getattr(os, "O_DIRECTORY", 0)
             )
-            try:
-                dir_fd = os.open(os.fspath(parent), dflags)
-            except OSError as exc:
-                raise ValueError(f"cannot open ledger directory {parent}: {exc}") from exc
+            with _FD_REGISTRY_LOCK:
+                try:
+                    dir_fd = os.open(os.fspath(parent), dflags)
+                except OSError as exc:
+                    raise ValueError(f"cannot open ledger directory {parent}: {exc}") from exc
+                _ACTIVE_LOCK_FDS.add(dir_fd)
 
             flocked = False
-            abstract_sock: socket.socket | None = None
             try:
                 st_dir = os.fstat(dir_fd)
                 if not stat.S_ISDIR(st_dir.st_mode):
@@ -1323,54 +1388,22 @@ def _ledger_dir_lock(
                 parent_id = (st_dir.st_dev, st_dir.st_ino)
                 _verify_parent_inode(parent, parent_id)
 
-                use_abstract_unix = False
-                abstract_addr = f"\0prism_ac_dirlock_{st_dir.st_dev}_{st_dir.st_ino}".encode("ascii")
                 while True:
-                    if not use_abstract_unix:
-                        try:
-                            fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            flocked = True
-                            break
-                        except BlockingIOError:
+                    try:
+                        fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        flocked = True
+                        break
+                    except BlockingIOError:
+                        pass
+                    except OSError as exc:
+                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
                             pass
-                        except OSError as exc:
-                            if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
-                                pass
-                            elif exc.errno == errno.ENOSYS and sys.platform == "linux":
-                                use_abstract_unix = True
-                                continue
-                            else:
-                                raise ValueError(
-                                    f"cannot lock ledger directory {parent}: {exc}"
-                                ) from exc
-                    else:
-                        sock_type = socket.SOCK_STREAM | getattr(socket, "SOCK_CLOEXEC", 0)
-                        sock: socket.socket | None = None
-                        try:
-                            sock = socket.socket(socket.AF_UNIX, sock_type)
-                            sock.bind(abstract_addr)
-                            abstract_sock = sock
-                            sock = None
+                        elif exc.errno == errno.ENOSYS and allow_unlocked:
                             break
-                        except OSError as exc:
-                            if sock is not None:
-                                try:
-                                    sock.close()
-                                except OSError:
-                                    pass
-                            if exc.errno == errno.EADDRINUSE:
-                                pass
-                            else:
-                                raise ValueError(
-                                    f"cannot acquire Linux abstract socket lock for {parent}: {exc}"
-                                ) from exc
-                        except BaseException:
-                            if sock is not None:
-                                try:
-                                    sock.close()
-                                except OSError:
-                                    pass
-                            raise
+                        else:
+                            raise ValueError(
+                                f"cannot lock ledger directory {parent}: {exc}"
+                            ) from exc
 
                     if time.monotonic() >= deadline:
                         raise ValueError(f"timed out waiting for ledger directory lock on {parent}")
@@ -1380,20 +1413,18 @@ def _ledger_dir_lock(
                 _verify_parent_inode(parent, parent_id)
                 yield dir_fd, parent_id
             finally:
-                if abstract_sock is not None:
-                    try:
-                        abstract_sock.close()
-                    except OSError:
-                        pass
-                if flocked:
-                    try:
-                        fcntl.flock(dir_fd, fcntl.LOCK_UN)
-                    except OSError:
-                        pass
-                try:
-                    os.close(dir_fd)
-                except OSError:
-                    pass
+                with _FD_REGISTRY_LOCK:
+                    if dir_fd in _ACTIVE_LOCK_FDS:
+                        if flocked:
+                            try:
+                                fcntl.flock(dir_fd, fcntl.LOCK_UN)
+                            except OSError:
+                                pass
+                        _ACTIVE_LOCK_FDS.discard(dir_fd)
+                        try:
+                            os.close(dir_fd)
+                        except OSError:
+                            pass
         elif os.name == "nt":  # pragma: no cover - Windows byte-range lock
             if msvcrt is None:
                 raise ValueError("Windows ledger locking requires msvcrt")
@@ -1472,7 +1503,7 @@ def _ledger_dir_lock(
         else:  # pragma: no cover - unsupported OS
             raise ValueError(f"unsupported platform for ledger locking: {os.name}")
     finally:
-        _INPROC_LOCK.release()
+        lock_ref.release()
 
 
 def _verify_parent_inode(parent: Path, expected_parent_id: tuple[int, int] | None) -> None:
@@ -1506,6 +1537,7 @@ def _atomic_write_ledger(
     dir_fd: int | None = None,
     expected_parent_id: tuple[int, int] | None = None,
 ) -> None:
+    ledger_path = _anchor_path(ledger_path)
     parent = _check_parent_dir(ledger_path)
     _verify_parent_inode(parent, expected_parent_id)
 
@@ -1634,8 +1666,16 @@ def record_scar(
     symptom: str | None = None,
     provenance: str = "local",
     allow_unverified: bool = False,
+    allow_unlocked: bool = False,
 ) -> dict[str, Any]:
-    """Mechanically diff (before_text, after_text), verify improvement, and atomically record a scar."""
+    """Mechanically diff (before_text, after_text), verify improvement, and atomically record a scar.
+
+    Pass ``allow_unlocked=True`` ONLY inside single-writer sandboxes without kernel
+    ``flock`` (e.g. ``CONFIG_FILE_LOCKING=n`` micro-VMs); it bypasses ``flock`` only on
+    ``errno.ENOSYS`` and is unsafe for concurrent multi-process writers.
+    """
+    if type(allow_unlocked) is not bool:
+        raise ValueError("allow_unlocked must be a boolean")
     if type(before_text) is not str or type(after_text) is not str:
         raise ValueError("before_text and after_text must be strings")
     before_norm = before_text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
@@ -1648,7 +1688,9 @@ def record_scar(
         raise ValueError("before_text and after_text must differ")
 
     norm_topology = _normalize_topology(topology)
-    fp = _check_path_str(ledger_path)
+    raw_fp = _check_path_str(ledger_path)
+    _validate_ledger_filename(raw_fp)
+    fp = _anchor_path(raw_fp)
     _validate_ledger_filename(fp)
     parent = _check_parent_dir(fp)
 
@@ -1802,7 +1844,7 @@ def record_scar(
         "changed_formulas": changed_formulas,
     }
 
-    with _ledger_dir_lock(parent) as (dir_fd, parent_id):
+    with _ledger_dir_lock(parent, allow_unlocked=allow_unlocked) as (dir_fd, parent_id):
         _verify_parent_inode(parent, parent_id)
         if dir_fd is not None and _SUPPORTS_DIR_FD:
             existing = _read_ledger_dir_fd(dir_fd, fp.name, fp)
