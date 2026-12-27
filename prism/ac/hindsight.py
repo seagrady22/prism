@@ -9,7 +9,7 @@ and Python 3.10+ stdlib (zero dependency on `learning.py`, zero cycles).
 """
 from __future__ import annotations
 
-from collections import deque
+import bisect
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 import errno
@@ -1899,6 +1899,8 @@ def record_scar(
 
 def _is_harvest_excluded_dir(cur_dir: Path) -> bool:
     name = cur_dir.name
+    if name in ("", ".", ".."):
+        name = Path(os.path.abspath(os.fspath(cur_dir))).name
     if (
         name in _HARVEST_SKIP_DIRS
         or (name.startswith(".") and name not in (".", ".."))
@@ -1922,8 +1924,8 @@ def _collect_harvest_candidates(
     """Streaming bounded-memory `os.scandir` walk selecting the top-`max_files` lexicographical `.ac` inodes.
 
     Never materializes full directory filename lists; retains at most ``max_files``
-    candidates/inodes and ``_MAX_HARVEST_DIRS`` directories in memory, producing
-    order-independent deterministic selection across any `os.scandir` permutation.
+    candidates/inodes and a bounded sorted frontier of ``_MAX_HARVEST_DIRS`` directories,
+    producing order-independent deterministic selection across any `os.scandir` permutation.
     Rejects symlinks, Windows reparse points, skip/package dirs, and virtualenvs
     uniformly on both explicit roots and discovered entries.
     """
@@ -1933,8 +1935,10 @@ def _collect_harvest_candidates(
     unreadable: list[str] = []
     unreadable_seen: set[str] = set()
     visited_dirs: set[tuple[int, int]] = set()
-    pending_dirs: deque[Path] = deque()
-    dir_count = 0
+    pending_dirs: list[tuple[str, Path, tuple[int, int] | None]] = []
+    pending_keys: set[str] = set()
+    pending_by_inode: dict[tuple[int, int], tuple[str, Path]] = {}
+    dirs_visited = 0
     truncated = False
 
     def _note_unreadable(entry: str) -> None:
@@ -1974,20 +1978,47 @@ def _collect_harvest_candidates(
                 inode_to_key[inode_key] = key
             worst_key = max(kept_by_key)
 
-    def _enqueue_dir(dpath: Path, st_obj: os.stat_result) -> bool:
-        nonlocal dir_count, truncated
+    def _enqueue_dir(dpath: Path, st_obj: os.stat_result) -> None:
+        nonlocal truncated
         if _is_harvest_excluded_dir(dpath):
-            return True
-        if st_obj.st_ino and (st_obj.st_dev, st_obj.st_ino) in visited_dirs:
-            return True
-        if dir_count >= _MAX_HARVEST_DIRS:
+            return
+        key = dpath.as_posix()
+        if key in pending_keys:
+            return
+        inode_key = (st_obj.st_dev, st_obj.st_ino) if st_obj.st_ino else None
+        if inode_key is not None and inode_key in visited_dirs:
+            return
+        if inode_key is not None and inode_key in pending_by_inode:
+            old_key, _ = pending_by_inode[inode_key]
+            if key < old_key:
+                idx = bisect.bisect_left(pending_dirs, (old_key,))  # type: ignore[type-var]
+                if idx < len(pending_dirs) and pending_dirs[idx][0] == old_key:
+                    pending_dirs.pop(idx)
+                pending_keys.discard(old_key)
+                bisect.insort(pending_dirs, (key, dpath, inode_key))
+                pending_keys.add(key)
+                pending_by_inode[inode_key] = (key, dpath)
+            return
+        remaining = _MAX_HARVEST_DIRS - dirs_visited
+        if remaining <= 0:
             truncated = True
-            return False
-        if st_obj.st_ino:
-            visited_dirs.add((st_obj.st_dev, st_obj.st_ino))
-        dir_count += 1
-        pending_dirs.append(dpath)
-        return True
+            return
+        if len(pending_dirs) < remaining:
+            bisect.insort(pending_dirs, (key, dpath, inode_key))
+            pending_keys.add(key)
+            if inode_key is not None:
+                pending_by_inode[inode_key] = (key, dpath)
+            return
+        truncated = True
+        if key < pending_dirs[-1][0]:
+            ev_key, _, ev_inode = pending_dirs.pop()
+            pending_keys.discard(ev_key)
+            if ev_inode is not None:
+                pending_by_inode.pop(ev_inode, None)
+            bisect.insort(pending_dirs, (key, dpath, inode_key))
+            pending_keys.add(key)
+            if inode_key is not None:
+                pending_by_inode[inode_key] = (key, dpath)
 
     for raw_p in paths:
         if isinstance(raw_p, (bytes, bytearray)):
@@ -2016,8 +2047,15 @@ def _collect_harvest_candidates(
         else:
             _note_unreadable(f"{raw_p} (not a regular file or directory)")
 
-    while pending_dirs:
-        cur_dir = pending_dirs.popleft()
+    while pending_dirs and dirs_visited < _MAX_HARVEST_DIRS:
+        cur_key, cur_dir, cur_inode = pending_dirs.pop(0)
+        pending_keys.discard(cur_key)
+        if cur_inode is not None:
+            pending_by_inode.pop(cur_inode, None)
+            if cur_inode in visited_dirs:
+                continue
+            visited_dirs.add(cur_inode)
+        dirs_visited += 1
         if _is_harvest_excluded_dir(cur_dir):
             continue
         try:

@@ -1037,6 +1037,58 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     cli_snip_ledger.write_text(json_lines[0] + "\n", encoding="utf-8")
     assert load_ledger(cli_snip_ledger)[0]["sha256"] == load_ledger(u_ledger)[0]["sha256"]
 
+    # #88 #3: ascii:backslashreplace stdout must NOT emit \xe9 inside JSON; must emit valid \u00e9 JSON!
+    raw_buf_br = io.BytesIO()
+    ascii_br_out = io.TextIOWrapper(raw_buf_br, encoding="ascii", errors="backslashreplace")
+    u_ledger_br = tmp_path / "ascii_br_stdout.jsonl"
+    with monkeypatch.context() as mp:
+        mp.setattr(cli.sys, "stdout", ascii_br_out)
+        rc_br = cli.main([
+            "hindsight", "record",
+            "--before", str(f_bad_u),
+            "--after", str(f_good_u),
+            "--title", "Café",
+            "--rule", "Pre-check strict encodability so ASCII stdout emits valid JSON.",
+            "--ledger", str(u_ledger_br),
+        ])
+    ascii_br_out.flush()
+    assert rc_br == 0
+    out_br = raw_buf_br.getvalue().decode("ascii")
+    json_lines_br = [ln for ln in out_br.splitlines() if ln.startswith("{")]
+    assert len(json_lines_br) == 1
+    assert "\\u00e9" in json_lines_br[0] and "\\xe9" not in json_lines_br[0]
+    assert json.loads(json_lines_br[0])["title"] == "Café"
+
+    # #88 #1: Bounded sorted directory frontier is invariant to os.scandir order under small _MAX_HARVEST_DIRS cap
+    dir_cap_root = tmp_path / "dir_cap_root"
+    dir_cap_root.mkdir()
+    for sub in ("d_03", "d_01", "d_04", "d_00", "d_02"):
+        sd = dir_cap_root / sub
+        sd.mkdir()
+        (sd / f"{sub}.ac").write_text(GOOD_INERT, encoding="utf-8")
+    with monkeypatch.context() as mp:
+        mp.setattr(hs, "_MAX_HARVEST_DIRS", 3)  # root + 2 lexicographically smallest subdirs (d_00, d_01)
+        mp.setattr(hs.os, "scandir", lambda p: _OrderedScandir(p, reverse=False))
+        d_fwd = hs.harvest_patterns([dir_cap_root], max_files=16)
+    with monkeypatch.context() as mp:
+        mp.setattr(hs, "_MAX_HARVEST_DIRS", 3)
+        mp.setattr(hs.os, "scandir", lambda p: _OrderedScandir(p, reverse=True))
+        d_rev = hs.harvest_patterns([dir_cap_root], max_files=16)
+    assert d_fwd == d_rev
+    assert d_fwd["truncated"] is True
+    assert d_fwd["files_scanned"] == 2
+    assert sorted(Path(t["path"]).name for t in d_fwd["top_clean_templates"]) == ["d_00.ac", "d_01.ac"]
+
+    # #88 #2: Relative root "." inside an excluded dir (node_modules) is excluded identically to Path.cwd()
+    nm_dir = tmp_path / "node_modules"
+    nm_dir.mkdir()
+    (nm_dir / "pkg.ac").write_text(GOOD_INERT, encoding="utf-8")
+    with monkeypatch.context() as mp:
+        mp.chdir(nm_dir)
+        rep_dot = hs.harvest_patterns(["."], max_files=16)
+        rep_cwd = hs.harvest_patterns([Path.cwd()], max_files=16)
+    assert rep_dot["files_scanned"] == 0 and rep_cwd["files_scanned"] == 0
+
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (
         "domain demo_float\n"

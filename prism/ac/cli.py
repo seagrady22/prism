@@ -67,11 +67,14 @@ def _write_stdout(text: str) -> None:
 
 
 def _write_pr_snippet(snippet: str, scar: dict, ledger_path: Path) -> None:
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
     try:
+        snippet.encode(enc, errors="strict")
+    except (UnicodeEncodeError, LookupError):
+        pass
+    else:
         sys.stdout.write(snippet)
         return
-    except UnicodeEncodeError:
-        pass
     for ln in snippet.splitlines():
         if ln.startswith(("#", "-")):
             _write_stdout(ln + "\n")
