@@ -173,6 +173,8 @@ def _inspect_expression_issue(
     known_inputs: set[str],
     prior_outputs: set[str],
     string_inputs: set[str],
+    *,
+    check_str_add: bool = True,
 ) -> tuple[str, str] | None:
     """Return (message, fix) for a known `.ac` expression mistake, or None."""
     code, had_comment = _strip_inline_comment(expr_src)
@@ -294,7 +296,7 @@ def _inspect_expression_issue(
                 "Bitwise operators (`&`, `|`, `^`, `<<`, `>>`) are unsupported in `.ac`.",
                 "Use logical `and`/`or`/`not` for Booleans or integer arithmetic (`*`, `//`, `%`).",
             )
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        if check_str_add and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             def _looks_str(sub) -> bool:
                 if isinstance(sub, ast.Constant) and type(sub.value) is str:
                     return True
@@ -672,6 +674,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
         )]
 
     # 3c. Two-pass scan over the failing law so `where` before `for` still resolves all inputs.
+    check_str_add = "arithmetic needs numbers" in reason
     known_inputs: set[str] = set()
     string_inputs: set[str] = set()
     all_outputs: set[str] = set()
@@ -687,7 +690,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
         op, key, _, rhs = m_c.groups()
         if op == "for":
             known_inputs.add(key)
-            issue = _inspect_expression_issue(rhs, set(), set(), set())
+            issue = _inspect_expression_issue(rhs, set(), set(), set(), check_str_add=check_str_add)
             if issue:
                 return [_finding(
                     "SYNTAX_FIX",
@@ -716,7 +719,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
                 pass
         elif op in ("given", "default"):
             known_inputs.add(key)
-            issue = _inspect_expression_issue(rhs, set(), set(), set())
+            issue = _inspect_expression_issue(rhs, set(), set(), set(), check_str_add=check_str_add)
             if issue:
                 return [_finding(
                     "SYNTAX_FIX",
@@ -738,7 +741,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
             deferred_checks.append(("expect", key, rhs, local_ln))
 
     for op, key, rhs, local_ln in deferred_checks:
-        issue = _inspect_expression_issue(rhs, known_inputs, all_outputs, string_inputs)
+        issue = _inspect_expression_issue(rhs, known_inputs, all_outputs, string_inputs, check_str_add=check_str_add)
         if issue:
             return [_finding(
                 "SYNTAX_FIX",

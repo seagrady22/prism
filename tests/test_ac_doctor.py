@@ -1045,6 +1045,13 @@ def test_round4_dhspl_regressions():
     assert rep_mw3["findings"][0]["line"] == 5
     assert "where" in rep_mw3["findings"][0]["fix"]
 
+    # #36: `_looks_str` on `+` only fires when `reason` is `"arithmetic needs numbers"` (never masks ZeroDivisionError)
+    rep_str_mask = diagnose_ac(
+        'domain demo\nlaw sample\n  for x in [0, 1, 2]\n  where x > 0\n  expect adjusted = (x if x > 0 else "missing") + 1\n  expect ratio = 1 / (x - 2)\n'
+    )
+    assert rep_str_mask["findings"][0]["line"] == 6
+    assert "Division by zero" in rep_str_mask["findings"][0]["fix"]
+
 
 
 
