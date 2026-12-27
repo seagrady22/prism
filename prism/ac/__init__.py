@@ -17,10 +17,16 @@ from .hindsight import (
     record_scar,
     verify_scar,
 )
+from .blueprint import (
+    TOPOLOGIES,
+    blueprint_from_python,
+    blueprint_from_topology,
+)
 
 __all__ = [
-    "BUILTIN_SCARS", "Law", "SUPPORTED_LANGUAGES", "advise_ac", "assess", "axis_sensitivity",
-    "combine", "compile_release", "continue_from", "decode", "diagnose_ac", "diff_releases",
+    "BUILTIN_SCARS", "Law", "SUPPORTED_LANGUAGES", "TOPOLOGIES", "advise_ac", "assess",
+    "axis_sensitivity", "blueprint_from_python", "blueprint_from_topology", "combine",
+    "compile_release", "continue_from", "decode", "diagnose_ac", "diff_releases",
     "emit_code", "evaluate", "extend", "format_doctor_report", "format_harvest_report", "formula",
     "harvest_patterns", "learn", "load_ledger", "missing_invariants", "observations",
     "output_invariants", "parse", "parse_domains", "probe_empty_space", "record_scar", "replay",

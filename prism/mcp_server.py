@@ -155,7 +155,9 @@ __all__ = [
     "DEFAULT_PASSTHROUGH_BELOW_TOKENS",
     "LARGE_MD_TOC_TOKENS",
     "LARGE_CONTAINER_TOKENS",
+    "MAX_AC_INLINE_CHARS",
     "TOOL_DEFINITIONS",
+    "AC_TOOL_DEFINITION",
     "SecurityError",
     "PrismMCPServer",
     "serve_stdio",
@@ -194,6 +196,7 @@ MAX_FILE_BYTES = 1_000_000          # 1 MB per-file hard ceiling for source code
 MAX_MD_FILE_BYTES = 2_500_000       # 2.5 MB ceiling for large Markdown TOCs (e.g. BACKLOG.md)
 MAX_BINARY_BYTES = 20_000_000       # 20 MB ceiling for compiled binary X-Ray
 MAX_LOG_TEXT_CHARS = 2_000_000      # 2M chars ceiling for inline prism_log text
+MAX_AC_INLINE_CHARS = 262_144       # 256 KiB ceiling for inline/file .ac contract text
 MAX_TOTAL_BYTES = 4_000_000         # 4 MB aggregate per-call ceiling
 MAX_FILES_PER_CALL = 64             # max files per tool invocation
 MAX_SESSIONS = 16                   # LRU-bounded in-memory FrozenPrefixSession cap
@@ -1725,6 +1728,7 @@ class PrismMCPServer:
         audit_model: str = "",
         audit_agent: str = "",
         audit_session: str = "",
+        enable_ac_tool: bool | None = None,
     ) -> None:
         self.allowed_roots: tuple[str, ...] = _resolve_roots(allowed_roots, env=env)
         self._root_aliases: dict[str, str] = _build_root_aliases(self.allowed_roots)
@@ -1758,6 +1762,14 @@ class PrismMCPServer:
         self._neg_file_shas: dict[str, str] = {}
         self._packet_cache = BoundedSlackPacketCache()
 
+        if enable_ac_tool is not None and type(enable_ac_tool) is not bool:
+            raise ValueError("'enable_ac_tool' must be a boolean or None.")
+        self.enable_ac_tool: bool = (
+            enable_ac_tool
+            if enable_ac_tool is not None
+            else env_src.get("PRISM_MCP_ENABLE_AC", "").strip().lower() in ("1", "true", "yes")
+        )
+
         self._tool_handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "prism_skeleton": self.tool_prism_skeleton,
             "prism_hydrate": self.tool_prism_hydrate,
@@ -1767,6 +1779,8 @@ class PrismMCPServer:
             "prism_log": self.tool_prism_log,
             "prism_binary": self.tool_prism_binary,
         }
+        if self.enable_ac_tool:
+            self._tool_handlers["prism_ac"] = self.tool_prism_ac
 
     def _extract_cached_events(self, source: str, label: str) -> tuple[SkeletonEvent, ...]:
         """PoCL SHA-256 + Audacity MinMaxRMS cached event extraction for code files."""
@@ -3391,8 +3405,8 @@ class PrismMCPServer:
             raise ValueError("'closure' must be a boolean.")
         audit_mode = arguments.get("audit")
         if audit_mode is not None:
-            if not isinstance(audit_mode, str) or audit_mode not in ("xray", "llm", "phase_delta"):
-                raise ValueError("'audit' must be 'xray', 'llm', or 'phase_delta'.")
+            if not isinstance(audit_mode, str) or audit_mode not in ("xray", "llm", "phase_delta", "ac"):
+                raise ValueError("'audit' must be 'xray', 'llm', 'phase_delta', or 'ac'.")
         files, event_labels, sources_by_canonical, sources_by_ev, events_by_canonical, all_events, _ = (
             self._load_paths_detailed(raw_paths, left_out)
         )
@@ -3546,6 +3560,46 @@ class PrismMCPServer:
                 "mismatches": sum(1 for f in all_pd if f.severity == "mismatch"),
                 "drifts": sum(1 for f in all_pd if f.severity == "drift"),
                 "findings": [f.to_dict() for f in all_pd[:25]],
+            }
+        elif audit_mode == "ac":
+            from prism.ac import advise_ac, diagnose_ac, serial
+
+            ac_targets = [lbl for lbl in files if Path(lbl).suffix.lower() == ".ac"]
+            if not ac_targets and len(files) == 1 and len(raw_paths) == 1:
+                try:
+                    _, single_real, _ = self._resolve_allowed_file_with_root(raw_paths[0])
+                    if not os.path.isdir(single_real):
+                        ac_targets = list(files)
+                except (SecurityError, ValueError, FileNotFoundError, OSError):
+                    pass
+            ac_reports: list[dict[str, Any]] = []
+            for lbl in ac_targets:
+                src_text = (
+                    sources_by_canonical[lbl]
+                    .removeprefix("\ufeff")
+                    .replace("\r\n", "\n")
+                    .replace("\r", "\n")
+                )
+                if len(src_text) > MAX_AC_INLINE_CHARS:
+                    raise ValueError(f"AC file {lbl!r} exceeds {MAX_AC_INLINE_CHARS:,}-char cap.")
+                diag = json.loads(json.dumps(diagnose_ac(src_text), default=serial, allow_nan=False))
+                adv = advise_ac(text=src_text, limit=5, max_tokens=450)
+                ac_reports.append({
+                    "path": lbl,
+                    "verdict": diag["verdict"],
+                    "summary": diag["summary"],
+                    "findings": diag["findings"],
+                    "active_codes": adv["active_codes"],
+                    "inferred_topology": adv["inferred_topology"],
+                    "advice_card": adv["card_text"],
+                })
+            out_spec["audit"] = {
+                "mode": "ac",
+                "scanned": len(ac_reports),
+                "pass_count": sum(1 for r in ac_reports if r["verdict"] == "PASS"),
+                "warn_count": sum(1 for r in ac_reports if r["verdict"] == "WARN"),
+                "fail_count": sum(1 for r in ac_reports if r["verdict"] == "FAIL"),
+                "files": ac_reports,
             }
         return out_spec
 
@@ -5082,6 +5136,398 @@ class PrismMCPServer:
         return res
 
     # -----------------------------------------------------------------------
+    # Tool 8 (Opt-in): prism_ac (Read-Only Prism .ac Contract Toolchain)
+    # -----------------------------------------------------------------------
+
+    def _resolve_confined_ac_ledger(self, raw_path: str) -> tuple[str, str]:
+        """Resolve a root-confined, non-symlink regular ledger path for read-only MCP use."""
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            raise ValueError("'ledger_path' must be a non-empty string without NUL bytes.")
+        label, real, matched_root = self._resolve_allowed_file_with_root(raw_path)
+        # Reject a symlink at the final path component even when pointing inside allowed_roots
+        cleaned = _drive_path(raw_path.strip()).rstrip("/\\")
+        expanded = os.path.expanduser(cleaned)
+        if os.path.isabs(expanded):
+            try:
+                if os.path.islink(expanded):
+                    raise ValueError(f"ledger path must not be a symlink: {label}")
+            except OSError:
+                pass
+        else:
+            norm_rel = cleaned.replace("\\", "/")
+            cand = os.path.join(matched_root, norm_rel)
+            if len(self.allowed_roots) > 1:
+                alias = self._root_aliases[matched_root]
+                if norm_rel.startswith(alias + "/"):
+                    alt = os.path.join(matched_root, norm_rel[len(alias) + 1 :])
+                    if os.path.lexists(alt):
+                        cand = alt
+            try:
+                if os.path.islink(cand.rstrip("/\\")):
+                    raise ValueError(f"ledger path must not be a symlink: {label}")
+            except OSError:
+                pass
+        try:
+            st = os.lstat(real)
+        except OSError as exc:
+            raise FileNotFoundError(f"Unable to inspect ledger: {label}") from exc
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"ledger path must not be a symlink: {label}")
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"ledger path is not a regular file: {label}")
+        return label, real
+
+    def tool_prism_ac(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from prism.ac import (
+            advise_ac,
+            blueprint_from_python,
+            blueprint_from_topology,
+            compile_release,
+            diagnose_ac,
+            diff_releases,
+            format_doctor_report,
+            formula,
+            output_invariants,
+            parse,
+            parse_domains,
+            probe_empty_space,
+            rule_compression,
+            serial,
+        )
+
+        allowed_keys = frozenset({
+            "op",
+            "path",
+            "source",
+            "revised_path",
+            "revised_source",
+            "domain",
+            "topology",
+            "symbol",
+            "axes",
+            "strict",
+            "emit_stubs",
+            "limit",
+            "max_tokens",
+            "ledger_path",
+        })
+        arguments = _strip_none_args(arguments)
+        extra = sorted(set(arguments) - allowed_keys)
+        if extra:
+            raise ValueError(f"Unknown prism_ac argument(s): {', '.join(extra)}.")
+
+        op = arguments.get("op")
+        if not isinstance(op, str) or op not in ("advise", "doctor", "audit", "probe", "diff", "init"):
+            raise ValueError("'op' must be one of: advise, doctor, audit, probe, diff, init.")
+
+        op_allowed_keys: dict[str, frozenset[str]] = {
+            "advise": frozenset({"op", "path", "source", "domain", "topology", "limit", "max_tokens", "ledger_path"}),
+            "doctor": frozenset({"op", "path", "source", "domain", "strict", "emit_stubs", "limit"}),
+            "audit": frozenset({"op", "path", "source", "domain", "limit"}),
+            "probe": frozenset({"op", "path", "source", "domain", "limit"}),
+            "diff": frozenset({"op", "path", "source", "revised_path", "revised_source", "domain", "limit"}),
+            "init": frozenset({"op", "path", "source", "domain", "topology", "symbol", "axes", "ledger_path"}),
+        }
+        bad_for_op = sorted(set(arguments) - op_allowed_keys[op])
+        if bad_for_op:
+            raise ValueError(f"Unsupported argument(s) for prism_ac op={op!r}: {', '.join(bad_for_op)}.")
+
+        domain = arguments.get("domain")
+        if domain is not None and (type(domain) is not str or not domain.strip()):
+            raise ValueError("'domain' must be a non-empty string.")
+        topology = arguments.get("topology")
+        if topology is not None and (type(topology) is not str or not topology.strip()):
+            raise ValueError("'topology' must be a non-empty string.")
+        symbol = arguments.get("symbol")
+        if symbol is not None and (type(symbol) is not str or not symbol.strip()):
+            raise ValueError("'symbol' must be a non-empty string.")
+        strict = arguments.get("strict", False)
+        if type(strict) is not bool:
+            raise ValueError("'strict' must be a boolean.")
+        emit_stubs = arguments.get("emit_stubs", False)
+        if type(emit_stubs) is not bool:
+            raise ValueError("'emit_stubs' must be a boolean.")
+
+        raw_limit = arguments.get("limit")
+        if raw_limit is not None:
+            if type(raw_limit) is not int or not (1 <= raw_limit <= 64):
+                raise ValueError("'limit' must be an integer between 1 and 64.")
+
+        raw_max_tokens = arguments.get("max_tokens")
+        if raw_max_tokens is not None:
+            if type(raw_max_tokens) is not int or not (64 <= raw_max_tokens <= 8192):
+                raise ValueError("'max_tokens' must be an integer between 64 and 8192.")
+
+        raw_axes = arguments.get("axes")
+        if raw_axes is not None:
+            if not isinstance(raw_axes, list) or not all(type(a) is str for a in raw_axes):
+                raise ValueError("'axes' must be a list of strings.")
+
+        def _read_text_arg(path_key: str, source_key: str, *, required: bool) -> tuple[str | None, str | None]:
+            has_p = path_key in arguments
+            has_s = source_key in arguments
+            if has_p and has_s:
+                raise ValueError(f"Specify only one of '{path_key}' or '{source_key}'.")
+            if has_p:
+                raw_p = arguments[path_key]
+                if not isinstance(raw_p, str) or not raw_p.strip():
+                    raise ValueError(f"'{path_key}' must be a non-empty string.")
+                lbl, _, text, byte_len, _ = self._read_safe_file_meta(raw_p)
+                if byte_len > MAX_AC_INLINE_CHARS or len(text) > MAX_AC_INLINE_CHARS:
+                    raise ValueError(f"File {lbl!r} exceeds {MAX_AC_INLINE_CHARS:,}-byte AC limit.")
+                norm = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+                return norm, lbl
+            if has_s:
+                raw_s = arguments[source_key]
+                if type(raw_s) is not str or not raw_s.strip() or "\x00" in raw_s:
+                    raise ValueError(f"'{source_key}' must be a non-empty string without NUL bytes.")
+                if len(raw_s) > MAX_AC_INLINE_CHARS:
+                    raise ValueError(f"'{source_key}' exceeds {MAX_AC_INLINE_CHARS:,}-char AC limit.")
+                norm = raw_s.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+                return norm, None
+            if required:
+                raise ValueError(f"'{op}' requires either '{path_key}' or '{source_key}'.")
+            return None, None
+
+        def _json_safe(obj: Any) -> Any:
+            return json.loads(json.dumps(obj, default=serial, allow_nan=False))
+
+        ledger_label: str | None = None
+        ledger_real: str | None = None
+        if "ledger_path" in arguments:
+            ledger_label, ledger_real = self._resolve_confined_ac_ledger(arguments["ledger_path"])
+
+        def _scrub_host_path(exc: Exception) -> ValueError:
+            msg = str(exc)
+            if ledger_real and ledger_label and ledger_real in msg:
+                msg = msg.replace(ledger_real, ledger_label)
+            for root in self.allowed_roots:
+                if root and root in msg:
+                    msg = msg.replace(root, self._root_aliases.get(root, "<root>"))
+            return ValueError(msg)
+
+        if op == "advise":
+            src_text, lbl = _read_text_arg("path", "source", required=False)
+            if domain is not None and src_text is None:
+                raise ValueError("'domain' requires 'path' or 'source'.")
+            try:
+                rep = advise_ac(
+                    topology=topology if topology is not None else "all",
+                    text=src_text,
+                    domain=domain,
+                    ledger_path=ledger_real,
+                    limit=raw_limit if raw_limit is not None else 7,
+                    max_tokens=raw_max_tokens if raw_max_tokens is not None else 450,
+                )
+            except ValueError as exc:
+                raise _scrub_host_path(exc) from exc
+            out: dict[str, Any] = {"ok": True, "op": "advise", **rep}
+            if lbl is not None:
+                out["path"] = lbl
+            if ledger_label is not None:
+                out["ledger_path"] = ledger_label
+            return out
+
+        if op == "doctor":
+            src_text, lbl = _read_text_arg("path", "source", required=True)
+            assert src_text is not None
+            try:
+                rep = diagnose_ac(
+                    src_text,
+                    domain=domain,
+                    probe_limit=raw_limit if raw_limit is not None else 12,
+                )
+                report_text = format_doctor_report(rep, emit_stubs=emit_stubs)
+                rep_safe = _json_safe(rep)
+            except (ValueError, ArithmeticError, RecursionError) as exc:
+                raise _scrub_host_path(exc) from exc
+            passed = rep_safe["verdict"] == "PASS" or (not strict and rep_safe["verdict"] != "FAIL")
+            out = {
+                "ok": True,
+                "op": "doctor",
+                "passed": passed,
+                "strict": strict,
+                **rep_safe,
+                "report_text": report_text,
+            }
+            if lbl is not None:
+                out["path"] = lbl
+            return out
+
+        if op == "audit":
+            src_text, lbl = _read_text_arg("path", "source", required=True)
+            assert src_text is not None
+            try:
+                doms = parse_domains(src_text)
+                if domain is not None:
+                    if domain not in doms:
+                        raise ValueError(f"unknown domain {domain!r} (available: {', '.join(doms)})")
+                    selected_doms = {domain: doms[domain]}
+                else:
+                    selected_doms = doms
+                probe_lim = raw_limit if raw_limit is not None else 12
+                per_dom: dict[str, Any] = {}
+                for dname, dsrc in selected_doms.items():
+                    _, laws = parse(dsrc)
+                    prog = compile_release(laws)
+                    comp = rule_compression(prog, laws)
+                    invs = output_invariants(prog, laws)
+                    probes = probe_empty_space(prog, laws, limit=probe_lim)
+                    per_dom[dname] = _json_safe({
+                        "domain": dname,
+                        "laws": len(laws),
+                        "records": comp["total_records"],
+                        "formulas": {k: formula(r) for k, r in sorted(prog["outputs"].items())},
+                        "compression": comp,
+                        "invariants": invs,
+                        "probes": probes,
+                    })
+            except (ValueError, ArithmeticError, RecursionError) as exc:
+                raise _scrub_host_path(exc) from exc
+            out = {
+                "ok": True,
+                "op": "audit",
+                "multi_domain": len(per_dom) > 1,
+                "domains": per_dom,
+            }
+            if lbl is not None:
+                out["path"] = lbl
+            return out
+
+        if op == "probe":
+            src_text, lbl = _read_text_arg("path", "source", required=True)
+            assert src_text is not None
+            try:
+                doms = parse_domains(src_text)
+                if domain is not None:
+                    if domain not in doms:
+                        raise ValueError(f"unknown domain {domain!r} (available: {', '.join(doms)})")
+                    selected_doms = {domain: doms[domain]}
+                else:
+                    selected_doms = doms
+                probe_lim = raw_limit if raw_limit is not None else 12
+                per_dom_probes: dict[str, Any] = {}
+                total_probes = 0
+                for dname, dsrc in selected_doms.items():
+                    _, laws = parse(dsrc)
+                    prog = compile_release(laws)
+                    probes = _json_safe(probe_empty_space(prog, laws, limit=probe_lim))
+                    per_dom_probes[dname] = probes
+                    total_probes += len(probes)
+            except (ValueError, ArithmeticError, RecursionError) as exc:
+                raise _scrub_host_path(exc) from exc
+            out = {
+                "ok": True,
+                "op": "probe",
+                "total_probes": total_probes,
+                "domains": per_dom_probes,
+            }
+            if lbl is not None:
+                out["path"] = lbl
+            return out
+
+        if op == "diff":
+            old_text, old_lbl = _read_text_arg("path", "source", required=True)
+            new_text, new_lbl = _read_text_arg("revised_path", "revised_source", required=True)
+            assert old_text is not None and new_text is not None
+            try:
+                old_doms = parse_domains(old_text)
+                new_doms = parse_domains(new_text)
+                probe_lim = raw_limit if raw_limit is not None else 12
+                if domain is not None:
+                    if domain not in old_doms and domain not in new_doms:
+                        avail = sorted(set(old_doms) | set(new_doms))
+                        raise ValueError(f"unknown domain {domain!r} (available: {', '.join(avail)})")
+                    if domain not in old_doms:
+                        _, nlaws = parse(new_doms[domain])
+                        nprog = compile_release(nlaws)
+                        diff_payload: dict[str, Any] = {
+                            "domain": domain,
+                            "status": "added",
+                            "laws": len(nlaws),
+                            "records": rule_compression(nprog, nlaws)["total_records"],
+                        }
+                    elif domain not in new_doms:
+                        _, olaws = parse(old_doms[domain])
+                        oprog = compile_release(olaws)
+                        diff_payload = {
+                            "domain": domain,
+                            "status": "removed",
+                            "laws": len(olaws),
+                            "records": rule_compression(oprog, olaws)["total_records"],
+                        }
+                    else:
+                        _, olaws = parse(old_doms[domain])
+                        _, nlaws = parse(new_doms[domain])
+                        diff_payload = _json_safe(
+                            diff_releases(compile_release(olaws), olaws, compile_release(nlaws), nlaws, limit=probe_lim)
+                        )
+                        diff_payload["domain"] = domain
+                        diff_payload["status"] = "shared"
+                    out = {"ok": True, "op": "diff", "multi_domain": False, **diff_payload}
+                else:
+                    shared_names = [d for d in old_doms if d in new_doms]
+                    added_names = [d for d in new_doms if d not in old_doms]
+                    removed_names = [d for d in old_doms if d not in new_doms]
+                    shared_diffs: dict[str, Any] = {}
+                    for dname in shared_names:
+                        _, olaws = parse(old_doms[dname])
+                        _, nlaws = parse(new_doms[dname])
+                        shared_diffs[dname] = _json_safe(
+                            diff_releases(compile_release(olaws), olaws, compile_release(nlaws), nlaws, limit=probe_lim)
+                        )
+                    out = {
+                        "ok": True,
+                        "op": "diff",
+                        "multi_domain": len(shared_names) + len(added_names) + len(removed_names) > 1,
+                        "shared": shared_diffs,
+                        "added": added_names,
+                        "removed": removed_names,
+                    }
+            except (ValueError, ArithmeticError, RecursionError) as exc:
+                raise _scrub_host_path(exc) from exc
+            if old_lbl is not None:
+                out["path"] = old_lbl
+            if new_lbl is not None:
+                out["revised_path"] = new_lbl
+            return out
+
+        # op == "init" (strictly read-only in MCP: returns blueprint text + metadata, never writes files)
+        py_src, py_lbl = _read_text_arg("path", "source", required=False)
+        if topology is not None and py_src is not None:
+            raise ValueError("'init' accepts either 'topology' or Python 'path'/'source', not both.")
+        if topology is None and py_src is None:
+            raise ValueError("'init' requires either 'topology' or Python 'path'/'source'.")
+        try:
+            if topology is not None:
+                if symbol is not None:
+                    raise ValueError("'symbol' is only valid when scaffolding from Python 'path'/'source'.")
+                rep = blueprint_from_topology(
+                    topology,
+                    domain=domain if domain is not None else "contract_check",
+                    axes=raw_axes if raw_axes is not None else (),
+                    ledger_path=ledger_real,
+                )
+            else:
+                assert py_src is not None
+                if raw_axes is not None:
+                    raise ValueError("'axes' is only valid when scaffolding from 'topology'.")
+                rep = blueprint_from_python(
+                    py_src,
+                    symbol=symbol,
+                    domain=domain,
+                    ledger_path=ledger_real,
+                )
+        except ValueError as exc:
+            raise _scrub_host_path(exc) from exc
+        out = {"ok": True, "op": "init", **rep}
+        if py_lbl is not None:
+            out["path"] = py_lbl
+        if ledger_label is not None:
+            out["ledger_path"] = ledger_label
+        return out
+
+    # -----------------------------------------------------------------------
     # JSON-RPC 2.0 Dispatcher
     # -----------------------------------------------------------------------
 
@@ -5134,7 +5580,8 @@ class PrismMCPServer:
             return _jsonrpc_result(req_id, {})
 
         if method == "tools/list":
-            return _jsonrpc_result(req_id, {"tools": TOOL_DEFINITIONS})
+            tools = [*TOOL_DEFINITIONS, AC_TOOL_DEFINITION] if self.enable_ac_tool else TOOL_DEFINITIONS
+            return _jsonrpc_result(req_id, {"tools": tools})
 
         if method == "tools/call":
             t0 = time.perf_counter()
@@ -5336,7 +5783,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 2},
                 "closure": {"type": "boolean"},
-                "audit": {"type": "string", "enum": ["xray", "llm", "phase_delta"]},
+                "audit": {"type": "string", "enum": ["xray", "llm", "phase_delta", "ac"]},
             },
             "required": ["paths"],
             "additionalProperties": False,
@@ -5396,6 +5843,35 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "annotations": _RO_ANNOTATIONS,
     },
 ]
+
+# Opt-in 8th tool (gated behind enable_ac_tool=True / --with-ac / PRISM_MCP_ENABLE_AC=1
+# so default 7-tool tools/list stays strictly under the 1,000-token CLM-02 wire budget).
+AC_TOOL_DEFINITION: dict[str, Any] = {
+    "name": "prism_ac",
+    "description": "Read-only .ac advise, doctor, audit, probe, diff, init.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["advise", "doctor", "audit", "probe", "diff", "init"]},
+            "path": {"type": "string"},
+            "source": {"type": "string"},
+            "revised_path": {"type": "string"},
+            "revised_source": {"type": "string"},
+            "domain": {"type": "string"},
+            "topology": {"type": "string"},
+            "symbol": {"type": "string"},
+            "axes": {"type": "array", "items": {"type": "string"}},
+            "strict": {"type": "boolean"},
+            "emit_stubs": {"type": "boolean"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 64},
+            "max_tokens": {"type": "integer", "minimum": 64, "maximum": 8192},
+            "ledger_path": {"type": "string"},
+        },
+        "required": ["op"],
+        "additionalProperties": False,
+    },
+    "annotations": _RO_ANNOTATIONS,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -5579,6 +6055,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="",
         help="Optional session/run id attached to audit entries (overrides PRISM_AUDIT_SESSION).",
     )
+    parser.add_argument(
+        "--with-ac",
+        action="store_true",
+        help="Expose opt-in read-only prism_ac tool (or set PRISM_MCP_ENABLE_AC=1).",
+    )
     args = parser.parse_args(argv)
     debug = bool(args.debug or os.environ.get("PRISM_MCP_DEBUG", "").strip() in ("1", "true", "yes"))
 
@@ -5590,6 +6071,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             audit_model=args.audit_model,
             audit_agent=args.audit_agent,
             audit_session=args.audit_session,
+            enable_ac_tool=True if args.with_ac else None,
         )
     except ValueError as exc:
         sys.stderr.write(f"prism-mcp configuration error: {exc}\n")

@@ -1,4 +1,4 @@
-"""Local CLI. The only commands that write files are learn and hindsight record."""
+"""Local CLI. The only commands that write files are learn, init --output, and hindsight record."""
 from __future__ import annotations
 
 import argparse
@@ -13,12 +13,16 @@ import re
 import sys
 
 from prism._safe_io import safe_read_regular_file
+from .blueprint import write_new_blueprint_file
 from .hindsight import MAX_RECORD_BYTES
 from . import (
     BUILTIN_SCARS,
     SUPPORTED_LANGUAGES,
+    TOPOLOGIES,
     advise_ac,
     assess,
+    blueprint_from_python,
+    blueprint_from_topology,
     combine,
     compile_release,
     continue_from,
@@ -244,6 +248,21 @@ def _parser():
     p_hh.add_argument("paths", nargs="+", type=Path, help=".ac file(s) or directory tree(s) to scan")
     p_hh.add_argument("--max-files", type=int, default=256, help="maximum .ac files to analyze (default: 256)")
     p_hh.add_argument("--json", action="store_true", help="emit machine-readable JSON harvest report")
+
+    p_init = actions.add_parser("init", help="scaffold a Round-1-clean .ac blueprint from a topology or Python file")
+    init_src = p_init.add_mutually_exclusive_group(required=True)
+    init_src.add_argument(
+        "--topology",
+        default=None,
+        help=f"topology or alias ({', '.join(TOPOLOGIES)}, bool_cube, numeric_law, categorical_dispatch, multi_domain, knowledge_contract)",
+    )
+    init_src.add_argument("--from-python", dest="from_python", type=Path, default=None, help="Python file to extract guard/parameter axes from")
+    p_init.add_argument("--symbol", default=None, help="function or Class.method name to scaffold (with --from-python)")
+    p_init.add_argument("--domain", default=None, help="override generated .ac domain name")
+    p_init.add_argument("--axes", default=None, help="comma-separated custom axis names (with --topology)")
+    p_init.add_argument("--ledger", type=Path, default=None, help="optional prism-ac-scar-v1 JSONL ledger for hindsight header rules")
+    p_init.add_argument("--output", type=Path, default=None, help="new .ac file path to write exclusively (never overwrites)")
+    p_init.add_argument("--json", action="store_true", help="emit machine-readable JSON blueprint payload")
     return parser
 
 
@@ -791,6 +810,41 @@ def main(argv=None):
                 else:
                     _write_stdout(format_harvest_report(rep))
                 return 0
+        elif args.action == "init":
+            if args.topology is not None:
+                if args.symbol is not None:
+                    raise ValueError("--symbol requires --from-python")
+                axes_list = [a.strip() for a in args.axes.split(",")] if args.axes is not None else []
+                rep = blueprint_from_topology(
+                    args.topology,
+                    domain=args.domain if args.domain is not None else "contract_check",
+                    axes=axes_list,
+                    ledger_path=args.ledger,
+                )
+            else:
+                if args.axes is not None:
+                    raise ValueError("--axes requires --topology")
+                py_src = _read(args.from_python)
+                rep = blueprint_from_python(
+                    py_src,
+                    symbol=args.symbol,
+                    domain=args.domain,
+                    ledger_path=args.ledger,
+                )
+            if args.output is not None:
+                written = write_new_blueprint_file(args.output, rep["ac_text"])
+                if args.json:
+                    _emit({**rep, "output": str(written)})
+                else:
+                    _write_stdout(
+                        f"PRISM AC INIT | wrote {written} | topology={rep['topology']} | "
+                        f"verdict={rep['doctor']['verdict']}\n"
+                    )
+            elif args.json:
+                _emit(rep)
+            else:
+                _write_stdout(rep["ac_text"])
+            return 0
         elif args.action == "learn":
             _learn(args)
         elif args.action == "compile":

@@ -1,0 +1,699 @@
+"""Tests for Slice 3: Cold-start `.ac` blueprint scaffolder, `prism ac init`, and Two-Tier MCP exposure."""
+from __future__ import annotations
+
+import ast
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any
+
+import pytest
+
+from prism.ac import (
+    BUILTIN_SCARS,
+    TOPOLOGIES,
+    blueprint_from_python,
+    blueprint_from_topology,
+    cli,
+    diagnose_ac,
+    record_scar,
+)
+from prism.ac.blueprint import (
+    BLUEPRINT_SCHEMA,
+    MAX_PYTHON_SOURCE_CHARS,
+    _TOPOLOGY_SPEC,
+    write_new_blueprint_file,
+)
+from prism.mcp_server import (
+    AC_TOOL_DEFINITION,
+    MAX_AC_INLINE_CHARS,
+    TOOL_DEFINITIONS,
+    PrismMCPServer,
+    SecurityError,
+)
+
+PRISM_ROOT = Path(__file__).resolve().parents[1]
+
+GOOD_AC = """\
+domain access_gate
+  law policy
+    for auth_ok in [false, true]
+    for quota_ok in [false, true]
+    expect allow = auth_ok and quota_ok
+    expect decision = "deny_auth" if not auth_ok else ("deny_quota" if not quota_ok else "allow_exec")
+"""
+
+BAD_INERT_AC = """\
+domain access_gate
+  law policy
+    for auth_ok in [false, true]
+    for dead_flag in [false, true]
+    expect allow = auth_ok
+"""
+
+HOLEY_AC = """\
+domain sparse_gate
+  law a
+    for x in [true]
+    for y in [false, true]
+    expect out = "yes"
+  law b
+    for x in [false]
+    for y in [false]
+    expect out = "no"
+"""
+
+MULTI_AC_V1 = GOOD_AC + """
+domain route_table
+  law r
+    for tier in ["fast", "safe"]
+    for strict in [false, true]
+    expect target = "fast_strict" if (tier == "fast" and strict) else ("fast_open" if tier == "fast" else ("safe_strict" if strict else "safe_open"))
+"""
+
+MULTI_AC_V2 = GOOD_AC.replace('"allow_exec"', '"grant_exec"') + """
+domain extra_added
+  law e
+    for a in [false, true]
+    for b in [false, true]
+    expect ok = (a == b)
+    expect label = "both" if (a and b) else ("a" if a else ("b" if b else "none"))
+"""
+
+SAMPLE_PY_GUARD = '''\
+def authorize_request(user_token, rate_ok, payload_valid, strict_mode=False):
+    """Multi-branch guard function for AST extraction tests."""
+    if user_token is None:
+        return "deny_token"
+    if not rate_ok:
+        return "deny_rate"
+    if not payload_valid and strict_mode:
+        return "deny_payload"
+    if rate_ok and payload_valid:
+        return "allow"
+    return "review"
+
+
+class Router:
+    def dispatch(self, mode, strict):
+        if mode == "fast" and strict:
+            return "fast_strict"
+        elif mode in ("safe", "audit"):
+            return "checked"
+        elif mode == 'a"b':
+            return "quoted"
+        return "fallback"
+
+    def _helper(self):
+        return True
+
+
+class AltRouter:
+    def dispatch(self, x):
+        return x
+'''
+
+
+def _tool_payload(rpc_resp: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    assert "result" in rpc_resp, f"Expected result, got {rpc_resp!r}"
+    res = rpc_resp["result"]
+    content = res["content"]
+    assert isinstance(content, list) and len(content) == 1
+    assert content[0]["type"] == "text"
+    return json.loads(content[0]["text"]), bool(res.get("isError", False))
+
+
+# ---------------------------------------------------------------------------
+# 1. Topology Blueprint Scaffolder (All 7 Topologies + Aliases + Validation)
+# ---------------------------------------------------------------------------
+
+def test_all_topologies_and_aliases_pass_doctor_with_zero_fail_and_zero_warn():
+    assert TOPOLOGIES == (
+        "equivalence",
+        "conservation",
+        "state_machine",
+        "precedence",
+        "boundary",
+        "paradox",
+        "classification",
+    )
+    for key in sorted(_TOPOLOGY_SPEC):
+        rep = blueprint_from_topology(key)
+        assert rep["schema"] == BLUEPRINT_SCHEMA
+        assert rep["source_kind"] == "topology"
+        assert rep["doctor"]["verdict"] == "PASS", f"{key} produced {rep['doctor']}"
+        assert rep["doctor"]["fail_count"] == 0
+        assert rep["doctor"]["warn_count"] == 0
+        # Re-run independent diagnose_ac on emitted ac_text
+        diag = diagnose_ac(rep["ac_text"])
+        assert diag["verdict"] == "PASS"
+        assert diag["summary"]["fail_count"] == 0
+        assert diag["summary"]["warn_count"] == 0
+        assert "# Pre-flight hindsight rules:" in rep["ac_text"]
+        assert len(rep["advice"]["scars"]) >= 1
+
+    # Conservation topology discovers a real affine conservation invariant with 0 holes!
+    cons = blueprint_from_topology("conservation")
+    cons_diag = diagnose_ac(cons["ac_text"])
+    invs = cons_diag["domains"]["contract_check"]["invariants"]
+    assert any(inv["kind"] == "affine_conservation" for inv in invs)
+
+    # Knowledge contract models Basque Vol. 042 compact dual-output multi-domain grid
+    kc = blueprint_from_topology("knowledge_contract", domain="basque_audit")
+    assert kc["doctor"]["domains"] == 2
+    assert kc["doctor"]["verdict"] == "PASS"
+    assert "empirical_" in kc["ac_text"] and "counterfactual_" in kc["ac_text"] and "textual_" in kc["ac_text"]
+
+
+def test_blueprint_custom_axes_ledger_injection_and_strict_validation(tmp_path):
+    # Custom 2-axis colliding prefixes, 5 max-length axes, and output-name collisions ALL pass cleanly
+    for topo in TOPOLOGIES:
+        r2 = blueprint_from_topology(
+            topo,
+            domain="custom_two",
+            axes=("very_long_shared_prefix_alpha", "very_long_shared_prefix_beta"),
+        )
+        assert r2["doctor"]["verdict"] == "PASS"
+        r5 = blueprint_from_topology(
+            topo,
+            domain="custom_five",
+            axes=("a" * 60, "b" * 60, "c" * 60, "d" * 60, "e" * 60),
+        )
+        assert r5["doctor"]["verdict"] == "PASS"
+
+    r_col = blueprint_from_topology("equivalence", domain="col_check", axes=("outcome", "paths_agree"))
+    assert r_col["doctor"]["verdict"] == "PASS"
+    assert diagnose_ac(r_col["ac_text"])["verdict"] == "PASS"
+
+    # Custom ledger scar surfaces inside blueprint header comments
+    ledger = tmp_path / "team.jsonl"
+    rec = record_scar(
+        before_text=BAD_INERT_AC,
+        after_text=GOOD_AC,
+        scar_id="custom_team_blueprint_scar",
+        topology="bool_cube",
+        title="Custom team inert guard",
+        preflight_rule="Verify every access flag flips the authorization decision.",
+        ledger_path=ledger,
+    )
+    assert rec["recorded"] is True
+    bp = blueprint_from_topology("equivalence", domain="auth_gate", ledger_path=ledger)
+    assert "custom_team_blueprint_scar" in bp["ac_text"]
+    assert bp["doctor"]["verdict"] == "PASS"
+
+    # Strict validation rejects bad domains, reserved words, true_/false_ prefixes, _or_/_and_, bad axis counts
+    with pytest.raises(ValueError, match="unknown topology"):
+        blueprint_from_topology("not_a_topology")
+    for bad_dom in ("BadUpper", "123num", "true", "class", "bad-dash", ""):
+        with pytest.raises(ValueError):
+            blueprint_from_topology("equivalence", domain=bad_dom)
+    for bad_axes in (
+        ["only_one"],
+        ["a", "b", "c", "d", "e", "f"],
+        ["a", "a"],
+        ["true_flag", "other"],
+        ["false_flag", "other"],
+        ["a_or_b", "other"],
+        ["a_and_b", "other"],
+        ["for", "other"],
+        ["null", "other"],
+        ["BadCase", "other"],
+    ):
+        with pytest.raises(ValueError):
+            blueprint_from_topology("equivalence", axes=bad_axes)
+    with pytest.raises(ValueError, match="sequence"):
+        blueprint_from_topology("equivalence", axes="a,b")  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# 2. Python AST Blueprint Extractor (`blueprint_from_python`)
+# ---------------------------------------------------------------------------
+
+def test_blueprint_from_python_extracts_guards_methods_enums_and_fails_closed():
+    # Multi-branch guard function collapses `not rate_ok` + `rate_ok` & `user_token is None`
+    rep = blueprint_from_python(SAMPLE_PY_GUARD)
+    assert rep["schema"] == BLUEPRINT_SCHEMA
+    assert rep["source_kind"] == "python"
+    assert rep["symbol"] == "authorize_request"
+    assert rep["domain"] == "authorize_request"
+    assert rep["doctor"]["verdict"] == "PASS"
+    assert "has_user_token" in rep["extracted_axes"]
+    assert "rate_ok" in rep["extracted_axes"]
+    assert "payload_valid" in rep["extracted_axes"]
+    assert rep["extracted_axes"].count("rate_ok") == 1
+    assert diagnose_ac(rep["ac_text"])["verdict"] == "PASS"
+
+    # Qualified Class.method extracts string enums safely (including embedded quotes)
+    rep_m = blueprint_from_python(SAMPLE_PY_GUARD, symbol="Router.dispatch", domain="router_policy")
+    assert rep_m["symbol"] == "Router.dispatch"
+    assert rep_m["domain"] == "router_policy"
+    assert rep_m["topology"] == "classification"
+    assert rep_m["doctor"]["verdict"] == "PASS"
+    assert diagnose_ac(rep_m["ac_text"])["verdict"] == "PASS"
+
+    # Ambiguous bare method name across two classes fails closed naming candidates
+    with pytest.raises(ValueError, match="ambiguous symbol"):
+        blueprint_from_python(SAMPLE_PY_GUARD, symbol="dispatch")
+
+    # Missing symbol fails closed
+    with pytest.raises(ValueError, match="not found"):
+        blueprint_from_python(SAMPLE_PY_GUARD, symbol="does_not_exist")
+
+    # 0-arg / 1-arg functions pad cleanly to 2 orthogonal axes and still pass doctor
+    rep_zero = blueprint_from_python("def ping():\n    return True\n")
+    assert rep_zero["doctor"]["verdict"] == "PASS"
+    assert len(rep_zero["axes"]) == 2 and len(rep_zero["padded_axes"]) == 2
+
+    # Nested closure locals must NOT leak into outer function axes
+    closure_src = (
+        "def outer(flag_a, flag_b):\n"
+        "    def inner(secret_inner):\n"
+        "        if secret_inner:\n"
+        "            return 1\n"
+        "    if flag_a and flag_b:\n"
+        "        return 2\n"
+        "    return 0\n"
+    )
+    rep_cl = blueprint_from_python(closure_src, symbol="outer")
+    assert "secret_inner" not in rep_cl["extracted_axes"]
+    assert rep_cl["doctor"]["verdict"] == "PASS"
+
+    # Fail-closed on syntax error, no functions, NUL bytes, oversized source
+    with pytest.raises(ValueError, match="cannot parse Python"):
+        blueprint_from_python("def broken(:\n  pass\n")
+    with pytest.raises(ValueError, match="no Python function"):
+        blueprint_from_python("X = 42\n")
+    with pytest.raises(ValueError, match="NUL"):
+        blueprint_from_python("def f():\x00 pass\n")
+    with pytest.raises(ValueError, match="cap"):
+        blueprint_from_python("def f():\n    return 1\n" + (" " * MAX_PYTHON_SOURCE_CHARS))
+
+
+# ---------------------------------------------------------------------------
+# 3. CLI `prism ac init` + Exclusive Symlink-Safe `--output`
+# ---------------------------------------------------------------------------
+
+def test_cli_init_stdout_json_and_exclusive_output_guards(tmp_path, capsys):
+    # --topology to stdout produces valid .ac passing doctor --strict
+    assert cli.main(["init", "--topology", "precedence", "--domain", "api_gate"]) == 0
+    out_ac = capsys.readouterr().out
+    assert "domain api_gate" in out_ac
+    assert diagnose_ac(out_ac)["verdict"] == "PASS"
+
+    # --from-python + --symbol + --json
+    py_file = tmp_path / "router.py"
+    py_file.write_text(SAMPLE_PY_GUARD, encoding="utf-8")
+    assert cli.main(["init", "--from-python", str(py_file), "--symbol", "Router.dispatch", "--json"]) == 0
+    js = json.loads(capsys.readouterr().out)
+    assert js["symbol"] == "Router.dispatch"
+    assert js["doctor"]["verdict"] == "PASS"
+
+    # Invalid flag combos fail closed
+    assert cli.main(["init", "--topology", "equivalence", "--symbol", "foo"]) == 1
+    assert "--symbol requires --from-python" in capsys.readouterr().err
+    assert cli.main(["init", "--from-python", str(py_file), "--axes", "a,b"]) == 1
+    assert "--axes requires --topology" in capsys.readouterr().err
+
+    # --output creates brand-new file exclusively and passes doctor --strict
+    dest = tmp_path / "new_contract.ac"
+    assert cli.main(["init", "--topology", "knowledge_contract", "--domain", "vol_test", "--output", str(dest)]) == 0
+    assert "PRISM AC INIT | wrote" in capsys.readouterr().out
+    assert dest.exists()
+    assert cli.main(["doctor", str(dest), "--strict"]) == 0
+    capsys.readouterr()
+
+    # Refuses to overwrite existing file (content untouched)
+    orig_bytes = dest.read_bytes()
+    assert cli.main(["init", "--topology", "equivalence", "--output", str(dest)]) == 1
+    assert "refusing to overwrite" in capsys.readouterr().err
+    assert dest.read_bytes() == orig_bytes
+
+    # Refuses dangling symlink target AND symlink parent directory
+    dangling = tmp_path / "dangling.ac"
+    dangling.symlink_to(tmp_path / "never_create.ac")
+    assert cli.main(["init", "--topology", "equivalence", "--output", str(dangling)]) == 1
+    assert "refusing to overwrite" in capsys.readouterr().err
+    assert not (tmp_path / "never_create.ac").exists()
+
+    real_sub = tmp_path / "real_sub"
+    real_sub.mkdir()
+    link_sub = tmp_path / "link_sub"
+    link_sub.symlink_to(real_sub)
+    with pytest.raises(ValueError, match="parent directory must not be a symlink"):
+        write_new_blueprint_file(link_sub / "out.ac", GOOD_AC)
+
+    # ASCII-strict stdout fallback works cleanly on init with non-ASCII ledger rule
+    u_ledger = tmp_path / "u_init.jsonl"
+    record_scar(
+        before_text=BAD_INERT_AC,
+        after_text=GOOD_AC,
+        scar_id="cafe_init_scar",
+        topology="bool_cube",
+        title="Café check",
+        preflight_rule="Keep Café labels clean in blueprints.",
+        ledger_path=u_ledger,
+    )
+    raw_buf = io.BytesIO()
+    ascii_out = io.TextIOWrapper(raw_buf, encoding="ascii", errors="strict")
+    orig_stdout = cli.sys.stdout
+    try:
+        cli.sys.stdout = ascii_out
+        rc = cli.main(["init", "--topology", "equivalence", "--ledger", str(u_ledger)])
+    finally:
+        cli.sys.stdout = orig_stdout
+    ascii_out.flush()
+    assert rc == 0
+    assert "cafe_init_scar" in raw_buf.getvalue().decode("ascii")
+
+
+# ---------------------------------------------------------------------------
+# 4. Two-Tier Host MCP Exposure (CLM-02 Intact + Tier 1 + Tier 2 + Security)
+# ---------------------------------------------------------------------------
+
+def test_mcp_default_clm02_budget_intact_and_tier1_spectrum_audit_ac(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    good_f = ws / "good.ac"
+    bad_f = ws / "bad.ac"
+    env_f = ws / ".env"
+    good_f.write_text(GOOD_AC, encoding="utf-8")
+    bad_f.write_text(BAD_INERT_AC, encoding="utf-8")
+    env_f.write_text("SECRET=1\n", encoding="utf-8")
+    outside_f = tmp_path / "outside.ac"
+    outside_f.write_text(GOOD_AC, encoding="utf-8")
+
+    # Default server preserves exact 7-tool CLM-02 budget (< 1,000 tokens)
+    srv = PrismMCPServer(allowed_roots=[str(ws)], env={})
+    assert srv.enable_ac_tool is False
+    list_resp = srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert list_resp is not None
+    raw_list = json.dumps(list_resp, separators=(",", ":"), ensure_ascii=False)
+    assert len(raw_list) / 4.0 < 1000.0
+    assert len(TOOL_DEFINITIONS) == 7
+    assert [t["name"] for t in list_resp["result"]["tools"]] == [
+        "prism_skeleton",
+        "prism_hydrate",
+        "prism_session",
+        "prism_spectrum",
+        "prism_packet",
+        "prism_log",
+        "prism_binary",
+    ]
+
+    # prism_ac is NOT callable when enable_ac_tool is False
+    denied_resp = srv.handle_message({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "prism_ac", "arguments": {"op": "advise"}},
+    })
+    assert denied_resp is not None
+    denied_data, is_err = _tool_payload(denied_resp)
+    assert is_err is True and "Unknown tool" in denied_data["error"]
+
+    # Tier 1: prism_spectrum(audit="ac") works on default 7-tool server!
+    spec_resp = srv.handle_message({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "prism_spectrum",
+            "arguments": {"paths": ["good.ac", "bad.ac"], "audit": "ac"},
+        },
+    })
+    assert spec_resp is not None
+    spec_data, spec_err = _tool_payload(spec_resp)
+    assert spec_err is False and spec_data["ok"] is True
+    audit = spec_data["audit"]
+    assert audit["mode"] == "ac"
+    assert audit["scanned"] == 2
+    assert audit["pass_count"] == 1
+    assert audit["warn_count"] == 1
+    assert audit["fail_count"] == 0
+    bad_entry = next(f for f in audit["files"] if f["path"].endswith("bad.ac"))
+    assert "INERT_AXIS" in bad_entry["active_codes"]
+    assert "PRISM AC HINDSIGHT" in bad_entry["advice_card"]
+
+    # Tier 1 enforces root confinement & deny-list
+    for evil_path in ("../outside.ac", ".env"):
+        ev_resp = srv.handle_message({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "prism_spectrum", "arguments": {"paths": [evil_path], "audit": "ac"}},
+        })
+        assert ev_resp is not None
+        _, ev_err = _tool_payload(ev_resp)
+        assert ev_err is True
+
+
+def test_mcp_tier2_prism_ac_all_six_ops_and_blue_team_confinement(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "good.ac").write_text(GOOD_AC, encoding="utf-8")
+    (ws / "bad.ac").write_text(BAD_INERT_AC, encoding="utf-8")
+    (ws / "holey.ac").write_text(HOLEY_AC, encoding="utf-8")
+    (ws / "v1.ac").write_text(MULTI_AC_V1, encoding="utf-8")
+    (ws / "v2.ac").write_text(MULTI_AC_V2, encoding="utf-8")
+    (ws / "app.py").write_text(SAMPLE_PY_GUARD, encoding="utf-8")
+    (ws / ".env").write_text("API_KEY=secret\n", encoding="utf-8")
+
+    ledger = ws / "scars.jsonl"
+    record_scar(
+        before_text=BAD_INERT_AC,
+        after_text=GOOD_AC,
+        scar_id="mcp_team_scar",
+        topology="bool_cube",
+        title="MCP team scar",
+        preflight_rule="Check every MCP-surfaced access axis flips outputs.",
+        ledger_path=ledger,
+    )
+    in_root_link = ws / "ledger_link.jsonl"
+    in_root_link.symlink_to(ledger)
+
+    outside_ac = tmp_path / "outside.ac"
+    outside_ac.write_text(GOOD_AC, encoding="utf-8")
+    outside_ledger = tmp_path / "outside_scars.jsonl"
+    outside_ledger.write_text(ledger.read_text(encoding="utf-8"), encoding="utf-8")
+    escape_link = ws / "escape.ac"
+    escape_link.symlink_to(outside_ac)
+    escape_ledger_link = ws / "escape_ledger.jsonl"
+    escape_ledger_link.symlink_to(outside_ledger)
+
+    srv = PrismMCPServer(allowed_roots=[str(ws)], enable_ac_tool=True, env={})
+    assert srv.enable_ac_tool is True
+
+    # tools/list exposes 8 tools including AC_TOOL_DEFINITION
+    lresp = srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert lresp is not None
+    tools = lresp["result"]["tools"]
+    assert len(tools) == 8 and tools[-1] == AC_TOOL_DEFINITION
+    assert AC_TOOL_DEFINITION["annotations"]["readOnlyHint"] is True
+    assert AC_TOOL_DEFINITION["inputSchema"]["additionalProperties"] is False
+
+    def _call(args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        resp = srv.handle_message({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {"name": "prism_ac", "arguments": args},
+        })
+        assert resp is not None
+        return _tool_payload(resp)
+
+    # Op 1: advise (with path + ledger_path)
+    d_adv, err = _call({"op": "advise", "path": "bad.ac", "ledger_path": "scars.jsonl"})
+    assert not err and d_adv["ok"] is True
+    assert d_adv["scars"][0]["id"] == "mcp_team_scar"
+    assert "INERT_AXIS" in d_adv["active_codes"]
+
+    # Op 2: doctor (strict + emit_stubs)
+    d_doc, err = _call({"op": "doctor", "path": "holey.ac", "strict": True, "emit_stubs": True})
+    assert not err and d_doc["ok"] is True
+    assert d_doc["verdict"] == "WARN" and d_doc["passed"] is False
+    assert "fill_sparse_gate_" in d_doc["report_text"]
+
+    # Op 3: audit (multi-domain via path)
+    d_aud, err = _call({"op": "audit", "path": "v1.ac"})
+    assert not err and d_aud["ok"] is True
+    assert d_aud["multi_domain"] is True
+    assert set(d_aud["domains"]) == {"access_gate", "route_table"}
+
+    # Op 4: probe (inline source with holes)
+    d_prb, err = _call({"op": "probe", "source": HOLEY_AC})
+    assert not err and d_prb["ok"] is True
+    assert d_prb["total_probes"] >= 1
+    assert "sparse_gate" in d_prb["domains"]
+
+    # Op 5: diff (multi-domain path vs revised_path, AND single-domain added/removed)
+    d_dif, err = _call({"op": "diff", "path": "v1.ac", "revised_path": "v2.ac"})
+    assert not err and d_dif["ok"] is True
+    assert d_dif["multi_domain"] is True
+    assert "access_gate" in d_dif["shared"]
+    assert d_dif["added"] == ["extra_added"]
+    assert d_dif["removed"] == ["route_table"]
+
+    d_dif_add, err = _call({"op": "diff", "path": "v1.ac", "revised_path": "v2.ac", "domain": "extra_added"})
+    assert not err and d_dif_add["status"] == "added" and d_dif_add["records"] == 4
+
+    # Op 6: init (both topology AND from-python; strictly read-only — creates ZERO files!)
+    before_files = sorted(p.name for p in ws.iterdir())
+    d_init_t, err = _call({"op": "init", "topology": "conservation", "domain": "mcp_cons", "ledger_path": "scars.jsonl"})
+    assert not err and d_init_t["ok"] is True and d_init_t["doctor"]["verdict"] == "PASS"
+
+    d_init_py, err = _call({"op": "init", "path": "app.py", "symbol": "Router.dispatch"})
+    assert not err and d_init_py["ok"] is True and d_init_py["topology"] == "classification"
+    assert d_init_py["doctor"]["verdict"] == "PASS"
+    assert sorted(p.name for p in ws.iterdir()) == before_files  # zero disk writes!
+
+    # Blue-Team Security: root escape, symlink escape, and deny-list on path, revised_path, ledger_path
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({"op": "doctor", "path": "../outside.ac"})
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({"op": "doctor", "path": "escape.ac"})
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({"op": "doctor", "path": ".env"})
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({"op": "diff", "path": "good.ac", "revised_path": "../outside.ac"})
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({"op": "advise", "ledger_path": "../outside_scars.jsonl"})
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({"op": "advise", "ledger_path": "escape_ledger.jsonl"})
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({"op": "advise", "ledger_path": ".env"})
+
+    # Symlink-inside-root on ledger_path rejected (matching load_ledger no-symlink invariant)
+    d_sym_l, err_sym_l = _call({"op": "advise", "ledger_path": "ledger_link.jsonl"})
+    assert err_sym_l is True and "symlink" in d_sym_l["error"]
+    assert str(ws) not in d_sym_l["error"]  # never leak absolute host root path!
+
+    # Input validation: unknown arg, wrong op arg, both path+source, NUL/oversized inline source, div-by-zero
+    for bad_args in (
+        {"op": "advise", "bogus_key": 1},
+        {"op": "audit", "source": GOOD_AC, "emit_stubs": True},
+        {"op": "doctor", "path": "good.ac", "source": GOOD_AC},
+        {"op": "doctor", "source": "domain a\x00\n"},
+        {"op": "doctor", "source": "a" * (MAX_AC_INLINE_CHARS + 1)},
+        {"op": "init", "topology": "equivalence", "source": "def f(): pass"},
+        {"op": "audit", "source": "domain div0\n  law l\n    for x in [1, 2]\n    expect y = x / 0\n"},
+    ):
+        _, is_e = _call(bad_args)
+        assert is_e is True, f"Expected error for {bad_args!r}"
+
+
+def test_mcp_cli_with_ac_flag_and_env_var_subprocess(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "demo.ac").write_text(GOOD_AC, encoding="utf-8")
+
+    for extra_args, extra_env in (
+        (["--with-ac"], {}),
+        ([], {"PRISM_MCP_ENABLE_AC": "1"}),
+    ):
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(PRISM_ROOT)
+        env.pop("PRISM_ALLOWED_ROOTS", None)
+        env.pop("PRISM_MCP_ENABLE_AC", None)
+        env.update(extra_env)
+
+        wire = "\n".join(json.dumps(m, separators=(",", ":")) for m in (
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "prism_ac", "arguments": {"op": "doctor", "path": "demo.ac", "strict": True}},
+            },
+        )) + "\n"
+
+        proc = subprocess.run(
+            [sys.executable, "-m", "prism.mcp_server", "--root", str(ws), *extra_args],
+            input=wire,
+            capture_output=True,
+            encoding="utf-8",
+            cwd=str(PRISM_ROOT),
+            env=env,
+            timeout=20,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        lines = [json.loads(ln) for ln in proc.stdout.strip().splitlines()]
+        assert len(lines) == 2
+        assert len(lines[0]["result"]["tools"]) == 8
+        assert lines[0]["result"]["tools"][-1]["name"] == "prism_ac"
+        doc_payload, is_err = _tool_payload(lines[1])
+        assert is_err is False and doc_payload["verdict"] == "PASS" and doc_payload["passed"] is True
+
+
+# ---------------------------------------------------------------------------
+# 5. Architecture & Layering Guard (Zero Cycles, Zero Skeleton Import)
+# ---------------------------------------------------------------------------
+
+def test_ac_blueprint_layering_and_zero_import_cycles():
+    ac_dir = PRISM_ROOT / "prism" / "ac"
+    graph: dict[str, set[str]] = {}
+    bp_imports: set[str] = set()
+
+    for py in sorted(ac_dir.glob("*.py")):
+        mod = py.stem
+        tree = ast.parse(py.read_text(encoding="utf-8"))
+        deps: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if node.level == 1 and node.module:
+                    deps.add(node.module.split(".")[0])
+                elif node.module:
+                    if mod == "blueprint":
+                        bp_imports.add(node.module)
+                    if node.module.startswith("prism.ac."):
+                        deps.add(node.module.split(".")[2])
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if mod == "blueprint":
+                        bp_imports.add(alias.name)
+        graph[mod] = deps
+
+    # Blueprint must NEVER import prism.skeleton, prism.glue, or learning
+    assert not any(imp.startswith(("prism.skeleton", "prism.glue")) for imp in bp_imports)
+    assert "learning" not in graph["blueprint"]
+
+    # Tarjan SCC check: 0 cycles across all prism/ac/*.py modules
+    index = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    cycles: list[list[str]] = []
+
+    def strongconnect(v: str) -> None:
+        nonlocal index
+        indices[v] = lowlink[v] = index
+        index += 1
+        stack.append(v)
+        on_stack.add(v)
+        for w in sorted(graph.get(v, ())):
+            if w not in graph:
+                continue
+            if w not in indices:
+                strongconnect(w)
+                lowlink[v] = min(lowlink[v], lowlink[w])
+            elif w in on_stack:
+                lowlink[v] = min(lowlink[v], indices[w])
+        if lowlink[v] == indices[v]:
+            comp: list[str] = []
+            while True:
+                w = stack.pop()
+                on_stack.remove(w)
+                comp.append(w)
+                if w == v:
+                    break
+            if len(comp) > 1:
+                cycles.append(comp)
+
+    for node in sorted(graph):
+        if node not in indices:
+            strongconnect(node)
+    assert cycles == []
