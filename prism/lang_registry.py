@@ -2678,6 +2678,178 @@ _APEX_CLASS_RX = re.compile(
     re.I | re.M,
 )
 
+# Bounded-prefix (body[:4096]) content sniffers for empirically colliding extensions (#1-#12).
+# All regexes avoid nested quantifiers / catastrophic backtracking (linear-time O(N) on 4 KiB head).
+_SNIFF_PREFIX_CHARS = 4096
+_COLLIDING_SUFFIXES = frozenset({
+    ".prt", ".scl", ".list", ".mm", ".epd", ".sdf",
+    ".net", ".lib", ".ckt", ".dict", ".symbols", ".dat",
+})
+_IDTECH_PRT_RX = re.compile(
+    r"^[ \t]*(?:"
+    r"PRT[12](?:-AM)?[ \t]*$"
+    r"|(?:particle|articulatedFigure|pda|email|video|audio|body|universal|hinge|"
+    r"ballAndSocketJoint|spring|fixed|model|settings|stage)"
+    r"(?:[ \t]+(?:\"[^\n\"]+\"|[A-Za-z0-9_./-]+))?[ \t]*(?:\{|\n[ \t]*\{)"
+    r")",
+    re.M,
+)
+_NCBI_PRT_RX = re.compile(r"(?:Genetic-code-table[ \t]*::=|^[ \t]*ncbieaa[ \t]+\")", re.M)
+_PLC_SCL_STRONG_RX = re.compile(
+    r"^[ \t]*(?:FUNCTION_BLOCK|DATA_BLOCK|ORGANIZATION_BLOCK|"
+    r"END_FUNCTION_BLOCK|END_FUNCTION|END_PROGRAM|END_DATA_BLOCK|END_ORGANIZATION_BLOCK|END_TYPE|"
+    r"VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_STAT|END_VAR|BEGIN)\b",
+    re.I | re.M,
+)
+_PLC_SCL_DECL_RX = re.compile(
+    r"^[ \t]*(?:FUNCTION|PROGRAM|TYPE|CLASS|METHOD|ACTION)[ \t]+"
+    r"(?:\"[^\n\"]+\"|[A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::|\(|$|//|\(\*)",
+    re.I | re.M,
+)
+_APT_LIST_RX = re.compile(
+    r"^[ \t]*(?:deb(?:-src)?[ \t]+(?:\[[^\n\]]+\][ \t]+)?[a-z][a-z0-9+.-]*:|Types[ \t]*:[ \t]*deb(?:-src)?\b)",
+    re.M,
+)
+_OBJCPP_RX = re.compile(
+    r"^[ \t]*(?:#[ \t]*(?:import|include|define|pragma)\b|"
+    r"@(?:interface|implementation|protocol|class|property|synthesize|autoreleasepool)\b)",
+    re.M,
+)
+_FREEMIND_MM_RX = re.compile(r"^[ \t\n]*(?:<\?xml\b|<map\b)", re.I)
+_MM_OPEN_RX = re.compile(r"(?:^|[ \t\n])\$\((?:[ \t\n]|$)")
+_MM_CLOSE_RX = re.compile(r"(?:^|[ \t\n])\$\)(?:[ \t\n]|$)")
+_MM_STMT_RX = re.compile(r"(?:^|[ \t\n])\$(?:c|v|f|e|a|p|d|\.|\[|\]|\{|\})(?:[ \t\n]|$)")
+_CHESS_EPD_RX = re.compile(
+    r"^[ \t]*[pnbrqkPNBRQK1-8]{1,8}(?:/[pnbrqkPNBRQK1-8]{1,8}){7}[ \t]+[wb][ \t]+(?:[KQkqA-Ha-h]{1,4}|-)(?:[ \t]+(?:[a-h][36]|-))?(?:[ \t]|$)",
+    re.M,
+)
+_VLSI_SDF_RX = re.compile(
+    r"^[ \t]*\([ \t]*(?:DELAYFILE|SDFVERSION|DESIGN|CELL|TIMINGCHECK|IOPATH)\b",
+    re.M,
+)
+_MDL_SDF_RX = re.compile(
+    r"(?:^[ \t]*\d{1,6}(?:[ \t]+\d{1,6})?[^\n]{0,80}\bV[23]000\b|^[ \t]*M  (?:END|V30)\b|^\$\$\$\$[ \t]*$|^>[ \t]*<[^>\n]+>)",
+    re.M,
+)
+_SPICE_DIRECTIVE_RX = re.compile(
+    r"^[ \t]*\.(?:subckt|ends|model|param|func|lib|endl|include|inc|tran|dc|ac|op|"
+    r"tf|noise|pz|sens|four|step|save|control|endc|options?|plot|print|meas(?:ure)?|"
+    r"probe|global|temp|ic|nodeset|title|end|backanno)\b",
+    re.I | re.M,
+)
+_NATIVE_NET_RX = re.compile(
+    r"^[ \t]*(?:\([ \t]*(?:export|components|nets|libparts|libraries)\b|"
+    r"<(?:export|net|comp|\?xml)\b|"
+    r"\[[^\n\]]+\][ \t]*$|"
+    r"\|[ \t]*(?:stats|eval|search|where|rex|table|timechart|lookup)\b)",
+    re.M,
+)
+_LIBERTY_LIB_RX = re.compile(
+    r"^[ \t]*(?:library|cell|lu_table_template|power_lut_template|wire_load|operating_conditions)[ \t]*\(",
+    re.M,
+)
+_VERILOGA_RX = re.compile(
+    r"^[ \t]*(?:"
+    r"`(?:include|define|timescale)\b"
+    r"|module[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*(?:\(|;|#)"
+    r"|endmodule[ \t]*(?:$|//|/\*)"
+    r"|analog[ \t]+(?:begin\b|[VI][ \t]*\()"
+    r"|(?:discipline|enddiscipline|nature|endnature|paramset)\b"
+    r")",
+    re.M,
+)
+_OPENFOAM_DICT_RX = re.compile(r"^[ \t]*FoamFile\b[ \t]*(?:\{|\n[ \t]*\{)", re.M)
+_OPT_DAT_RX = re.compile(
+    r"^[ \t]*(?:"
+    r"p[ \t]+(?:cnf|wcnf|edge|col|min|max)[ \t]+\d+[ \t]+\d+(?:[ \t]|$)"
+    r"|data[ \t]*;"
+    r"|set[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*(?::=|:|\[)"
+    r"|param[ \t]+(?:[A-Za-z_][A-Za-z0-9_]*[ \t]*(?::=|:|\[|default\b)|:)"
+    r"|table[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+(?:IN|OUT)\b"
+    r"|(?:Sets|Parameters|Scalars|Variables|Equations)[ \t]*$"
+    r"|(?:(?:Positive|Negative|Binary|Integer|Free)[ \t]+)?(?:Sets?|Parameters?|Scalars?|Variables?|Equations?)[ \t]+[A-Za-z_][A-Za-z0-9_]*[^\n]{0,200}[/;]"
+    r")",
+    re.I | re.M,
+)
+
+
+def _is_metamath(head: str) -> bool:
+    stripped = head.lstrip(" \t\n")
+    if stripped.startswith("$(") and (len(stripped) == 2 or stripped[2] in " \t\n"):
+        return True
+    if _MM_OPEN_RX.search(head) and _MM_CLOSE_RX.search(head):
+        return True
+    return len(_MM_STMT_RX.findall(head)) >= 2
+
+
+def _is_debian_symbols(head: str) -> bool:
+    for line in head.split("\n"):
+        st = line.strip()
+        if not st or st.startswith("#"):
+            continue
+        if st.startswith("*"):
+            if st[1:].lstrip().startswith("Build-Depends-Package:"):
+                return True
+            continue
+        if st.startswith("Build-Depends-Package:"):
+            return True
+        parts = st.split()
+        if len(parts) >= 2:
+            tok = parts[0]
+            prefix, sep, suffix = tok.rpartition(".so")
+            if sep and prefix and all(c.isalnum() or c in "_.+-" for c in prefix):
+                if suffix == "" and prefix.startswith("lib"):
+                    return True
+                if suffix.startswith(".") and len(suffix) > 1 and suffix[1].isdigit():
+                    return True
+    return False
+
+
+def _sniff_colliding_suffix(suf: str, head: str) -> tuple[int, str] | None:
+    """Content-sniff colliding file extensions using a bounded 4 KiB normalized prefix."""
+    default_hit = (_SUFFIX_RANK[suf], SUFFIX_DISPATCH[suf])
+    if suf == ".prt":
+        if _NCBI_PRT_RX.search(head):
+            return None
+        return default_hit if _IDTECH_PRT_RX.search(head) else None
+    if suf == ".scl":
+        if _PLC_SCL_STRONG_RX.search(head):
+            return default_hit
+        if not head.lstrip(" \t\n").startswith("!") and _PLC_SCL_DECL_RX.search(head):
+            return default_hit
+        return None
+    if suf == ".list":
+        return default_hit if _APT_LIST_RX.search(head) else None
+    if suf == ".mm":
+        if not _OBJCPP_RX.search(head) and (_FREEMIND_MM_RX.match(head) or _is_metamath(head)):
+            return None
+        return default_hit
+    if suf == ".epd":
+        return None if _CHESS_EPD_RX.search(head) else default_hit
+    if suf == ".sdf":
+        if not _VLSI_SDF_RX.search(head) and _MDL_SDF_RX.search(head):
+            return (_SUFFIX_RANK[".mol"], "extract_fasta_bed_xyz_mol_skeleton")
+        return default_hit
+    if suf == ".net":
+        if not _NATIVE_NET_RX.search(head) and _SPICE_DIRECTIVE_RX.search(head):
+            return (_SUFFIX_RANK[".cir"], "extract_spice_skeleton")
+        return default_hit
+    if suf == ".lib":
+        if not _LIBERTY_LIB_RX.search(head) and _SPICE_DIRECTIVE_RX.search(head):
+            return (_SUFFIX_RANK[".cir"], "extract_spice_skeleton")
+        return default_hit
+    if suf == ".ckt":
+        if not _VERILOGA_RX.search(head) and _SPICE_DIRECTIVE_RX.search(head):
+            return (_SUFFIX_RANK[".cir"], "extract_spice_skeleton")
+        return default_hit
+    if suf == ".dict":
+        return default_hit if _OPENFOAM_DICT_RX.search(head) else None
+    if suf == ".symbols":
+        return default_hit if _is_debian_symbols(head) else None
+    if suf == ".dat":
+        return default_hit if _OPT_DAT_RX.search(head) else None
+    return default_hit
+
 
 def resolve_extractor_name(path: str, source: str) -> str | None:
     """Resolve the extractor function name for ``path`` in O(1) with exact original precedence."""
@@ -2716,6 +2888,11 @@ def resolve_extractor_name(path: str, source: str) -> str | None:
             best_rank, best_fn = 573, "extract_kernel_config_skeleton"
         else:
             best_rank, best_fn = 1166, "extract_dotnet_wpr_config_skeleton"
+    elif suf in _COLLIDING_SUFFIXES:
+        head = body[:_SNIFF_PREFIX_CHARS].replace("\r\n", "\n").replace("\r", "\n")
+        hit = _sniff_colliding_suffix(suf, head)
+        if hit is not None:
+            best_rank, best_fn = hit
     elif suf in SUFFIX_DISPATCH:
         best_rank = _SUFFIX_RANK[suf]
         best_fn = SUFFIX_DISPATCH[suf]

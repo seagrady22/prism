@@ -255,6 +255,8 @@ def _infer_se_band_by_path(path: str) -> tuple[str, bool]:
     )
     if is_test:
         return ("INTEGRATION" if _path_has(words, ("e2e", "smoke", "integration")) else "UNIT", True)
+    if low.endswith(".ac"):
+        return ("CONTRACT", True)
     dirs = set(parts[:-1])
     if _path_has(words, ("schema", "types", "contract", "protocol", "typedef")):
         return ("TYPES", True)
