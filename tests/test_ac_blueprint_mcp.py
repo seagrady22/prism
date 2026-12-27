@@ -993,6 +993,62 @@ def test_slice3_round3_dhspl_regressions(tmp_path, monkeypatch):
     assert bp_va["padded_axes"] == []
     assert bp_va["doctor"]["verdict"] == "PASS"
 
+    # #130 #1a: Functions & classes inside non-scope compound statements (if/try/with/match) are discovered
+    compound_src = (
+        "if True:\n"
+        "    def in_if(a, b):\n"
+        "        return a and b\n"
+        "try:\n"
+        "    with ctx():\n"
+        "        class Guarded:\n"
+        "            match mode:\n"
+        "                case 1:\n"
+        "                    def in_match(self, flag_x, flag_y):\n"
+        "                        if flag_x and not flag_y:\n"
+        "                            return 1\n"
+        "                        return 0\n"
+        "except RuntimeError:\n"
+        "    def in_except(e_a, e_b):\n"
+        "        return e_a or e_b\n"
+    )
+    bp_if = blueprint_from_python(compound_src, symbol="in_if")
+    assert bp_if["doctor"]["verdict"] == "PASS" and bp_if["extracted_axes"] == ["a", "b"]
+    bp_match = blueprint_from_python(compound_src, symbol="Guarded.in_match")
+    assert bp_match["doctor"]["verdict"] == "PASS" and bp_match["extracted_axes"] == ["flag_x", "flag_y"]
+    bp_exc = blueprint_from_python(compound_src, symbol="in_except")
+    assert bp_exc["doctor"]["verdict"] == "PASS" and bp_exc["extracted_axes"] == ["e_a", "e_b"]
+
+    # #130 #1b: Duplicate qualified definitions (conditional redefs) raise clear multiple-definitions ambiguity error
+    dup_mod_src = "if COND:\n    def check(a):\n        return a\nelse:\n    def check(b):\n        return b\n"
+    with pytest.raises(ValueError, match="multiple definitions found"):
+        blueprint_from_python(dup_mod_src, symbol="check")
+
+    dup_cls_src = (
+        "class C:\n"
+        "    if COND:\n"
+        "        def f(self, a):\n"
+        "            return a\n"
+        "    else:\n"
+        "        def f(self, b):\n"
+        "            return b\n"
+    )
+    with pytest.raises(ValueError, match="multiple definitions found"):
+        blueprint_from_python(dup_cls_src, symbol="C.f")
+    with pytest.raises(ValueError, match="multiple definitions found"):
+        blueprint_from_python(dup_cls_src, symbol="f")
+
+    if sys.version_info >= (3, 11):
+        trystar_src = (
+            "try:\n"
+            "    pass\n"
+            "except* ValueError:\n"
+            "    def in_trystar(ts_a, ts_b):\n"
+            "        return ts_a and ts_b\n"
+        )
+        bp_ts = blueprint_from_python(trystar_src, symbol="in_trystar")
+        assert bp_ts["doctor"]["verdict"] == "PASS" and bp_ts["extracted_axes"] == ["ts_a", "ts_b"]
+
+
 
 
 

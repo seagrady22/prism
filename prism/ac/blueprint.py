@@ -618,6 +618,38 @@ def blueprint_from_topology(
     }
 
 
+_TRY_STAR_TYPE = getattr(ast, "TryStar", None)
+_MATCH_TYPE = getattr(ast, "Match", None)
+
+
+def _compound_child_blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    """Return non-empty statement lists inside non-scope compound statements in source order."""
+    blocks: list[list[ast.stmt]] = []
+    if isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+        if stmt.body:
+            blocks.append(stmt.body)
+        if stmt.orelse:
+            blocks.append(stmt.orelse)
+    elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+        if stmt.body:
+            blocks.append(stmt.body)
+    elif isinstance(stmt, ast.Try) or (_TRY_STAR_TYPE is not None and isinstance(stmt, _TRY_STAR_TYPE)):
+        if stmt.body:
+            blocks.append(stmt.body)
+        for handler in stmt.handlers:
+            if handler.body:
+                blocks.append(handler.body)
+        if stmt.orelse:
+            blocks.append(stmt.orelse)
+        if stmt.finalbody:
+            blocks.append(stmt.finalbody)
+    elif _MATCH_TYPE is not None and isinstance(stmt, _MATCH_TYPE):
+        for case in stmt.cases:
+            if case.body:
+                blocks.append(case.body)
+    return blocks
+
+
 def _collect_functions(tree: ast.AST) -> list[tuple[str, str, ast.FunctionDef | ast.AsyncFunctionDef]]:
     """Iteratively collect module-level and class-level function definitions (zero recursion)."""
     found: list[tuple[str, str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
@@ -637,6 +669,10 @@ def _collect_functions(tree: ast.AST) -> list[tuple[str, str, ast.FunctionDef | 
         elif isinstance(stmt, ast.ClassDef):
             cprefix = f"{prefix}.{stmt.name}" if prefix else stmt.name
             stack.append((stmt.body, 0, cprefix))
+        else:
+            child_blocks = _compound_child_blocks(stmt)
+            for block in reversed(child_blocks):
+                stack.append((block, 0, prefix))
     return found
 
 
@@ -866,15 +902,22 @@ def blueprint_from_python(
         exact = [f for f in funcs if f[0] == sym]
         if len(exact) == 1:
             target_qname, _, target_fn = exact[0]
+        elif len(exact) > 1:
+            lines = ", ".join(str(getattr(f[2], "lineno", "?")) for f in exact[:6])
+            raise ValueError(f"ambiguous symbol {sym!r}: multiple definitions found (lines {lines})")
         else:
             bare = [f for f in funcs if f[1] == sym]
             if len(bare) == 1:
                 target_qname, _, target_fn = bare[0]
             elif len(bare) > 1:
-                cands = ", ".join(f[0] for f in bare[:6])
+                unique_qnames = list(dict.fromkeys(f[0] for f in bare))
+                if len(unique_qnames) == 1:
+                    lines = ", ".join(str(getattr(f[2], "lineno", "?")) for f in bare[:6])
+                    raise ValueError(f"ambiguous symbol {sym!r}: multiple definitions found (lines {lines})")
+                cands = ", ".join(unique_qnames[:6])
                 raise ValueError(f"ambiguous symbol {sym!r}; qualify as one of: {cands}")
             else:
-                avail = ", ".join(f[0] for f in funcs[:8])
+                avail = ", ".join(list(dict.fromkeys(f[0] for f in funcs))[:8])
                 raise ValueError(f"symbol {sym!r} not found in Python source (available: {avail})")
     else:
         def _has_signal(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
