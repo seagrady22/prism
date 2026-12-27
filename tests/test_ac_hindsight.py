@@ -1079,15 +1079,42 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     assert d_fwd["files_scanned"] == 2
     assert sorted(Path(t["path"]).name for t in d_fwd["top_clean_templates"]) == ["d_00.ac", "d_01.ac"]
 
-    # #88 #2: Relative root "." inside an excluded dir (node_modules) is excluded identically to Path.cwd()
+    # #88 #2 & #91 #2: Relative root "." inside node_modules AND case-variant NODE_MODULES are excluded
     nm_dir = tmp_path / "node_modules"
     nm_dir.mkdir()
     (nm_dir / "pkg.ac").write_text(GOOD_INERT, encoding="utf-8")
+    nm_upper = tmp_path / "NODE_MODULES"
+    if not nm_upper.exists():
+        nm_upper.mkdir()
+        (nm_upper / "pkg_up.ac").write_text(GOOD_INERT, encoding="utf-8")
     with monkeypatch.context() as mp:
         mp.chdir(nm_dir)
         rep_dot = hs.harvest_patterns(["."], max_files=16)
         rep_cwd = hs.harvest_patterns([Path.cwd()], max_files=16)
-    assert rep_dot["files_scanned"] == 0 and rep_cwd["files_scanned"] == 0
+    rep_up = hs.harvest_patterns([nm_upper], max_files=16)
+    assert rep_dot["files_scanned"] == 0 and rep_cwd["files_scanned"] == 0 and rep_up["files_scanned"] == 0
+
+    # #91 #1: shift_jis stdout (where ¥ maps to 0x5C backslash) emits ensure_ascii=True \u00a5 JSON that round-trips cleanly
+    raw_buf_sjis = io.BytesIO()
+    sjis_out = io.TextIOWrapper(raw_buf_sjis, encoding="shift_jis", errors="strict")
+    u_ledger_sjis = tmp_path / "sjis_stdout.jsonl"
+    with monkeypatch.context() as mp:
+        mp.setattr(cli.sys, "stdout", sjis_out)
+        rc_sjis = cli.main([
+            "hindsight", "record",
+            "--before", str(f_bad_u),
+            "--after", str(f_good_u),
+            "--title", "Yen safety",
+            "--rule", "Use ¥ amounts as exact integers.",
+            "--ledger", str(u_ledger_sjis),
+        ])
+    sjis_out.flush()
+    assert rc_sjis == 0
+    out_sjis = raw_buf_sjis.getvalue().decode("shift_jis")
+    json_lines_sjis = [ln for ln in out_sjis.splitlines() if ln.startswith("{")]
+    assert len(json_lines_sjis) == 1
+    assert "\\u00a5" in json_lines_sjis[0]
+    assert json.loads(json_lines_sjis[0])["preflight_rule"] == "Use ¥ amounts as exact integers."
 
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (

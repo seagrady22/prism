@@ -1902,7 +1902,7 @@ def _is_harvest_excluded_dir(cur_dir: Path) -> bool:
     if name in ("", ".", ".."):
         name = Path(os.path.abspath(os.fspath(cur_dir))).name
     if (
-        name in _HARVEST_SKIP_DIRS
+        name.casefold() in _HARVEST_SKIP_DIRS
         or (name.startswith(".") and name not in (".", ".."))
         or name.casefold() in _HARVEST_PACKAGE_DIRS
     ):

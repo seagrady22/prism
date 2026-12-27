@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import hashlib
@@ -69,12 +70,17 @@ def _write_stdout(text: str) -> None:
 def _write_pr_snippet(snippet: str, scar: dict, ledger_path: Path) -> None:
     enc = getattr(sys.stdout, "encoding", None) or "utf-8"
     try:
-        snippet.encode(enc, errors="strict")
-    except (UnicodeEncodeError, LookupError):
-        pass
-    else:
-        sys.stdout.write(snippet)
-        return
+        is_utf8 = codecs.lookup(enc).name == "utf-8"
+    except LookupError:
+        is_utf8 = False
+    if is_utf8:
+        try:
+            snippet.encode("utf-8", errors="strict")
+        except UnicodeEncodeError:
+            pass
+        else:
+            sys.stdout.write(snippet)
+            return
     for ln in snippet.splitlines():
         if ln.startswith(("#", "-")):
             _write_stdout(ln + "\n")
