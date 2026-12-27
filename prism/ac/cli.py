@@ -11,6 +11,7 @@ import re
 import sys
 
 from prism._safe_io import safe_read_regular_file
+from .hindsight import MAX_RECORD_BYTES
 from . import (
     BUILTIN_SCARS,
     SUPPORTED_LANGUAGES,
@@ -63,6 +64,31 @@ def _write_stdout(text: str) -> None:
         except LookupError:
             safe = text.encode("ascii", errors="backslashreplace").decode("ascii", errors="strict")
         sys.stdout.write(safe)
+
+
+def _write_pr_snippet(snippet: str, scar: dict, ledger_path: Path) -> None:
+    try:
+        sys.stdout.write(snippet)
+        return
+    except UnicodeEncodeError:
+        pass
+    for ln in snippet.splitlines():
+        if ln.startswith(("#", "-")):
+            _write_stdout(ln + "\n")
+    ascii_json = json.dumps(
+        scar,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    if len(ascii_json.encode("utf-8")) <= MAX_RECORD_BYTES:
+        sys.stdout.write(f"```json\n{ascii_json}\n```\n")
+    else:
+        _write_stdout(
+            f"(ASCII-escaped JSONL exceeds {MAX_RECORD_BYTES}-byte record cap; "
+            f"read the compact UTF-8 record directly from {ledger_path})\n"
+        )
 
 
 def _records(text):
@@ -744,7 +770,7 @@ def main(argv=None):
                         f"PRISM AC HINDSIGHT RECORD | {status} | id={res['scar']['id']} | "
                         f"sha256={res['scar']['sha256'][:16]}\n"
                     )
-                    _write_stdout(res["pr_snippet"])
+                    _write_pr_snippet(res["pr_snippet"], res["scar"], args.ledger)
                 return 0
             if args.hindsight_action == "harvest":
                 rep = harvest_patterns(args.paths, max_files=args.max_files)

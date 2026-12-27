@@ -876,16 +876,102 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     assert len(loaded_utf8) == 2
     assert loaded_utf8[0]["sha256"] == res_utf8_first["scar"]["sha256"]
 
-    # #75 #3, #79 #2, #82 #1: streaming os.scandir early-stop at max_files=1 without listing all entries
+    # #75 #3, #79 #2, #82 #1, #85 #1: streaming os.scandir top-max_files selection is deterministic across FS orders
     many_dir = tmp_path / "many_ac"
     many_dir.mkdir()
-    for idx in range(10):
-        (many_dir / f"c_{idx}.ac").write_text(GOOD_INERT, encoding="utf-8")
+    for name in ("z_last.ac", "m_mid.ac", "a_first.ac", "b_second.ac"):
+        (many_dir / name).write_text(GOOD_INERT, encoding="utf-8")
 
-    yielded_count = {"n": 0}
     orig_scandir = os.scandir
 
-    class _CountingScandir:
+    class _OrderedScandir:
+        def __init__(self, path, *, reverse: bool):
+            with orig_scandir(path) as it:
+                self._items = sorted(list(it), key=lambda e: e.name, reverse=reverse)
+            self._idx = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self._idx >= len(self._items):
+                raise StopIteration
+            item = self._items[self._idx]
+            self._idx += 1
+            return item
+
+    with monkeypatch.context() as mp:
+        mp.setattr(hs.os, "scandir", lambda p: _OrderedScandir(p, reverse=False))
+        rep_fwd = hs.harvest_patterns([many_dir], max_files=1)
+    with monkeypatch.context() as mp:
+        mp.setattr(hs.os, "scandir", lambda p: _OrderedScandir(p, reverse=True))
+        rep_rev = hs.harvest_patterns([many_dir], max_files=1)
+    assert rep_fwd == rep_rev
+    assert rep_fwd["truncated"] is True
+    assert rep_fwd["files_total_found"] == 1
+    assert rep_fwd["files_scanned"] == 1
+    assert rep_fwd["top_clean_templates"][0]["path"].endswith("a_first.ac")
+    assert "files=1/1+" in format_harvest_report(rep_fwd)
+
+    read_calls: list[Path] = []
+    orig_safe_read = hs.safe_read_regular_file
+
+    def _spy_read(fp, *args, **kwargs):
+        read_calls.append(Path(fp))
+        return orig_safe_read(fp, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(hs, "safe_read_regular_file", _spy_read)
+        h_rep = hs.harvest_patterns([many_dir], max_files=1)
+    assert len(read_calls) == 1
+    assert h_rep["files_ok"] + h_rep["files_failed"] == 1
+
+    # #85 #2: Explicit symlink root AND explicit venv root are both excluded cleanly
+    venv_root = tmp_path / "my_venv"
+    venv_root.mkdir()
+    (venv_root / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    (venv_root / "inside_venv.ac").write_text(GOOD_INERT, encoding="utf-8")
+    sym_root = tmp_path / "sym_to_many"
+    sym_root.symlink_to(many_dir)
+    rep_excl = hs.harvest_patterns([venv_root, sym_root], max_files=16)
+    assert rep_excl["files_scanned"] == 0
+    assert any("symlink" in u for u in rep_excl["unreadable"])
+
+    # #85 #3: DirEntry.stat() returning st_ino=0 falls back to os.lstat() so hardlinks dedup before max_files
+    hl_dir = tmp_path / "hardlink_ino0"
+    hl_dir.mkdir()
+    hl_a = hl_dir / "a_link1.ac"
+    hl_b = hl_dir / "b_link2.ac"
+    hl_c = hl_dir / "c_other.ac"
+    hl_a.write_text(GOOD_INERT, encoding="utf-8")
+    os.link(hl_a, hl_b)
+    hl_c.write_text(GOOD_INERT, encoding="utf-8")
+
+    class _ZeroInoStat:
+        def __init__(self, real_st: os.stat_result):
+            self.st_mode = real_st.st_mode
+            self.st_dev = real_st.st_dev
+            self.st_ino = 0
+
+    class _ZeroInoEntry:
+        def __init__(self, inner):
+            self._inner = inner
+            self.name = inner.name
+            self.path = inner.path
+
+        def is_symlink(self):
+            return self._inner.is_symlink()
+
+        def stat(self, *, follow_symlinks=True):
+            return _ZeroInoStat(self._inner.stat(follow_symlinks=follow_symlinks))
+
+    class _ZeroInoScandir:
         def __init__(self, path):
             self._inner = orig_scandir(path)
 
@@ -900,32 +986,14 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
             return self
 
         def __next__(self):
-            item = next(self._inner)
-            yielded_count["n"] += 1
-            return item
+            return _ZeroInoEntry(next(self._inner))
 
     with monkeypatch.context() as mp:
-        mp.setattr(hs.os, "scandir", _CountingScandir)
-        cands, _, is_trunc = hs._collect_harvest_candidates([many_dir], max_files=1)
-    assert len(cands) == 1 and is_trunc is True
-    assert yielded_count["n"] == 2  # stopped immediately on 2nd entry without scanning all 10!
-
-    read_calls: list[Path] = []
-    orig_safe_read = hs.safe_read_regular_file
-
-    def _spy_read(fp, *args, **kwargs):
-        read_calls.append(Path(fp))
-        return orig_safe_read(fp, *args, **kwargs)
-
-    with monkeypatch.context() as mp:
-        mp.setattr(hs, "safe_read_regular_file", _spy_read)
-        h_rep = hs.harvest_patterns([many_dir], max_files=1)
-    assert len(read_calls) == 1
-    assert h_rep["files_total_found"] == 1
-    assert h_rep["truncated"] is True
-    assert h_rep["files_scanned"] == 1
-    assert h_rep["files_ok"] + h_rep["files_failed"] == 1
-    assert "files=1/1+" in format_harvest_report(h_rep)
+        mp.setattr(hs.os, "scandir", _ZeroInoScandir)
+        hl_cands, _, hl_trunc = hs._collect_harvest_candidates([hl_dir], max_files=2)
+    assert hl_trunc is False
+    assert len(hl_cands) == 2
+    assert [Path(k).name for k, _ in hl_cands] == ["a_link1.ac", "c_other.ac"]
 
     # #82 #2: unreadable list stays capped at _MAX_HARVEST_UNREADABLE across walk + read phases combined
     bad_dir = tmp_path / "bad_unreadable"
@@ -937,7 +1005,7 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     rep_unr = hs.harvest_patterns([*missing_paths, bad_dir], max_files=16)
     assert len(rep_unr["unreadable"]) <= hs._MAX_HARVEST_UNREADABLE
 
-    # #82 #3: CLI hindsight record with non-ASCII title writes safely to ASCII-strict stdout (exit 0)
+    # #82 #3 & #85 #4: CLI hindsight record --title "Café" under ASCII-strict stdout emits valid RFC 8259 \u00e9 JSON
     import io
 
     f_bad_u = tmp_path / "u_bad.ac"
@@ -953,15 +1021,21 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
             "hindsight", "record",
             "--before", str(f_bad_u),
             "--after", str(f_good_u),
-            "--title", "Fix 雪",
-            "--rule", "Keep non-ASCII output safe on ASCII stdout.",
+            "--title", "Café",
+            "--rule", "Keep non-ASCII output valid JSON on ASCII stdout.",
             "--ledger", str(u_ledger),
         ])
     ascii_out.flush()
     assert rc == 0
     out_text = raw_buf.getvalue().decode("ascii")
-    assert "\\u96ea" in out_text
-    assert len(load_ledger(u_ledger)) == 1
+    json_lines = [ln for ln in out_text.splitlines() if ln.startswith("{")]
+    assert len(json_lines) == 1
+    assert "\\u00e9" in json_lines[0]
+    parsed_cli_scar = json.loads(json_lines[0])
+    assert parsed_cli_scar["title"] == "Café"
+    cli_snip_ledger = tmp_path / "cli_snip.jsonl"
+    cli_snip_ledger.write_text(json_lines[0] + "\n", encoding="utf-8")
+    assert load_ledger(cli_snip_ledger)[0]["sha256"] == load_ledger(u_ledger)[0]["sha256"]
 
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (
