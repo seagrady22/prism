@@ -36,7 +36,7 @@ try:
 except ImportError:  # pragma: no cover - non-Windows
     msvcrt = None  # type: ignore[assignment]
 
-from prism._safe_io import safe_collect_source_files, safe_read_regular_file
+from prism._safe_io import safe_read_regular_file, walk_folders
 
 from .compiler import compile_release
 from .doctor import diagnose_ac
@@ -137,9 +137,10 @@ _HARVEST_SKIP_DIRS = frozenset({
     "node_modules",
     ".pytest_cache",
 })
+_RLOCK_TYPE = type(threading.RLock())
 if "_INPROC_LOCK" not in globals():
     _INPROC_LOCK = threading.Lock()
-if "_FD_REGISTRY_LOCK" not in globals():
+if not isinstance(globals().get("_FD_REGISTRY_LOCK"), _RLOCK_TYPE):
     _FD_REGISTRY_LOCK = threading.RLock()
 if "_ACTIVE_LOCK_FDS" not in globals():
     _ACTIVE_LOCK_FDS: set[int] = set()
@@ -1549,12 +1550,16 @@ def _atomic_write_ledger(
 
     encoded_lines: list[bytes] = []
     for rec in records:
-        line_str = json.dumps(
-            rec,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-            allow_nan=False,
+        line_str = (
+            json.dumps(
+                rec,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
         )
         line_bytes = line_str.encode("utf-8")
         if len(line_bytes) > MAX_RECORD_BYTES:
@@ -1880,6 +1885,74 @@ def record_scar(
     }
 
 
+def _collect_harvest_candidates(
+    paths: Sequence[str | Path],
+) -> tuple[list[tuple[str, Path, bool]], list[str]]:
+    """Metadata-only walk collecting unique `.ac` files without reading file contents."""
+    candidates_by_key: dict[str, tuple[Path, bool]] = {}
+    unreadable: list[str] = []
+    seen_inodes: set[tuple[int, int]] = set()
+
+    def _walk_err(err: OSError) -> None:
+        bad_p = getattr(err, "filename", None)
+        unreadable.append(f"{Path(os.fsdecode(bad_p))} ({type(err).__name__})" if bad_p else str(err))
+
+    for raw_p in paths:
+        if isinstance(raw_p, (bytes, bytearray)):
+            unreadable.append(repr(raw_p))
+            continue
+        raw_s = os.fspath(raw_p) if isinstance(raw_p, Path) else raw_p
+        if not isinstance(raw_s, str) or not raw_s.strip() or "\x00" in raw_s:
+            unreadable.append(repr(raw_p))
+            continue
+        p = Path(raw_s)
+        try:
+            st_root = p.stat()
+        except (OSError, ValueError):
+            unreadable.append(str(raw_p))
+            continue
+
+        if stat.S_ISREG(st_root.st_mode):
+            if p.suffix.lower() != ".ac":
+                continue
+            if st_root.st_ino:
+                inode_key = (st_root.st_dev, st_root.st_ino)
+                if inode_key in seen_inodes:
+                    continue
+                seen_inodes.add(inode_key)
+            candidates_by_key[p.as_posix()] = (p, True)
+        elif stat.S_ISDIR(st_root.st_mode):
+            for root_dir, dirnames, filenames in walk_folders(p, onerror=_walk_err):
+                dirnames[:] = sorted(
+                    d for d in dirnames if d not in _HARVEST_SKIP_DIRS and not d.startswith(".")
+                )
+                for fn in sorted(filenames):
+                    fp = Path(root_dir) / fn
+                    if fp.suffix.lower() != ".ac":
+                        continue
+                    try:
+                        st_l = fp.lstat()
+                    except (OSError, ValueError):
+                        unreadable.append(str(fp))
+                        continue
+                    if not stat.S_ISREG(st_l.st_mode):
+                        continue
+                    if st_l.st_ino:
+                        inode_key = (st_l.st_dev, st_l.st_ino)
+                        if inode_key in seen_inodes:
+                            continue
+                        seen_inodes.add(inode_key)
+                    candidates_by_key[fp.as_posix()] = (fp, False)
+        else:
+            unreadable.append(f"{raw_p} (not a regular file or directory)")
+
+    ordered = [
+        (key, candidates_by_key[key][0], candidates_by_key[key][1])
+        for key in sorted(candidates_by_key)
+    ]
+    return ordered, list(dict.fromkeys(unreadable))
+
+
 def harvest_patterns(
     paths: Sequence[str | Path],
     *,
@@ -1891,18 +1964,12 @@ def harvest_patterns(
     if type(max_files) is not int or not (1 <= max_files <= MAX_HARVEST_FILES):
         raise ValueError(f"max_files must be an integer between 1 and {MAX_HARVEST_FILES}")
 
-    sources, unreadable = safe_collect_source_files(
-        list(paths),
-        skip_dirs=_HARVEST_SKIP_DIRS,
-        allowed_suffixes=frozenset({".ac"}),
-        max_bytes=MAX_AC_FILE_BYTES,
-        strict_utf8=True,
-    )
-    ac_paths = sorted(p for p in sources if Path(p).suffix.lower() == ".ac")
-    files_total_found = len(ac_paths)
+    candidates, unreadable = _collect_harvest_candidates(paths)
+    files_total_found = len(candidates)
     truncated = files_total_found > max_files
-    selected_paths = ac_paths[:max_files]
+    selected = candidates[:max_files]
 
+    files_scanned = 0
     files_ok = 0
     files_failed = 0
     domains_total = 0
@@ -1915,9 +1982,23 @@ def harvest_patterns(
     finding_code_counts: dict[str, int] = {}
     axis_arity_histogram: dict[str, int] = {}
     clean_templates: list[dict[str, Any]] = []
+    seen_open_inodes: set[tuple[int, int]] = set()
 
-    for fpath in selected_paths:
-        text = sources[fpath]
+    for fpath, fp, follow_sym in selected:
+        text, open_inode, err = safe_read_regular_file(
+            fp,
+            max_bytes=MAX_AC_FILE_BYTES,
+            follow_symlink=follow_sym,
+            strict_utf8=True,
+        )
+        if err is not None or text is None:
+            unreadable.append(err or str(fp))
+            continue
+        if open_inode is not None and open_inode[1]:
+            if open_inode in seen_open_inodes:
+                continue
+            seen_open_inodes.add(open_inode)
+        files_scanned += 1
         diag = diagnose_ac(text)
         if diag["verdict"] == "FAIL":
             files_failed += 1
@@ -1970,7 +2051,7 @@ def harvest_patterns(
     clean_templates.sort(key=lambda item: (-item["records"], item["domain"], item["path"]))
 
     return {
-        "files_scanned": len(selected_paths),
+        "files_scanned": files_scanned,
         "files_total_found": files_total_found,
         "files_ok": files_ok,
         "files_failed": files_failed,
@@ -1985,7 +2066,7 @@ def harvest_patterns(
         "finding_code_counts": dict(sorted(finding_code_counts.items())),
         "axis_arity_histogram": dict(sorted(axis_arity_histogram.items(), key=lambda kv: int(kv[0]))),
         "top_clean_templates": clean_templates[:8],
-        "unreadable": sorted(unreadable),
+        "unreadable": sorted(dict.fromkeys(unreadable)),
     }
 
 

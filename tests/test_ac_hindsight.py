@@ -827,6 +827,69 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     assert "err_align" in (tct["good_ac"] or "")
     assert verify_scar(tct)["ok"] is True
 
+    # #75 #1: Reloading when pre-existing _FD_REGISTRY_LOCK is a plain threading.Lock upgrades it to RLock
+    if hasattr(os, "register_at_fork"):
+        plain_lock = threading.Lock()
+        with monkeypatch.context() as mp:
+            mp.setattr(hs, "_FD_REGISTRY_LOCK", plain_lock)
+            mp.setattr(os, "register_at_fork", lambda **_kw: None)
+            reloaded2 = importlib.reload(hs)
+            assert isinstance(reloaded2._FD_REGISTRY_LOCK, reloaded2._RLOCK_TYPE)
+            assert reloaded2._FD_REGISTRY_LOCK is not plain_lock
+            # Reentrant acquisition works cleanly (no deadlock even if two before-hooks fire)
+            reloaded2._at_fork_before()
+            reloaded2._at_fork_before()
+            reloaded2._at_fork_parent()
+            reloaded2._at_fork_parent()
+
+    # #75 #2: Appending to a valid UTF-8 ledger with 2,100 non-ASCII chars succeeds (ensure_ascii=False, no 3x inflation)
+    utf8_ledger = tmp_path / "utf8_big.jsonl"
+    utf8_bad = f"# {'é' * 2100}\n" + BAD_INERT
+    utf8_good = GOOD_INERT
+    utf8_scar = dict(
+        BUILTIN_SCARS[0],
+        id="utf8_existing_scar",
+        bad_ac=utf8_bad,
+        good_ac=utf8_good,
+    )
+    utf8_scar["sha256"] = _compute_scar_sha256(utf8_scar)
+    utf8_line = json.dumps(utf8_scar, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert len(utf8_line.encode("utf-8")) <= MAX_RECORD_BYTES
+    utf8_ledger.write_text(utf8_line + "\n", encoding="utf-8")
+    res_utf8 = record_scar(
+        before_text=BAD_INERT,
+        after_text=GOOD_INERT,
+        scar_id="utf8_appended_scar",
+        title="Append beside UTF-8 scar",
+        preflight_rule="Keep UTF-8 ledger lines compact without \\uXXXX inflation.",
+        ledger_path=utf8_ledger,
+    )
+    assert res_utf8["recorded"] is True
+    loaded_utf8 = load_ledger(utf8_ledger)
+    assert len(loaded_utf8) == 2
+    assert loaded_utf8[0]["sha256"] == utf8_scar["sha256"]
+
+    # #75 #3: harvest_patterns(..., max_files=1) reads at most 1 file (metadata-only walk before slicing)
+    many_dir = tmp_path / "many_ac"
+    many_dir.mkdir()
+    for idx in range(5):
+        (many_dir / f"c_{idx}.ac").write_text(GOOD_INERT, encoding="utf-8")
+    read_calls: list[Path] = []
+    orig_safe_read = hs.safe_read_regular_file
+
+    def _spy_read(fp, *args, **kwargs):
+        read_calls.append(Path(fp))
+        return orig_safe_read(fp, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(hs, "safe_read_regular_file", _spy_read)
+        h_rep = hs.harvest_patterns([many_dir], max_files=1)
+    assert len(read_calls) == 1
+    assert h_rep["files_total_found"] == 5
+    assert h_rep["truncated"] is True
+    assert h_rep["files_scanned"] == 1
+    assert h_rep["files_ok"] + h_rep["files_failed"] == 1
+
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (
         "domain demo_float\n"
