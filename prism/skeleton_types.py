@@ -255,7 +255,7 @@ def _infer_se_band_by_path(path: str) -> tuple[str, bool]:
     )
     if is_test:
         return ("INTEGRATION" if _path_has(words, ("e2e", "smoke", "integration")) else "UNIT", True)
-    if low.endswith(".ac"):
+    if low.endswith(".ac") and name != "configure.ac":
         return ("CONTRACT", True)
     dirs = set(parts[:-1])
     if _path_has(words, ("schema", "types", "contract", "protocol", "typedef")):
@@ -277,9 +277,14 @@ def _infer_se_band_by_path(path: str) -> tuple[str, bool]:
     return ("MODEL", False)
 
 
+_AUTOCONF_SIG_RX = re.compile(r"^\s*(?:AC|AM|AS|AX|LT|m4)_[A-Za-z0-9_]+\b")
+
+
 def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
     """The band of an entry, from the words of its file's path (and a dataclass/router signature)."""
     band, fixed = _infer_se_band_by_path(path)
+    if signature and band == "CONTRACT" and path.lower().endswith(".ac") and _AUTOCONF_SIG_RX.match(signature):
+        return "MODEL"
     if fixed or not signature:
         return band
     sig_low = signature.lower()

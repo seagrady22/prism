@@ -102,6 +102,14 @@ def test_collision_07_sdf_vlsi_vs_pubchem_mdl_molfile():
     assert resolve_extractor_name("peptide.sdf", mdl_large_nospace) == "extract_fasta_bed_xyz_mol_skeleton"
     assert resolve_extractor_name("mol3k.sdf", mdl_v3000) == "extract_fasta_bed_xyz_mol_skeleton"
 
+    # #155 #1: End-to-end extract_skeleton on MDL .sdf produces mol:/mol_blk: anchors (never xyz:)
+    water_sdf = "Water\n  RDKit\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n> <FORMULA>\nH2O\n$$$$\n"
+    wevs = extract_skeleton(water_sdf, "water.sdf")
+    assert any("mol:Water" in e.event_id for e in wevs)
+    assert any("mol_blk:L4" in e.event_id for e in wevs)
+    assert any("sdf_prop:FORMULA" in e.event_id for e in wevs)
+    assert not any("xyz:" in e.event_id for e in wevs)
+
 
 def test_collision_08_09_10_spice_net_lib_ckt_vs_native():
     # #8 .net: KiCad / SPL native vs SPICE netlist
@@ -127,9 +135,15 @@ def test_collision_11_dict_and_symbols_openfoam_debian_vs_cmudict():
     # #11a .dict: OpenFOAM (inline & next-line brace) vs CMUdict
     foam_inline = "FoamFile {\n  version 2.0;\n  class dictionary;\n}\nsolvers { p { solver PCG; } }\n"
     foam_nextline = "/* OpenFOAM header */\nFoamFile\n{\n  version 2.0;\n  object fvSolution;\n}\n"
+    foam_fragment_kv = "alpha 0.5;\nbeta 1.0;\n"
+    foam_fragment_inc = '#include "commonCoeffs"\n#calc "2 * $alpha"\n'
+    foam_fragment_subdict = "p {\n  solver PCG;\n}\n"
     cmudict = "'bout B AW1 T\n'cause K AH0 Z\naaron EH1 R AH0 N\n"
     assert resolve_extractor_name("fvSolution.dict", foam_inline) == "extract_cfd_openfoam_dict_cas_skeleton"
     assert resolve_extractor_name("transport.dict", foam_nextline) == "extract_cfd_openfoam_dict_cas_skeleton"
+    assert resolve_extractor_name("coeffs.dict", foam_fragment_kv) == "extract_cfd_openfoam_dict_cas_skeleton"
+    assert resolve_extractor_name("inc.dict", foam_fragment_inc) == "extract_cfd_openfoam_dict_cas_skeleton"
+    assert resolve_extractor_name("sub.dict", foam_fragment_subdict) == "extract_cfd_openfoam_dict_cas_skeleton"
     assert resolve_extractor_name("cmudict.dict", cmudict) is None
 
     # #11b .symbols: Debian dpkg-gensymbols (incl. multi-dot soname & Build-Depends-Package) vs CMUdict
@@ -149,6 +163,7 @@ def test_collision_12_dat_dimacs_gmpl_gams_vs_psl_and_prose():
     dimacs = "c 3-SAT instance\np cnf 3 2\n1 -2 0\n2 3 0\n"
     gmpl = "data;\nset I := a b c;\nparam c := a 1 b 2;\nend;\n"
     gmpl_nodata = "set PROD := bands coils;\nparam rate := bands 200 coils 140;\n"
+    ampl_tr = "param cost (tr): A B :=\nX 1 2\nY 3 4;\n"
     gams_hdr = "Sets\n  i canning plants / seattle, san-diego /;\n"
     gams_inline = "Parameters a(i) capacity / seattle 350 /;\nVariables x(i,j), z;\n"
     psl = (
@@ -160,6 +175,7 @@ def test_collision_12_dat_dimacs_gmpl_gams_vs_psl_and_prose():
     assert resolve_extractor_name("inst.dat", dimacs) == "extract_dimacs_gmpl_gams_opt_skeleton"
     assert resolve_extractor_name("model.dat", gmpl) == "extract_dimacs_gmpl_gams_opt_skeleton"
     assert resolve_extractor_name("diet.dat", gmpl_nodata) == "extract_dimacs_gmpl_gams_opt_skeleton"
+    assert resolve_extractor_name("cost.dat", ampl_tr) == "extract_dimacs_gmpl_gams_opt_skeleton"
     assert resolve_extractor_name("trnsport.dat", gams_hdr) == "extract_dimacs_gmpl_gams_opt_skeleton"
     assert resolve_extractor_name("vars.dat", gams_inline) == "extract_dimacs_gmpl_gams_opt_skeleton"
     assert resolve_extractor_name("public_suffix_list.dat", psl) is None
@@ -178,8 +194,17 @@ def test_bounded_prefix_bom_crlf_and_linear_time_safety():
     assert resolve_extractor_name("fv.dict", foam_crlf) == "extract_cfd_openfoam_dict_cas_skeleton"
     assert resolve_extractor_name("rc.ckt", spice_crlf) == "extract_spice_skeleton"
 
-    # Marker strictly past 4096 bytes does not scan megabytes of data
-    huge_non_foam = ("'word W ER1 D\n" * 1000) + "FoamFile {\n}\n"
+    # #155 #5: >4 KiB comment/license headers do not blind native dispatch (bounded 64 KiB scan)
+    assert resolve_extractor_name("vendor.list", ("# license line\n" * 500) + "deb https://example.org/debian stable main\n") == "extract_distro_repo_ignition_skeleton"
+    assert resolve_extractor_name("banner.dict", ("// path /* keep scanning\n" * 400) + "FoamFile\n{\n  version 2.0;\n}\n") == "extract_cfd_openfoam_dict_cas_skeleton"
+    assert resolve_extractor_name("banner.scl", "(* " + ("PLC license\n" * 500) + "*)\nFUNCTION_BLOCK \"FB1\"\nBEGIN\nEND_FUNCTION_BLOCK\n") == "extract_scilab_plc_skeleton"
+    assert resolve_extractor_name("banner.prt", ("// doom3 license\n" * 500) + "particle spark {\n  stage {}\n}\n") == "extract_idtech_rf_sgdc_elmer_skeleton"
+    assert resolve_extractor_name("banner.symbols", ("# debian symbols banner\n" * 500) + "libfoo.so.1 libfoo1 #MINVER#\n") == "extract_debian_pkg_gnome_schema_skeleton"
+    assert resolve_extractor_name("banner.dat", ("c dimacs comment\n" * 500) + "p cnf 10 20\n1 -2 0\n") == "extract_dimacs_gmpl_gams_opt_skeleton"
+    assert resolve_extractor_name("banner.ckt", ("* spice header comment\n" * 500) + ".model d1 d\n.tran 1n 10n\n") == "extract_spice_skeleton"
+
+    # Marker strictly past 64 KiB scan limit does not scan megabytes of data
+    huge_non_foam = ("'word W ER1 D\n" * 6000) + "FoamFile {\n}\n"
     assert resolve_extractor_name("huge.dict", huge_non_foam) is None
 
     # Adversarial long single-line inputs complete in milliseconds (zero ReDoS)
@@ -207,15 +232,25 @@ def test_ac_files_route_to_contract_band_without_breaking_tests_or_sql():
     assert infer_se_band("schema/criteria_60.ac") == "CONTRACT"
     assert infer_se_band("laws/pitch.ac") == "CONTRACT"
     assert infer_se_band("sensor.AC") == "CONTRACT"
+    # #155 #2: Autoconf configure.ac & Autoconf/m4 macro signatures do NOT get misclassified as CONTRACT
+    assert infer_se_band("configure.ac") == "MODEL"
+    assert infer_se_band("configure.ac", signature="AC_INIT([foo], [1.0])") == "MODEL"
+    assert infer_se_band("sub/configure.ac") == "MODEL"
+    assert infer_se_band("macros.ac", signature="AC_DEFUN([MY_MACRO], [ok])") == "MODEL"
+    assert infer_se_band("macros.ac", signature="m4_define([FOO], [1])") == "MODEL"
+    # Prism .ac laws mentioning "dataclass" stay CONTRACT (protected by fixed=True)
+    assert infer_se_band("books/042/contract.ac", signature="law dataclass_policy(x) -> ok") == "CONTRACT"
     # Test paths stay UNIT/INTEGRATION; SQL stays TYPES
     assert infer_se_band("tests/test_sample.ac") == "UNIT"
     assert infer_se_band("tests/integration_flow.ac") == "INTEGRATION"
     assert infer_se_band("migrations/schema.sql") == "TYPES"
 
-    # Extracted skeleton events for a Prism .ac contract carry band == "CONTRACT"
+    # Extracted skeleton events for a Prism .ac contract carry band == "CONTRACT"; configure.ac carries "MODEL"
     src = "domain demo\n  law check\n    for a in [false, true]\n    expect ok = a\n"
     evs = extract_skeleton(src, "books/042/contract.ac")
     assert evs and all(e.band == "CONTRACT" for e in evs)
+    cfg_evs = extract_skeleton("AC_INIT([foo], [1.0])\nAC_OUTPUT\n", "configure.ac")
+    assert cfg_evs and all(e.band == "MODEL" for e in cfg_evs)
 
 
 # ---------------------------------------------------------------------------
@@ -245,5 +280,9 @@ def test_live_prism_library_colliding_files_if_mounted():
             continue
         src = fp.read_text(encoding="utf-8", errors="replace")
         assert resolve_extractor_name(fp.name, src) == expected, f"Mismatch on {fp}"
+        if fp.name == "heme_b_cid444097.sdf":
+            evs = extract_skeleton(src, fp.name)
+            assert any("mol:" in e.event_id for e in evs) and any("mol_blk:" in e.event_id for e in evs)
+            assert not any("xyz:" in e.event_id for e in evs)
         checked += 1
     assert checked >= 8

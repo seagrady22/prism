@@ -2678,8 +2678,9 @@ _APEX_CLASS_RX = re.compile(
     re.I | re.M,
 )
 
-# Bounded-prefix (body[:4096]) content sniffers for empirically colliding extensions (#1-#12).
-# All regexes avoid nested quantifiers / catastrophic backtracking (linear-time O(N) on 4 KiB head).
+# Bounded-prefix content sniffers for empirically colliding extensions (#1-#12).
+# Scans at most 64 KiB to collect up to 4 KiB of non-comment lines (linear-time O(N), zero ReDoS).
+_SNIFF_SCAN_CHARS = 65536
 _SNIFF_PREFIX_CHARS = 4096
 _COLLIDING_SUFFIXES = frozenset({
     ".prt", ".scl", ".list", ".mm", ".epd", ".sdf",
@@ -2758,19 +2759,102 @@ _VERILOGA_RX = re.compile(
     r")",
     re.M,
 )
-_OPENFOAM_DICT_RX = re.compile(r"^[ \t]*FoamFile\b[ \t]*(?:\{|\n[ \t]*\{)", re.M)
+_OPENFOAM_DICT_RX = re.compile(
+    r"^[ \t]*(?:"
+    r"FoamFile\b[ \t]*(?:\{|\n[ \t]*\{)"
+    r"|#(?:include(?:IfPresent|Etc|Func)?|calc|codeStream|remove|eval)\b"
+    r"|[A-Za-z_][A-Za-z0-9_.:-]*[ \t]*(?:\{|\n[ \t]*\{)"
+    r"|[A-Za-z_][A-Za-z0-9_.:-]*[ \t]+[^ \t\n;][^\n;]*;[ \t]*(?:$|//|/\*)"
+    r")",
+    re.M,
+)
 _OPT_DAT_RX = re.compile(
     r"^[ \t]*(?:"
     r"p[ \t]+(?:cnf|wcnf|edge|col|min|max)[ \t]+\d+[ \t]+\d+(?:[ \t]|$)"
     r"|data[ \t]*;"
-    r"|set[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*(?::=|:|\[)"
-    r"|param[ \t]+(?:[A-Za-z_][A-Za-z0-9_]*[ \t]*(?::=|:|\[|default\b)|:)"
+    r"|set[ \t]+[A-Za-z_][A-Za-z0-9_]*(?:[ \t]*\([^\n)]{1,32}\))?[ \t]*(?::=|:|\[)"
+    r"|param[ \t]+(?:[A-Za-z_][A-Za-z0-9_]*(?:[ \t]*\([^\n)]{1,32}\))?[ \t]*(?::=|:|\[|default\b)|:)"
     r"|table[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+(?:IN|OUT)\b"
     r"|(?:Sets|Parameters|Scalars|Variables|Equations)[ \t]*$"
     r"|(?:(?:Positive|Negative|Binary|Integer|Free)[ \t]+)?(?:Sets?|Parameters?|Scalars?|Variables?|Equations?)[ \t]+[A-Za-z_][A-Za-z0-9_]*[^\n]{0,200}[/;]"
     r")",
     re.I | re.M,
 )
+
+# Per-extension comment syntax for bounded comment-skipping prefix collection:
+# (line_prefixes, block_delims, dimacs_c)
+_SNIFF_COMMENT_SPEC: dict[str, tuple[tuple[str, ...], tuple[tuple[str, str], ...], bool]] = {
+    ".prt": (("--", "//", "#"), (("/*", "*/"),), False),
+    ".scl": (("//",), (("(*", "*)"), ("/*", "*/")), False),
+    ".list": (("#",), (), False),
+    ".mm": (("//",), (("/*", "*/"),), False),
+    ".epd": (("#",), (), False),
+    ".sdf": (("//",), (("/*", "*/"),), False),
+    ".net": (("*", ";", "//"), (("/*", "*/"),), False),
+    ".lib": (("*", ";", "//"), (("/*", "*/"),), False),
+    ".ckt": (("*", ";", "//"), (("/*", "*/"),), False),
+    ".dict": (("//",), (("/*", "*/"),), False),
+    ".symbols": (("#",), (), False),
+    ".dat": (("#", "//", "*"), (("/*", "*/"),), True),
+}
+
+
+def _extract_code_head(
+    body: str,
+    suf: str,
+    *,
+    scan_limit: int = _SNIFF_SCAN_CHARS,
+    out_limit: int = _SNIFF_PREFIX_CHARS,
+) -> str:
+    """Collect up to ``out_limit`` chars of non-comment lines within ``body[:scan_limit]`` in single-pass O(N)."""
+    line_prefixes, block_delims, dimacs_c = _SNIFF_COMMENT_SPEC.get(suf, ((), (), False))
+    chunk = body[:scan_limit].replace("\r\n", "\n").replace("\r", "\n")
+    kept: list[str] = []
+    kept_len = 0
+    in_block_close: str | None = None
+    for line in chunk.split("\n"):
+        rest = line
+        while True:
+            if in_block_close is not None:
+                end_idx = rest.find(in_block_close)
+                if end_idx == -1:
+                    rest = ""
+                    break
+                rest = rest[end_idx + len(in_block_close):]
+                in_block_close = None
+            st = rest.lstrip(" \t")
+            if not st:
+                rest = ""
+                break
+            if line_prefixes and any(st.startswith(pfx) for pfx in line_prefixes):
+                rest = ""
+                break
+            if dimacs_c and (st == "c" or st.startswith(("c ", "c\t"))):
+                rest = ""
+                break
+            opened = False
+            for opn, cls in block_delims:
+                if st.startswith(opn):
+                    lead = len(rest) - len(st)
+                    after = rest[lead + len(opn):]
+                    end_idx = after.find(cls)
+                    if end_idx == -1:
+                        in_block_close = cls
+                        rest = ""
+                    else:
+                        rest = after[end_idx + len(cls):]
+                    opened = True
+                    break
+            if not opened:
+                break
+            if not rest:
+                break
+        if rest:
+            kept.append(rest)
+            kept_len += len(rest) + 1
+            if kept_len >= out_limit:
+                break
+    return "\n".join(kept)[:out_limit]
 
 
 def _is_metamath(head: str) -> bool:
@@ -2805,49 +2889,51 @@ def _is_debian_symbols(head: str) -> bool:
     return False
 
 
-def _sniff_colliding_suffix(suf: str, head: str) -> tuple[int, str] | None:
-    """Content-sniff colliding file extensions using a bounded 4 KiB normalized prefix."""
+def _sniff_colliding_suffix(suf: str, body: str) -> tuple[int, str] | None:
+    """Content-sniff colliding file extensions using bounded raw + comment-skipped prefixes."""
     default_hit = (_SUFFIX_RANK[suf], SUFFIX_DISPATCH[suf])
+    raw_head = body[:_SNIFF_PREFIX_CHARS].replace("\r\n", "\n").replace("\r", "\n")
+    code_head = _extract_code_head(body, suf)
     if suf == ".prt":
-        if _NCBI_PRT_RX.search(head):
+        if _NCBI_PRT_RX.search(code_head) or _NCBI_PRT_RX.search(raw_head):
             return None
-        return default_hit if _IDTECH_PRT_RX.search(head) else None
+        return default_hit if _IDTECH_PRT_RX.search(code_head) else None
     if suf == ".scl":
-        if _PLC_SCL_STRONG_RX.search(head):
+        if _PLC_SCL_STRONG_RX.search(code_head):
             return default_hit
-        if not head.lstrip(" \t\n").startswith("!") and _PLC_SCL_DECL_RX.search(head):
+        if not raw_head.lstrip(" \t\n").startswith("!") and _PLC_SCL_DECL_RX.search(code_head):
             return default_hit
         return None
     if suf == ".list":
-        return default_hit if _APT_LIST_RX.search(head) else None
+        return default_hit if _APT_LIST_RX.search(code_head) else None
     if suf == ".mm":
-        if not _OBJCPP_RX.search(head) and (_FREEMIND_MM_RX.match(head) or _is_metamath(head)):
+        if not _OBJCPP_RX.search(code_head) and (_FREEMIND_MM_RX.match(raw_head) or _is_metamath(raw_head)):
             return None
         return default_hit
     if suf == ".epd":
-        return None if _CHESS_EPD_RX.search(head) else default_hit
+        return None if (_CHESS_EPD_RX.search(raw_head) or _CHESS_EPD_RX.search(code_head)) else default_hit
     if suf == ".sdf":
-        if not _VLSI_SDF_RX.search(head) and _MDL_SDF_RX.search(head):
+        if not _VLSI_SDF_RX.search(code_head) and (_MDL_SDF_RX.search(raw_head) or _MDL_SDF_RX.search(code_head)):
             return (_SUFFIX_RANK[".mol"], "extract_fasta_bed_xyz_mol_skeleton")
         return default_hit
     if suf == ".net":
-        if not _NATIVE_NET_RX.search(head) and _SPICE_DIRECTIVE_RX.search(head):
+        if not _NATIVE_NET_RX.search(code_head) and _SPICE_DIRECTIVE_RX.search(code_head):
             return (_SUFFIX_RANK[".cir"], "extract_spice_skeleton")
         return default_hit
     if suf == ".lib":
-        if not _LIBERTY_LIB_RX.search(head) and _SPICE_DIRECTIVE_RX.search(head):
+        if not _LIBERTY_LIB_RX.search(code_head) and _SPICE_DIRECTIVE_RX.search(code_head):
             return (_SUFFIX_RANK[".cir"], "extract_spice_skeleton")
         return default_hit
     if suf == ".ckt":
-        if not _VERILOGA_RX.search(head) and _SPICE_DIRECTIVE_RX.search(head):
+        if not _VERILOGA_RX.search(code_head) and _SPICE_DIRECTIVE_RX.search(code_head):
             return (_SUFFIX_RANK[".cir"], "extract_spice_skeleton")
         return default_hit
     if suf == ".dict":
-        return default_hit if _OPENFOAM_DICT_RX.search(head) else None
+        return default_hit if _OPENFOAM_DICT_RX.search(code_head) else None
     if suf == ".symbols":
-        return default_hit if _is_debian_symbols(head) else None
+        return default_hit if _is_debian_symbols(code_head) else None
     if suf == ".dat":
-        return default_hit if _OPT_DAT_RX.search(head) else None
+        return default_hit if _OPT_DAT_RX.search(code_head) else None
     return default_hit
 
 
@@ -2889,8 +2975,7 @@ def resolve_extractor_name(path: str, source: str) -> str | None:
         else:
             best_rank, best_fn = 1166, "extract_dotnet_wpr_config_skeleton"
     elif suf in _COLLIDING_SUFFIXES:
-        head = body[:_SNIFF_PREFIX_CHARS].replace("\r\n", "\n").replace("\r", "\n")
-        hit = _sniff_colliding_suffix(suf, head)
+        hit = _sniff_colliding_suffix(suf, body)
         if hit is not None:
             best_rank, best_fn = hit
     elif suf in SUFFIX_DISPATCH:
