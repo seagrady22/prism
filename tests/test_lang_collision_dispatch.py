@@ -91,8 +91,9 @@ def test_collision_05_mm_objcpp_vs_metamath_and_freemind():
     assert resolve_extractor_name("mm_inc.mm", metamath_with_include_comment) is None
     assert resolve_extractor_name("x.mm", metamath_after_decl_include) is None
     assert resolve_extractor_name("mid.mm", metamath_midline_include) is None
-    # #165 #1: ObjC++ with `// $(` and `// $)` comments before `#include` stays ObjC++
+    # #165 #1 & #169 #1: ObjC++ with `// $(` / `// $)` comments around `#include` stays ObjC++
     assert resolve_extractor_name("a.mm", "int x; // $(\n// $)\n#include <vector>\n") == "extract_objcpp_skeleton"
+    assert resolve_extractor_name("b.mm", "// $(\n#include <vector>\n// $)\n") == "extract_objcpp_skeleton"
 
 
 def test_collision_06_epd_musescore_metafont_vs_chess_fen_epd():
@@ -151,6 +152,17 @@ def test_collision_07_sdf_vlsi_vs_pubchem_mdl_molfile():
     m2evs = extract_skeleton(multi_cell_rec2, "multi_cell.sdf")
     assert any("mol:A" in e.event_id for e in m2evs) and any("mol:_CELL_assay_" in e.event_id for e in m2evs)
     assert not any("xyz:" in e.event_id for e in m2evs)
+
+    # #169 #2: VLSI SDF with a leading /* ... V2000 ... */ banner stays VLSI SDF
+    vlsi_banner_v2000 = (
+        "/*\n"
+        " * timing export\n"
+        " * 2024 release V2000\n"
+        " * 1 2 0 0 0 999 V2000\n"
+        " */\n"
+        '(DELAYFILE\n  (SDFVERSION "3.0")\n  (CELL\n    (CELLTYPE "INV_X1")\n  )\n)\n'
+    )
+    assert resolve_extractor_name("banner_v2000.sdf", vlsi_banner_v2000) == "extract_lef_def_sdf_skeleton"
 
 
 def test_collision_08_09_10_spice_net_lib_ckt_vs_native():

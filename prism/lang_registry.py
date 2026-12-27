@@ -2716,6 +2716,7 @@ _OBJCPP_RX = re.compile(
     r"@(?:interface|implementation|protocol|class|property|synthesize|autoreleasepool)\b)",
     re.M,
 )
+_CPP_LINE_TAIL_RX = re.compile(r"(?:^|[ \t])//[^\n]*", re.M)
 _MM_OPEN_RX = re.compile(r"(?:^|[ \t\n])\$\((?:[ \t\n]|$)")
 _MM_CLOSE_RX = re.compile(r"(?:^|[ \t\n])\$\)(?:[ \t\n]|$)")
 _MM_STMT_RX = re.compile(r"(?:^|[ \t\n])\$(?:c|v|f|e|a|p|d|\.|\[|\]|\{|\})(?:[ \t\n]|$)")
@@ -2723,13 +2724,17 @@ _CHESS_EPD_RX = re.compile(
     r"^[ \t]*[pnbrqkPNBRQK1-8]{1,8}(?:/[pnbrqkPNBRQK1-8]{1,8}){7}[ \t]+[wb][ \t]+(?:[KQkqA-Ha-h]{1,4}|-)(?:[ \t]+(?:[a-h][36]|-))?(?:[ \t]|$)",
     re.M,
 )
+_VLSI_SDF_ROOT_RX = re.compile(
+    r"^[ \t\n]*\([ \t]*DELAYFILE(?:[ \t]+[^)\n]|[ \t]*$)",
+    re.M,
+)
 _VLSI_SDF_RX = re.compile(
     r"^[ \t]*\([ \t]*(?:DELAYFILE|SDFVERSION|DESIGN|CELL|TIMINGCHECK|IOPATH)(?:[ \t]+[^)\n]|[ \t]*$)",
     re.M,
 )
-_MDL_CTAB_COUNTS_RX = re.compile(r"^[ \t]*\d{1,6}(?:[ \t]+\d{1,6})?[^\n]{0,80}\bV[23]000\b")
+_MDL_CTAB_COUNTS_RX = re.compile(r"^[ \t]*\d{1,6}(?:[ \t]+\d{1,6}){0,15}[ \t]+V[23]000[ \t]*$")
 _MDL_SDF_RX = re.compile(
-    r"(?:^[ \t]*\d{1,6}(?:[ \t]+\d{1,6})?[^\n]{0,80}\bV[23]000\b|^[ \t]*M  (?:END|V30)\b|^\$\$\$\$[ \t]*$|^>[ \t]*<[^>\n]+>)",
+    r"(?:^[ \t]*\d{1,6}(?:[ \t]+\d{1,6}){0,15}[ \t]+V[23]000[ \t]*$|^[ \t]*M  (?:END|V30)\b|^\$\$\$\$[ \t]*$|^>[ \t]*<[^>\n]+>)",
     re.M,
 )
 _SPICE_DIRECTIVE_RX = re.compile(
@@ -2975,15 +2980,15 @@ def _sniff_colliding_suffix(suf: str, body: str) -> tuple[int, str] | None:
         stripped_mm = raw_head.lstrip(" \t\n")
         if stripped_mm.startswith("$(") and (len(stripped_mm) == 2 or stripped_mm[2] in " \t\n"):
             return None
-        if _is_metamath(raw_head):
-            mm_norm = body[:_SNIFF_SCAN_CHARS].replace("\r\n", "\n").replace("\r", "\n")
-            mm_code = _extract_code_head(_strip_metamath_comments(mm_norm), suf)
-            if not _OBJCPP_RX.search(mm_code):
-                return None
+        mm_head = _CPP_LINE_TAIL_RX.sub("", code_head)
+        if _is_metamath(mm_head) and not _OBJCPP_RX.search(_strip_metamath_comments(mm_head)):
+            return None
         return default_hit
     if suf == ".epd":
         return None if (_CHESS_EPD_RX.search(raw_head) or _CHESS_EPD_RX.search(code_head)) else default_hit
     if suf == ".sdf":
+        if _VLSI_SDF_ROOT_RX.match(code_head):
+            return default_hit
         raw_lines = raw_head.split("\n", 4)
         if len(raw_lines) >= 4 and _MDL_CTAB_COUNTS_RX.match(raw_lines[3]):
             return (_SUFFIX_RANK[".mol"], "extract_fasta_bed_xyz_mol_skeleton")
