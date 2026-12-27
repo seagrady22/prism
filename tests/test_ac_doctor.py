@@ -1052,6 +1052,13 @@ def test_round4_dhspl_regressions():
     assert rep_str_mask["findings"][0]["line"] == 6
     assert "Division by zero" in rep_str_mask["findings"][0]["fix"]
 
+    # #39: Runtime attribution pinpoints exact throwing `"a" + "b"` on line 6 instead of reachable-numeric line 5
+    rep_str_exact = diagnose_ac(
+        'domain demo\nlaw example\n  for x in [0, 1]\n  where x == 1\n  expect good = (x if x == 1 else "skip") + 1\n  expect bad = "a" + "b"\n'
+    )
+    assert rep_str_exact["findings"][0]["line"] == 6
+    assert "String concatenation" in rep_str_exact["findings"][0]["message"]
+
 
 
 

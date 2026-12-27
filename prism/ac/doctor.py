@@ -168,13 +168,28 @@ def _finding(
     }
 
 
+def _has_str_add(tree: ast.AST, string_inputs: set[str]) -> bool:
+    """Return True if *tree* contains a `+` node whose operand appears string-typed."""
+    def _looks_str(sub) -> bool:
+        if isinstance(sub, ast.Constant) and type(sub.value) is str:
+            return True
+        if isinstance(sub, ast.Name) and sub.id in string_inputs:
+            return True
+        if isinstance(sub, ast.IfExp):
+            return _looks_str(sub.body) or _looks_str(sub.orelse)
+        return False
+
+    return any(
+        isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Add)
+        and (_looks_str(sub.left) or _looks_str(sub.right))
+        for sub in ast.walk(tree)
+    )
+
+
 def _inspect_expression_issue(
     expr_src: str,
     known_inputs: set[str],
     prior_outputs: set[str],
-    string_inputs: set[str],
-    *,
-    check_str_add: bool = True,
 ) -> tuple[str, str] | None:
     """Return (message, fix) for a known `.ac` expression mistake, or None."""
     code, had_comment = _strip_inline_comment(expr_src)
@@ -296,20 +311,6 @@ def _inspect_expression_issue(
                 "Bitwise operators (`&`, `|`, `^`, `<<`, `>>`) are unsupported in `.ac`.",
                 "Use logical `and`/`or`/`not` for Booleans or integer arithmetic (`*`, `//`, `%`).",
             )
-        if check_str_add and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            def _looks_str(sub) -> bool:
-                if isinstance(sub, ast.Constant) and type(sub.value) is str:
-                    return True
-                if isinstance(sub, ast.Name) and sub.id in string_inputs:
-                    return True
-                if isinstance(sub, ast.IfExp):
-                    return _looks_str(sub.body) or _looks_str(sub.orelse)
-                return False
-            if _looks_str(node.left) or _looks_str(node.right):
-                return (
-                    "String concatenation with `+` is unsupported (`+` is numeric-only in `.ac`).",
-                    "Return explicit string literals using `\"label_a\" if cond else \"label_b\"`.",
-                )
         if isinstance(node, ast.Name) and node.id not in _CONSTANTS and node.id not in known_inputs:
             if node.id in prior_outputs:
                 return (
@@ -674,7 +675,6 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
         )]
 
     # 3c. Two-pass scan over the failing law so `where` before `for` still resolves all inputs.
-    check_str_add = "arithmetic needs numbers" in reason
     known_inputs: set[str] = set()
     string_inputs: set[str] = set()
     all_outputs: set[str] = set()
@@ -690,7 +690,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
         op, key, _, rhs = m_c.groups()
         if op == "for":
             known_inputs.add(key)
-            issue = _inspect_expression_issue(rhs, set(), set(), set(), check_str_add=check_str_add)
+            issue = _inspect_expression_issue(rhs, set(), set())
             if issue:
                 return [_finding(
                     "SYNTAX_FIX",
@@ -719,7 +719,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
                 pass
         elif op in ("given", "default"):
             known_inputs.add(key)
-            issue = _inspect_expression_issue(rhs, set(), set(), set(), check_str_add=check_str_add)
+            issue = _inspect_expression_issue(rhs, set(), set())
             if issue:
                 return [_finding(
                     "SYNTAX_FIX",
@@ -741,7 +741,7 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
             deferred_checks.append(("expect", key, rhs, local_ln))
 
     for op, key, rhs, local_ln in deferred_checks:
-        issue = _inspect_expression_issue(rhs, known_inputs, all_outputs, string_inputs, check_str_add=check_str_add)
+        issue = _inspect_expression_issue(rhs, known_inputs, all_outputs)
         if issue:
             return [_finding(
                 "SYNTAX_FIX",
@@ -765,21 +765,42 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
             line=start_line,
         )]
     fallback_line = _to_file_line(law_local_start)
+    fallback_msg = reason
     fix = "Check `.ac` expression rules: lowercase `true`/`false`/`null`, exact integers/rationals, `==`/`!=`/`<`/`<=`/`>`/`>=`, `and`/`or`/`not`, and `a if cond else b`."
-    if "where needs a Boolean" in reason or isinstance(exc.__cause__, ZeroDivisionError) or "division by zero" in reason.lower() or "Fraction(" in reason:
+    is_zdiv = (
+        isinstance(exc.__cause__, ZeroDivisionError)
+        or "division by zero" in reason.lower()
+        or "Fraction(" in reason
+    )
+    is_arith = "arithmetic needs numbers" in reason
+    if "where needs a Boolean" in reason or is_zdiv or is_arith:
         dims: dict[str, list] = {}
-        for _, st in body:
+        header_err: tuple[int, ast.AST] | None = None
+        for ln, st in body:
             m_c = _CLAUSE_RE.match(st)
             if not m_c:
                 continue
             op, key, _, rhs = m_c.groups()
+            if op not in ("for", "given", "default"):
+                continue
             try:
                 n = ast.parse(rhs, mode="eval").body
+            except SyntaxError:
+                continue
+            try:
                 if op == "for" and isinstance(n, ast.List) and n.elts:
                     dims[key] = [_syntax_value(e, {}) for e in n.elts]
                 elif op == "given":
                     dims[key] = [_syntax_value(n, {})]
-            except (SyntaxError, ValueError, ArithmeticError, TypeError):
+                elif op == "default":
+                    _syntax_value(n, {})
+            except ZeroDivisionError:
+                if is_zdiv and header_err is None:
+                    header_err = (ln, n)
+            except ValueError as ve:
+                if is_arith and "arithmetic needs numbers" in str(ve) and header_err is None:
+                    header_err = (ln, n)
+            except (ArithmeticError, TypeError):
                 pass
         sample_rows = (
             [dict(zip(dims, vals)) for vals in islice(product(*dims.values()), MAX_CASES)]
@@ -791,6 +812,15 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
         for w_ln, w_src in where_clauses:
             try:
                 parsed_wheres.append((w_ln, ast.parse(w_src, mode="eval").body))
+            except SyntaxError:
+                pass
+        parsed_expects = []
+        for ln, st in body:
+            m_c = _CLAUSE_RE.match(st)
+            if not m_c or m_c.group(1) != "expect":
+                continue
+            try:
+                parsed_expects.append((ln, ast.parse(m_c.group(4), mode="eval").body))
             except SyntaxError:
                 pass
         if "where needs a Boolean" in reason:
@@ -812,42 +842,83 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
             if offending_ln is not None:
                 fallback_line = _to_file_line(offending_ln)
             fix = "Ensure every `where` clause evaluates to a Boolean (`true`/`false`), e.g. `where x > 0`."
+        elif is_arith:
+            arith_ln = header_err[0] if header_err else None
+            arith_node = header_err[1] if header_err else None
+            if arith_ln is None:
+                for srow in sample_rows:
+                    all_passed = True
+                    for w_ln, w_node in parsed_wheres:
+                        try:
+                            val = _syntax_value(w_node, srow)
+                        except ValueError as ve:
+                            all_passed = False
+                            if "arithmetic needs numbers" in str(ve):
+                                arith_ln, arith_node = w_ln, w_node
+                                break
+                            continue
+                        except (ArithmeticError, TypeError):
+                            all_passed = False
+                            continue
+                        if val is not True:
+                            all_passed = False
+                    if arith_ln is not None:
+                        break
+                    if not all_passed:
+                        continue
+                    for e_ln, e_node in parsed_expects:
+                        try:
+                            _syntax_value(e_node, srow)
+                        except ValueError as ve:
+                            if "arithmetic needs numbers" in str(ve):
+                                arith_ln, arith_node = e_ln, e_node
+                                break
+                            continue
+                        except (ArithmeticError, TypeError):
+                            continue
+                    if arith_ln is not None:
+                        break
+            if arith_ln is not None:
+                fallback_line = _to_file_line(arith_ln)
+            if arith_node is not None and _has_str_add(arith_node, string_inputs):
+                fallback_msg = "String concatenation with `+` is unsupported (`+` is numeric-only in `.ac`)."
+                fix = "Return explicit string literals using `\"label_a\" if cond else \"label_b\"`."
+            else:
+                fix = "Arithmetic (`+`, `-`, `*`, `/`, `//`, `%`) works on numbers only — for strings use explicit literals in `if ... else ...`."
         else:
-            # Locate exact `where` or `expect` clause triggering ZeroDivisionError
-            zdiv_ln = None
+            # Locate exact `for`/`given`/`default`, `where`, or `expect` clause triggering ZeroDivisionError
+            zdiv_ln = header_err[0] if header_err else None
             zdiv_in_where = False
-            for srow in sample_rows:
-                all_passed = True
-                for w_ln, w_node in parsed_wheres:
-                    try:
-                        val = _syntax_value(w_node, srow)
-                    except ZeroDivisionError:
-                        zdiv_ln = w_ln
-                        zdiv_in_where = True
-                        all_passed = False
+            if zdiv_ln is None:
+                for srow in sample_rows:
+                    all_passed = True
+                    for w_ln, w_node in parsed_wheres:
+                        try:
+                            val = _syntax_value(w_node, srow)
+                        except ZeroDivisionError:
+                            zdiv_ln = w_ln
+                            zdiv_in_where = True
+                            all_passed = False
+                            break
+                        except (ValueError, ArithmeticError, TypeError):
+                            all_passed = False
+                            continue
+                        if val is not True:
+                            all_passed = False
+                    if zdiv_ln is not None:
                         break
-                    except (ValueError, ArithmeticError, TypeError):
-                        all_passed = False
+                    if not all_passed:
                         continue
-                    if val is not True:
-                        all_passed = False
-                if zdiv_ln is not None:
-                    break
-                if not all_passed:
-                    continue
-                for ln, st in body:
-                    m_c = _CLAUSE_RE.match(st)
-                    if not m_c or m_c.group(1) != "expect":
-                        continue
-                    try:
-                        _syntax_value(ast.parse(m_c.group(4), mode="eval").body, srow)
-                    except ZeroDivisionError:
-                        zdiv_ln = ln
+                    for e_ln, e_node in parsed_expects:
+                        try:
+                            _syntax_value(e_node, srow)
+                        except ZeroDivisionError:
+                            zdiv_ln = e_ln
+                            break
+                        except (ValueError, ArithmeticError, TypeError):
+                            continue
+                    if zdiv_ln is not None:
                         break
-                    except (SyntaxError, ValueError, ArithmeticError, TypeError):
-                        continue
-                if zdiv_ln is not None:
-                    break
             if zdiv_ln is not None:
                 fallback_line = _to_file_line(zdiv_ln)
             if zdiv_in_where:
@@ -856,12 +927,10 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
                 fix = "Division by zero in expression; guard zero denominators with `if denom != 0 else ...` or exclude zero via `where denom != 0`."
     elif "Boolean and numeric values cannot be compared" in reason:
         fix = "Compare Booleans only with `true`/`false` (`==`/`!=`) and numbers only with numbers."
-    elif "arithmetic needs numbers" in reason:
-        fix = "Arithmetic (`+`, `-`, `*`, `/`, `//`, `%`) works on numbers only — for strings use explicit literals in `if ... else ...`."
     return [_finding(
         "SYNTAX_FIX",
         "FAIL",
-        reason,
+        fallback_msg,
         fix,
         domain=domain_name,
         law=law_name,
