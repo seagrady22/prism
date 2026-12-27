@@ -50,6 +50,7 @@ MAX_LEDGER_BYTES = 1_048_576  # 1 MiB
 MAX_LEDGER_SCARS = 512
 MAX_RECORD_BYTES = 12_288  # 12 KiB per JSONL line
 MAX_HARVEST_FILES = 256
+_MAX_HARVEST_UNREADABLE = 256
 MAX_AC_FILE_BYTES = 262_144  # 256 KiB per .ac file
 MAX_SNIPPET_CHARS = 4_096
 
@@ -1521,8 +1522,23 @@ def _verify_parent_inode(parent: Path, expected_parent_id: tuple[int, int] | Non
         raise ValueError(f"ledger parent directory changed concurrently: {parent}")
 
 
+def _serialize_scar_jsonl(rec: Mapping[str, Any]) -> str:
+    """Serialize a scar record as a compact UTF-8 JSONL line (escaping U+2028/U+2029)."""
+    return (
+        json.dumps(
+            rec,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 def _build_pr_snippet(scar: Mapping[str, Any], delta: Mapping[str, Any]) -> str:
-    jsonl_line = json.dumps(scar, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    jsonl_line = _serialize_scar_jsonl(scar)
     cleared = delta.get("cleared_codes") or ["none"]
     return (
         f"### Prism `.ac` Hindsight Scar: `{scar['id']}`\n"
@@ -1550,17 +1566,7 @@ def _atomic_write_ledger(
 
     encoded_lines: list[bytes] = []
     for rec in records:
-        line_str = (
-            json.dumps(
-                rec,
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-            .replace("\u2028", "\\u2028")
-            .replace("\u2029", "\\u2029")
-        )
+        line_str = _serialize_scar_jsonl(rec)
         line_bytes = line_str.encode("utf-8")
         if len(line_bytes) > MAX_RECORD_BYTES:
             raise ValueError(f"scar record {rec['id']!r} exceeds {MAX_RECORD_BYTES}-byte line cap")
@@ -1887,40 +1893,67 @@ def record_scar(
 
 def _collect_harvest_candidates(
     paths: Sequence[str | Path],
-) -> tuple[list[tuple[str, Path, bool]], list[str]]:
-    """Metadata-only walk collecting unique `.ac` files without reading file contents."""
+    *,
+    max_files: int = MAX_HARVEST_FILES,
+) -> tuple[list[tuple[str, Path, bool]], list[str], bool]:
+    """Bounded-memory metadata-only walk collecting up to ``max_files`` unique `.ac` files.
+
+    Stops walking immediately upon encountering the ``(max_files + 1)``-th unique `.ac`
+    candidate, returning ``(sorted_candidates, unreadable, truncated)`` without reading
+    file contents or retaining unbounded metadata in memory.
+    """
     candidates_by_key: dict[str, tuple[Path, bool]] = {}
     unreadable: list[str] = []
+    unreadable_seen: set[str] = set()
     seen_inodes: set[tuple[int, int]] = set()
+    truncated = False
+
+    def _note_unreadable(entry: str) -> None:
+        if entry not in unreadable_seen and len(unreadable) < _MAX_HARVEST_UNREADABLE:
+            unreadable_seen.add(entry)
+            unreadable.append(entry)
 
     def _walk_err(err: OSError) -> None:
         bad_p = getattr(err, "filename", None)
-        unreadable.append(f"{Path(os.fsdecode(bad_p))} ({type(err).__name__})" if bad_p else str(err))
+        _note_unreadable(f"{Path(os.fsdecode(bad_p))} ({type(err).__name__})" if bad_p else str(err))
+
+    def _try_add(fp: Path, st_obj: os.stat_result, follow_sym: bool) -> bool:
+        nonlocal truncated
+        key = fp.as_posix()
+        if key in candidates_by_key:
+            return True
+        if st_obj.st_ino and (st_obj.st_dev, st_obj.st_ino) in seen_inodes:
+            return True
+        if len(candidates_by_key) >= max_files:
+            truncated = True
+            return False
+        if st_obj.st_ino:
+            seen_inodes.add((st_obj.st_dev, st_obj.st_ino))
+        candidates_by_key[key] = (fp, follow_sym)
+        return True
 
     for raw_p in paths:
+        if truncated:
+            break
         if isinstance(raw_p, (bytes, bytearray)):
-            unreadable.append(repr(raw_p))
+            _note_unreadable(repr(raw_p))
             continue
         raw_s = os.fspath(raw_p) if isinstance(raw_p, Path) else raw_p
         if not isinstance(raw_s, str) or not raw_s.strip() or "\x00" in raw_s:
-            unreadable.append(repr(raw_p))
+            _note_unreadable(repr(raw_p))
             continue
         p = Path(raw_s)
         try:
             st_root = p.stat()
         except (OSError, ValueError):
-            unreadable.append(str(raw_p))
+            _note_unreadable(str(raw_p))
             continue
 
         if stat.S_ISREG(st_root.st_mode):
             if p.suffix.lower() != ".ac":
                 continue
-            if st_root.st_ino:
-                inode_key = (st_root.st_dev, st_root.st_ino)
-                if inode_key in seen_inodes:
-                    continue
-                seen_inodes.add(inode_key)
-            candidates_by_key[p.as_posix()] = (p, True)
+            if not _try_add(p, st_root, True):
+                break
         elif stat.S_ISDIR(st_root.st_mode):
             for root_dir, dirnames, filenames in walk_folders(p, onerror=_walk_err):
                 dirnames[:] = sorted(
@@ -1933,24 +1966,22 @@ def _collect_harvest_candidates(
                     try:
                         st_l = fp.lstat()
                     except (OSError, ValueError):
-                        unreadable.append(str(fp))
+                        _note_unreadable(str(fp))
                         continue
                     if not stat.S_ISREG(st_l.st_mode):
                         continue
-                    if st_l.st_ino:
-                        inode_key = (st_l.st_dev, st_l.st_ino)
-                        if inode_key in seen_inodes:
-                            continue
-                        seen_inodes.add(inode_key)
-                    candidates_by_key[fp.as_posix()] = (fp, False)
+                    if not _try_add(fp, st_l, False):
+                        break
+                if truncated:
+                    break
         else:
-            unreadable.append(f"{raw_p} (not a regular file or directory)")
+            _note_unreadable(f"{raw_p} (not a regular file or directory)")
 
     ordered = [
         (key, candidates_by_key[key][0], candidates_by_key[key][1])
         for key in sorted(candidates_by_key)
     ]
-    return ordered, list(dict.fromkeys(unreadable))
+    return ordered, unreadable, truncated
 
 
 def harvest_patterns(
@@ -1958,16 +1989,19 @@ def harvest_patterns(
     *,
     max_files: int = MAX_HARVEST_FILES,
 ) -> dict[str, Any]:
-    """Read-only corpus harvester over verified `.ac` files producing deterministic shape stats."""
+    """Read-only bounded-memory corpus harvester over `.ac` files producing deterministic shape stats.
+
+    Stops walking immediately upon seeing the ``(max_files + 1)``-th unique `.ac` candidate
+    (setting ``truncated=True`` and ``files_total_found=len(candidates)``; rendered as
+    ``files=N/N+`` by ``format_harvest_report``).
+    """
     if isinstance(paths, (str, bytes, bytearray, Path)):
         raise ValueError("paths must be a sequence of path strings/Path objects, not a bare str/bytes/Path")
     if type(max_files) is not int or not (1 <= max_files <= MAX_HARVEST_FILES):
         raise ValueError(f"max_files must be an integer between 1 and {MAX_HARVEST_FILES}")
 
-    candidates, unreadable = _collect_harvest_candidates(paths)
-    files_total_found = len(candidates)
-    truncated = files_total_found > max_files
-    selected = candidates[:max_files]
+    selected, unreadable, truncated = _collect_harvest_candidates(paths, max_files=max_files)
+    files_total_found = len(selected)
 
     files_scanned = 0
     files_ok = 0
@@ -2072,8 +2106,9 @@ def harvest_patterns(
 
 def format_harvest_report(report: Mapping[str, Any]) -> str:
     """Render a compact plain-text corpus harvest summary."""
+    total_label = f"{report['files_total_found']}+" if report.get("truncated") else f"{report['files_total_found']}"
     lines = [
-        f"PRISM AC HARVEST | files={report['files_scanned']}/{report['files_total_found']} "
+        f"PRISM AC HARVEST | files={report['files_scanned']}/{total_label} "
         f"| domains={report['domains_total']} (ok={report['domains_ok']}, fail={report['domains_failed']}) "
         f"| laws={report['laws_total']} | records={report['records_total']}"
     ]

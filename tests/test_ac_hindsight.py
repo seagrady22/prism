@@ -842,20 +842,27 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
             reloaded2._at_fork_parent()
             reloaded2._at_fork_parent()
 
-    # #75 #2: Appending to a valid UTF-8 ledger with 2,100 non-ASCII chars succeeds (ensure_ascii=False, no 3x inflation)
+    # #75 #2 & #79 #1: UTF-8 scar with 2,100 non-ASCII chars stays <= MAX_RECORD_BYTES on append AND in pr_snippet
     utf8_ledger = tmp_path / "utf8_big.jsonl"
     utf8_bad = f"# {'é' * 2100}\n" + BAD_INERT
     utf8_good = GOOD_INERT
-    utf8_scar = dict(
-        BUILTIN_SCARS[0],
-        id="utf8_existing_scar",
-        bad_ac=utf8_bad,
-        good_ac=utf8_good,
+    res_utf8_first = record_scar(
+        before_text=utf8_bad,
+        after_text=utf8_good,
+        scar_id="utf8_existing_scar",
+        title="UTF-8 comment scar",
+        preflight_rule="Keep UTF-8 ledger and pr_snippet JSONL compact without \\uXXXX inflation.",
+        ledger_path=utf8_ledger,
     )
-    utf8_scar["sha256"] = _compute_scar_sha256(utf8_scar)
-    utf8_line = json.dumps(utf8_scar, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    assert len(utf8_line.encode("utf-8")) <= MAX_RECORD_BYTES
-    utf8_ledger.write_text(utf8_line + "\n", encoding="utf-8")
+    assert res_utf8_first["recorded"] is True
+    # Extract JSONL line from pr_snippet and confirm <= MAX_RECORD_BYTES and load_ledger() passes
+    snippet_lines = [ln for ln in res_utf8_first["pr_snippet"].splitlines() if ln.startswith("{")]
+    assert len(snippet_lines) == 1
+    assert len(snippet_lines[0].encode("utf-8")) <= MAX_RECORD_BYTES
+    snip_ledger = tmp_path / "from_snippet.jsonl"
+    snip_ledger.write_text(snippet_lines[0] + "\n", encoding="utf-8")
+    assert load_ledger(snip_ledger)[0]["sha256"] == res_utf8_first["scar"]["sha256"]
+
     res_utf8 = record_scar(
         before_text=BAD_INERT,
         after_text=GOOD_INERT,
@@ -867,13 +874,16 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
     assert res_utf8["recorded"] is True
     loaded_utf8 = load_ledger(utf8_ledger)
     assert len(loaded_utf8) == 2
-    assert loaded_utf8[0]["sha256"] == utf8_scar["sha256"]
+    assert loaded_utf8[0]["sha256"] == res_utf8_first["scar"]["sha256"]
 
-    # #75 #3: harvest_patterns(..., max_files=1) reads at most 1 file (metadata-only walk before slicing)
+    # #75 #3 & #79 #2: _collect_harvest_candidates & harvest_patterns stop early at max_files=1 (bounded RAM)
     many_dir = tmp_path / "many_ac"
     many_dir.mkdir()
     for idx in range(5):
         (many_dir / f"c_{idx}.ac").write_text(GOOD_INERT, encoding="utf-8")
+    cands, _, is_trunc = hs._collect_harvest_candidates([many_dir], max_files=1)
+    assert len(cands) == 1 and is_trunc is True
+
     read_calls: list[Path] = []
     orig_safe_read = hs.safe_read_regular_file
 
@@ -885,10 +895,11 @@ def test_slice2_round3_dhspl_regressions(tmp_path, monkeypatch):
         mp.setattr(hs, "safe_read_regular_file", _spy_read)
         h_rep = hs.harvest_patterns([many_dir], max_files=1)
     assert len(read_calls) == 1
-    assert h_rep["files_total_found"] == 5
+    assert h_rep["files_total_found"] == 1
     assert h_rep["truncated"] is True
     assert h_rep["files_scanned"] == 1
     assert h_rep["files_ok"] + h_rep["files_failed"] == 1
+    assert "files=1/1+" in format_harvest_report(h_rep)
 
     # #56 #3: Mixed numeric+Boolean domain with discrete cartesian_swap / unknown_holes is REJECTED after FAIL fix
     mixed_holey = (
