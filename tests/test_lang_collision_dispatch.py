@@ -74,6 +74,7 @@ def test_collision_05_mm_objcpp_vs_metamath_and_freemind():
     metamath_stmts = "$c a b $.\n$v x y $.\nax $a |- x $.\n"
     freemind_xml = '<?xml version="1.0" encoding="UTF-8"?>\n<map version="1.0.1"><node TEXT="Root"/></map>\n'
     freemind_map = '<map version="0.9.0">\n  <node TEXT="Mindmap"/>\n</map>\n'
+    freemind_commented = '<!-- header -->\n<map version="1.0.1"><node TEXT="root"/></map>\n'
     assert resolve_extractor_name("View.mm", objcpp) == "extract_objcpp_skeleton"
     assert resolve_extractor_name("View.mm", plain_cpp_mm) == "extract_objcpp_skeleton"
     assert resolve_extractor_name("demo0.mm", metamath_hdr) is None
@@ -81,6 +82,7 @@ def test_collision_05_mm_objcpp_vs_metamath_and_freemind():
     assert resolve_extractor_name("stmts.mm", metamath_stmts) is None
     assert resolve_extractor_name("notes.mm", freemind_xml) is None
     assert resolve_extractor_name("outline.mm", freemind_map) is None
+    assert resolve_extractor_name("mind.mm", freemind_commented) is None
 
 
 def test_collision_06_epd_musescore_metafont_vs_chess_fen_epd():
@@ -102,12 +104,13 @@ def test_collision_07_sdf_vlsi_vs_pubchem_mdl_molfile():
     assert resolve_extractor_name("peptide.sdf", mdl_large_nospace) == "extract_fasta_bed_xyz_mol_skeleton"
     assert resolve_extractor_name("mol3k.sdf", mdl_v3000) == "extract_fasta_bed_xyz_mol_skeleton"
 
-    # #155 #1: End-to-end extract_skeleton on MDL .sdf produces mol:/mol_blk: anchors (never xyz:)
-    water_sdf = "Water\n  RDKit\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n> <FORMULA>\nH2O\n$$$$\n"
+    # #155 #1 & #159 #2: End-to-end extract_skeleton on MDL .sdf produces mol:/mol_blk:/sdf_prop: (incl. multi-space >  <ID>)
+    water_sdf = "Water\n  RDKit\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n> <FORMULA>\nH2O\n\n>  <ID>\n42\n\n$$$$\n"
     wevs = extract_skeleton(water_sdf, "water.sdf")
     assert any("mol:Water" in e.event_id for e in wevs)
     assert any("mol_blk:L4" in e.event_id for e in wevs)
     assert any("sdf_prop:FORMULA" in e.event_id for e in wevs)
+    assert any("sdf_prop:ID" in e.event_id for e in wevs)
     assert not any("xyz:" in e.event_id for e in wevs)
 
 
@@ -136,12 +139,14 @@ def test_collision_11_dict_and_symbols_openfoam_debian_vs_cmudict():
     foam_inline = "FoamFile {\n  version 2.0;\n  class dictionary;\n}\nsolvers { p { solver PCG; } }\n"
     foam_nextline = "/* OpenFOAM header */\nFoamFile\n{\n  version 2.0;\n  object fvSolution;\n}\n"
     foam_fragment_kv = "alpha 0.5;\nbeta 1.0;\n"
+    foam_fragment_multi = "alpha 0.5; beta 1;\n"
     foam_fragment_inc = '#include "commonCoeffs"\n#calc "2 * $alpha"\n'
     foam_fragment_subdict = "p {\n  solver PCG;\n}\n"
     cmudict = "'bout B AW1 T\n'cause K AH0 Z\naaron EH1 R AH0 N\n"
     assert resolve_extractor_name("fvSolution.dict", foam_inline) == "extract_cfd_openfoam_dict_cas_skeleton"
     assert resolve_extractor_name("transport.dict", foam_nextline) == "extract_cfd_openfoam_dict_cas_skeleton"
     assert resolve_extractor_name("coeffs.dict", foam_fragment_kv) == "extract_cfd_openfoam_dict_cas_skeleton"
+    assert resolve_extractor_name("multi.dict", foam_fragment_multi) == "extract_cfd_openfoam_dict_cas_skeleton"
     assert resolve_extractor_name("inc.dict", foam_fragment_inc) == "extract_cfd_openfoam_dict_cas_skeleton"
     assert resolve_extractor_name("sub.dict", foam_fragment_subdict) == "extract_cfd_openfoam_dict_cas_skeleton"
     assert resolve_extractor_name("cmudict.dict", cmudict) is None
@@ -164,6 +169,7 @@ def test_collision_12_dat_dimacs_gmpl_gams_vs_psl_and_prose():
     gmpl = "data;\nset I := a b c;\nparam c := a 1 b 2;\nend;\n"
     gmpl_nodata = "set PROD := bands coils;\nparam rate := bands 200 coils 140;\n"
     ampl_tr = "param cost (tr): A B :=\nX 1 2\nY 3 4;\n"
+    ampl_adj = "param: cost weight := A 1 2;\n"
     gams_hdr = "Sets\n  i canning plants / seattle, san-diego /;\n"
     gams_inline = "Parameters a(i) capacity / seattle 350 /;\nVariables x(i,j), z;\n"
     psl = (
@@ -176,6 +182,7 @@ def test_collision_12_dat_dimacs_gmpl_gams_vs_psl_and_prose():
     assert resolve_extractor_name("model.dat", gmpl) == "extract_dimacs_gmpl_gams_opt_skeleton"
     assert resolve_extractor_name("diet.dat", gmpl_nodata) == "extract_dimacs_gmpl_gams_opt_skeleton"
     assert resolve_extractor_name("cost.dat", ampl_tr) == "extract_dimacs_gmpl_gams_opt_skeleton"
+    assert resolve_extractor_name("multi_param.dat", ampl_adj) == "extract_dimacs_gmpl_gams_opt_skeleton"
     assert resolve_extractor_name("trnsport.dat", gams_hdr) == "extract_dimacs_gmpl_gams_opt_skeleton"
     assert resolve_extractor_name("vars.dat", gams_inline) == "extract_dimacs_gmpl_gams_opt_skeleton"
     assert resolve_extractor_name("public_suffix_list.dat", psl) is None
@@ -216,11 +223,17 @@ def test_bounded_prefix_bom_crlf_and_linear_time_safety():
         ("a.sdf", "12 34 " + ("0" * 4000) + "\n"),
         ("a.dat", "Parameters a " + ("x" * 4000) + "\n"),
         ("a.symbols", ("a." * 2000) + "so foo\n"),
+        ("quad.dict", ("/**/" * 16000) + "alpha 0.5;\n"),
+        ("quad.mm", ("<!-- c -->" * 6000) + "<map/>\n"),
     ]
     t0 = time.monotonic()
     for fname, payload in adversarial:
-        resolve_extractor_name(fname, payload)
-    assert time.monotonic() - t0 < 0.5
+        res = resolve_extractor_name(fname, payload)
+        if fname == "quad.dict":
+            assert res == "extract_cfd_openfoam_dict_cas_skeleton"
+        elif fname == "quad.mm":
+            assert res is None
+    assert time.monotonic() - t0 < 0.25
 
 
 # ---------------------------------------------------------------------------
@@ -232,10 +245,11 @@ def test_ac_files_route_to_contract_band_without_breaking_tests_or_sql():
     assert infer_se_band("schema/criteria_60.ac") == "CONTRACT"
     assert infer_se_band("laws/pitch.ac") == "CONTRACT"
     assert infer_se_band("sensor.AC") == "CONTRACT"
-    # #155 #2: Autoconf configure.ac & Autoconf/m4 macro signatures do NOT get misclassified as CONTRACT
-    assert infer_se_band("configure.ac") == "MODEL"
-    assert infer_se_band("configure.ac", signature="AC_INIT([foo], [1.0])") == "MODEL"
-    assert infer_se_band("sub/configure.ac") == "MODEL"
+    # #155 #2 & #159 #6: Autoconf configure.ac (even under router/) & Autoconf/m4 signatures never hit CONTRACT
+    assert infer_se_band("configure.ac") == "DEVOPS"
+    assert infer_se_band("configure.ac", signature="AC_INIT([foo], [1.0])") == "DEVOPS"
+    assert infer_se_band("sub/configure.ac") == "DEVOPS"
+    assert infer_se_band("router/configure.ac") == "DEVOPS"
     assert infer_se_band("macros.ac", signature="AC_DEFUN([MY_MACRO], [ok])") == "MODEL"
     assert infer_se_band("macros.ac", signature="m4_define([FOO], [1])") == "MODEL"
     # Prism .ac laws mentioning "dataclass" stay CONTRACT (protected by fixed=True)
@@ -245,12 +259,12 @@ def test_ac_files_route_to_contract_band_without_breaking_tests_or_sql():
     assert infer_se_band("tests/integration_flow.ac") == "INTEGRATION"
     assert infer_se_band("migrations/schema.sql") == "TYPES"
 
-    # Extracted skeleton events for a Prism .ac contract carry band == "CONTRACT"; configure.ac carries "MODEL"
+    # Extracted skeleton events for a Prism .ac contract carry band == "CONTRACT"; configure.ac carries "DEVOPS"
     src = "domain demo\n  law check\n    for a in [false, true]\n    expect ok = a\n"
     evs = extract_skeleton(src, "books/042/contract.ac")
     assert evs and all(e.band == "CONTRACT" for e in evs)
     cfg_evs = extract_skeleton("AC_INIT([foo], [1.0])\nAC_OUTPUT\n", "configure.ac")
-    assert cfg_evs and all(e.band == "MODEL" for e in cfg_evs)
+    assert cfg_evs and all(e.band == "DEVOPS" for e in cfg_evs)
 
 
 # ---------------------------------------------------------------------------

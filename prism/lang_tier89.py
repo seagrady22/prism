@@ -243,9 +243,11 @@ def extract_fasta_bed_xyz_mol_skeleton(source: str, path: str, *, band: str | No
                 anchors.append((1, "class", f"mol:{re.sub(r'[^A-Za-z0-9_]', '_', st)[:24] or 'hdr'}", st))
             elif "V2000" in st or "V3000" in st or st.startswith("M  "):
                 anchors.append((idx + 1, "const", f"mol_blk:L{idx+1}", st))
-            elif ext == ".sdf" and st.startswith("> <") and ">" in st[3:]:
-                prop = st[3:].split(">", 1)[0].strip()
-                anchors.append((idx + 1, "const", f"sdf_prop:{re.sub(r'[^A-Za-z0-9_]', '_', prop)[:24] or f'L{idx+1}'}", st))
+            elif ext == ".sdf" and st.startswith(">"):
+                after = st[1:].lstrip(" \t")
+                if after.startswith("<") and ">" in after[1:]:
+                    prop = after[1:].split(">", 1)[0].strip()
+                    anchors.append((idx + 1, "const", f"sdf_prop:{re.sub(r'[^A-Za-z0-9_]', '_', prop)[:24] or f'L{idx+1}'}", st))
     else:
         # .xyz frames start with integer atom count
         for idx, ln in enumerate(lines):

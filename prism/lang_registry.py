@@ -2716,7 +2716,6 @@ _OBJCPP_RX = re.compile(
     r"@(?:interface|implementation|protocol|class|property|synthesize|autoreleasepool)\b)",
     re.M,
 )
-_FREEMIND_MM_RX = re.compile(r"^[ \t\n]*(?:<\?xml\b|<map\b)", re.I)
 _MM_OPEN_RX = re.compile(r"(?:^|[ \t\n])\$\((?:[ \t\n]|$)")
 _MM_CLOSE_RX = re.compile(r"(?:^|[ \t\n])\$\)(?:[ \t\n]|$)")
 _MM_STMT_RX = re.compile(r"(?:^|[ \t\n])\$(?:c|v|f|e|a|p|d|\.|\[|\]|\{|\})(?:[ \t\n]|$)")
@@ -2764,7 +2763,7 @@ _OPENFOAM_DICT_RX = re.compile(
     r"FoamFile\b[ \t]*(?:\{|\n[ \t]*\{)"
     r"|#(?:include(?:IfPresent|Etc|Func)?|calc|codeStream|remove|eval)\b"
     r"|[A-Za-z_][A-Za-z0-9_.:-]*[ \t]*(?:\{|\n[ \t]*\{)"
-    r"|[A-Za-z_][A-Za-z0-9_.:-]*[ \t]+[^ \t\n;][^\n;]*;[ \t]*(?:$|//|/\*)"
+    r"|[A-Za-z_][A-Za-z0-9_.:-]*[ \t]+[^ \t\n;][^\n;]*;[ \t]*(?:$|//|/\*|[A-Za-z_#}])"
     r")",
     re.M,
 )
@@ -2773,7 +2772,7 @@ _OPT_DAT_RX = re.compile(
     r"p[ \t]+(?:cnf|wcnf|edge|col|min|max)[ \t]+\d+[ \t]+\d+(?:[ \t]|$)"
     r"|data[ \t]*;"
     r"|set[ \t]+[A-Za-z_][A-Za-z0-9_]*(?:[ \t]*\([^\n)]{1,32}\))?[ \t]*(?::=|:|\[)"
-    r"|param[ \t]+(?:[A-Za-z_][A-Za-z0-9_]*(?:[ \t]*\([^\n)]{1,32}\))?[ \t]*(?::=|:|\[|default\b)|:)"
+    r"|param(?:[ \t]+(?:[A-Za-z_][A-Za-z0-9_]*(?:[ \t]*\([^\n)]{1,32}\))?[ \t]*(?::=|:|\[|default\b)|:)|:)"
     r"|table[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+(?:IN|OUT)\b"
     r"|(?:Sets|Parameters|Scalars|Variables|Equations)[ \t]*$"
     r"|(?:(?:Positive|Negative|Binary|Integer|Free)[ \t]+)?(?:Sets?|Parameters?|Scalars?|Variables?|Equations?)[ \t]+[A-Za-z_][A-Za-z0-9_]*[^\n]{0,200}[/;]"
@@ -2806,55 +2805,78 @@ def _extract_code_head(
     scan_limit: int = _SNIFF_SCAN_CHARS,
     out_limit: int = _SNIFF_PREFIX_CHARS,
 ) -> str:
-    """Collect up to ``out_limit`` chars of non-comment lines within ``body[:scan_limit]`` in single-pass O(N)."""
+    """Collect up to ``out_limit`` chars of non-comment lines within ``body[:scan_limit]`` in true O(N)."""
     line_prefixes, block_delims, dimacs_c = _SNIFF_COMMENT_SPEC.get(suf, ((), (), False))
     chunk = body[:scan_limit].replace("\r\n", "\n").replace("\r", "\n")
     kept: list[str] = []
     kept_len = 0
     in_block_close: str | None = None
     for line in chunk.split("\n"):
-        rest = line
-        while True:
+        pos = 0
+        n = len(line)
+        while pos < n:
             if in_block_close is not None:
-                end_idx = rest.find(in_block_close)
+                end_idx = line.find(in_block_close, pos)
                 if end_idx == -1:
-                    rest = ""
+                    pos = n
                     break
-                rest = rest[end_idx + len(in_block_close):]
+                pos = end_idx + len(in_block_close)
                 in_block_close = None
-            st = rest.lstrip(" \t")
-            if not st:
-                rest = ""
+            while pos < n and line[pos] in " \t":
+                pos += 1
+            if pos >= n:
                 break
-            if line_prefixes and any(st.startswith(pfx) for pfx in line_prefixes):
-                rest = ""
+            if line_prefixes and any(line.startswith(pfx, pos) for pfx in line_prefixes):
+                pos = n
                 break
-            if dimacs_c and (st == "c" or st.startswith(("c ", "c\t"))):
-                rest = ""
+            if dimacs_c and line[pos] == "c" and (pos + 1 == n or line[pos + 1] in " \t"):
+                pos = n
                 break
             opened = False
             for opn, cls in block_delims:
-                if st.startswith(opn):
-                    lead = len(rest) - len(st)
-                    after = rest[lead + len(opn):]
-                    end_idx = after.find(cls)
+                if line.startswith(opn, pos):
+                    end_idx = line.find(cls, pos + len(opn))
                     if end_idx == -1:
                         in_block_close = cls
-                        rest = ""
+                        pos = n
                     else:
-                        rest = after[end_idx + len(cls):]
+                        pos = end_idx + len(cls)
                     opened = True
                     break
             if not opened:
                 break
-            if not rest:
-                break
-        if rest:
-            kept.append(rest)
-            kept_len += len(rest) + 1
+        if pos < n:
+            seg = line[pos:] if pos else line
+            kept.append(seg)
+            kept_len += len(seg) + 1
             if kept_len >= out_limit:
                 break
     return "\n".join(kept)[:out_limit]
+
+
+def _is_freemind_xml(body: str) -> bool:
+    """Detect FreeMind/Freeplane XML (optionally preceded by ``<!-- ... -->`` comments) in O(N)."""
+    chunk = body[:_SNIFF_SCAN_CHARS]
+    pos = 0
+    n = len(chunk)
+    while pos < n:
+        while pos < n and chunk[pos] in " \t\r\n":
+            pos += 1
+        if pos >= n:
+            return False
+        if chunk.startswith("<!--", pos):
+            end_idx = chunk.find("-->", pos + 4)
+            if end_idx == -1:
+                return False
+            pos = end_idx + 3
+            continue
+        tail = chunk[pos : pos + 8].lower()
+        if tail.startswith("<?xml"):
+            return len(tail) == 5 or tail[5] in " \t\r\n"
+        if tail.startswith("<map"):
+            return len(tail) == 4 or tail[4] in " \t\r\n>/"
+        return False
+    return False
 
 
 def _is_metamath(head: str) -> bool:
@@ -2907,7 +2929,7 @@ def _sniff_colliding_suffix(suf: str, body: str) -> tuple[int, str] | None:
     if suf == ".list":
         return default_hit if _APT_LIST_RX.search(code_head) else None
     if suf == ".mm":
-        if not _OBJCPP_RX.search(code_head) and (_FREEMIND_MM_RX.match(raw_head) or _is_metamath(raw_head)):
+        if not _OBJCPP_RX.search(code_head) and (_is_freemind_xml(body) or _is_metamath(raw_head)):
             return None
         return default_hit
     if suf == ".epd":
