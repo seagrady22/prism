@@ -27,6 +27,18 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _CLAUSE_RE = re.compile(r"^(for|given|default|expect)\s+([A-Za-z0-9_-]+)\s*(in|=)\s*(.+)$")
 _CONSTANTS = frozenset({"true", "false", "null"})
 _PYTHON_CONST_MAP = {"True": "true", "False": "false", "None": "null"}
+_CMP_OP_STR = {
+    ast.Eq: "==",
+    ast.NotEq: "!=",
+    ast.Lt: "<",
+    ast.LtE: "<=",
+    ast.Gt: ">",
+    ast.GtE: ">=",
+    ast.Is: "is",
+    ast.IsNot: "is not",
+    ast.In: "in",
+    ast.NotIn: "not in",
+}
 _NUMERIC_LAW_FORMS = frozenset({
     "polynomial",
     "guarded",
@@ -194,7 +206,9 @@ def _inspect_expression_issue(
     def _fmt_subexpr(sub) -> str:
         raw = ast.get_source_segment(code, sub) if hasattr(ast, "get_source_segment") else None
         s = raw.strip() if isinstance(raw, str) and raw.strip() else (ast.unparse(sub) if hasattr(ast, "unparse") else "x")
-        if isinstance(sub, (ast.IfExp, ast.BoolOp, ast.Compare)):
+        if isinstance(sub, (ast.IfExp, ast.BoolOp, ast.Compare)) or (
+            isinstance(sub, ast.UnaryOp) and isinstance(sub.op, ast.Not)
+        ):
             return f"({s})"
         return s
 
@@ -245,7 +259,11 @@ def _inspect_expression_issue(
                     parts = []
                     left = node.left
                     for op, right in zip(node.ops, node.comparators):
-                        parts.append(ast.unparse(ast.Compare(left=left, ops=[op], comparators=[right])))
+                        op_str = _CMP_OP_STR.get(type(op))
+                        if op_str is not None:
+                            parts.append(f"{_fmt_subexpr(left)} {op_str} {_fmt_subexpr(right)}")
+                        else:
+                            parts.append(ast.unparse(ast.Compare(left=left, ops=[op], comparators=[right])))
                         left = right
                     rewrite = "(" + " and ".join(parts) + ")"
                 else:
@@ -745,40 +763,42 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
         )]
     fallback_line = _to_file_line(law_local_start)
     fix = "Check `.ac` expression rules: lowercase `true`/`false`/`null`, exact integers/rationals, `==`/`!=`/`<`/`<=`/`>`/`>=`, `and`/`or`/`not`, and `a if cond else b`."
-    if "where needs a Boolean" in reason:
+    if "where needs a Boolean" in reason or isinstance(exc.__cause__, ZeroDivisionError) or "division by zero" in reason.lower() or "Fraction(" in reason:
+        dims: dict[str, list] = {}
+        for _, st in body:
+            m_c = _CLAUSE_RE.match(st)
+            if not m_c:
+                continue
+            op, key, _, rhs = m_c.groups()
+            try:
+                n = ast.parse(rhs, mode="eval").body
+                if op == "for" and isinstance(n, ast.List) and n.elts:
+                    dims[key] = [_syntax_value(e, {}) for e in n.elts]
+                elif op == "given":
+                    dims[key] = [_syntax_value(n, {})]
+            except (SyntaxError, ValueError, ArithmeticError, TypeError):
+                pass
+        sample_rows = (
+            [dict(zip(dims, vals)) for vals in islice(product(*dims.values()), MAX_CASES)]
+            if dims
+            else [{}]
+        )
         where_clauses = [(ln, st[6:]) for ln, st in body if st.startswith("where ")]
-        offending_ln = where_clauses[0][0] if where_clauses else None
-        if len(where_clauses) > 1:
-            dims: dict[str, list] = {}
-            for _, st in body:
-                m_c = _CLAUSE_RE.match(st)
-                if not m_c:
-                    continue
-                op, key, _, rhs = m_c.groups()
-                try:
-                    n = ast.parse(rhs, mode="eval").body
-                    if op == "for" and isinstance(n, ast.List) and n.elts:
-                        dims[key] = [_syntax_value(e, {}) for e in n.elts]
-                    elif op == "given":
-                        dims[key] = [_syntax_value(n, {})]
-                except (SyntaxError, ValueError, ArithmeticError, TypeError):
-                    pass
-            sample_rows = (
-                [dict(zip(dims, vals)) for vals in islice(product(*dims.values()), MAX_CASES)]
-                if dims
-                else [{}]
-            )
+        parsed_wheres = []
+        for w_ln, w_src in where_clauses:
+            try:
+                parsed_wheres.append((w_ln, ast.parse(w_src, mode="eval").body))
+            except SyntaxError:
+                pass
+        if "where needs a Boolean" in reason:
+            offending_ln = where_clauses[0][0] if where_clauses else None
             found = None
-            for w_ln, w_src in where_clauses:
-                try:
-                    w_node = ast.parse(w_src, mode="eval").body
-                except SyntaxError:
-                    continue
-                for srow in sample_rows:
+            for srow in sample_rows:
+                for w_ln, w_node in parsed_wheres:
                     try:
                         val = _syntax_value(w_node, srow)
                     except (ValueError, ArithmeticError, TypeError):
-                        break
+                        continue
                     if type(val) is not bool:
                         found = w_ln
                         break
@@ -786,9 +806,44 @@ def _diagnose_domain_error(domain_name: str, dsrc: str, start_line: int, exc: Ex
                     break
             if found is not None:
                 offending_ln = found
-        if offending_ln is not None:
-            fallback_line = _to_file_line(offending_ln)
-        fix = "Ensure every `where` clause evaluates to a Boolean (`true`/`false`), e.g. `where x > 0`."
+            if offending_ln is not None:
+                fallback_line = _to_file_line(offending_ln)
+            fix = "Ensure every `where` clause evaluates to a Boolean (`true`/`false`), e.g. `where x > 0`."
+        else:
+            # Locate exact `where` or `expect` clause triggering ZeroDivisionError
+            zdiv_ln = None
+            zdiv_in_where = False
+            for srow in sample_rows:
+                for w_ln, w_node in parsed_wheres:
+                    try:
+                        _syntax_value(w_node, srow)
+                    except ZeroDivisionError:
+                        zdiv_ln = w_ln
+                        zdiv_in_where = True
+                        break
+                    except (ValueError, ArithmeticError, TypeError):
+                        continue
+                if zdiv_ln is not None:
+                    break
+                for ln, st in body:
+                    m_c = _CLAUSE_RE.match(st)
+                    if not m_c or m_c.group(1) != "expect":
+                        continue
+                    try:
+                        _syntax_value(ast.parse(m_c.group(4), mode="eval").body, srow)
+                    except ZeroDivisionError:
+                        zdiv_ln = ln
+                        break
+                    except (SyntaxError, ValueError, ArithmeticError, TypeError):
+                        continue
+                if zdiv_ln is not None:
+                    break
+            if zdiv_ln is not None:
+                fallback_line = _to_file_line(zdiv_ln)
+            if zdiv_in_where:
+                fix = "Division by zero in `where` clause — `.ac` evaluates every `where` line on every Cartesian row; guard zero denominators inline (e.g. `where x != 0 and (1 / x) > 0`) or exclude `0` from the `for` list."
+            else:
+                fix = "Division by zero in expression; guard zero denominators with `if denom != 0 else ...` or exclude zero via `where denom != 0`."
     elif "Boolean and numeric values cannot be compared" in reason:
         fix = "Compare Booleans only with `true`/`false` (`==`/`!=`) and numbers only with numbers."
     elif "arithmetic needs numbers" in reason:

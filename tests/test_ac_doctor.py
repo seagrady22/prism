@@ -1013,4 +1013,31 @@ def test_round3_dhspl_regressions(tmp_path, capsys):
     assert unk_js["verdict"] == "FAIL" and unk_js["findings"][0]["code"] == "UNKNOWN_DOMAIN"
 
 
+def test_round4_dhspl_regressions():
+    # #30 #1: Unary `not` inside `in [...]` is parenthesized
+    rep_not = diagnose_ac(
+        "domain d\nlaw a\n  for flag in [false, true]\n  for other in [false, true]\n  expect ok = flag in [not other]\n"
+    )
+    assert "(flag == (not other))" in rep_not["findings"][0]["fix"]
+
+    # #30 #2: Chained comparison preserves exact source float tokens without ast.unparse rounding
+    rep_ch_f = diagnose_ac(
+        "domain d\nlaw a\n  for x in [0, 1]\n  expect ok = 0.10000000000000001 <= x < 1\n"
+    )
+    assert "(0.10000000000000001 <= x and x < 1)" in rep_ch_f["findings"][0]["fix"]
+
+    # #30 #3: Multi-`where` pinpoints exact offending line on both ZeroDivisionError and non-Boolean `where`
+    rep_mw = diagnose_ac(
+        "domain d\nlaw a\n  for x in [0, 1]\n  where x != 0\n  where 1 / x\n  expect out = x\n"
+    )
+    assert rep_mw["findings"][0]["line"] == 5
+
+    rep_mw2 = diagnose_ac(
+        "domain d\nlaw a\n  for x in [0, 1]\n  where x != 0\n  where (1 / x) if x != 0 else true\n  expect out = x\n"
+    )
+    assert rep_mw2["findings"][0]["line"] == 5
+    assert "Boolean" in rep_mw2["findings"][0]["fix"]
+
+
+
 
