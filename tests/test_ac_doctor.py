@@ -1218,21 +1218,21 @@ def test_slice4a_precision_lints_and_exemptions():
     cl_hits = [f for f in rep_cl["findings"] if f["code"] == "CONSTANT_LAW"]
     assert cl_hits and all(f["severity"] == "WARN" for f in cl_hits)
 
-    # Single-row laws sharing a varying companion sibling across co_rows stay INFO
-    singleton_companion = (
+    # #147: Singleton laws must not borrow cross-law sibling variation -> WARN
+    singleton_cross = (
         "domain singleton_comp\n"
         "  law a\n"
-        "    given x = 0\n"
+        "    for x in [0]\n"
         "    expect safe = true\n"
         '    expect mode = "low"\n'
         "  law b\n"
-        "    given x = 1\n"
+        "    for x in [1]\n"
         "    expect safe = true\n"
         '    expect mode = "high"\n'
     )
-    rep_sc = diagnose_ac(singleton_companion)
+    rep_sc = diagnose_ac(singleton_cross)
     sc_hits = [f for f in rep_sc["findings"] if f["code"] == "CONSTANT_LAW"]
-    assert len(sc_hits) == 1 and sc_hits[0]["severity"] == "INFO"
+    assert len(sc_hits) == 1 and sc_hits[0]["severity"] == "WARN"
 
     # #144 #2: Inert axis in sibling law cannot manufacture a fake 2D sibling for PER_LAW_1D_CHECKLIST exemption
     fake_2d_inert = (

@@ -1472,7 +1472,6 @@ def _lint_domain(
             if len(obs) >= 2 and len(set(obs)) == 1:
                 only_val = obs[0][1]
                 const_outputs.add(out_k)
-                co_rows = [y for _, y in rows if out_k in y]
                 out_laws = [law for law in laws if any(out_k in y for _, y in law.cases)]
                 has_varying_sibling = bool(out_laws)
                 for law in out_laws:
@@ -1483,16 +1482,10 @@ def _lint_domain(
                             law_co_map[xkey] = combined_by_x.get(xkey, y)
                     law_co_ys = list(law_co_map.values())
                     law_sibs = {sib for y in law_co_ys for sib in y if sib != out_k}
-                    if len(law_co_ys) >= 2:
-                        law_has_var = any(
-                            len({(type(y[sib]).__name__, y[sib]) for y in law_co_ys if sib in y}) >= 2
-                            for sib in law_sibs
-                        )
-                    else:
-                        law_has_var = any(
-                            len({(type(y[sib]).__name__, y[sib]) for y in co_rows if sib in y}) >= 2
-                            for sib in law_sibs
-                        )
+                    law_has_var = len(law_co_ys) >= 2 and any(
+                        len({(type(y[sib]).__name__, y[sib]) for y in law_co_ys if sib in y}) >= 2
+                        for sib in law_sibs
+                    )
                     if not law_has_var:
                         has_varying_sibling = False
                         break
