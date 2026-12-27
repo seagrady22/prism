@@ -1,4 +1,4 @@
-"""Local CLI. The only command that writes files is learn, into a new directory."""
+"""Local CLI. The only commands that write files are learn and hindsight record."""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,9 @@ import sys
 
 from prism._safe_io import safe_read_regular_file
 from . import (
+    BUILTIN_SCARS,
     SUPPORTED_LANGUAGES,
+    advise_ac,
     assess,
     combine,
     compile_release,
@@ -21,17 +23,22 @@ from . import (
     diff_releases,
     emit_code,
     format_doctor_report,
+    format_harvest_report,
     formula,
+    harvest_patterns,
     learn,
+    load_ledger,
     observations,
     output_invariants,
     parse,
     parse_domains,
     probe_empty_space,
+    record_scar,
     replay,
     rule_compression,
     serial,
     series,
+    verify_scar,
 )
 
 
@@ -152,6 +159,41 @@ def _parser():
             p.add_argument("--limit", type=int, default=6 if command == "audit" else 8, help="maximum empty-space probes to return")
         if command == "audit":
             p.add_argument("--json", action="store_true", help="emit machine-readable JSON audit payload")
+
+    p_adv = actions.add_parser("advise", help="emit a compact before-line-1 pre-flight hindsight card")
+    p_adv.add_argument("--topology", default="all", help="contract topology filter (default: all)")
+    p_adv.add_argument("--file", type=Path, default=None, help="optional draft .ac file to rank live catches first")
+    p_adv.add_argument("--domain", default=None, help="optional domain inside --file")
+    p_adv.add_argument("--ledger", type=Path, default=None, help="optional prism-ac-scar-v1 JSONL ledger path")
+    p_adv.add_argument("--limit", type=int, default=7, help="maximum scars to include (default: 7)")
+    p_adv.add_argument("--max-tokens", type=int, default=450, help="token budget ceiling for card_text (default: 450)")
+    p_adv.add_argument("--json", action="store_true", help="emit machine-readable JSON advice payload")
+
+    p_hs = actions.add_parser("hindsight", help="verify, record, or harvest prism-ac-scar-v1 hindsight scars")
+    hs_actions = p_hs.add_subparsers(dest="hindsight_action", required=True)
+
+    p_hv = hs_actions.add_parser("verify", help="mechanically verify built-in and optional ledger scars")
+    p_hv.add_argument("--ledger", type=Path, default=None, help="optional prism-ac-scar-v1 JSONL ledger to verify")
+    p_hv.add_argument("--json", action="store_true", help="emit machine-readable JSON verification report")
+
+    p_hr = hs_actions.add_parser("record", help="diff before/after .ac files and atomically record a scar")
+    p_hr.add_argument("--before", type=Path, required=True, help="failing or smell-bearing .ac file")
+    p_hr.add_argument("--after", type=Path, required=True, help="fixed .ac file")
+    p_hr.add_argument("--title", required=True, help="short single-line scar title")
+    p_hr.add_argument("--rule", required=True, help="crisp before-line-1 preflight rule")
+    p_hr.add_argument("--ledger", type=Path, required=True, help="JSONL scar ledger file path")
+    p_hr.add_argument("--id", dest="scar_id", default=None, help="optional slug id (default: slugified title)")
+    p_hr.add_argument("--topology", default="all", help="scar topology (default: auto-inferred from after.ac)")
+    p_hr.add_argument("--tags", default="", help="comma-separated tag slugs")
+    p_hr.add_argument("--symptom", default=None, help="optional single-line symptom description")
+    p_hr.add_argument("--provenance", default="local", help="short citation (repo/volume/ledger/commit)")
+    p_hr.add_argument("--allow-unverified", action="store_true", help="allow recording an epistemic/prose catch with no doctor delta")
+    p_hr.add_argument("--json", action="store_true", help="emit machine-readable JSON result")
+
+    p_hh = hs_actions.add_parser("harvest", help="read-only corpus pattern harvest over .ac files or folders")
+    p_hh.add_argument("paths", nargs="+", type=Path, help=".ac file(s) or directory tree(s) to scan")
+    p_hh.add_argument("--max-files", type=int, default=256, help="maximum .ac files to analyze (default: 256)")
+    p_hh.add_argument("--json", action="store_true", help="emit machine-readable JSON harvest report")
     return parser
 
 
@@ -619,6 +661,86 @@ def main(argv=None):
                 })
             else:
                 print(code, end="")
+        elif args.action == "advise":
+            if args.domain is not None and args.file is None:
+                raise ValueError("--domain requires --file")
+            draft_text = None
+            if args.file is not None:
+                if args.file.is_dir():
+                    _, _, _, draft_text = _load_learned_dir(args.file)
+                else:
+                    draft_text = _read(args.file)
+            report = advise_ac(
+                topology=args.topology,
+                text=draft_text,
+                domain=args.domain,
+                ledger_path=args.ledger,
+                limit=args.limit,
+                max_tokens=args.max_tokens,
+            )
+            if args.json:
+                _emit(report)
+            else:
+                sys.stdout.write(report["card_text"])
+            return 0
+        elif args.action == "hindsight":
+            if args.hindsight_action == "verify":
+                scars = list(BUILTIN_SCARS)
+                if args.ledger is not None:
+                    scars.extend(load_ledger(args.ledger, allow_missing=False))
+                results = [verify_scar(sc) for sc in scars]
+                failed = [r for r in results if not r["ok"]]
+                payload = {
+                    "ok": not failed,
+                    "total": len(results),
+                    "passed": len(results) - len(failed),
+                    "failed": len(failed),
+                    "results": results,
+                }
+                if args.json:
+                    _emit(payload)
+                else:
+                    print(
+                        f"PRISM AC HINDSIGHT VERIFY | ok={payload['ok']} | "
+                        f"passed={payload['passed']}/{payload['total']}"
+                    )
+                    for r in failed:
+                        print(f"  [FAIL] {r['id']}: {'; '.join(r['errors'])}")
+                return 0 if payload["ok"] else 1
+            if args.hindsight_action == "record":
+                before_text = _read(args.before)
+                after_text = _read(args.after)
+                tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+                res = record_scar(
+                    before_text=before_text,
+                    after_text=after_text,
+                    title=args.title,
+                    preflight_rule=args.rule,
+                    ledger_path=args.ledger,
+                    scar_id=args.scar_id,
+                    topology=args.topology,
+                    tags=tags,
+                    symptom=args.symptom,
+                    provenance=args.provenance,
+                    allow_unverified=args.allow_unverified,
+                )
+                if args.json:
+                    _emit(res)
+                else:
+                    status = "DUPLICATE (no-op)" if res["duplicate"] else "RECORDED"
+                    print(
+                        f"PRISM AC HINDSIGHT RECORD | {status} | id={res['scar']['id']} | "
+                        f"sha256={res['scar']['sha256'][:16]}"
+                    )
+                    print(res["pr_snippet"], end="")
+                return 0
+            if args.hindsight_action == "harvest":
+                rep = harvest_patterns(args.paths, max_files=args.max_files)
+                if args.json:
+                    _emit(rep)
+                else:
+                    sys.stdout.write(format_harvest_report(rep))
+                return 0
         elif args.action == "learn":
             _learn(args)
         elif args.action == "compile":

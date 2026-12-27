@@ -8,11 +8,21 @@ from .evidence import (
 )
 from .codegen import SUPPORTED_LANGUAGES, emit_code
 from .doctor import axis_sensitivity, diagnose_ac, format_doctor_report
+from .hindsight import (
+    BUILTIN_SCARS,
+    advise_ac,
+    format_harvest_report,
+    harvest_patterns,
+    load_ledger,
+    record_scar,
+    verify_scar,
+)
 
 __all__ = [
-    "Law", "SUPPORTED_LANGUAGES", "assess", "axis_sensitivity", "combine", "compile_release",
-    "continue_from", "decode", "diagnose_ac", "diff_releases", "emit_code", "evaluate", "extend",
-    "format_doctor_report", "formula", "learn", "missing_invariants", "observations",
-    "output_invariants", "parse", "parse_domains", "probe_empty_space", "replay",
-    "rule_compression", "score", "serial", "series",
+    "BUILTIN_SCARS", "Law", "SUPPORTED_LANGUAGES", "advise_ac", "assess", "axis_sensitivity",
+    "combine", "compile_release", "continue_from", "decode", "diagnose_ac", "diff_releases",
+    "emit_code", "evaluate", "extend", "format_doctor_report", "format_harvest_report", "formula",
+    "harvest_patterns", "learn", "load_ledger", "missing_invariants", "observations",
+    "output_invariants", "parse", "parse_domains", "probe_empty_space", "record_scar", "replay",
+    "rule_compression", "score", "serial", "series", "verify_scar",
 ]

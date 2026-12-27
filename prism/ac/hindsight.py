@@ -1,0 +1,1469 @@
+"""Compounding hindsight scar ledger, pre-flight advisor, and corpus pattern harvester.
+
+Turns empirically verified DHSPL catches and Prism Library expansions into an executable,
+self-verifying `prism-ac-scar-v1` scar catalog surfaced before an agent writes line 1 of
+a `.ac` contract, plus an atomic one-command contribution loop (`record_scar`).
+
+Layer L6: imports only `syntax`, `compiler`, `evidence`, `doctor`, `prism._safe_io`,
+and Python 3.10+ stdlib (zero dependency on `learning.py`, zero cycles).
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+from typing import Any
+
+from prism._safe_io import safe_collect_source_files, safe_read_regular_file
+
+from .compiler import compile_release
+from .doctor import diagnose_ac
+from .evidence import diff_releases
+from .syntax import parse, parse_domains
+
+SCAR_SCHEMA = "prism-ac-scar-v1"
+ADVICE_SCHEMA = "prism-ac-advice-v1"
+
+MAX_LEDGER_BYTES = 1_048_576  # 1 MiB
+MAX_LEDGER_SCARS = 512
+MAX_RECORD_BYTES = 12_288  # 12 KiB per JSONL line
+MAX_HARVEST_FILES = 256
+MAX_AC_FILE_BYTES = 262_144  # 256 KiB per .ac file
+MAX_SNIPPET_CHARS = 4_096
+
+VALID_TOPOLOGIES: frozenset[str] = frozenset({
+    "all",
+    "bool_cube",
+    "numeric_law",
+    "categorical_dispatch",
+    "multi_domain",
+    "knowledge_contract",
+    "state_gate",
+})
+
+_TOPOLOGY_ALIASES: dict[str, str] = {
+    "all": "all",
+    "bool_cube": "bool_cube",
+    "bool-cube": "bool_cube",
+    "numeric_law": "numeric_law",
+    "numeric-law": "numeric_law",
+    "categorical_dispatch": "categorical_dispatch",
+    "categorical-dispatch": "categorical_dispatch",
+    "dispatch": "categorical_dispatch",
+    "multi_domain": "multi_domain",
+    "multi-domain": "multi_domain",
+    "knowledge_contract": "knowledge_contract",
+    "knowledge-contract": "knowledge_contract",
+    "knowledge": "knowledge_contract",
+    "state_gate": "state_gate",
+    "state-gate": "state_gate",
+}
+
+VALID_DOCTOR_CODES: frozenset[str] = frozenset({
+    "SYNTAX_FIX",
+    "LAW_CONFLICT",
+    "DEFAULT_CONFLICT",
+    "UNKNOWN_DOMAIN",
+    "INERT_AXIS",
+    "PER_LAW_1D_CHECKLIST",
+    "CONSTANT_LAW",
+    "COMPOUND_AXIS_NAME",
+    "DISCRETE_INT_TRAP",
+    "TRIVIAL_CONJUNCTION_THEATER",
+    "EMPTY_SPACE_HOLES",
+    "POSTURE_CALIBRATION",
+    "HEADROOM_WARNING",
+})
+
+ALLOWED_SCAR_KEYS: frozenset[str] = frozenset({
+    "schema",
+    "id",
+    "title",
+    "topology",
+    "tags",
+    "doctor_code",
+    "preflight_rule",
+    "symptom",
+    "bad_ac",
+    "good_ac",
+    "provenance",
+    "sha256",
+})
+
+_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
+_TAG_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_EPISTEMIC_PREFIX_RE = re.compile(
+    r'"(?:historical|counterfactual|textual|deduced|dataset|empirical|primary|audit)_'
+)
+_NUMERIC_LAW_FORMS = frozenset({
+    "polynomial",
+    "guarded",
+    "rational",
+    "mod_affine",
+    "div_affine",
+    "piecewise",
+    "minmax",
+    "remainder",
+    "quotient",
+})
+_HARVEST_SKIP_DIRS = frozenset({
+    ".git",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "node_modules",
+    ".pytest_cache",
+})
+_DOCTOR_CODE_PRIORITY: tuple[str, ...] = (
+    "SYNTAX_FIX",
+    "LAW_CONFLICT",
+    "DEFAULT_CONFLICT",
+    "INERT_AXIS",
+    "PER_LAW_1D_CHECKLIST",
+    "CONSTANT_LAW",
+    "DISCRETE_INT_TRAP",
+    "COMPOUND_AXIS_NAME",
+    "EMPTY_SPACE_HOLES",
+    "HEADROOM_WARNING",
+    "TRIVIAL_CONJUNCTION_THEATER",
+)
+
+
+def _normalize_topology(topology: str) -> str:
+    if type(topology) is not str:
+        raise ValueError(f"invalid topology: {topology!r}")
+    norm = _TOPOLOGY_ALIASES.get(topology.strip().lower())
+    if norm is None:
+        raise ValueError(
+            f"unknown topology {topology!r} (valid: {', '.join(sorted(VALID_TOPOLOGIES))})"
+        )
+    return norm
+
+
+def _is_single_line(value: str, min_len: int, max_len: int) -> bool:
+    if type(value) is not str:
+        return False
+    if not (min_len <= len(value) <= max_len):
+        return False
+    if any(ch in value for ch in ("\r", "\n", "\x00", "\x0b", "\x0c", "\x85", "\u2028", "\u2029")):
+        return False
+    return bool(value.strip())
+
+
+def _compute_scar_sha256(record: Mapping[str, Any]) -> str:
+    canonical = {
+        "id": record["id"],
+        "topology": record["topology"],
+        "doctor_code": record["doctor_code"],
+        "preflight_rule": record["preflight_rule"],
+        "bad_ac": record["bad_ac"],
+        "good_ac": record["good_ac"],
+    }
+    raw = json.dumps(
+        canonical,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _validate_scar_record(record: Any, *, context: str = "scar") -> list[str]:
+    """Validate a `prism-ac-scar-v1` record fail-closed; return a list of error strings."""
+    errors: list[str] = []
+    if not isinstance(record, Mapping):
+        return [f"{context}: expected JSON object"]
+    keys = set(record.keys())
+    extra = sorted(keys - ALLOWED_SCAR_KEYS)
+    missing = sorted(ALLOWED_SCAR_KEYS - keys)
+    if extra:
+        errors.append(f"{context}: disallowed extra key(s): {', '.join(extra)}")
+    if missing:
+        errors.append(f"{context}: missing required key(s): {', '.join(missing)}")
+    if errors:
+        return errors
+
+    if record["schema"] != SCAR_SCHEMA:
+        errors.append(f"{context}: schema must be {SCAR_SCHEMA!r}")
+    if type(record["id"]) is not str or not _ID_RE.fullmatch(record["id"]):
+        errors.append(f"{context}: invalid id {record['id']!r}")
+    if not _is_single_line(record["title"], 1, 120):
+        errors.append(f"{context}: title must be a non-empty single line (<=120 chars)")
+    if type(record["topology"]) is not str or record["topology"] not in VALID_TOPOLOGIES:
+        errors.append(f"{context}: invalid topology {record['topology']!r}")
+
+    tags = record["tags"]
+    if type(tags) is not list or not (1 <= len(tags) <= 8):
+        errors.append(f"{context}: tags must be a list of 1..8 unique sorted slugs")
+    elif not all(type(t) is str and _TAG_RE.fullmatch(t) for t in tags):
+        errors.append(f"{context}: invalid tag slug in {tags!r}")
+    elif tags != sorted(set(tags)):
+        errors.append(f"{context}: tags must be strictly sorted and unique")
+
+    dcode = record["doctor_code"]
+    if dcode is not None and (type(dcode) is not str or dcode not in VALID_DOCTOR_CODES):
+        errors.append(f"{context}: invalid doctor_code {dcode!r}")
+
+    if not _is_single_line(record["preflight_rule"], 1, 220):
+        errors.append(f"{context}: preflight_rule must be a non-empty single line (<=220 chars)")
+    if not _is_single_line(record["symptom"], 1, 240):
+        errors.append(f"{context}: symptom must be a non-empty single line (<=240 chars)")
+    if not _is_single_line(record["provenance"], 1, 160):
+        errors.append(f"{context}: provenance must be a non-empty single line (<=160 chars)")
+
+    bad_ac = record["bad_ac"]
+    good_ac = record["good_ac"]
+    if bad_ac is not None and (
+        type(bad_ac) is not str or not (1 <= len(bad_ac) <= MAX_SNIPPET_CHARS) or "\x00" in bad_ac
+    ):
+        errors.append(f"{context}: bad_ac must be null or 1..{MAX_SNIPPET_CHARS} chars without NUL")
+    if good_ac is not None and (
+        type(good_ac) is not str or not (1 <= len(good_ac) <= MAX_SNIPPET_CHARS) or "\x00" in good_ac
+    ):
+        errors.append(f"{context}: good_ac must be null or 1..{MAX_SNIPPET_CHARS} chars without NUL")
+    if (bad_ac is None) != (good_ac is None):
+        errors.append(f"{context}: bad_ac and good_ac must both be provided or both be null")
+    if dcode is not None and (bad_ac is None or good_ac is None):
+        errors.append(f"{context}: doctor_code {dcode!r} requires both bad_ac and good_ac")
+
+    sha = record["sha256"]
+    if type(sha) is not str or not _SHA256_RE.fullmatch(sha):
+        errors.append(f"{context}: invalid sha256 format")
+    elif not errors:
+        expected = _compute_scar_sha256(record)
+        if sha != expected:
+            errors.append(f"{context}: sha256 mismatch (expected {expected}, got {sha})")
+
+    return errors
+
+
+def _make_scar(
+    *,
+    id: str,
+    title: str,
+    topology: str,
+    tags: Sequence[str],
+    doctor_code: str | None,
+    preflight_rule: str,
+    symptom: str,
+    bad_ac: str | None,
+    good_ac: str | None,
+    provenance: str,
+) -> dict[str, Any]:
+    rec: dict[str, Any] = {
+        "schema": SCAR_SCHEMA,
+        "id": id,
+        "title": title,
+        "topology": topology,
+        "tags": sorted(set(tags)),
+        "doctor_code": doctor_code,
+        "preflight_rule": preflight_rule,
+        "symptom": symptom,
+        "bad_ac": bad_ac,
+        "good_ac": good_ac,
+        "provenance": provenance,
+        "sha256": "",
+    }
+    rec["sha256"] = _compute_scar_sha256(rec)
+    errs = _validate_scar_record(rec, context=f"builtin:{id}")
+    if errs:
+        raise ValueError("; ".join(errs))
+    return rec
+
+
+def _clone_scar(record: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "schema": record["schema"],
+        "id": record["id"],
+        "title": record["title"],
+        "topology": record["topology"],
+        "tags": list(record["tags"]),
+        "doctor_code": record["doctor_code"],
+        "preflight_rule": record["preflight_rule"],
+        "symptom": record["symptom"],
+        "bad_ac": record["bad_ac"],
+        "good_ac": record["good_ac"],
+        "provenance": record["provenance"],
+        "sha256": record["sha256"],
+    }
+
+
+BUILTIN_SCARS: tuple[dict[str, Any], ...] = (
+    # --- 13 Mechanizable Scars (verified bad_ac -> good_ac pairs) ---
+    _make_scar(
+        id="per_law_1d_checklist",
+        title="Per-law 1D string checklist degeneracy",
+        topology="categorical_dispatch",
+        tags=("checklist", "degeneracy", "multi-axis"),
+        doctor_code="PER_LAW_1D_CHECKLIST",
+        preflight_rule="Vary >=2 orthogonal axes inside each law; never pin one axis to a singleton alongside a string enum.",
+        symptom="Splitting a Boolean into singleton laws left 1 varying string axis per law and tripped degeneracy (11/50 OSS PRs; Vol. 013).",
+        bad_ac=(
+            "domain psf\n"
+            "  law aberrated_only\n"
+            "    for aberrated in [true]\n"
+            '    for mode in ["bright", "spec", "faint"]\n'
+            '    expect out = "core" if mode == "bright" else ("loss" if mode == "spec" else "blocked")\n'
+            "  law clean_only\n"
+            "    for aberrated in [false]\n"
+            '    for mode in ["bright", "spec", "faint"]\n'
+            '    expect out = "design_psf"\n'
+        ),
+        good_ac=(
+            "domain psf\n"
+            "  law psf_regimes\n"
+            "    for aberrated in [false, true]\n"
+            '    for mode in ["bright", "spec", "faint"]\n'
+            '    expect out = "design_psf" if not aberrated else ("core" if mode == "bright" else ("loss" if mode == "spec" else "blocked"))\n'
+        ),
+        provenance="prism-library Vol.004/013; oss-prism-lab 11/50 PRs",
+    ),
+    _make_scar(
+        id="inert_axis_tautology",
+        title="Inert axis masked by tautological padding",
+        topology="bool_cube",
+        tags=("inert-axis", "sensitivity", "tautology"),
+        doctor_code="INERT_AXIS",
+        preflight_rule="Verify every `for` axis flips >=1 output across 1-hop pairs; never pad unused axes with `or true`.",
+        symptom="Axes that never change any output (including `or true` padding) triggered Round-1 REVISE across both corpora.",
+        bad_ac=(
+            "domain gram_solve\n"
+            "  law batch_parity\n"
+            "    for is_spd in [false, true]\n"
+            "    for is_batched in [false, true]\n"
+            "    expect ok = is_spd and ((not is_batched) or true)\n"
+        ),
+        good_ac=(
+            "domain gram_solve\n"
+            "  law batch_parity\n"
+            "    for is_spd in [false, true]\n"
+            "    for is_batched in [false, true]\n"
+            '    expect ok = "fail_not_spd" if not is_spd else ("batched_solve" if is_batched else "single_solve")\n'
+        ),
+        provenance="prism-library vol-004 Vol.015 L25; oss-prism-lab ezdxf_1562/py2many_843",
+    ),
+    _make_scar(
+        id="constant_law_no_contrast",
+        title="Tautological law with constant output across all cells",
+        topology="categorical_dispatch",
+        tags=("constant-law", "contrast", "tautology"),
+        doctor_code="CONSTANT_LAW",
+        preflight_rule="Include the failure/contrast toggle in the domain so a law cannot emit one constant output across all cells.",
+        symptom="Laws asserting only the happy path (`expect status = \"exact\"`) test zero discriminating boundaries.",
+        bad_ac=(
+            "domain dtype_equiv\n"
+            "  law narrow_matches_f64\n"
+            '    for op in ["filter", "decimate"]\n'
+            '    for dtype in ["int16", "float16"]\n'
+            '    expect status = "exact"\n'
+        ),
+        good_ac=(
+            "domain dtype_equiv\n"
+            "  law narrow_promotion_gate\n"
+            "    for promoted_to_f64 in [false, true]\n"
+            "    for is_narrow_dtype in [false, true]\n"
+            '    expect status = "overflow_risk" if (is_narrow_dtype and not promoted_to_f64) else "exact_f64_parity"\n'
+        ),
+        provenance="prism-library vol-004 Vol.024 L32-36; oss-prism-lab pyspeckit_460",
+    ),
+    _make_scar(
+        id="discrete_int_rational_probes",
+        title="Small [0, 1] discrete ints spawn phantom rational probes",
+        topology="numeric_law",
+        tags=("discrete-int", "empty-space", "rationals"),
+        doctor_code="DISCRETE_INT_TRAP",
+        preflight_rule="Use `[false, true]` or string enums for finite states; reserve ints for arithmetic quantities to avoid rational midpoint probes.",
+        symptom="Modeling flags as `[0, 1]` caused `probe_empty_space` to emit `-1`, `1/2`, `2` probes (up to 36 phantom traps).",
+        bad_ac=(
+            "domain state_depth\n"
+            "  law dispatch\n"
+            "    for depth in [0, 1]\n"
+            "    for nested in [0, 1]\n"
+            "    expect resolve = depth == 1 or nested == 1\n"
+        ),
+        good_ac=(
+            "domain state_depth\n"
+            "  law dispatch\n"
+            "    for has_depth in [false, true]\n"
+            "    for nested in [false, true]\n"
+            "    expect resolve = has_depth or nested\n"
+        ),
+        provenance="oss-prism-lab python-statemachine#752 / traceml_767; thin_prism_abi.ac",
+    ),
+    _make_scar(
+        id="compound_or_axis_name",
+        title="Compound _or_ / _and_ axis hides independent mechanisms",
+        topology="bool_cube",
+        tags=("axis-naming", "orthogonality"),
+        doctor_code="COMPOUND_AXIS_NAME",
+        preflight_rule="Split `_or_`/`_and_` compound axis names into orthogonal atomic axes so interactions surface.",
+        symptom="Conflating two causes into one `a_or_b` axis hid precedence conflicts and burned Round-1 DHSPL revisions.",
+        bad_ac=(
+            "domain ddc_adapt\n"
+            "  law local_override\n"
+            "    for local_schedule_or_bisac in [false, true]\n"
+            "    for post_2017 in [false, true]\n"
+            '    expect mode = "adapted" if local_schedule_or_bisac else ("continuous_2017" if post_2017 else "edition_23")\n'
+        ),
+        good_ac=(
+            "domain ddc_adapt\n"
+            "  law local_override\n"
+            "    for local_200_modified in [false, true]\n"
+            "    for bisac_adopted in [false, true]\n"
+            "    for post_2017 in [false, true]\n"
+            '    expect mode = "bisac" if bisac_adopted else ("local_200" if local_200_modified else ("continuous_2017" if post_2017 else "edition_23"))\n'
+        ),
+        provenance="prism-library Vol.009 L121, Vol.011 L142; vol-004 Vol.017/022",
+    ),
+    _make_scar(
+        id="trivial_conjunction_theater",
+        title="4-Boolean rubber-stamp AND gate buries failure modes",
+        topology="state_gate",
+        tags=("conjunction", "failure-modes", "theater"),
+        doctor_code="TRIVIAL_CONJUNCTION_THEATER",
+        preflight_rule="Model distinct failure modes or precedence branches instead of collapsing invariants into `a and b and c and d`.",
+        symptom="139/141 contracts collapsed to single-law 4-way AND gates with real bug invariants left only in `#` comments.",
+        bad_ac=(
+            "domain codec_safety\n"
+            "  law gate\n"
+            "    for op_valid in [false, true]\n"
+            "    for len_ok in [false, true]\n"
+            "    for aligned in [false, true]\n"
+            "    for cap_ok in [false, true]\n"
+            "    expect allow_exec = op_valid and len_ok and aligned and cap_ok\n"
+        ),
+        good_ac=(
+            "domain codec_safety\n"
+            "  law gate\n"
+            "    for op_valid in [false, true]\n"
+            "    for len_ok in [false, true]\n"
+            "    for cap_ok in [false, true]\n"
+            '    expect status = "err_op" if not op_valid else ("err_len" if not len_ok else ("err_cap" if not cap_ok else "ok_exec"))\n'
+        ),
+        provenance="prism-package-private 139/141 contracts (d3d88f2)",
+    ),
+    _make_scar(
+        id="empty_space_missing_cell",
+        title="Asymmetric sibling laws leave uncovered Cartesian cells",
+        topology="bool_cube",
+        tags=("cartesian", "empty-space", "symmetry"),
+        doctor_code="EMPTY_SPACE_HOLES",
+        preflight_rule="Cover the full Cartesian product across sibling laws (symmetric guards on all operands) so `probe_empty_space` returns 0 holes.",
+        symptom="Handling `a_zero=true` without symmetric `b_zero=true` left `(false, true)` uncovered and missed real bugs.",
+        bad_ac=(
+            "domain cosine_zero_guard\n"
+            "  law a_zero\n"
+            "    for a_zero in [true]\n"
+            "    for b_zero in [false, true]\n"
+            '    expect out = "zero_norm"\n'
+            "  law neither_zero\n"
+            "    for a_zero in [false]\n"
+            "    for b_zero in [false]\n"
+            '    expect out = "compute_cos"\n'
+        ),
+        good_ac=(
+            "domain cosine_zero_guard\n"
+            "  law zero_guard\n"
+            "    for a_zero in [false, true]\n"
+            "    for b_zero in [false, true]\n"
+            '    expect out = "zero_norm" if (a_zero or b_zero) else "compute_cos"\n'
+        ),
+        provenance="oss-prism-lab pymzML#454 / eliot#469 / nurbs_python_174",
+    ),
+    _make_scar(
+        id="where_not_runtime_guard",
+        title="Using `where` to hide reachable runtime states creates holes",
+        topology="state_gate",
+        tags=("empty-space", "where-clause"),
+        doctor_code="EMPTY_SPACE_HOLES",
+        preflight_rule="Never exclude reachable runtime states with `where`; model excluded combinations explicitly as outcomes instead.",
+        symptom="Filtering `(false, true)` via `where` turned a reachable edge case into an unobserved empty-space hole.",
+        bad_ac=(
+            "domain sink_sub\n"
+            "  law sub_rule\n"
+            "    for sub_changes_outdir in [false, true]\n"
+            "    for cross_boundary_regex in [false, true]\n"
+            "    where sub_changes_outdir or (not cross_boundary_regex)\n"
+            '    expect mkdir_mode = "lazy_after_sub" if sub_changes_outdir else "no_change"\n'
+        ),
+        good_ac=(
+            "domain sink_sub\n"
+            "  law sub_rule\n"
+            "    for sub_changes_outdir in [false, true]\n"
+            "    for cross_boundary_regex in [false, true]\n"
+            '    expect mkdir_mode = "lazy_after_sub" if (sub_changes_outdir or cross_boundary_regex) else "no_change"\n'
+        ),
+        provenance="oss-prism-lab nipype_3498.ac (empty_space_3)",
+    ),
+    _make_scar(
+        id="grammar_in_membership",
+        title="Python `in [...]` membership is forbidden in `.ac` expressions",
+        topology="categorical_dispatch",
+        tags=("grammar", "syntax"),
+        doctor_code="SYNTAX_FIX",
+        preflight_rule='Expand Python `x in ["a", "b"]` into explicit `(x == "a" or x == "b")` comparisons (`.ac` forbids `in`).',
+        symptom="Python-fluent authors hit terse `unsupported expression` syntax errors on `in [...]` filters.",
+        bad_ac=(
+            "domain tok\n"
+            "  law match\n"
+            '    for kind in ["a", "b", "c"]\n'
+            "    for strict in [false, true]\n"
+            '    expect ok = (kind in ["a", "b"]) and strict\n'
+        ),
+        good_ac=(
+            "domain tok\n"
+            "  law match\n"
+            '    for kind in ["a", "b", "c"]\n'
+            "    for strict in [false, true]\n"
+            '    expect ok = (kind == "a" or kind == "b") and strict\n'
+        ),
+        provenance="oss-prism-lab nurbs_python_174.ac L760",
+    ),
+    _make_scar(
+        id="grammar_string_concat",
+        title="String concatenation `+` is unsupported (numeric-only `+`)",
+        topology="categorical_dispatch",
+        tags=("grammar", "strings", "syntax"),
+        doctor_code="SYNTAX_FIX",
+        preflight_rule="Use nested `if ... else ...` ternaries returning explicit string literals; `+` in `.ac` is strictly numeric.",
+        symptom="Building outcome labels via `prefix + suffix` crashed parsing with `arithmetic needs numbers`.",
+        bad_ac=(
+            "domain tag\n"
+            "  law label\n"
+            "    for attested in [false, true]\n"
+            "    for valid in [false, true]\n"
+            '    expect out = ("hist_" if attested else "cf_") + ("ok" if valid else "err")\n'
+        ),
+        good_ac=(
+            "domain tag\n"
+            "  law label\n"
+            "    for attested in [false, true]\n"
+            "    for valid in [false, true]\n"
+            '    expect out = ("hist_ok" if valid else "hist_err") if attested else ("cf_ok" if valid else "cf_err")\n'
+        ),
+        provenance="oss-prism-lab py2many_843.ac L785",
+    ),
+    _make_scar(
+        id="grammar_prior_expect_ref",
+        title="Chaining to an earlier `expect` output inside `expect` fails",
+        topology="bool_cube",
+        tags=("expect", "grammar", "syntax"),
+        doctor_code="SYNTAX_FIX",
+        preflight_rule="Reference only `for`/`given` inputs inside `expect` expressions; never chain to an earlier `expect` output name.",
+        symptom="Referencing an earlier `expect` name failed with `unknown field` because outputs are evaluated independently.",
+        bad_ac=(
+            "domain guard\n"
+            "  law check\n"
+            "    for has_key in [false, true]\n"
+            "    for expired in [false, true]\n"
+            "    expect valid = has_key and not expired\n"
+            "    expect reject = not valid\n"
+        ),
+        good_ac=(
+            "domain guard\n"
+            "  law check\n"
+            "    for has_key in [false, true]\n"
+            "    for expired in [false, true]\n"
+            "    expect valid = has_key and not expired\n"
+            "    expect reject = (not has_key) or expired\n"
+        ),
+        provenance="oss-prism-lab geomstats_1884.ac L105",
+    ),
+    _make_scar(
+        id="expr_headroom_ternary_bloat",
+        title="Single-line ternary `expect` exceeds 768-char headroom warning",
+        topology="knowledge_contract",
+        tags=("headroom", "readability", "ternary"),
+        doctor_code="HEADROOM_WARNING",
+        preflight_rule="Keep single-line `expect` ternaries <768 chars / <112 AST nodes by shortening outcome slugs or pairing typed Boolean predicates.",
+        symptom="Long descriptive outcome labels pushed 5 rich knowledge contracts to 774-919 chars (near the 1024-char hard cap).",
+        bad_ac=(
+            "domain huge_dispatch\n"
+            "  law bloated_one_liner\n"
+            "    for a in [false, true]\n"
+            "    for b in [false, true]\n"
+            "    for c in [false, true]\n"
+            '    expect outcome = (("very_long_descriptive_outcome_label_cell_111_with_extra_provenance_notes_and_padding_aaa" if c else '
+            '"very_long_descriptive_outcome_label_cell_110_with_extra_provenance_notes_and_padding_bbb") if b else '
+            '("very_long_descriptive_outcome_label_cell_101_with_extra_provenance_notes_and_padding_ccc" if c else '
+            '"very_long_descriptive_outcome_label_cell_100_with_extra_provenance_notes_and_padding_ddd")) if a else '
+            '(("very_long_descriptive_outcome_label_cell_011_with_extra_provenance_notes_and_padding_eee" if c else '
+            '"very_long_descriptive_outcome_label_cell_010_with_extra_provenance_notes_and_padding_fff") if b else '
+            '("very_long_descriptive_outcome_label_cell_001_with_extra_provenance_notes_and_padding_ggg" if c else '
+            '"very_long_descriptive_outcome_label_cell_000_with_extra_provenance_notes_and_padding_hhh"))\n'
+        ),
+        good_ac=(
+            "domain huge_dispatch\n"
+            "  law compact_cube\n"
+            "    for a in [false, true]\n"
+            "    for b in [false, true]\n"
+            "    for c in [false, true]\n"
+            "    expect passes_gate = a and (b or c)\n"
+            '    expect outcome = ("t_bc" if c else "t_b") if (a and b) else ("t_c" if (a and c) else ("t_only" if a else ("f_bc" if (b and c) else ("f_b" if b else ("f_c" if c else "f_none")))))\n'
+        ),
+        provenance="prism-library Vol.014/019/022-mendel/023-treaty/023-levantine",
+    ),
+    _make_scar(
+        id="uppercase_axis_identifier",
+        title="Uppercase symbol names in `.ac` headers/clauses fail parsing",
+        topology="all",
+        tags=("grammar", "identifiers", "syntax"),
+        doctor_code="SYNTAX_FIX",
+        preflight_rule="Use strictly lowercase `snake_case` for all `domain`, `law`, `for`, `given`, and `expect` identifiers (even for symbols like R, L, dT, CO2).",
+        symptom="Uppercase math/grammar letters (`has_R`, `CO2`) were rejected by `.ac`'s `[a-z][a-z0-9_]*` identifier rule (Vol. 024 Panini).",
+        bad_ac=(
+            "domain shiva_sutra\n"
+            "  law pratyahara_span\n"
+            "    for has_R in [false, true]\n"
+            "    for has_L in [false, true]\n"
+            '    expect mode = "both" if (has_R and has_L) else ("r_only" if has_R else ("l_only" if has_L else "none"))\n'
+        ),
+        good_ac=(
+            "domain shiva_sutra\n"
+            "  law pratyahara_span\n"
+            "    for has_r in [false, true]\n"
+            "    for has_l in [false, true]\n"
+            '    expect mode = "both" if (has_r and has_l) else ("r_only" if has_r else ("l_only" if has_l else "none"))\n'
+        ),
+        provenance="prism-library blind-spots-corpus Vol.024 Panini (e331667)",
+    ),
+    # --- 7 Non-Mechanizable Epistemic / Structural Scars ---
+    _make_scar(
+        id="untagged_counterfactual_cells",
+        title="Untagged counterfactual Cartesian cells & prior-memory leaks",
+        topology="knowledge_contract",
+        tags=("counterfactual", "epistemic", "provenance"),
+        doctor_code=None,
+        preflight_rule="Prefix non-attested Cartesian completions `counterfactual_`/`deduced_` and cite verbatim source lines in the review packet.",
+        symptom="Unmarked counterfactual cells or parametric memory not in the cited text caused 2-4 rounds of REVISE (Vols. 005/011/012/013/017).",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vols.005/011/012/013/017; R1 HOLDS on Vols.006-008/016",
+    ),
+    _make_scar(
+        id="secondary_translation_and_dataset_drift",
+        title="Secondary translations & raw datasets drift from primary claims",
+        topology="knowledge_contract",
+        tags=("dataset", "epistemic", "primary-source"),
+        doctor_code=None,
+        preflight_rule="Run SPL over raw datasets and primary-language texts before drafting `.ac` outcomes; never leak `dataset_`/`empirical_` counts into `textual_` cells.",
+        symptom="Wikipedia/Wikisource inverted Hangul yin-yang & Chinese directions and drifted from live PubChem/UCD rows (Vols. 020/022/030).",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.020 SPL#3022, Vol.022 SPL#3032, Vol.030 SPL#3023/#3034",
+    ),
+    _make_scar(
+        id="mixed_unit_and_model_vocabulary_leak",
+        title="Mixed observation units & partisan vocabulary across rival models",
+        topology="knowledge_contract",
+        tags=("epistemic", "modeling", "units"),
+        doctor_code=None,
+        preflight_rule="Pin every domain to one uniform observation unit and use theory-neutral axis names when contrasting rival models in one law.",
+        symptom="Mixing seeds vs plants, pooled vs conditional df, or partisan labels burned 10-13 R1/R2 catches (Vol. 022 Mendel & PubChem).",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.022 Mendel (59074ad) & PubChem (ebb9c3b)",
+    ),
+    _make_scar(
+        id="boolean_prefix_identifier_trap",
+        title="Identifiers starting with `true_`/`false_` break naive translators",
+        topology="all",
+        tags=("axis-naming", "downstream-safety", "identifiers"),
+        doctor_code=None,
+        preflight_rule="Avoid `true_`/`false_` identifier prefixes in `.ac` axes (prefer `actual_`/`observed_`/`is_`) so downstream regex evaluators never mangle them.",
+        symptom="Naming an axis `true_f2_dominant_genotype` caused downstream stdlib translation to mangle `true_` into `True_` NameError.",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.022 Mendel (59074ad) SPL#3017",
+    ),
+    _make_scar(
+        id="disjoint_grab_bag_domain",
+        title="Grab-bag domain packing laws with disjoint input schemas",
+        topology="multi_domain",
+        tags=("domain-design", "multi-domain", "schema"),
+        doctor_code=None,
+        preflight_rule="One `domain` = one shared input-space schema; split laws with disjoint input keys into separate `domain` blocks and avoid `[\"yes\", \"no\"]` string Booleans.",
+        symptom="Bundling unrelated laws with 0 shared keys broke Cartesian completeness and hid all-constant sibling laws in oss-prism-lab #69-#74.",
+        bad_ac=None,
+        good_ac=None,
+        provenance="oss-prism-lab #69 morph_kgc, #70 gql, #72-#74",
+    ),
+    _make_scar(
+        id="join_ids_not_labels_and_pin_sha",
+        title="Mutable version labels & display-title joins hide upstream drift",
+        topology="knowledge_contract",
+        tags=("dataset", "foreign-keys", "pinning"),
+        doctor_code=None,
+        preflight_rule="Pin datasets by exact commit/SHA-256 (never mutable version labels), join on foreign keys rather than display titles, and reconcile internal counts first.",
+        symptom="NCBI `gc.prt` v4.6 silently added Table 34 without bumping version; PHOIBLE mapped \"Lebanese Arabic\" to `liby1240`; Treaty Wiki contradicted itself.",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.021/031 gc.prt, Vol.023 Levantine SPL#3048, Vol.023 Treaty SPL#3057",
+    ),
+    _make_scar(
+        id="ordered_vs_set_equivalence_false_refutation",
+        title="Script equivalence assumption (tuple vs set) causes false refutation",
+        topology="knowledge_contract",
+        tags=("epistemic", "equivalence", "spl"),
+        doctor_code=None,
+        preflight_rule="Before recording a source refutation in `.ac`, verify equivalence semantics (ordered tuple vs unordered set, unit/regime symmetry) in SPL.",
+        symptom="Deduplicating Panini pratyaharas as ordered tuples (281) falsely refuted Wikipedia's 280 unordered-set count until 180-deg review caught it.",
+        bad_ac=None,
+        good_ac=None,
+        provenance="prism-library Vol.024 Panini SPL#3065; Vol.022 Ice Core SPL#3073",
+    ),
+)
+
+
+def _strict_json_loads(line: str) -> Any:
+    def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError(f"duplicate JSON key {k!r}")
+            obj[k] = v
+        return obj
+
+    def _no_const(tok: str) -> Any:
+        raise ValueError(f"non-finite JSON constant {tok!r}")
+
+    return json.loads(line, object_pairs_hook=_no_dups, parse_constant=_no_const)
+
+
+def _check_path_str(path: str | Path) -> Path:
+    if isinstance(path, Path):
+        raw = os.fspath(path)
+    elif type(path) is str:
+        raw = path
+    else:
+        raise ValueError("path must be a string or Path")
+    if not raw.strip() or "\x00" in raw:
+        raise ValueError("invalid empty or NUL-containing path")
+    return Path(raw)
+
+
+def load_ledger(path: str | Path, *, allow_missing: bool = False) -> list[dict[str, Any]]:
+    """Fail-closed reader for a `prism-ac-scar-v1` JSONL scar ledger."""
+    fp = _check_path_str(path)
+    try:
+        st = os.lstat(fp)
+    except FileNotFoundError as exc:
+        if allow_missing:
+            return []
+        raise ValueError(f"ledger not found: {fp}") from exc
+    except OSError as exc:
+        raise ValueError(f"cannot stat ledger {fp}: {exc}") from exc
+
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"ledger path must not be a symlink: {fp}")
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"ledger path is not a regular file: {fp}")
+
+    text, _, err = safe_read_regular_file(
+        fp,
+        max_bytes=MAX_LEDGER_BYTES,
+        follow_symlink=False,
+        strict_utf8=True,
+    )
+    if err is not None or text is None:
+        raise ValueError(f"cannot read ledger: {err or fp}")
+
+    records: list[dict[str, Any]] = []
+    for lineno, raw_line in enumerate(text.removeprefix("\ufeff").split("\n"), 1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if len(raw_line.encode("utf-8")) > MAX_RECORD_BYTES:
+            raise ValueError(f"ledger line {lineno} exceeds {MAX_RECORD_BYTES}-byte record cap")
+        try:
+            obj = _strict_json_loads(line)
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(f"ledger line {lineno}: invalid JSON ({exc})") from exc
+        errs = _validate_scar_record(obj, context=f"ledger:{lineno}")
+        if errs:
+            raise ValueError("; ".join(errs))
+        records.append(_clone_scar(obj))
+        if len(records) > MAX_LEDGER_SCARS:
+            raise ValueError(f"ledger exceeds MAX_LEDGER_SCARS ({MAX_LEDGER_SCARS})")
+    return records
+
+
+def _shared_domain_diff_summary(
+    before_text: str,
+    after_text: str,
+    diag_before: Mapping[str, Any],
+    diag_after: Mapping[str, Any],
+) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    """Compute per-shared-domain invariants gained/lost and changed formulas via `evidence.diff_releases`."""
+    invariants_gained: list[str] = []
+    invariants_lost: list[str] = []
+    changed_formulas: dict[str, list[str]] = {}
+    try:
+        doms_before = parse_domains(before_text)
+        doms_after = parse_domains(after_text)
+    except ValueError:
+        return invariants_gained, invariants_lost, changed_formulas
+
+    for dname in sorted(set(doms_before) & set(doms_after)):
+        if not (
+            diag_before["domains"].get(dname, {}).get("ok")
+            and diag_after["domains"].get(dname, {}).get("ok")
+        ):
+            continue
+        _, old_laws = parse(doms_before[dname])
+        _, new_laws = parse(doms_after[dname])
+        rep = diff_releases(compile_release(old_laws), old_laws, compile_release(new_laws), new_laws, limit=4)
+        invariants_gained.extend(rep["invariants"]["gained"])
+        invariants_lost.extend(rep["invariants"]["lost"])
+        changed_keys = sorted(
+            set(rep["formulas"]["added"]) | set(rep["formulas"]["removed"]) | set(rep["formulas"]["changed"])
+        )
+        if changed_keys:
+            changed_formulas[dname] = changed_keys
+    return sorted(invariants_gained), sorted(invariants_lost), changed_formulas
+
+
+def verify_scar(scar: Mapping[str, Any]) -> dict[str, Any]:
+    """Mechanically verify schema integrity and (when present) bad_ac -> good_ac catch/clear."""
+    errs = _validate_scar_record(scar, context="verify_scar")
+    sid = str(scar.get("id", "")) if isinstance(scar, Mapping) else ""
+    sha = str(scar.get("sha256", "")) if isinstance(scar, Mapping) else ""
+    if errs:
+        return {
+            "ok": False,
+            "id": sid,
+            "sha256": sha,
+            "bad_codes": [],
+            "good_codes": [],
+            "errors": errs,
+        }
+
+    bad_ac = scar["bad_ac"]
+    good_ac = scar["good_ac"]
+    dcode = scar["doctor_code"]
+
+    if bad_ac is None and good_ac is None:
+        return {
+            "ok": True,
+            "id": sid,
+            "sha256": sha,
+            "bad_codes": [],
+            "good_codes": [],
+            "errors": [],
+        }
+
+    verify_errors: list[str] = []
+    if bad_ac.strip() == good_ac.strip():
+        verify_errors.append("bad_ac and good_ac are identical")
+        return {
+            "ok": False,
+            "id": sid,
+            "sha256": sha,
+            "bad_codes": [],
+            "good_codes": [],
+            "errors": verify_errors,
+        }
+
+    rep_bad = diagnose_ac(bad_ac)
+    rep_good = diagnose_ac(good_ac)
+    bad_codes = sorted({f["code"] for f in rep_bad["findings"]})
+    good_codes = sorted({f["code"] for f in rep_good["findings"]})
+
+    if rep_good["summary"]["fail_count"] > 0:
+        verify_errors.append(f"good_ac has {rep_good['summary']['fail_count']} FAIL finding(s)")
+    if dcode is not None:
+        if dcode not in bad_codes:
+            verify_errors.append(f"bad_ac did not trigger doctor_code {dcode!r} (got {bad_codes})")
+        if dcode in good_codes:
+            verify_errors.append(f"good_ac still triggers doctor_code {dcode!r}")
+    else:
+        bad_sev = rep_bad["summary"]["fail_count"] + rep_bad["summary"]["warn_count"]
+        good_sev = rep_good["summary"]["fail_count"] + rep_good["summary"]["warn_count"]
+        invs_gained, _, _ = _shared_domain_diff_summary(bad_ac, good_ac, rep_bad, rep_good)
+        if bad_sev <= good_sev and rep_bad["summary"]["holes"] <= rep_good["summary"]["holes"] and not invs_gained:
+            verify_errors.append("bad_ac did not produce strictly more FAIL/WARN findings, holes, or fewer invariants than good_ac")
+
+    return {
+        "ok": not verify_errors,
+        "id": sid,
+        "sha256": sha,
+        "bad_codes": bad_codes,
+        "good_codes": good_codes,
+        "errors": verify_errors,
+    }
+
+
+def _infer_domain_topology(dsrc: str, drep: Mapping[str, Any], dom_findings: Sequence[Mapping[str, Any]]) -> str:
+    if not drep.get("ok"):
+        return "all"
+    if _EPISTEMIC_PREFIX_RE.search(dsrc):
+        return "knowledge_contract"
+    outs = drep.get("outputs") or {}
+    forms = {st.get("form") for st in outs.values()}
+    codes = {f.get("code") for f in dom_findings}
+    if any(f in _NUMERIC_LAW_FORMS for f in forms) or "DISCRETE_INT_TRAP" in codes:
+        return "numeric_law"
+    if "TRIVIAL_CONJUNCTION_THEATER" in codes or "where " in dsrc:
+        return "state_gate"
+    if forms == {"predicate"} and len(outs) == 1:
+        return "state_gate"
+    # Detect categorical string enums vs pure boolean cubes from source clauses
+    if re.search(r'\bfor\s+[a-z][a-z0-9_]*\s+in\s+\[[^\]]*"', dsrc):
+        return "categorical_dispatch"
+    if re.search(r"\bfor\s+[a-z][a-z0-9_]*\s+in\s+\[\s*(?:false|true)", dsrc):
+        return "bool_cube"
+    return "all"
+
+
+def _infer_contract_topology(text: str, diag: Mapping[str, Any]) -> str:
+    if diag["summary"]["domains_ok"] == 0:
+        return "all"
+    if len(diag["domains"]) > 1:
+        if _EPISTEMIC_PREFIX_RE.search(text):
+            return "knowledge_contract"
+        return "multi_domain"
+    dom_name, drep = next(iter(diag["domains"].items()))
+    dom_findings = [f for f in diag["findings"] if f.get("domain") == dom_name]
+    try:
+        dom_src = parse_domains(text).get(dom_name, text)
+    except ValueError:
+        dom_src = text
+    return _infer_domain_topology(dom_src, drep, dom_findings)
+
+
+def advise_ac(
+    *,
+    topology: str = "all",
+    text: str | None = None,
+    domain: str | None = None,
+    ledger_path: str | Path | None = None,
+    limit: int = 7,
+    max_tokens: int = 450,
+) -> dict[str, Any]:
+    """Return a compact, deterministic pre-flight hindsight card within `<= max_tokens`."""
+    req_topology = _normalize_topology(topology)
+    if type(limit) is not int or not (1 <= limit <= 64):
+        raise ValueError("limit must be an integer between 1 and 64")
+    if type(max_tokens) is not int or not (64 <= max_tokens <= 8192):
+        raise ValueError("max_tokens must be an integer between 64 and 8192")
+    if text is not None and type(text) is not str:
+        raise ValueError("text must be a string")
+
+    ledger_scars: list[dict[str, Any]] = []
+    if ledger_path is not None:
+        ledger_scars = load_ledger(ledger_path, allow_missing=False)
+
+    # Merge ledger scars ahead of BUILTIN_SCARS, deduplicating by canonical sha256
+    merged: list[tuple[bool, int, dict[str, Any]]] = []
+    seen_sha: set[str] = set()
+    idx_counter = 0
+    for rec in ledger_scars:
+        if rec["sha256"] not in seen_sha:
+            seen_sha.add(rec["sha256"])
+            merged.append((True, idx_counter, _clone_scar(rec)))
+            idx_counter += 1
+    for rec in BUILTIN_SCARS:
+        if rec["sha256"] not in seen_sha:
+            seen_sha.add(rec["sha256"])
+            merged.append((False, idx_counter, _clone_scar(rec)))
+            idx_counter += 1
+
+    active_codes: list[str] = []
+    inferred_topology = req_topology
+    if text is not None:
+        diag = diagnose_ac(text, domain=domain)
+        active_codes = sorted({
+            f["code"] for f in diag["findings"]
+            if f["code"] != "POSTURE_CALIBRATION"
+        })
+        if req_topology == "all":
+            inferred_topology = _infer_contract_topology(text, diag)
+
+    active_set = set(active_codes)
+
+    def _rank_key(item: tuple[bool, int, dict[str, Any]]) -> tuple[int, int, int, int, int]:
+        from_ledger, order_idx, sc = item
+        dcode = sc["doctor_code"]
+        active_hit = 0 if (dcode is not None and dcode in active_set) else 1
+        if inferred_topology == "all":
+            topo_rank = 0 if sc["topology"] == "all" else 1
+        elif sc["topology"] == inferred_topology:
+            topo_rank = 0
+        elif sc["topology"] == "all":
+            topo_rank = 1
+        else:
+            topo_rank = 2
+        ledger_rank = 0 if from_ledger else 1
+        mech_rank = 0 if dcode is not None else 1
+        return (active_hit, topo_rank, ledger_rank, mech_rank, order_idx)
+
+    # When filtering explicitly by topology with no draft text, keep relevant scars first
+    if req_topology != "all" and text is None:
+        relevant = [it for it in merged if it[2]["topology"] in (req_topology, "all")]
+        pool = relevant if relevant else merged
+    else:
+        pool = merged
+
+    ranked = sorted(pool, key=_rank_key)
+    total_candidates = len(ranked)
+    candidates = [sc for _, _, sc in ranked[:limit]]
+
+    # Pack complete bullets strictly within `max_tokens` (est_tokens = ceil(len / 4))
+    active_s = ",".join(active_codes) if active_codes else "none"
+
+    def _render(items: list[dict[str, Any]], active_label: str = active_s) -> str:
+        hdr = (
+            f"PRISM AC HINDSIGHT | topology={inferred_topology} | "
+            f"active={active_label} | showing={len(items)}/{total_candidates}"
+        )
+        lines = [hdr]
+        for i, sc in enumerate(items, 1):
+            tag = sc["doctor_code"] or "epistemic"
+            lines.append(f"{i}. [{sc['id']}] ({tag}): {sc['preflight_rule']}")
+        return "\n".join(lines) + "\n"
+
+    active_label = active_s
+    if math.ceil(len(_render([], active_label)) / 4.0) > max_tokens:
+        active_label = f"{len(active_codes)}_codes"
+
+    selected: list[dict[str, Any]] = []
+    for sc in candidates:
+        trial = [*selected, sc]
+        trial_text = _render(trial, active_label)
+        if math.ceil(len(trial_text) / 4.0) <= max_tokens:
+            selected = trial
+        else:
+            break
+
+    card_text = _render(selected, active_label)
+    est_tokens = math.ceil(len(card_text) / 4.0)
+
+    return {
+        "schema": ADVICE_SCHEMA,
+        "inferred_topology": inferred_topology,
+        "active_codes": active_codes,
+        "total_candidates": total_candidates,
+        "scars": selected,
+        "card_text": card_text,
+        "est_tokens": est_tokens,
+    }
+
+
+def _slugify_id(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")
+    if not s or not s[0].isalpha():
+        s = "scar_" + s if s else "scar_entry"
+    s = s[:64]
+    if len(s) < 2:
+        s = s + "_1"
+    return s
+
+
+def _check_parent_dir(ledger_path: Path) -> Path:
+    parent = ledger_path.parent
+    try:
+        st_parent = os.lstat(parent)
+    except OSError as exc:
+        raise ValueError(f"ledger parent directory does not exist: {parent}") from exc
+    if stat.S_ISLNK(st_parent.st_mode):
+        raise ValueError(f"ledger parent directory must not be a symlink: {parent}")
+    if not stat.S_ISDIR(st_parent.st_mode):
+        raise ValueError(f"ledger parent is not a directory: {parent}")
+    return parent
+
+
+def _atomic_write_ledger(ledger_path: Path, records: list[dict[str, Any]]) -> None:
+    parent = _check_parent_dir(ledger_path)
+
+    if len(records) > MAX_LEDGER_SCARS:
+        raise ValueError(f"ledger exceeds MAX_LEDGER_SCARS ({MAX_LEDGER_SCARS})")
+
+    encoded_lines: list[bytes] = []
+    for rec in records:
+        line_str = json.dumps(
+            rec,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        )
+        line_bytes = line_str.encode("utf-8")
+        if len(line_bytes) > MAX_RECORD_BYTES:
+            raise ValueError(f"scar record {rec['id']!r} exceeds {MAX_RECORD_BYTES}-byte line cap")
+        encoded_lines.append(line_bytes)
+
+    payload = b"\n".join(encoded_lines) + (b"\n" if encoded_lines else b"")
+    if len(payload) > MAX_LEDGER_BYTES:
+        raise ValueError(f"ledger exceeds MAX_LEDGER_BYTES ({MAX_LEDGER_BYTES})")
+
+    fd, tmp_name = tempfile.mkstemp(
+        dir=os.fspath(parent),
+        prefix=".ac_scars_",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    replaced = False
+    try:
+        if hasattr(os, "fchmod"):
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        # Re-check destination immediately before atomic replace
+        try:
+            st_dest = os.lstat(ledger_path)
+        except FileNotFoundError:
+            st_dest = None
+        if st_dest is not None:
+            if stat.S_ISLNK(st_dest.st_mode):
+                raise ValueError(f"ledger path must not be a symlink: {ledger_path}")
+            if not stat.S_ISREG(st_dest.st_mode):
+                raise ValueError(f"ledger path is not a regular file: {ledger_path}")
+        os.replace(tmp_path, ledger_path)
+        replaced = True
+    finally:
+        if not replaced:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def record_scar(
+    *,
+    before_text: str,
+    after_text: str,
+    title: str,
+    preflight_rule: str,
+    ledger_path: str | Path,
+    scar_id: str | None = None,
+    topology: str = "all",
+    tags: Sequence[str] = (),
+    symptom: str | None = None,
+    provenance: str = "local",
+    allow_unverified: bool = False,
+) -> dict[str, Any]:
+    """Mechanically diff (before_text, after_text), verify improvement, and atomically record a scar."""
+    if type(before_text) is not str or type(after_text) is not str:
+        raise ValueError("before_text and after_text must be strings")
+    before_norm = before_text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    after_norm = after_text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    if not (1 <= len(before_norm) <= MAX_SNIPPET_CHARS) or "\x00" in before_norm:
+        raise ValueError(f"before_text must be 1..{MAX_SNIPPET_CHARS} chars without NUL")
+    if not (1 <= len(after_norm) <= MAX_SNIPPET_CHARS) or "\x00" in after_norm:
+        raise ValueError(f"after_text must be 1..{MAX_SNIPPET_CHARS} chars without NUL")
+    if before_norm.strip() == after_norm.strip():
+        raise ValueError("before_text and after_text must differ")
+
+    norm_topology = _normalize_topology(topology)
+    fp = _check_path_str(ledger_path)
+    _check_parent_dir(fp)
+
+    diag_before = diagnose_ac(before_norm)
+    diag_after = diagnose_ac(after_norm)
+    if diag_after["summary"]["fail_count"] > 0:
+        first_fail = next(
+            (f["message"] for f in diag_after["findings"] if f["severity"] == "FAIL"),
+            "parse/compile failure",
+        )
+        raise ValueError(f"after_text has FAIL findings ({first_fail}); fix before recording scar")
+
+    before_codes_list = [
+        f["code"] for f in diag_before["findings"]
+        if f["code"] != "POSTURE_CALIBRATION"
+    ]
+    after_codes_list = [
+        f["code"] for f in diag_after["findings"]
+        if f["code"] != "POSTURE_CALIBRATION"
+    ]
+    before_codes_set = set(before_codes_list)
+    after_codes_set = set(after_codes_list)
+    cleared_codes = sorted(before_codes_set - after_codes_set)
+
+    holes_before = diag_before["summary"]["holes"]
+    holes_after = diag_after["summary"]["holes"]
+    holes_closed = max(0, holes_before - holes_after)
+
+    # Per-shared-domain semantic diff via evidence.diff_releases (no duplicated diff logic)
+    invariants_gained, invariants_lost, changed_formulas = _shared_domain_diff_summary(
+        before_norm, after_norm, diag_before, diag_after
+    )
+
+    before_fail = diag_before["summary"]["fail_count"]
+    before_sev = before_fail + diag_before["summary"]["warn_count"]
+    after_sev = diag_after["summary"]["fail_count"] + diag_after["summary"]["warn_count"]
+    # Compare warning/hole regression only when before_text parsed cleanly (unparsed files report 0 holes/warns).
+    if not allow_unverified and before_fail == 0 and (after_sev > before_sev or holes_after > holes_before):
+        raise ValueError(
+            f"after_text regressed warnings/holes (FAIL+WARN {before_sev}->{after_sev}, holes {holes_before}->{holes_after})"
+        )
+    improved = (
+        bool(cleared_codes)
+        or holes_closed > 0
+        or bool(invariants_gained)
+        or (before_sev > after_sev)
+    )
+    if not improved and not allow_unverified:
+        raise ValueError(
+            "no measurable improvement between before_text and after_text "
+            "(no finding cleared, no invariant gained, no empty-space hole closed); "
+            "pass allow_unverified=True to record an epistemic/prose catch"
+        )
+
+    # Choose canonical cleared doctor_code (guaranteed present in before and absent in after)
+    chosen_code: str | None = None
+    for cand in _DOCTOR_CODE_PRIORITY:
+        if cand in cleared_codes:
+            chosen_code = cand
+            break
+    if chosen_code is None and cleared_codes:
+        chosen_code = cleared_codes[0]
+
+    # Auto-infer topology if caller kept default "all"
+    final_topology = (
+        _infer_contract_topology(after_norm, diag_after)
+        if norm_topology == "all"
+        else norm_topology
+    )
+
+    if isinstance(tags, (str, bytes, bytearray)):
+        raise ValueError("tags must be a sequence of tag strings, not a bare string")
+    raw_tags = list(tags)
+    if any(type(t) is not str or not t.strip() for t in raw_tags):
+        raise ValueError("every tag must be a non-empty string")
+    norm_tags = sorted({t.strip().lower() for t in raw_tags})
+    if not norm_tags:
+        norm_tags = [final_topology]
+
+    final_id = scar_id if scar_id is not None else _slugify_id(title)
+    if symptom is not None:
+        final_symptom = symptom
+    else:
+        parts = []
+        if cleared_codes:
+            parts.append("Cleared " + ", ".join(cleared_codes))
+        if holes_closed > 0:
+            parts.append(f"closed {holes_closed} empty-space hole(s)")
+        if invariants_gained:
+            parts.append(f"gained {len(invariants_gained)} invariant(s)")
+        if not parts:
+            parts.append("Recorded manual/epistemic refinement")
+        final_symptom = ("; ".join(parts) + ".")[:240]
+
+    store_snippets = chosen_code is not None or not allow_unverified
+    scar = {
+        "schema": SCAR_SCHEMA,
+        "id": final_id,
+        "title": title,
+        "topology": final_topology,
+        "tags": norm_tags,
+        "doctor_code": chosen_code,
+        "preflight_rule": preflight_rule,
+        "symptom": final_symptom,
+        "bad_ac": before_norm if store_snippets else None,
+        "good_ac": after_norm if store_snippets else None,
+        "provenance": provenance,
+        "sha256": "",
+    }
+    scar["sha256"] = _compute_scar_sha256(scar)
+    errs = _validate_scar_record(scar, context="record_scar")
+    if errs:
+        raise ValueError("; ".join(errs))
+
+    if not allow_unverified:
+        vrep = verify_scar(scar)
+        if not vrep["ok"]:
+            raise ValueError("recorded scar failed self-verification: " + "; ".join(vrep["errors"]))
+
+    delta = {
+        "before_verdict": diag_before["verdict"],
+        "after_verdict": diag_after["verdict"],
+        "cleared_codes": cleared_codes,
+        "holes_before": holes_before,
+        "holes_after": holes_after,
+        "holes_closed": holes_closed,
+        "invariants_gained": invariants_gained,
+        "invariants_lost": invariants_lost,
+        "changed_formulas": changed_formulas,
+    }
+
+    jsonl_line = json.dumps(scar, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    pr_snippet = (
+        f"### Prism `.ac` Hindsight Scar: `{scar['id']}`\n"
+        f"- **Topology:** `{scar['topology']}` | **Doctor code:** `{scar['doctor_code'] or 'epistemic'}`\n"
+        f"- **Rule:** {scar['preflight_rule']}\n"
+        f"- **Verified Delta:** {delta['before_verdict']} -> {delta['after_verdict']} "
+        f"(cleared={cleared_codes or ['none']}, holes {holes_before}->{holes_after})\n"
+        f"```json\n{jsonl_line}\n```\n"
+    )
+
+    existing = load_ledger(fp, allow_missing=True)
+    if any(r["sha256"] == scar["sha256"] for r in existing):
+        return {
+            "recorded": False,
+            "duplicate": True,
+            "scar": scar,
+            "delta": delta,
+            "pr_snippet": pr_snippet,
+        }
+
+    _atomic_write_ledger(fp, [*existing, scar])
+    return {
+        "recorded": True,
+        "duplicate": False,
+        "scar": scar,
+        "delta": delta,
+        "pr_snippet": pr_snippet,
+    }
+
+
+def harvest_patterns(
+    paths: Sequence[str | Path],
+    *,
+    max_files: int = MAX_HARVEST_FILES,
+) -> dict[str, Any]:
+    """Read-only corpus harvester over verified `.ac` files producing deterministic shape stats."""
+    if isinstance(paths, (str, bytes, bytearray, Path)):
+        raise ValueError("paths must be a sequence of path strings/Path objects, not a bare str/bytes/Path")
+    if type(max_files) is not int or not (1 <= max_files <= MAX_HARVEST_FILES):
+        raise ValueError(f"max_files must be an integer between 1 and {MAX_HARVEST_FILES}")
+
+    sources, unreadable = safe_collect_source_files(
+        list(paths),
+        skip_dirs=_HARVEST_SKIP_DIRS,
+        allowed_suffixes=frozenset({".ac"}),
+        max_bytes=MAX_AC_FILE_BYTES,
+        strict_utf8=True,
+    )
+    ac_paths = sorted(p for p in sources if Path(p).suffix.lower() == ".ac")
+    files_total_found = len(ac_paths)
+    truncated = files_total_found > max_files
+    selected_paths = ac_paths[:max_files]
+
+    files_ok = 0
+    files_failed = 0
+    domains_total = 0
+    domains_ok = 0
+    domains_failed = 0
+    laws_total = 0
+    records_total = 0
+    topology_counts: dict[str, int] = {}
+    posture_counts: dict[str, int] = {}
+    finding_code_counts: dict[str, int] = {}
+    axis_arity_histogram: dict[str, int] = {}
+    clean_templates: list[dict[str, Any]] = []
+
+    for fpath in selected_paths:
+        text = sources[fpath]
+        diag = diagnose_ac(text)
+        if diag["verdict"] == "FAIL":
+            files_failed += 1
+        else:
+            files_ok += 1
+        domains_total += len(diag["domains"])
+        domains_ok += sum(1 for d in diag["domains"].values() if d["ok"])
+        domains_failed += sum(1 for d in diag["domains"].values() if not d["ok"])
+        laws_total += diag["summary"]["laws"]
+        records_total += diag["summary"]["records"]
+
+        try:
+            dom_srcs = parse_domains(text)
+        except ValueError:
+            dom_srcs = {}
+
+        for f in diag["findings"]:
+            code = f["code"]
+            finding_code_counts[code] = finding_code_counts.get(code, 0) + 1
+
+        for dname, drep in sorted(diag["domains"].items()):
+            dom_findings = [f for f in diag["findings"] if f.get("domain") == dname]
+            dsrc = dom_srcs.get(dname, text)
+            topo = _infer_domain_topology(dsrc, drep, dom_findings)
+            topology_counts[topo] = topology_counts.get(topo, 0) + 1
+            if not drep["ok"]:
+                continue
+
+            sens = drep.get("axis_sensitivity") or {}
+            arity_key = str(len(sens))
+            axis_arity_histogram[arity_key] = axis_arity_histogram.get(arity_key, 0) + 1
+
+            outs = drep.get("outputs") or {}
+            for st in outs.values():
+                pos = st["posture"]
+                posture_counts[pos] = posture_counts.get(pos, 0) + 1
+
+            has_warn_or_fail = any(f["severity"] in ("FAIL", "WARN") for f in dom_findings)
+            if not has_warn_or_fail and len(drep.get("probes") or ()) == 0 and len(sens) >= 2:
+                clean_templates.append({
+                    "path": fpath,
+                    "domain": dname,
+                    "topology": topo,
+                    "laws": drep["laws"],
+                    "records": drep["records"],
+                    "axes": sorted(sens.keys()),
+                    "outputs": sorted(outs.keys()),
+                })
+
+    clean_templates.sort(key=lambda item: (-item["records"], item["domain"], item["path"]))
+
+    return {
+        "files_scanned": len(selected_paths),
+        "files_total_found": files_total_found,
+        "files_ok": files_ok,
+        "files_failed": files_failed,
+        "truncated": truncated,
+        "domains_total": domains_total,
+        "domains_ok": domains_ok,
+        "domains_failed": domains_failed,
+        "laws_total": laws_total,
+        "records_total": records_total,
+        "topology_counts": dict(sorted(topology_counts.items())),
+        "posture_counts": dict(sorted(posture_counts.items())),
+        "finding_code_counts": dict(sorted(finding_code_counts.items())),
+        "axis_arity_histogram": dict(sorted(axis_arity_histogram.items(), key=lambda kv: int(kv[0]))),
+        "top_clean_templates": clean_templates[:8],
+        "unreadable": sorted(unreadable),
+    }
+
+
+def format_harvest_report(report: Mapping[str, Any]) -> str:
+    """Render a compact plain-text corpus harvest summary."""
+    lines = [
+        f"PRISM AC HARVEST | files={report['files_scanned']}/{report['files_total_found']} "
+        f"| domains={report['domains_total']} (ok={report['domains_ok']}, fail={report['domains_failed']}) "
+        f"| laws={report['laws_total']} | records={report['records_total']}"
+    ]
+    if report.get("topology_counts"):
+        topos = ", ".join(f"{k}={v}" for k, v in report["topology_counts"].items())
+        lines.append(f"  topologies: {topos}")
+    if report.get("posture_counts"):
+        postures = ", ".join(f"{k}={v}" for k, v in report["posture_counts"].items())
+        lines.append(f"  postures: {postures}")
+    if report.get("axis_arity_histogram"):
+        arities = ", ".join(f"{k}D={v}" for k, v in report["axis_arity_histogram"].items())
+        lines.append(f"  axis_arity: {arities}")
+    if report.get("finding_code_counts"):
+        finds = ", ".join(f"{k}={v}" for k, v in report["finding_code_counts"].items())
+        lines.append(f"  findings: {finds}")
+    if report.get("top_clean_templates"):
+        lines.append(f"  clean_templates ({len(report['top_clean_templates'])}):")
+        for tpl in report["top_clean_templates"]:
+            lines.append(
+                f"    - {tpl['domain']} [{tpl['topology']}, {len(tpl['axes'])}D, "
+                f"laws={tpl['laws']}, recs={tpl['records']}] ({tpl['path']})"
+            )
+    if report.get("unreadable"):
+        lines.append(f"  unreadable ({len(report['unreadable'])}): {', '.join(report['unreadable'][:5])}")
+    return "\n".join(lines) + "\n"
