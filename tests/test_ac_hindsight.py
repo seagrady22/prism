@@ -55,9 +55,9 @@ domain demo_float
 GOOD_SYNTAX = """\
 domain demo_float
   law check
-    for x in [1, 2, 3]
-    for k in [1, 2]
-    expect y = (1/2) * x + k
+    for a in [false, true]
+    for b in [false, true]
+    expect y = "both" if (a and b) else ("a_only" if a else ("b_only" if b else "none"))
 """
 
 
@@ -195,20 +195,25 @@ def test_record_scar_roundtrip_idempotent_dedup_and_surfaces_in_advise(tmp_path)
     if os.name == "posix":
         assert stat.S_IMODE(ledger.stat().st_mode) == 0o600
 
-    # Duplicate record is idempotent and does NOT touch disk mtime
+    # Duplicate record is idempotent, does NOT touch disk mtime, and returns persisted metadata (#50 #8)
     mtime_before = ledger.stat().st_mtime_ns
     content_before = ledger.read_bytes()
     res2 = record_scar(
         before_text=BAD_INERT,
         after_text=GOOD_INERT,
-        title="Custom dead flag in access gate",
+        scar_id=res1["scar"]["id"],
+        title="Different caller title should not override persisted",
         preflight_rule="Drop dead flags or branch on every declared input axis before merging.",
         ledger_path=ledger,
-        tags=["access-gate", "inert"],
+        tags=["other-tag"],
         provenance="different/provenance-wording",
     )
     assert res2["recorded"] is False
     assert res2["duplicate"] is True
+    assert res2["scar"]["title"] == "Custom dead flag in access gate"
+    assert res2["scar"]["provenance"] == "local/test-run"
+    assert res2["scar"]["tags"] == ["access-gate", "inert"]
+    assert "local/test-run" in res2["pr_snippet"]
     assert ledger.read_bytes() == content_before
     assert ledger.stat().st_mtime_ns == mtime_before
 
@@ -285,17 +290,125 @@ domain hist
     assert res_ep["scar"]["bad_ac"] is None
     assert verify_scar(res_ep["scar"])["ok"] is True
 
-    # Fixing a syntax FAIL into a numeric law (with frontier probes) succeeds and verifies cleanly
+    # Fixing a syntax FAIL into a clean closed contract succeeds and verifies cleanly
     res_syn = record_scar(
         before_text=BAD_SYNTAX,
         after_text=GOOD_SYNTAX,
-        title="Replace float 0.5 with exact rational",
-        preflight_rule="Use exact rational ratios like (1/2) instead of float literals.",
+        title="Replace float 0.5 with clean closed gate",
+        preflight_rule="Avoid float literals and keep discrete domains closed.",
         ledger_path=ledger,
     )
     assert res_syn["recorded"] is True
     assert res_syn["scar"]["doctor_code"] == "SYNTAX_FIX"
     assert verify_scar(res_syn["scar"])["ok"] is True
+
+
+def test_slice2_round1_dhspl_regressions(tmp_path, capsys):
+    # #50 #1: Concurrent writers to the same ledger lose zero scars under directory flock
+    from concurrent.futures import ThreadPoolExecutor
+
+    conc_ledger = tmp_path / "concurrent.jsonl"
+
+    def _write_idx(i: int):
+        b = f"domain d_{i}\n  law l\n    for a in [false, true]\n    for dead_{i} in [false, true]\n    expect out = a\n"
+        g = f'domain d_{i}\n  law l\n    for a in [false, true]\n    for b in [false, true]\n    expect out = "ab" if (a and b) else ("a" if a else ("b" if b else "n"))\n'
+        return record_scar(
+            before_text=b,
+            after_text=g,
+            scar_id=f"conc_scar_{i}",
+            title=f"Concurrent scar {i}",
+            preflight_rule=f"Check axis {i} flips outputs.",
+            ledger_path=conc_ledger,
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(_write_idx, range(12)))
+    assert all(r["recorded"] is True for r in results)
+    assert len(load_ledger(conc_ledger)) == 12
+
+    # #50 #2: SYNTAX_FIX replacement that introduces WARN/empty-space holes fails closed in record_scar & verify_scar
+    holey_after = (
+        "domain demo_float\n"
+        "  law a\n    for x in [true]\n    for y in [false, true]\n    expect out = \"yes\"\n"
+        "  law b\n    for x in [false]\n    for y in [false]\n    expect out = \"no\"\n"
+    )
+    with pytest.raises(ValueError, match="0 WARN and 0 holes"):
+        record_scar(
+            before_text=BAD_SYNTAX,
+            after_text=holey_after,
+            title="Bad syntax fix with holes",
+            preflight_rule="Fix floats without leaving holes.",
+            ledger_path=tmp_path / "rej.jsonl",
+        )
+    bad_syn_scar = dict(BUILTIN_SCARS[8], bad_ac=BAD_SYNTAX, good_ac=holey_after)
+    bad_syn_scar["sha256"] = _compute_scar_sha256(bad_syn_scar)
+    assert verify_scar(bad_syn_scar)["ok"] is False
+
+    # #50 #3: Ledger scar ranks #1 ahead of built-ins even when failing draft yields inferred_topology == "all"
+    float_ledger = tmp_path / "float_scar.jsonl"
+    record_scar(
+        before_text=BAD_SYNTAX,
+        after_text=GOOD_SYNTAX,
+        scar_id="no_floats",
+        topology="numeric_law",
+        title="No floats in .ac",
+        preflight_rule="Never write decimal floats in .ac expressions.",
+        ledger_path=float_ledger,
+    )
+    adv_f = advise_ac(text=BAD_SYNTAX, ledger_path=float_ledger)
+    assert adv_f["inferred_topology"] == "all"
+    assert adv_f["scars"][0]["id"] == "no_floats"
+
+    # #50 #4: Deleting a broken domain does NOT count as repairing it
+    two_dom_bad = GOOD_INERT + "\n" + BAD_INERT.replace("domain demo_inert", "domain broken_second")
+    with pytest.raises(ValueError, match="dropped domain"):
+        record_scar(
+            before_text=two_dom_bad,
+            after_text=GOOD_INERT,
+            title="Delete broken domain",
+            preflight_rule="Fix domains rather than deleting them.",
+            ledger_path=tmp_path / "drop.jsonl",
+        )
+
+    # #50 #5: advise_ac(text=..., domain="nonexistent") fails closed (and CLI exits 1)
+    with pytest.raises(ValueError, match="not found"):
+        advise_ac(text=GOOD_INERT, domain="nonexistent")
+    good_f = tmp_path / "g.ac"
+    good_f.write_text(GOOD_INERT, encoding="utf-8")
+    assert cli.main(["advise", "--file", str(good_f), "--domain", "nonexistent"]) == 1
+    assert "not found" in capsys.readouterr().err
+
+    # #50 #6: ASCII control / ANSI ESC injection fails closed in load_ledger & verify_scar
+    ansi_scar = dict(BUILTIN_SCARS[-1], id="ansi_evil", title="Evil \x1b[31mRED\x1b[0m")
+    ansi_scar["sha256"] = _compute_scar_sha256(ansi_scar)
+    assert verify_scar(ansi_scar)["ok"] is False
+    ansi_file = tmp_path / "ansi.jsonl"
+    ansi_file.write_text(json.dumps(ansi_scar) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="title"):
+        load_ledger(ansi_file)
+
+    # #50 #7: CRLF / BOM inside ledger bad_ac/good_ac fails closed
+    crlf_scar = dict(BUILTIN_SCARS[0], bad_ac=BUILTIN_SCARS[0]["bad_ac"].replace("\n", "\r\n"))
+    crlf_scar["sha256"] = _compute_scar_sha256(crlf_scar)
+    assert verify_scar(crlf_scar)["ok"] is False
+    bom_scar = dict(BUILTIN_SCARS[0], good_ac="\ufeff" + BUILTIN_SCARS[0]["good_ac"])
+    bom_scar["sha256"] = _compute_scar_sha256(bom_scar)
+    assert verify_scar(bom_scar)["ok"] is False
+
+    # #50 #9: UTF-8 byte token ceiling prevents multi-byte emoji from bypassing max_tokens
+    emoji_ledger = tmp_path / "emoji.jsonl"
+    emoji_scar = dict(
+        BUILTIN_SCARS[-1],
+        id="emoji_rule",
+        topology="all",
+        preflight_rule="😀" * 80,  # 80 code points = 320 UTF-8 bytes (80 tokens > 64)
+    )
+    emoji_scar["sha256"] = _compute_scar_sha256(emoji_scar)
+    emoji_ledger.write_text(json.dumps(emoji_scar, ensure_ascii=True) + "\n", encoding="utf-8")
+    adv_em = advise_ac(ledger_path=emoji_ledger, max_tokens=64)
+    assert adv_em["est_tokens"] <= 64
+    assert math.ceil(len(adv_em["card_text"].encode("utf-8")) / 4.0) <= 64
+    assert all(s["id"] != "emoji_rule" for s in adv_em["scars"])
 
 
 def test_hindsight_verify_cli_exits_1_on_failing_ledger_and_strict_header_budget(tmp_path, capsys):

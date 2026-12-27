@@ -9,7 +9,12 @@ and Python 3.10+ stdlib (zero dependency on `learning.py`, zero cycles).
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
 import hashlib
 import json
 import math
@@ -152,9 +157,24 @@ def _is_single_line(value: str, min_len: int, max_len: int) -> bool:
         return False
     if not (min_len <= len(value) <= max_len):
         return False
-    if any(ch in value for ch in ("\r", "\n", "\x00", "\x0b", "\x0c", "\x85", "\u2028", "\u2029")):
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch in ("\x85", "\u2028", "\u2029") for ch in value):
         return False
     return bool(value.strip())
+
+
+def _is_valid_snippet(value: Any) -> bool:
+    if type(value) is not str:
+        return False
+    if not (1 <= len(value) <= MAX_SNIPPET_CHARS):
+        return False
+    if value.startswith("\ufeff"):
+        return False
+    if any(
+        (ord(ch) < 32 and ch not in ("\n", "\t")) or ord(ch) == 127 or ch in ("\x85", "\u2028", "\u2029")
+        for ch in value
+    ):
+        return False
+    return True
 
 
 def _compute_scar_sha256(record: Mapping[str, Any]) -> str:
@@ -221,14 +241,14 @@ def _validate_scar_record(record: Any, *, context: str = "scar") -> list[str]:
 
     bad_ac = record["bad_ac"]
     good_ac = record["good_ac"]
-    if bad_ac is not None and (
-        type(bad_ac) is not str or not (1 <= len(bad_ac) <= MAX_SNIPPET_CHARS) or "\x00" in bad_ac
-    ):
-        errors.append(f"{context}: bad_ac must be null or 1..{MAX_SNIPPET_CHARS} chars without NUL")
-    if good_ac is not None and (
-        type(good_ac) is not str or not (1 <= len(good_ac) <= MAX_SNIPPET_CHARS) or "\x00" in good_ac
-    ):
-        errors.append(f"{context}: good_ac must be null or 1..{MAX_SNIPPET_CHARS} chars without NUL")
+    if bad_ac is not None and not _is_valid_snippet(bad_ac):
+        errors.append(
+            f"{context}: bad_ac must be null or 1..{MAX_SNIPPET_CHARS} LF-only chars without BOM or control characters"
+        )
+    if good_ac is not None and not _is_valid_snippet(good_ac):
+        errors.append(
+            f"{context}: good_ac must be null or 1..{MAX_SNIPPET_CHARS} LF-only chars without BOM or control characters"
+        )
     if (bad_ac is None) != (good_ac is None):
         errors.append(f"{context}: bad_ac and good_ac must both be provided or both be null")
     if dcode is not None and (bad_ac is None or good_ac is None):
@@ -879,11 +899,29 @@ def verify_scar(scar: Mapping[str, Any]) -> dict[str, Any]:
 
     if rep_good["summary"]["fail_count"] > 0:
         verify_errors.append(f"good_ac has {rep_good['summary']['fail_count']} FAIL finding(s)")
+    try:
+        doms_bad = parse_domains(bad_ac)
+    except ValueError:
+        doms_bad = {}
+    try:
+        doms_good = parse_domains(good_ac)
+    except ValueError:
+        doms_good = {}
+    dropped = sorted(set(doms_bad) - set(doms_good))
+    if dropped:
+        verify_errors.append(f"good_ac dropped domain(s): {', '.join(dropped)}")
     if dcode is not None:
         if dcode not in bad_codes:
             verify_errors.append(f"bad_ac did not trigger doctor_code {dcode!r} (got {bad_codes})")
         if dcode in good_codes:
             verify_errors.append(f"good_ac still triggers doctor_code {dcode!r}")
+        if rep_bad["summary"]["fail_count"] > 0 and (
+            rep_good["summary"]["warn_count"] > 0 or rep_good["summary"]["holes"] > 0
+        ):
+            verify_errors.append(
+                f"good_ac after FAIL fix must have 0 WARN and 0 holes "
+                f"(got warn={rep_good['summary']['warn_count']}, holes={rep_good['summary']['holes']})"
+            )
     else:
         bad_sev = rep_bad["summary"]["fail_count"] + rep_bad["summary"]["warn_count"]
         good_sev = rep_good["summary"]["fail_count"] + rep_good["summary"]["warn_count"]
@@ -980,6 +1018,10 @@ def advise_ac(
     inferred_topology = req_topology
     if text is not None:
         diag = diagnose_ac(text, domain=domain)
+        if domain is not None:
+            unk = next((f for f in diag["findings"] if f["code"] == "UNKNOWN_DOMAIN"), None)
+            if unk is not None:
+                raise ValueError(f"{unk['message']} {unk['fix']}")
         active_codes = sorted({
             f["code"] for f in diag["findings"]
             if f["code"] != "POSTURE_CALIBRATION"
@@ -994,7 +1036,7 @@ def advise_ac(
         dcode = sc["doctor_code"]
         active_hit = 0 if (dcode is not None and dcode in active_set) else 1
         if inferred_topology == "all":
-            topo_rank = 0 if sc["topology"] == "all" else 1
+            topo_rank = 0
         elif sc["topology"] == inferred_topology:
             topo_rank = 0
         elif sc["topology"] == "all":
@@ -1016,8 +1058,11 @@ def advise_ac(
     total_candidates = len(ranked)
     candidates = [sc for _, _, sc in ranked[:limit]]
 
-    # Pack complete bullets strictly within `max_tokens` (est_tokens = ceil(len / 4))
+    # Pack complete bullets strictly within `max_tokens` using UTF-8 byte length
     active_s = ",".join(active_codes) if active_codes else "none"
+
+    def _est_tokens(s: str) -> int:
+        return math.ceil(len(s.encode("utf-8")) / 4.0)
 
     def _render(items: list[dict[str, Any]], active_label: str = active_s) -> str:
         hdr = (
@@ -1031,20 +1076,20 @@ def advise_ac(
         return "\n".join(lines) + "\n"
 
     active_label = active_s
-    if math.ceil(len(_render([], active_label)) / 4.0) > max_tokens:
+    if _est_tokens(_render([], active_label)) > max_tokens:
         active_label = f"{len(active_codes)}_codes"
 
     selected: list[dict[str, Any]] = []
     for sc in candidates:
         trial = [*selected, sc]
         trial_text = _render(trial, active_label)
-        if math.ceil(len(trial_text) / 4.0) <= max_tokens:
+        if _est_tokens(trial_text) <= max_tokens:
             selected = trial
         else:
             break
 
     card_text = _render(selected, active_label)
-    est_tokens = math.ceil(len(card_text) / 4.0)
+    est_tokens = _est_tokens(card_text)
 
     return {
         "schema": ADVICE_SCHEMA,
@@ -1078,6 +1123,50 @@ def _check_parent_dir(ledger_path: Path) -> Path:
     if not stat.S_ISDIR(st_parent.st_mode):
         raise ValueError(f"ledger parent is not a directory: {parent}")
     return parent
+
+
+@contextmanager
+def _ledger_dir_lock(parent: Path) -> Iterator[None]:
+    """Acquire an exclusive POSIX flock on the verified parent directory FD (zero stray lock files)."""
+    if fcntl is None:
+        yield
+        return
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        dir_fd = os.open(os.fspath(parent), flags)
+    except OSError as exc:
+        raise ValueError(f"cannot lock ledger directory {parent}: {exc}") from exc
+    locked = False
+    try:
+        st_dir = os.fstat(dir_fd)
+        if not stat.S_ISDIR(st_dir.st_mode):
+            raise ValueError(f"ledger parent is not a directory: {parent}")
+        fcntl.flock(dir_fd, fcntl.LOCK_EX)
+        locked = True
+        yield
+    finally:
+        if locked:
+            try:
+                fcntl.flock(dir_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            os.close(dir_fd)
+        except OSError:
+            pass
+
+
+def _build_pr_snippet(scar: Mapping[str, Any], delta: Mapping[str, Any]) -> str:
+    jsonl_line = json.dumps(scar, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    cleared = delta.get("cleared_codes") or ["none"]
+    return (
+        f"### Prism `.ac` Hindsight Scar: `{scar['id']}`\n"
+        f"- **Topology:** `{scar['topology']}` | **Doctor code:** `{scar['doctor_code'] or 'epistemic'}`\n"
+        f"- **Rule:** {scar['preflight_rule']}\n"
+        f"- **Verified Delta:** {delta['before_verdict']} -> {delta['after_verdict']} "
+        f"(cleared={cleared}, holes {delta['holes_before']}->{delta['holes_after']})\n"
+        f"```json\n{jsonl_line}\n```\n"
+    )
 
 
 def _atomic_write_ledger(ledger_path: Path, records: list[dict[str, Any]]) -> None:
@@ -1169,7 +1258,7 @@ def record_scar(
 
     norm_topology = _normalize_topology(topology)
     fp = _check_path_str(ledger_path)
-    _check_parent_dir(fp)
+    parent = _check_parent_dir(fp)
 
     diag_before = diagnose_ac(before_norm)
     diag_after = diagnose_ac(after_norm)
@@ -1179,6 +1268,20 @@ def record_scar(
             "parse/compile failure",
         )
         raise ValueError(f"after_text has FAIL findings ({first_fail}); fix before recording scar")
+
+    try:
+        doms_before = parse_domains(before_norm)
+    except ValueError:
+        doms_before = {}
+    try:
+        doms_after = parse_domains(after_norm)
+    except ValueError:
+        doms_after = {}
+    dropped_domains = sorted(set(doms_before) - set(doms_after))
+    if dropped_domains and not allow_unverified:
+        raise ValueError(
+            f"after_text dropped domain(s) {', '.join(dropped_domains)}; fix domains in place instead of deleting them"
+        )
 
     before_codes_list = [
         f["code"] for f in diag_before["findings"]
@@ -1204,11 +1307,16 @@ def record_scar(
     before_fail = diag_before["summary"]["fail_count"]
     before_sev = before_fail + diag_before["summary"]["warn_count"]
     after_sev = diag_after["summary"]["fail_count"] + diag_after["summary"]["warn_count"]
-    # Compare warning/hole regression only when before_text parsed cleanly (unparsed files report 0 holes/warns).
-    if not allow_unverified and before_fail == 0 and (after_sev > before_sev or holes_after > holes_before):
-        raise ValueError(
-            f"after_text regressed warnings/holes (FAIL+WARN {before_sev}->{after_sev}, holes {holes_before}->{holes_after})"
-        )
+    if not allow_unverified:
+        if before_fail > 0 and (after_sev > 0 or holes_after > 0):
+            raise ValueError(
+                f"after_text after FAIL fix must have 0 WARN and 0 holes "
+                f"(got WARN={diag_after['summary']['warn_count']}, holes={holes_after})"
+            )
+        if before_fail == 0 and (after_sev > before_sev or holes_after > holes_before):
+            raise ValueError(
+                f"after_text regressed warnings/holes (FAIL+WARN {before_sev}->{after_sev}, holes {holes_before}->{holes_after})"
+            )
     improved = (
         bool(cleared_codes)
         or holes_closed > 0
@@ -1299,33 +1407,27 @@ def record_scar(
         "changed_formulas": changed_formulas,
     }
 
-    jsonl_line = json.dumps(scar, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
-    pr_snippet = (
-        f"### Prism `.ac` Hindsight Scar: `{scar['id']}`\n"
-        f"- **Topology:** `{scar['topology']}` | **Doctor code:** `{scar['doctor_code'] or 'epistemic'}`\n"
-        f"- **Rule:** {scar['preflight_rule']}\n"
-        f"- **Verified Delta:** {delta['before_verdict']} -> {delta['after_verdict']} "
-        f"(cleared={cleared_codes or ['none']}, holes {holes_before}->{holes_after})\n"
-        f"```json\n{jsonl_line}\n```\n"
-    )
+    with _ledger_dir_lock(parent):
+        existing = load_ledger(fp, allow_missing=True)
+        existing_match = next((r for r in existing if r["sha256"] == scar["sha256"]), None)
+        if existing_match is not None:
+            persisted = _clone_scar(existing_match)
+            return {
+                "recorded": False,
+                "duplicate": True,
+                "scar": persisted,
+                "delta": delta,
+                "pr_snippet": _build_pr_snippet(persisted, delta),
+            }
 
-    existing = load_ledger(fp, allow_missing=True)
-    if any(r["sha256"] == scar["sha256"] for r in existing):
-        return {
-            "recorded": False,
-            "duplicate": True,
-            "scar": scar,
-            "delta": delta,
-            "pr_snippet": pr_snippet,
-        }
-
-    _atomic_write_ledger(fp, [*existing, scar])
+        _atomic_write_ledger(fp, [*existing, scar])
+    persisted = _clone_scar(scar)
     return {
         "recorded": True,
         "duplicate": False,
-        "scar": scar,
+        "scar": persisted,
         "delta": delta,
-        "pr_snippet": pr_snippet,
+        "pr_snippet": _build_pr_snippet(persisted, delta),
     }
 
 
