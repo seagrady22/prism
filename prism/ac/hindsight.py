@@ -15,6 +15,10 @@ try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None  # type: ignore[assignment]
 import hashlib
 import json
 import math
@@ -157,7 +161,13 @@ def _is_single_line(value: str, min_len: int, max_len: int) -> bool:
         return False
     if not (min_len <= len(value) <= max_len):
         return False
-    if any(ord(ch) < 32 or ord(ch) == 127 or ch in ("\x85", "\u2028", "\u2029") for ch in value):
+    if any(
+        ord(ch) < 32
+        or ord(ch) == 127
+        or (0xD800 <= ord(ch) <= 0xDFFF)
+        or ch in ("\x85", "\u2028", "\u2029")
+        for ch in value
+    ):
         return False
     return bool(value.strip())
 
@@ -170,7 +180,10 @@ def _is_valid_snippet(value: Any) -> bool:
     if value.startswith("\ufeff"):
         return False
     if any(
-        (ord(ch) < 32 and ch not in ("\n", "\t")) or ord(ch) == 127 or ch in ("\x85", "\u2028", "\u2029")
+        (ord(ch) < 32 and ch not in ("\n", "\t"))
+        or ord(ch) == 127
+        or (0xD800 <= ord(ch) <= 0xDFFF)
+        or ch in ("\x85", "\u2028", "\u2029")
         for ch in value
     ):
         return False
@@ -805,7 +818,7 @@ def load_ledger(path: str | Path, *, allow_missing: bool = False) -> list[dict[s
             raise ValueError(f"ledger line {lineno} exceeds {MAX_RECORD_BYTES}-byte record cap")
         try:
             obj = _strict_json_loads(line)
-        except (ValueError, json.JSONDecodeError) as exc:
+        except (ValueError, json.JSONDecodeError, RecursionError) as exc:
             raise ValueError(f"ledger line {lineno}: invalid JSON ({exc})") from exc
         errs = _validate_scar_record(obj, context=f"ledger:{lineno}")
         if errs:
@@ -849,6 +862,48 @@ def _shared_domain_diff_summary(
         if changed_keys:
             changed_formulas[dname] = changed_keys
     return sorted(invariants_gained), sorted(invariants_lost), changed_formulas
+
+
+def _is_continuous_numeric_probe(finding: Mapping[str, Any], diag: Mapping[str, Any]) -> bool:
+    """Return True iff *finding* is an expected continuous-space probe on a numeric algebraic law."""
+    if finding.get("code") != "EMPTY_SPACE_HOLES":
+        return False
+    dname = finding.get("domain")
+    if not dname:
+        return False
+    drep = (diag.get("domains") or {}).get(dname)
+    if not isinstance(drep, Mapping) or not drep.get("ok"):
+        return False
+    outs = drep.get("outputs") or {}
+    return any(st.get("form") in _NUMERIC_LAW_FORMS for st in outs.values())
+
+
+def _check_pair_regression(diag_before: Mapping[str, Any], diag_after: Mapping[str, Any]) -> list[str]:
+    """Unified fail-closed regression guard shared by `record_scar` and `verify_scar`."""
+    after_fail = diag_after["summary"]["fail_count"]
+    if after_fail > 0:
+        return [f"good_ac has {after_fail} FAIL finding(s)"]
+    before_fail = diag_before["summary"]["fail_count"]
+    if before_fail > 0:
+        struct_warns = sorted({
+            f["code"]
+            for f in diag_after["findings"]
+            if f["severity"] == "WARN" and not _is_continuous_numeric_probe(f, diag_after)
+        })
+        if struct_warns:
+            return [
+                f"after FAIL fix must have 0 discrete/structural WARNs (got {', '.join(struct_warns)})"
+            ]
+        return []
+    before_warn = diag_before["summary"]["warn_count"]
+    after_warn = diag_after["summary"]["warn_count"]
+    holes_before = diag_before["summary"]["holes"]
+    holes_after = diag_after["summary"]["holes"]
+    if after_warn > before_warn or holes_after > holes_before:
+        return [
+            f"regressed warnings/holes (WARN {before_warn}->{after_warn}, holes {holes_before}->{holes_after})"
+        ]
+    return []
 
 
 def verify_scar(scar: Mapping[str, Any]) -> dict[str, Any]:
@@ -897,8 +952,7 @@ def verify_scar(scar: Mapping[str, Any]) -> dict[str, Any]:
     bad_codes = sorted({f["code"] for f in rep_bad["findings"]})
     good_codes = sorted({f["code"] for f in rep_good["findings"]})
 
-    if rep_good["summary"]["fail_count"] > 0:
-        verify_errors.append(f"good_ac has {rep_good['summary']['fail_count']} FAIL finding(s)")
+    verify_errors.extend(_check_pair_regression(rep_bad, rep_good))
     try:
         doms_bad = parse_domains(bad_ac)
     except ValueError:
@@ -915,13 +969,6 @@ def verify_scar(scar: Mapping[str, Any]) -> dict[str, Any]:
             verify_errors.append(f"bad_ac did not trigger doctor_code {dcode!r} (got {bad_codes})")
         if dcode in good_codes:
             verify_errors.append(f"good_ac still triggers doctor_code {dcode!r}")
-        if rep_bad["summary"]["fail_count"] > 0 and (
-            rep_good["summary"]["warn_count"] > 0 or rep_good["summary"]["holes"] > 0
-        ):
-            verify_errors.append(
-                f"good_ac after FAIL fix must have 0 WARN and 0 holes "
-                f"(got warn={rep_good['summary']['warn_count']}, holes={rep_good['summary']['holes']})"
-            )
     else:
         bad_sev = rep_bad["summary"]["fail_count"] + rep_bad["summary"]["warn_count"]
         good_sev = rep_good["summary"]["fail_count"] + rep_good["summary"]["warn_count"]
@@ -1126,34 +1173,70 @@ def _check_parent_dir(ledger_path: Path) -> Path:
 
 
 @contextmanager
-def _ledger_dir_lock(parent: Path) -> Iterator[None]:
-    """Acquire an exclusive POSIX flock on the verified parent directory FD (zero stray lock files)."""
-    if fcntl is None:
-        yield
-        return
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        dir_fd = os.open(os.fspath(parent), flags)
-    except OSError as exc:
-        raise ValueError(f"cannot lock ledger directory {parent}: {exc}") from exc
-    locked = False
-    try:
-        st_dir = os.fstat(dir_fd)
-        if not stat.S_ISDIR(st_dir.st_mode):
-            raise ValueError(f"ledger parent is not a directory: {parent}")
-        fcntl.flock(dir_fd, fcntl.LOCK_EX)
-        locked = True
-        yield
-    finally:
-        if locked:
+def _ledger_dir_lock(parent: Path) -> Iterator[tuple[int | None, tuple[int, int] | None]]:
+    """Acquire an exclusive lock on *parent* (POSIX dir-fd flock or Windows msvcrt lock)."""
+    if fcntl is not None:
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            dir_fd = os.open(os.fspath(parent), flags)
+        except OSError as exc:
+            raise ValueError(f"cannot lock ledger directory {parent}: {exc}") from exc
+        locked = False
+        try:
+            st_dir = os.fstat(dir_fd)
+            if not stat.S_ISDIR(st_dir.st_mode):
+                raise ValueError(f"ledger parent is not a directory: {parent}")
+            fcntl.flock(dir_fd, fcntl.LOCK_EX)
+            locked = True
+            st_cur = os.lstat(parent)
+            if stat.S_ISLNK(st_cur.st_mode) or (st_cur.st_dev, st_cur.st_ino) != (st_dir.st_dev, st_dir.st_ino):
+                raise ValueError(f"ledger parent directory changed concurrently: {parent}")
+            yield dir_fd, (st_dir.st_dev, st_dir.st_ino)
+        finally:
+            if locked:
+                try:
+                    fcntl.flock(dir_fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
             try:
-                fcntl.flock(dir_fd, fcntl.LOCK_UN)
+                os.close(dir_fd)
             except OSError:
                 pass
+        return
+
+    if msvcrt is not None:  # pragma: no cover - Windows path
+        lock_file = parent / ".ac_scars.lock"
+        lock_fd = os.open(os.fspath(lock_file), os.O_CREAT | os.O_RDWR)
+        locked = False
         try:
-            os.close(dir_fd)
-        except OSError:
-            pass
+            msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
+            locked = True
+            yield None, None
+        finally:
+            if locked:
+                try:
+                    os.lseek(lock_fd, 0, os.SEEK_SET)
+                    msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+        return
+
+    yield None, None
+
+
+def _verify_parent_inode(parent: Path, expected_parent_id: tuple[int, int] | None) -> None:
+    if expected_parent_id is None:
+        return
+    try:
+        st_cur = os.lstat(parent)
+    except OSError as exc:
+        raise ValueError(f"ledger parent directory disappeared: {parent}") from exc
+    if stat.S_ISLNK(st_cur.st_mode) or (st_cur.st_dev, st_cur.st_ino) != expected_parent_id:
+        raise ValueError(f"ledger parent directory changed concurrently: {parent}")
 
 
 def _build_pr_snippet(scar: Mapping[str, Any], delta: Mapping[str, Any]) -> str:
@@ -1169,8 +1252,15 @@ def _build_pr_snippet(scar: Mapping[str, Any], delta: Mapping[str, Any]) -> str:
     )
 
 
-def _atomic_write_ledger(ledger_path: Path, records: list[dict[str, Any]]) -> None:
+def _atomic_write_ledger(
+    ledger_path: Path,
+    records: list[dict[str, Any]],
+    *,
+    dir_fd: int | None = None,
+    expected_parent_id: tuple[int, int] | None = None,
+) -> None:
     parent = _check_parent_dir(ledger_path)
+    _verify_parent_inode(parent, expected_parent_id)
 
     if len(records) > MAX_LEDGER_SCARS:
         raise ValueError(f"ledger exceeds MAX_LEDGER_SCARS ({MAX_LEDGER_SCARS})")
@@ -1200,6 +1290,11 @@ def _atomic_write_ledger(ledger_path: Path, records: list[dict[str, Any]]) -> No
     )
     tmp_path = Path(tmp_name)
     replaced = False
+    use_dir_fd = (
+        dir_fd is not None
+        and os.lstat in os.supports_dir_fd
+        and os.replace in os.supports_dir_fd
+    )
     try:
         if hasattr(os, "fchmod"):
             try:
@@ -1210,9 +1305,14 @@ def _atomic_write_ledger(ledger_path: Path, records: list[dict[str, Any]]) -> No
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
-        # Re-check destination immediately before atomic replace
+        _verify_parent_inode(parent, expected_parent_id)
+        # Re-check destination immediately before atomic replace, pinned to locked dir_fd when supported
         try:
-            st_dest = os.lstat(ledger_path)
+            st_dest = (
+                os.lstat(ledger_path.name, dir_fd=dir_fd)
+                if use_dir_fd
+                else os.lstat(ledger_path)
+            )
         except FileNotFoundError:
             st_dest = None
         if st_dest is not None:
@@ -1220,12 +1320,18 @@ def _atomic_write_ledger(ledger_path: Path, records: list[dict[str, Any]]) -> No
                 raise ValueError(f"ledger path must not be a symlink: {ledger_path}")
             if not stat.S_ISREG(st_dest.st_mode):
                 raise ValueError(f"ledger path is not a regular file: {ledger_path}")
-        os.replace(tmp_path, ledger_path)
+        if use_dir_fd:
+            os.replace(tmp_path.name, ledger_path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        else:
+            os.replace(tmp_path, ledger_path)
         replaced = True
     finally:
         if not replaced:
             try:
-                os.unlink(tmp_path)
+                if dir_fd is not None and os.unlink in os.supports_dir_fd:
+                    os.unlink(tmp_path.name, dir_fd=dir_fd)
+                else:
+                    os.unlink(tmp_path)
             except OSError:
                 pass
 
@@ -1308,15 +1414,9 @@ def record_scar(
     before_sev = before_fail + diag_before["summary"]["warn_count"]
     after_sev = diag_after["summary"]["fail_count"] + diag_after["summary"]["warn_count"]
     if not allow_unverified:
-        if before_fail > 0 and (after_sev > 0 or holes_after > 0):
-            raise ValueError(
-                f"after_text after FAIL fix must have 0 WARN and 0 holes "
-                f"(got WARN={diag_after['summary']['warn_count']}, holes={holes_after})"
-            )
-        if before_fail == 0 and (after_sev > before_sev or holes_after > holes_before):
-            raise ValueError(
-                f"after_text regressed warnings/holes (FAIL+WARN {before_sev}->{after_sev}, holes {holes_before}->{holes_after})"
-            )
+        reg_errs = _check_pair_regression(diag_before, diag_after)
+        if reg_errs:
+            raise ValueError("; ".join(reg_errs))
     improved = (
         bool(cleared_codes)
         or holes_closed > 0
@@ -1377,7 +1477,7 @@ def record_scar(
         "title": title,
         "topology": final_topology,
         "tags": norm_tags,
-        "doctor_code": chosen_code,
+        "doctor_code": chosen_code if store_snippets else None,
         "preflight_rule": preflight_rule,
         "symptom": final_symptom,
         "bad_ac": before_norm if store_snippets else None,
@@ -1390,10 +1490,19 @@ def record_scar(
     if errs:
         raise ValueError("; ".join(errs))
 
-    if not allow_unverified:
-        vrep = verify_scar(scar)
-        if not vrep["ok"]:
+    vrep = verify_scar(scar)
+    if not vrep["ok"]:
+        if not allow_unverified:
             raise ValueError("recorded scar failed self-verification: " + "; ".join(vrep["errors"]))
+        # Under allow_unverified=True, downgrade non-verifying pairs to epistemic records so
+        # `hindsight verify --ledger` never breaks on an unverified/renamed-domain entry.
+        scar["doctor_code"] = None
+        scar["bad_ac"] = None
+        scar["good_ac"] = None
+        scar["sha256"] = _compute_scar_sha256(scar)
+        errs2 = _validate_scar_record(scar, context="record_scar")
+        if errs2:
+            raise ValueError("; ".join(errs2))
 
     delta = {
         "before_verdict": diag_before["verdict"],
@@ -1407,7 +1516,8 @@ def record_scar(
         "changed_formulas": changed_formulas,
     }
 
-    with _ledger_dir_lock(parent):
+    with _ledger_dir_lock(parent) as (dir_fd, parent_id):
+        _verify_parent_inode(parent, parent_id)
         existing = load_ledger(fp, allow_missing=True)
         existing_match = next((r for r in existing if r["sha256"] == scar["sha256"]), None)
         if existing_match is not None:
@@ -1420,7 +1530,7 @@ def record_scar(
                 "pr_snippet": _build_pr_snippet(persisted, delta),
             }
 
-        _atomic_write_ledger(fp, [*existing, scar])
+        _atomic_write_ledger(fp, [*existing, scar], dir_fd=dir_fd, expected_parent_id=parent_id)
     persisted = _clone_scar(scar)
     return {
         "recorded": True,

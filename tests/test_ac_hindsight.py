@@ -332,7 +332,7 @@ def test_slice2_round1_dhspl_regressions(tmp_path, capsys):
         "  law a\n    for x in [true]\n    for y in [false, true]\n    expect out = \"yes\"\n"
         "  law b\n    for x in [false]\n    for y in [false]\n    expect out = \"no\"\n"
     )
-    with pytest.raises(ValueError, match="0 WARN and 0 holes"):
+    with pytest.raises(ValueError, match="0 discrete/structural WARNs"):
         record_scar(
             before_text=BAD_SYNTAX,
             after_text=holey_after,
@@ -409,6 +409,86 @@ def test_slice2_round1_dhspl_regressions(tmp_path, capsys):
     assert adv_em["est_tokens"] <= 64
     assert math.ceil(len(adv_em["card_text"].encode("utf-8")) / 4.0) <= 64
     assert all(s["id"] != "emoji_rule" for s in adv_em["scars"])
+
+
+def test_slice2_round2_dhspl_regressions(tmp_path, monkeypatch):
+    # #52 #1a: Numeric SYNTAX_FIX (`0.5` -> exact rational `(1/2) * x + z`) IS allowed despite continuous numeric probes
+    num_good = (
+        "domain demo_float\n"
+        "  law check\n"
+        "    for x in [1, 2, 3]\n"
+        "    for z in [1, 2]\n"
+        "    expect y = (1/2) * x + z\n"
+    )
+    num_ledger = tmp_path / "num_syn.jsonl"
+    res_num = record_scar(
+        before_text=BAD_SYNTAX,
+        after_text=num_good,
+        title="Numeric float to rational",
+        preflight_rule="Rewrite decimal floats like 0.5 as exact rationals (1/2).",
+        ledger_path=num_ledger,
+    )
+    assert res_num["recorded"] is True
+    assert res_num["scar"]["doctor_code"] == "SYNTAX_FIX"
+    assert verify_scar(res_num["scar"])["ok"] is True
+
+    # #52 #1b: verify_scar rejects warning/hole regressions when before_fail == 0 AND post-FAIL discrete holes when doctor_code=None
+    comp_bad = (
+        "domain trade\n"
+        "  law c\n    for a_or_b in [false, true]\n    for y in [false, true]\n"
+        '    expect out = "ab" if (a_or_b and y) else ("a" if a_or_b else ("b" if y else "n"))\n'
+    )
+    holey_same = (
+        "domain trade\n"
+        "  law a\n    for x in [true]\n    for y in [false, true]\n    expect out = \"yes\"\n"
+        "  law b\n    for x in [false]\n    for y in [false]\n    expect out = \"no\"\n"
+    )
+    reg_scar = dict(BUILTIN_SCARS[4], doctor_code="COMPOUND_AXIS_NAME", bad_ac=comp_bad, good_ac=holey_same)
+    reg_scar["sha256"] = _compute_scar_sha256(reg_scar)
+    assert verify_scar(reg_scar)["ok"] is False
+
+    none_post_fail = dict(BUILTIN_SCARS[-1], id="none_post_fail", doctor_code=None, bad_ac=BAD_SYNTAX, good_ac=holey_same)
+    none_post_fail["sha256"] = _compute_scar_sha256(none_post_fail)
+    assert verify_scar(none_post_fail)["ok"] is False
+
+    # #52 #3: allow_unverified=True with renamed domain downgrades to epistemic record so hindsight verify stays green
+    renamed_good = GOOD_INERT.replace("domain demo_inert", "domain renamed_dom")
+    ep_ledger = tmp_path / "allow_unv.jsonl"
+    res_unv = record_scar(
+        before_text=BAD_INERT,
+        after_text=renamed_good,
+        title="Renamed domain manual scar",
+        preflight_rule="Keep domain names consistent during refactors.",
+        ledger_path=ep_ledger,
+        allow_unverified=True,
+    )
+    assert res_unv["recorded"] is True
+    assert res_unv["scar"]["doctor_code"] is None and res_unv["scar"]["bad_ac"] is None
+    assert verify_scar(res_unv["scar"])["ok"] is True
+    assert all(verify_scar(sc)["ok"] for sc in load_ledger(ep_ledger))
+
+    # #52 #4: Lone Unicode surrogate fails closed in validation & load_ledger
+    surr_scar = dict(BUILTIN_SCARS[-1], id="surr_bad", preflight_rule="bad \ud800 surrogate")
+    surr_scar["sha256"] = _compute_scar_sha256(surr_scar)
+    assert verify_scar(surr_scar)["ok"] is False
+    surr_file = tmp_path / "surr.jsonl"
+    surr_file.write_text('{"schema":"prism-ac-scar-v1","preflight_rule":"\\ud800"}\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_ledger(surr_file)
+
+    # #52 #5: Deeply nested JSON line raises clean ValueError (never uncaught RecursionError on Py 3.10-3.15)
+    nest_file = tmp_path / "nested.jsonl"
+    nest_file.write_text(("[" * 2000) + ("]" * 2000) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_ledger(nest_file)
+
+    def _raise_rec(_line: str):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("prism.ac.hindsight._strict_json_loads", _raise_rec)
+    with pytest.raises(ValueError, match="invalid JSON"):
+        load_ledger(nest_file)
+
 
 
 def test_hindsight_verify_cli_exits_1_on_failing_ledger_and_strict_header_budget(tmp_path, capsys):
