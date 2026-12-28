@@ -2363,7 +2363,10 @@ def amortized_event_tokens(ev: SkeletonEvent, mode: str) -> int:
             return ac_t
         if mode == "stub":
             return sc_t
-        return min(ev.full_tokens, max(1, math.ceil((2 + cb) / 4.0) + ev.raw_tokens))
+        est = min(ev.full_tokens, max(1, math.ceil((2 + cb) / 4.0) + ev.raw_tokens))
+        if ev.full_tokens < ev.stub_tokens:
+            return min(est, max(1, sc_t - (ev.stub_tokens - ev.full_tokens)))
+        return est
     return max(1, orig - max(0, af_t - ac_t))
 
 

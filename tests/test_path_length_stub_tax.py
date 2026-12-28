@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from prism.bands import BandCompressorSpec
+from prism.bio_primitives import apply_stop_brake_pinning
 from prism.dsp_fx import (
     apply_anti_alias_oversample,
     apply_cross_adaptive_unmask,
@@ -15,7 +16,7 @@ from prism.dsp_fx import (
     compute_frame_stats,
     compute_token_ledger,
 )
-from prism.mcp_server import PrismMCPServer, _demote_compressed_to_budget, _rebuild_compressed
+from prism.mcp_server import PrismMCPServer, _clip_utf8_bytes, _demote_compressed_to_budget, _rebuild_compressed
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -703,3 +704,178 @@ def test_m9_demote_collapse_gaps_orphan_header_and_interleaved_drop():
     )
     assert trunc_i is True and eb1[0].event_id in om_i
     assert dem_i.compressed_total_tokens == _file_header_tokens(pa) + sum(ce.tokens_used for ce in dem_i.events)
+
+
+# ---------------------------------------------------------------------------
+# 7. Round-3 Regressions (H-1, H-2, _clip_utf8_bytes, M-1..M-7)
+# ---------------------------------------------------------------------------
+
+def test_r3_h1_packet_cache_never_bypasses_hard_budget(tmp_path: Path):
+    cf = tmp_path / "conftest.py"
+    cf.write_text(
+        "".join(f"def fixture_{i}(request):\n    return request.param + {i}\n\n" for i in range(15)),
+        encoding="utf-8",
+    )
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    p256 = srv.tool_prism_packet({
+        "paths": ["conftest.py"], "task": "fixture", "budget_tokens": 256, "passthrough_below_tokens": 0,
+    })
+    assert p256["ok"] is True and p256["packet_tokens"] <= 256
+    # Smaller budget must NOT reuse oversized 256-budget cached packet (must build fresh <= 128)
+    p128 = srv.tool_prism_packet({
+        "paths": ["conftest.py"], "task": "fixture", "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    if p128["ok"]:
+        assert p128["packet_tokens"] == estimate_tokens(p128["packet"]) <= 128
+        assert not p128.get("packet_cache", {}).get("hit")
+    else:
+        assert p128["min_budget_tokens"] > 128
+
+
+def test_r3_h2_clip_utf8_bytes_and_alt_modes_hard_budget(tmp_path: Path):
+    # Exact UTF-8 codepoint boundary preservation
+    assert _clip_utf8_bytes("界a", 3) == "界"
+    assert _clip_utf8_bytes("界a", 2) == ""
+    assert _clip_utf8_bytes("界a", 1) == ""
+    assert _clip_utf8_bytes("a界b", 4) == "a界"
+    assert _clip_utf8_bytes("a界b", 3) == "a"
+    assert _clip_utf8_bytes("😀x", 4) == "😀"
+    assert _clip_utf8_bytes("😀x", 3) == ""
+
+    cf = tmp_path / "conftest.py"
+    cf.write_text(
+        "".join(f"def fixture_{i}(request):\n    return request.param + {i}\n\n" for i in range(10)),
+        encoding="utf-8",
+    )
+    dp1 = ("deep_dir/" * 15) + "f1.py"
+    dp2 = ("deep_dir/" * 15) + "f2.py"
+    (tmp_path / dp1).parent.mkdir(parents=True)
+    (tmp_path / dp1).write_text("def alpha(x):\n    return x + 1\n", encoding="utf-8")
+    (tmp_path / dp2).write_text("def beta(y):\n    return y + 2\n", encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    for mode in ("granular", "mid_side", "ambisonic", "vocoder"):
+        paths_cjk = ["conftest.py", dp2] if mode == "mid_side" else ["conftest.py"]
+        r_cjk = srv.tool_prism_packet({"paths": paths_cjk, "task": "界" * 160, "mode": mode, "budget_tokens": 128})
+        assert (not r_cjk["ok"]) or (r_cjk["packet_tokens"] == estimate_tokens(r_cjk["packet"]) <= 128)
+        r_dp = srv.tool_prism_packet({"paths": [dp1, dp2], "task": "alpha beta", "mode": mode, "budget_tokens": 128})
+        assert (not r_dp["ok"]) or (r_dp["packet_tokens"] == estimate_tokens(r_dp["packet"]) <= 128)
+        s_dp = srv.tool_prism_skeleton({"paths": [dp1, dp2], "task": "alpha beta", "mode": mode, "max_tokens": 128})
+        assert (not s_dp["ok"]) or (s_dp["packet_tokens"] == estimate_tokens(s_dp["packet"]) <= 128)
+
+
+def test_r3_m1_m2_m3_explicit_flat_override_synthetic_order_and_missing_source():
+    # M-1: explicit amortize_paths=False on amortized input normalizes all items cleanly
+    p_m1 = ("d/" * 25) + "m1.py"
+    src_m1 = "def foo(x):\n" + "    x += 1\n" * 20 + "    return x\n"
+    evs_m1 = extract_skeleton(src_m1, p_m1)
+    c_m1 = compress_skeleton(evs_m1, focus_ids=[evs_m1[0].event_id], amortize_paths=True)
+    dem_m1, om_m1, _ = _demote_compressed_to_budget(c_m1, {p_m1: src_m1}, 65, amortize_paths=False)
+    assert len(dem_m1.events) == 1 and dem_m1.events[0].mode == "stub" and not om_m1
+    assert dem_m1.events[0].tokens_used == evs_m1[0].stub_tokens
+    assert dem_m1.compressed_total_tokens == evs_m1[0].stub_tokens
+    # Also normalizes before early return when already under budget
+    dem_early, _, _ = _demote_compressed_to_budget(c_m1, {p_m1: src_m1}, 500, amortize_paths=False)
+    assert dem_early.events[0].tokens_used == evs_m1[0].full_tokens
+    assert dem_early.compressed_total_tokens == evs_m1[0].full_tokens
+
+    # M-2: synthetic full=9 < stub=10 preserves strict full < stub ordering
+    e_m2 = SkeletonEvent("a.py::a", "a.py", 1, 1, "func", "MODEL", "def a():", 2, 10, 7, 0.5, 0.0, 9)
+    assert amortized_event_tokens(e_m2, "full") < amortized_event_tokens(e_m2, "stub")
+
+    # M-3: missing path in sources_by_path renders header-only (no phantom raw_tokens in pre-estimate)
+    ea = SkeletonEvent("x.py::a", "x.py", 1, 50, "func", "MODEL", "def a():", 500, 10, 6, 0.5, 0.0, 510)
+    sy = "def b():\n" + "    x = 1\n" * 20 + "    return x\n"
+    eb = extract_skeleton(sy, "y.py")[0]
+    c_m3 = CompressedSkeleton(
+        events=(
+            CompressedEvent(ea, "full", amortized_event_tokens(ea, "full"), "sidechain_key"),
+            CompressedEvent(eb, "full", amortized_event_tokens(eb, "full"), "multiband_fit"),
+        ),
+        raw_total_tokens=500 + eb.raw_tokens, compressed_total_tokens=600, compression_ratio=1.0,
+        per_band_raw={}, per_band_compressed={}, sidechain_active=True,
+    )
+    dem_m3, om_m3, _ = _demote_compressed_to_budget(c_m3, {"y.py": sy}, 65, amortize_paths=True)
+    assert len(dem_m3.events) == 2 and not om_m3
+
+
+def test_r3_m4_stop_brake_amortized_headroom_and_honest_final_survival(tmp_path: Path):
+    src = "".join(f"def check_{i}(x):\n    assert True\n    return x + {i}\n\n" for i in range(4))
+    evs = extract_skeleton(src, "brakes.py")
+    base = _rebuild_compressed(
+        compress_skeleton(evs, amortize_paths=True),
+        [CompressedEvent(e, "addr", amortized_event_tokens(e, "addr"), "multiband_limit") for e in evs],
+        amortize_paths=True,
+    )
+    # Tight headroom (15 tok) must respect true amortized full-addr delta (~6 tok each -> at most 2 pinned, not 4!)
+    pinned_c, pin_meta = apply_stop_brake_pinning(
+        base, {"brakes.py": src}, max_pins=4, headroom_tokens=15, amortize_paths=True
+    )
+    assert pin_meta["added_tokens"] <= 15
+    assert len(pin_meta["pinned_events"]) < 4
+    assert pinned_c.compressed_total_tokens == _file_header_tokens("brakes.py") + sum(ce.tokens_used for ce in pinned_c.events)
+
+    # End-to-end packet at budget_tokens=128 reports true post-demotion/post-clip brake survival
+    bf = tmp_path / "brakes.py"
+    bf.write_text(src, encoding="utf-8")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    res = srv.tool_prism_packet({
+        "paths": ["brakes.py"], "task": "check", "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert res["ok"] is True and res["packet_tokens"] <= 128
+    assert res["stop_brake_gate"]["survived_brakes"] == res["packet"].count("assert True")
+
+
+def test_r3_m5_deesser_interleaved_header_elimination_avoids_overgating():
+    pa = ("a" * 195) + "/a.py"
+    pb = ("b" * 195) + "/b.py"
+    sa = "".join(f"def a{i}(): return {i}\n" for i in range(4))
+    sb = "".join(f"def b{i}(): return {i}\n" for i in range(4))
+    ea = extract_skeleton(sa, pa)
+    eb = extract_skeleton(sb, pb)
+    inter = [ea[0], eb[0], *ea[1:], *eb[1:]]
+    c_in = _rebuild_compressed(
+        compress_skeleton(inter, amortize_paths=True),
+        [CompressedEvent(e, "addr", amortized_event_tokens(e, "addr"), "multiband_limit") for e in inter],
+        amortize_paths=True,
+    )
+    assert c_in.compressed_total_tokens > 240
+    rebuilt, gated, meta = apply_split_band_deesser(
+        c_in, budget_tokens=500, addr_floor_cap_min=240, addr_floor_cap_ratio=0.45, amortize_paths=True
+    )
+    # Dropping a[0] eliminates a 51-tok singleton header run -> floor drops <= 240 after 1 drop (not 3!)
+    assert len(gated) == 1
+    assert rebuilt.compressed_total_tokens <= 240
+    assert meta["tokens_saved"] >= _file_header_tokens(pa)
+
+
+def test_r3_m6_m7_orphan_gap_ledger_and_hard_clip_metadata_refresh(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # M-6: orphan gap header + marker accounted in frame_stats and token_ledger under collapse_gaps=True
+    (tmp_path / "a6.py").write_text("def a():\n" + "    value = 123456\n" * 10 + "    return value\n", encoding="utf-8")
+    (tmp_path / "b6.py").write_text("".join(f"def b{i}():\n    return {i}\n" for i in range(6)), encoding="utf-8")
+    r6 = srv.tool_prism_packet({
+        "paths": ["a6.py", "b6.py"], "task": "a", "sidechain_key_ids": ["a6.py::a"],
+        "budget_tokens": 144, "passthrough_below_tokens": 0, "collapse_gaps": True,
+    })
+    assert r6["ok"] is True and "## b6.py" in r6["packet"] and r6["included_events"] == 1
+    hdr_row = next(e for e in r6["token_ledger"]["entries"] if e["account"] == "headers")
+    assert -hdr_row["signed_tokens"] > _file_header_tokens("a6.py") + _file_header_tokens("b6.py")
+    assert r6["token_ledger"]["balanced"] is True
+    assert r6["frame_stats"]["compressed_tokens"] == r6["token_ledger"]["accounted_tokens"]
+
+    # M-7: hard clip drops pinned b7.py::b -> event_ids, included/omitted counts, footer & anchors_preserved stay honest
+    (tmp_path / "a7.py").write_text("def a():\n" + "    v = 1\n" * 18 + "    return v\n", encoding="utf-8")
+    (tmp_path / "b7.py").write_text("def b():\n" + "    w = 2\n" * 18 + "    return w\n", encoding="utf-8")
+    r7 = srv.tool_prism_packet({
+        "paths": ["a7.py", "b7.py"], "task": "t",
+        "sidechain_key_ids": ["a7.py::a", "b7.py::b"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0, "include_event_ids": True,
+    })
+    assert r7["ok"] is True and r7["packet_tokens"] == estimate_tokens(r7["packet"]) <= 128
+    assert r7["event_ids"] == ["a7.py::a"]
+    assert r7["included_events"] == 1
+    assert r7["omitted_events"] == 1 and "b7.py::b" in r7["omitted_event_ids"]
+    assert r7["frame_stats"]["anchors_preserved"] is False
+    assert r7["frame_stats"]["full_kept"] == 1
+    assert f"omitted={r7['omitted_events']})" in r7["packet"]

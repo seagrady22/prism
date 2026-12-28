@@ -52,7 +52,9 @@ from prism.skeleton import (
     CompressedSkeleton,
     SkeletonEvent,
     estimate_tokens,
+    event_mode_tokens,
     extract_call_edges,
+    header_tokens_by_band,
     split_source_lines,
 )
 
@@ -226,6 +228,7 @@ def apply_stop_brake_pinning(
     max_pins: int = 5,
     max_pin_tokens: int = 220,
     headroom_tokens: int | None = None,
+    amortize_paths: bool = False,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
     """Promote brake-dense stubbed/addr code events (within headroom) & report brake survival.
 
@@ -279,14 +282,15 @@ def apply_stop_brake_pinning(
     for idx, missing, brakes in candidates:
         ce = items[idx]
         ev = ce.event
-        delta = max(0, ev.raw_tokens - ce.tokens_used)
+        full_t = event_mode_tokens(ev, "full", amortize_paths=True) if amortize_paths else ev.raw_tokens
+        delta = max(0, full_t - ce.tokens_used)
         can_promote = (
             len(pinned_ids) < max_pins
             and ev.raw_tokens <= max_pin_tokens
             and (headroom_tokens is None or (added_tok + delta) <= headroom_tokens)
         )
         if can_promote:
-            items[idx] = CompressedEvent(ev, "full", ev.raw_tokens, "stop_brake_pin")
+            items[idx] = CompressedEvent(ev, "full", full_t, "stop_brake_pin")
             pinned_ids.append(ev.event_id)
             added_tok += delta
             survived_brakes += missing
@@ -302,7 +306,7 @@ def apply_stop_brake_pinning(
 
     if pinned_ids:
         raw_by_b: dict[str, int] = {}
-        comp_by_b: dict[str, int] = {}
+        comp_by_b = header_tokens_by_band(items, amortize_paths=amortize_paths)
         for ce in items:
             raw_by_b[ce.event.band] = raw_by_b.get(ce.event.band, 0) + ce.event.raw_tokens
             comp_by_b[ce.event.band] = comp_by_b.get(ce.event.band, 0) + ce.tokens_used

@@ -52,6 +52,7 @@ from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
     SkeletonEvent,
+    _file_header_tokens,
     _terms,
     estimate_tokens,
     event_mode_tokens,
@@ -734,7 +735,10 @@ def apply_split_band_deesser(
                 -items[i].tokens_used,
             )
         )
-        drop_mask = [False] * len(items)
+        n_it = len(items)
+        prev_live = [k - 1 for k in range(n_it)]
+        next_live = [k + 1 for k in range(n_it)]
+        drop_mask = [False] * n_it
         target_addr_cut = max(0, addr_floor_tok - addr_floor_cap)
         target_tok_cut = max(0, noise_tok - noise_ceiling)
         freed_addr = 0
@@ -748,9 +752,25 @@ def apply_split_band_deesser(
                 continue
             drop_mask[idx] = True
             file_counts[p] -= 1
-            freed_addr += event_mode_tokens(items[idx].event, "addr", amortize_paths=amortize_paths)
-            freed_tok += items[idx].tokens_used
-            tokens_saved += items[idx].tokens_used
+            lp = prev_live[idx]
+            rp = next_live[idx]
+            if lp >= 0:
+                next_live[lp] = rp
+            if rp < n_it:
+                prev_live[rp] = lp
+            hdr_freed = 0
+            if amortize_paths:
+                p_left = items[lp].event.path if lp >= 0 else None
+                p_right = items[rp].event.path if rp < n_it else None
+                before_h = (
+                    (_file_header_tokens(p) if (p and p != p_left) else 0)
+                    + (_file_header_tokens(p_right) if (p_right and p_right != p) else 0)
+                )
+                after_h = _file_header_tokens(p_right) if (p_right and p_right != p_left) else 0
+                hdr_freed = max(0, before_h - after_h)
+            freed_addr += event_mode_tokens(items[idx].event, "addr", amortize_paths=amortize_paths) + hdr_freed
+            freed_tok += items[idx].tokens_used + hdr_freed
+            tokens_saved += items[idx].tokens_used + hdr_freed
             gated_ids.append(items[idx].event.event_id)
 
         if gated_ids:
@@ -3173,6 +3193,7 @@ def compute_frame_stats(
     parsed_paths: Sequence[str] | None = None,
     anchor_ids: Sequence[str] = (),
     amortize_paths: bool = False,
+    extra_header_tokens: int = 0,
 ) -> dict[str, Any]:
     """Audacity-style `FrameStats` of one compressed frame: what was kept, dropped, and how honestly.
 
@@ -3203,7 +3224,7 @@ def compute_frame_stats(
     )
     unparsed = auto_unparsed if unparsed_raw_tokens is None else max(0, int(unparsed_raw_tokens))
 
-    hdr_tokens = sum(header_tokens_by_band(comp.events, amortize_paths=amortize_paths).values())
+    hdr_tokens = sum(header_tokens_by_band(comp.events, amortize_paths=amortize_paths).values()) + max(0, int(extra_header_tokens))
     compressed_tokens = hdr_tokens + sum(ce.tokens_used for ce in comp.events)
     ratio = round(parsed_raw / compressed_tokens, 2) if compressed_tokens > 0 and parsed_raw > 0 else 0.0
 

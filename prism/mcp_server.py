@@ -131,6 +131,7 @@ from prism.skeleton import (
     _format_call_edge_suffix,
     _select_call_edge_targets,
     amortized_event_tokens,
+    collapse_elided_gap_runs,
     compress_skeleton,
     estimate_tokens,
     event_mode_tokens,
@@ -495,15 +496,13 @@ def _clip_utf8_bytes(text: str, max_bytes: int) -> str:
     raw = text.encode("utf-8", "replace")
     if len(raw) <= max_bytes:
         return text
-    cut = raw[:max_bytes]
-    while cut and (cut[-1] & 0xC0) == 0x80:
-        cut = cut[:-1]
-    while cut:
-        try:
-            return cut.decode("utf-8")
-        except UnicodeDecodeError:
-            cut = cut[:-1]
-    return ""
+    n = max_bytes
+    if n < len(raw) and (raw[n] & 0xC0) == 0x80:
+        while n > 0 and (raw[n - 1] & 0xC0) == 0x80:
+            n -= 1
+        if n > 0:
+            n -= 1
+    return raw[:n].decode("utf-8")
 
 
 def _clip_text_to_token_budget(
@@ -539,6 +538,107 @@ def _clip_text_to_token_budget(
         body_cap = max(0, body_cap - 4)
         out = _clip_utf8_bytes(joined, body_cap).rstrip() + marker
     return out
+
+
+def _enforce_packet_mode_budget(
+    out: dict[str, Any],
+    budget_tokens: int,
+    *,
+    blind: bool = False,
+) -> dict[str, Any]:
+    """Enforce hard UTF-8 token ceiling ``estimate_tokens(out['packet']) <= budget_tokens`` on alternate modes."""
+    pkt = out.get("packet")
+    if not isinstance(pkt, str):
+        return out
+    cur_tok = estimate_tokens(pkt)
+    if cur_tok <= budget_tokens:
+        out["packet_tokens"] = cur_tok
+        return out
+    clipped = _clip_text_to_token_budget(pkt, budget_tokens)
+    new_tok = estimate_tokens(clipped)
+    if new_tok > budget_tokens or not clipped.strip():
+        min_needed = max(budget_tokens + 1, cur_tok)
+        raw_files = out.get("files", [])
+        safe_files = [f"@F{i}" for i in range(len(raw_files))] if blind else raw_files
+        return {
+            "ok": False,
+            "error": (
+                f"budget_tokens ({budget_tokens:,}) is too small to fit {out.get('mode', 'packet')} framing "
+                f"(need >= {min_needed:,} tokens). Increase budget_tokens or shorten task/paths."
+            ),
+            "min_budget_tokens": min_needed,
+            "files": safe_files,
+            "budget_tokens": budget_tokens,
+        }
+    raw_tok = int(out.get("raw_tokens") or 0)
+    out["packet"] = clipped
+    out["packet_tokens"] = new_tok
+    out["truncated"] = True
+    out["compression_ratio"] = round(raw_tok / max(1, new_tok), 2) if raw_tok else 1.0
+    out["savings_pct"] = round(100.0 * (1.0 - new_tok / max(1, raw_tok)), 1) if raw_tok else 0.0
+    return out
+
+
+def _surviving_events_after_clip(
+    events: Sequence[CompressedEvent],
+    clipped_body: str,
+    *,
+    blind: bool,
+    blind_file_map: Mapping[str, str],
+    position_independent: bool,
+) -> tuple[list[CompressedEvent], dict[str, str]]:
+    """Return ``(kept_events, surviving_text_by_event_id)`` present inside ``clipped_body``."""
+    line_pairs: list[tuple[str | None, str]] = []
+    cur_p: str | None = None
+    for ln in clipped_body.splitlines():
+        if ln.startswith("## "):
+            hdr_val = ln[3:].strip()
+            if blind:
+                alias = hdr_val.split(" ", 1)[0]
+                cur_p = blind_file_map.get(alias, alias)
+            else:
+                cur_p = hdr_val
+            continue
+        line_pairs.append((cur_p, ln))
+
+    matched: list[tuple[CompressedEvent, int]] = []
+    cursor = 0
+    for ce in events:
+        ev = ce.event
+        if blind:
+            loc = f"L{ev.start_line}-L{ev.end_line}"
+            if position_independent and ce.mode in ("stub", "addr"):
+                prefix = f"[{ev.band}:{ce.mode}]"
+            else:
+                prefix = f"[{ev.band}:{ce.mode}] {loc}"
+        else:
+            cid = _compact_event_id(ev)
+            if position_independent and ce.mode in ("stub", "addr"):
+                prefix = f"[{ev.band}:{ce.mode}] {cid}"
+            else:
+                prefix = f"[{ev.band}:{ce.mode}] {cid} (L{ev.start_line}-L{ev.end_line})"
+        found_idx = -1
+        for k in range(cursor, len(line_pairs)):
+            lp, txt = line_pairs[k]
+            if lp == ev.path and (
+                txt == prefix
+                or txt.startswith(prefix + ":")
+                or txt.startswith(prefix + " ")
+            ):
+                found_idx = k
+                break
+        if found_idx >= 0:
+            matched.append((ce, found_idx))
+            cursor = found_idx + 1
+
+    kept: list[CompressedEvent] = []
+    surv_text: dict[str, str] = {}
+    for pos, (ce, start_k) in enumerate(matched):
+        end_k = matched[pos + 1][1] if pos + 1 < len(matched) else len(line_pairs)
+        ev_lines = [txt for lp, txt in line_pairs[start_k:end_k] if lp == ce.event.path]
+        kept.append(ce)
+        surv_text[ce.event.event_id] = "\n".join(ev_lines)
+    return kept, surv_text
 
 
 _BUS_SUBSTANTIVE_KINDS: frozenset[str] = frozenset({"func", "async_func", "method", "class", "heading"})
@@ -1055,9 +1155,36 @@ def _demote_compressed_to_budget(
     Returns ``(compressed, omitted_event_ids, truncated)``.
     """
     items: list[CompressedEvent] = list(comp.events)
+    if not items:
+        return comp, [], False
+
+    if amortize_paths is None:
+        if any(
+            ce.tokens_used == amortized_event_tokens(ce.event, ce.mode)
+            < event_mode_tokens(ce.event, ce.mode, amortize_paths=False)
+            for ce in items
+        ):
+            use_amortized = True
+        else:
+            hdr_t = sum(header_tokens_by_band(items, amortize_paths=True).values())
+            use_amortized = hdr_t > 0 and comp.compressed_total_tokens == sum(ce.tokens_used for ce in items) + hdr_t
+    else:
+        use_amortized = bool(amortize_paths)
+        norm_items = [
+            CompressedEvent(ce.event, ce.mode, event_mode_tokens(ce.event, ce.mode, amortize_paths=use_amortized), ce.reason)
+            for ce in items
+        ]
+        norm_comp = _rebuild_compressed(comp, norm_items, amortize_paths=use_amortized)
+        if (
+            norm_items != items
+            or norm_comp.compressed_total_tokens != comp.compressed_total_tokens
+            or norm_comp.per_band_compressed != comp.per_band_compressed
+        ):
+            items = norm_items
+            comp = norm_comp
+
     if (
-        not items
-        or estimate_tokens(
+        estimate_tokens(
             render_skeleton(
                 comp,
                 sources_by_path,
@@ -1122,19 +1249,6 @@ def _demote_compressed_to_budget(
         for i in range(len(items))
     ]
 
-    if amortize_paths is None:
-        if any(
-            ce.tokens_used == amortized_event_tokens(ce.event, ce.mode)
-            < event_mode_tokens(ce.event, ce.mode, amortize_paths=False)
-            for ce in items
-        ):
-            use_amortized = True
-        else:
-            hdr_t = sum(header_tokens_by_band(items, amortize_paths=True).values())
-            use_amortized = hdr_t > 0 and comp.compressed_total_tokens == sum(ce.tokens_used for ce in items) + hdr_t
-    else:
-        use_amortized = bool(amortize_paths)
-
     if use_amortized:
         items = [
             CompressedEvent(ce.event, ce.mode, amortized_event_tokens(ce.event, ce.mode), ce.reason)
@@ -1182,7 +1296,7 @@ def _demote_compressed_to_budget(
                 if src_lines is not None:
                     body = "\n".join(src_lines[ev.start_line - 1 : ev.end_line])
                     return estimate_tokens(f"\n{head}\n{body}")
-                return estimate_tokens(head) + ev.raw_tokens
+                return estimate_tokens(head)
             if position_independent:
                 head = f"[{ev.band}:{mode}] {cid}"
             else:
@@ -1206,7 +1320,7 @@ def _demote_compressed_to_budget(
             if src_lines is not None:
                 body = "\n".join(src_lines[ev.start_line - 1 : ev.end_line])
                 return estimate_tokens(f"\n{_render_head(ev, 'full')}\n{body}")
-            return ev.full_tokens
+            return estimate_tokens(_render_head(ev, "full"))
         return estimate_tokens(_render_head(ev, mode, position_independent))
 
     n_items = len(items)
@@ -2729,21 +2843,25 @@ class PrismMCPServer:
             if blind_mode:
                 out_sgc["blind"] = True
                 out_sgc["blind_file_map"] = gc.get("blind_file_map", {})
-            return out_sgc
+            return _enforce_packet_mode_budget(out_sgc, max_tokens, blind=blind_mode)
 
         # Ch. 9 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
         if packet_mode == "mid_side":
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
             ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=max_tokens, blind=blind_mode)
-            return {
-                "ok": True,
-                "mode": "mid_side",
-                "task": task,
-                "files": files,
-                **resolved_meta,
-                "budget_tokens": max_tokens,
-                **ms,
-            }
+            return _enforce_packet_mode_budget(
+                {
+                    "ok": True,
+                    "mode": "mid_side",
+                    "task": task,
+                    "files": files,
+                    **resolved_meta,
+                    "budget_tokens": max_tokens,
+                    **ms,
+                },
+                max_tokens,
+                blind=blind_mode,
+            )
 
         # Ch. 9 First-Order 3D Ambisonics B-Format (W, X, Y, Z) mode
         if packet_mode == "ambisonic":
@@ -2751,15 +2869,19 @@ class PrismMCPServer:
             amb = ambisonic_bformat_encode(
                 sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=max_tokens, blind=blind_mode
             )
-            return {
-                "ok": True,
-                "mode": "ambisonic",
-                "task": task,
-                "files": files,
-                **resolved_meta,
-                "budget_tokens": max_tokens,
-                **amb,
-            }
+            return _enforce_packet_mode_budget(
+                {
+                    "ok": True,
+                    "mode": "ambisonic",
+                    "task": task,
+                    "files": files,
+                    **resolved_meta,
+                    "budget_tokens": max_tokens,
+                    **amb,
+                },
+                max_tokens,
+                blind=blind_mode,
+            )
 
         # Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
         if packet_mode == "vocoder":
@@ -2786,15 +2908,19 @@ class PrismMCPServer:
                 budget_tokens=max_tokens,
                 blind=blind_mode,
             )
-            return {
-                "ok": True,
-                "mode": "vocoder",
-                "task": task,
-                "files": files,
-                **resolved_meta,
-                "budget_tokens": max_tokens,
-                **voc,
-            }
+            return _enforce_packet_mode_budget(
+                {
+                    "ok": True,
+                    "mode": "vocoder",
+                    "task": task,
+                    "files": files,
+                    **resolved_meta,
+                    "budget_tokens": max_tokens,
+                    **voc,
+                },
+                max_tokens,
+                blind=blind_mode,
+            )
 
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
         raw_total = sum(per_file_raw_tok.values())
@@ -4015,7 +4141,7 @@ class PrismMCPServer:
                 out_gc["blind_file_map"] = gc.get("blind_file_map", {})
             if lambdaphone_meta is not None:
                 out_gc["lambdaphone"] = lambdaphone_meta
-            return _scrub_early_blind(out_gc)
+            return _scrub_early_blind(_enforce_packet_mode_budget(out_gc, budget_tokens))
 
         # Ch. 9 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
         if packet_mode == "mid_side":
@@ -4032,7 +4158,7 @@ class PrismMCPServer:
             }
             if lambdaphone_meta is not None:
                 out_ms["lambdaphone"] = lambdaphone_meta
-            return _scrub_early_blind(out_ms)
+            return _scrub_early_blind(_enforce_packet_mode_budget(out_ms, budget_tokens))
 
         # Ch. 9 First-Order 3D Ambisonics B-Format (W, X, Y, Z) mode: N-file rotatable sound field
         if packet_mode == "ambisonic":
@@ -4051,7 +4177,7 @@ class PrismMCPServer:
             }
             if lambdaphone_meta is not None:
                 out_amb["lambdaphone"] = lambdaphone_meta
-            return _scrub_early_blind(out_amb)
+            return _scrub_early_blind(_enforce_packet_mode_budget(out_amb, budget_tokens))
 
         # Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
         if packet_mode == "vocoder":
@@ -4089,7 +4215,7 @@ class PrismMCPServer:
             }
             if lambdaphone_meta is not None:
                 out_voc["lambdaphone"] = lambdaphone_meta
-            return _scrub_early_blind(out_voc)
+            return _scrub_early_blind(_enforce_packet_mode_budget(out_voc, budget_tokens))
 
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
         raw_total = sum(per_file_raw_tok.values())
@@ -4277,37 +4403,48 @@ class PrismMCPServer:
             raw_focus_top_k,
             lambdaphone_meta["scanned_files"] if lambdaphone_meta is not None else 0,
         )
-        # OpenCV ocl.cpp bounded-slack best-fit packet reuse (<=12.5% oversize slack or exact hit)
+        # OpenCV ocl.cpp bounded-slack best-fit packet reuse — strictly gated on hard budget_tokens ceiling
         cache_hit, cached_res, cache_meta = self._packet_cache.get(pkt_cache_key, budget_tokens)
         if cache_hit and isinstance(cached_res, dict):
             out_cached = {**cached_res, "packet_cache": cache_meta}
             old_budget = cached_res.get("budget_tokens")
-            if isinstance(old_budget, int) and old_budget != budget_tokens:
-                out_cached["budget_tokens"] = budget_tokens
-                pkt_txt = out_cached.get("packet")
-                if isinstance(pkt_txt, str):
-                    out_cached["packet"] = pkt_txt.replace(
+            pkt_txt = out_cached.get("packet")
+            if isinstance(pkt_txt, str):
+                if isinstance(old_budget, int) and old_budget != budget_tokens:
+                    out_cached["budget_tokens"] = budget_tokens
+                    pkt_txt = pkt_txt.replace(
                         f"| budget={old_budget:,} tok", f"| budget={budget_tokens:,} tok"
                     )
-                    out_cached["packet_tokens"] = estimate_tokens(out_cached["packet"])
-            if skel_events:
-                curr_nids, _ = compute_node_ids(skel_events, skel_sources)
-                skel_path_prefixes = tuple(f"{p}::" for p in skel_sources)
-                with self._lock:
-                    prev_sub = {
-                        k: v
-                        for k, v in self._last_node_ids.items()
-                        if k.startswith(skel_path_prefixes) or k in curr_nids
-                    }
-                    if prev_sub:
-                        out_cached["node_delta"] = diff_node_states(prev_sub, curr_nids).to_dict()
-                    else:
-                        out_cached.pop("node_delta", None)
-                    for k in list(prev_sub):
-                        if k not in curr_nids:
-                            self._last_node_ids.pop(k, None)
-                    self._last_node_ids.update(curr_nids)
-            return out_cached
+                    old_pt = out_cached.get("packet_tokens")
+                    counted_pt = estimate_tokens(pkt_txt)
+                    if isinstance(old_pt, int) and counted_pt != old_pt:
+                        pkt_txt = pkt_txt.replace(
+                            f"-> packet={old_pt:,} tok", f"-> packet={counted_pt:,} tok"
+                        )
+                        counted_pt = estimate_tokens(pkt_txt)
+                    out_cached["packet"] = pkt_txt
+                    out_cached["packet_tokens"] = counted_pt
+                if estimate_tokens(out_cached["packet"]) > budget_tokens:
+                    cache_hit = False
+            if cache_hit:
+                if skel_events:
+                    curr_nids, _ = compute_node_ids(skel_events, skel_sources)
+                    skel_path_prefixes = tuple(f"{p}::" for p in skel_sources)
+                    with self._lock:
+                        prev_sub = {
+                            k: v
+                            for k, v in self._last_node_ids.items()
+                            if k.startswith(skel_path_prefixes) or k in curr_nids
+                        }
+                        if prev_sub:
+                            out_cached["node_delta"] = diff_node_states(prev_sub, curr_nids).to_dict()
+                        else:
+                            out_cached.pop("node_delta", None)
+                        for k in list(prev_sub):
+                            if k not in curr_nids:
+                                self._last_node_ids.pop(k, None)
+                        self._last_node_ids.update(curr_nids)
+                return out_cached
 
         if req_preset in KNOB_PRESETS:
             preset_name, preset_cfg = req_preset, dict(KNOB_PRESETS[req_preset])
@@ -4433,18 +4570,8 @@ class PrismMCPServer:
                 max_pins=3,
                 max_pin_tokens=200,
                 headroom_tokens=sb_headroom,
+                amortize_paths=amort_pkt,
             )
-            if amort_pkt and stop_brake_info and stop_brake_info.get("pinned_events"):
-                comp = _rebuild_compressed(
-                    comp,
-                    [
-                        CompressedEvent(ce.event, ce.mode, event_mode_tokens(ce.event, ce.mode, amortize_paths=True), ce.reason)
-                        if ce.reason == "stop_brake_pin"
-                        else ce
-                        for ce in comp.events
-                    ],
-                    amortize_paths=True,
-                )
 
             shared_bus_active = comp.sidechain_active and multi_file_bus_duck
 
@@ -5025,39 +5152,12 @@ class PrismMCPServer:
                     branch_guards=pkt_branch_guards,
                 ).rstrip("\n")
 
-            # Audacity `FrameStats` (excludes unparsed 0-event files from effective ratio!)
             unparsed_tok = sum(
                 per_file_raw_tok[lbl]
                 for lbl in skeleton_files
                 if not events_by_canonical[lbl]
             )
             parsed_ev_labels = [event_labels[lbl] for lbl in skeleton_files if events_by_canonical[lbl]]
-            frame_stats = compute_frame_stats(
-                comp,
-                skel_sources,
-                gated_count=len(gated_ids),
-                unparsed_raw_tokens=unparsed_tok,
-                parsed_paths=parsed_ev_labels,
-                anchor_ids=effective_keys,
-                amortize_paths=amort_pkt,
-            )
-
-            # SQL-Ledger zero-sum token ledger (every raw token accounted for: sum == 0)
-            full_tok_sum = sum(ce.tokens_used for ce in comp.events if ce.mode == "full") + sum(
-                per_file_raw_tok[lbl] for lbl in passthrough_files
-            )
-            stub_tok_sum = sum(ce.tokens_used for ce in comp.events if ce.mode == "stub")
-            addr_tok_sum = sum(ce.tokens_used for ce in comp.events if ce.mode == "addr")
-            hdr_tok_sum = sum(header_tokens_by_band(comp.events, amortize_paths=amort_pkt).values())
-            token_ledger = compute_token_ledger(
-                raw_total,
-                full_tokens=full_tok_sum,
-                stub_tokens=stub_tok_sum,
-                addr_tokens=addr_tok_sum,
-                unparsed_tokens=unparsed_tok,
-                header_tokens=hdr_tok_sum,
-            )
-
             body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
             included_ids = [ce.event.event_id for ce in comp.events]
         elif pt_text:
@@ -5102,7 +5202,8 @@ class PrismMCPServer:
         # Settle exact packet token count in the explicit truncation/ratio footer and enforce hard UTF-8 budget
         omitted_count = len(omitted_ids)
 
-        def _settle_packet(curr_body: str, is_trunc: bool) -> tuple[str, int]:
+        def _settle_packet(curr_body: str, is_trunc: bool, omit_n: int | None = None) -> tuple[str, int]:
+            om_n = omitted_count if omit_n is None else omit_n
             pt = estimate_tokens(header + "\n" + curr_body) + 40
             pkt_s = ""
             for _ in range(6):
@@ -5111,7 +5212,7 @@ class PrismMCPServer:
                 ftr = (
                     f"\n# PRISM PACKET FOOTER | raw={raw_total:,} tok -> packet={pt:,} tok "
                     f"({r:.2f}x, {sp:.1f}% saved) | budget={budget_tokens:,} tok "
-                    f"| truncated={'yes' if is_trunc else 'no'} (omitted={omitted_count}) "
+                    f"| truncated={'yes' if is_trunc else 'no'} (omitted={om_n}) "
                     f"| hydrate exact spans via prism_hydrate"
                 )
                 pkt_s = f"{header}\n{curr_body}\n{ftr}\n"
@@ -5122,6 +5223,8 @@ class PrismMCPServer:
             return pkt_s, estimate_tokens(pkt_s)
 
         pre_clip_bytes = len(body.encode("utf-8"))
+        was_hard_clipped = False
+        surv_text_by_id: dict[str, str] = {}
         packet, pkt_tokens = _settle_packet(body, truncated)
         if pkt_tokens > budget_tokens:
             max_pkt_bytes = budget_tokens * 4 + (2 if (budget_tokens % 2 == 0) else 1)
@@ -5145,6 +5248,8 @@ class PrismMCPServer:
             clip_marker = "\n... [clipped to budget]"
             marker_b = len(clip_marker.encode("utf-8"))
             orig_body = body
+            orig_comp_pre_clip = comp if skel_events else None
+            orig_omitted_pre_clip = list(omitted_ids)
             while True:
                 if avail_bytes > marker_b:
                     inner_cap = avail_bytes - marker_b
@@ -5163,7 +5268,28 @@ class PrismMCPServer:
                 else:
                     body = _clip_utf8_bytes(orig_body, avail_bytes).rstrip()
                 truncated = True
-                packet, pkt_tokens = _settle_packet(body, True)
+                was_hard_clipped = True
+                if skel_events and orig_comp_pre_clip is not None:
+                    surviving, surv_text_by_id = _surviving_events_after_clip(
+                        orig_comp_pre_clip.events,
+                        body,
+                        blind=blind_mode,
+                        blind_file_map=blind_file_map_pkt,
+                        position_independent=position_independent,
+                    )
+                    surv_ids = {ce.event.event_id for ce in surviving}
+                    clipped_out = [
+                        ce.event.event_id for ce in orig_comp_pre_clip.events if ce.event.event_id not in surv_ids
+                    ]
+                    omitted_seen = set(orig_omitted_pre_clip)
+                    omitted_ids = [
+                        *orig_omitted_pre_clip,
+                        *(eid for eid in clipped_out if eid not in omitted_seen),
+                    ]
+                    omitted_count = len(omitted_ids)
+                    comp = _rebuild_compressed(orig_comp_pre_clip, surviving, amortize_paths=amort_pkt)
+                    included_ids = [ce.event.event_id for ce in comp.events]
+                packet, pkt_tokens = _settle_packet(body, True, omitted_count)
                 if pkt_tokens <= budget_tokens:
                     break
                 if avail_bytes <= 0:
@@ -5189,6 +5315,135 @@ class PrismMCPServer:
                     "retained_bits_pct": adj_ret,
                     "erasure_ratio": round(max(0.0, min(1.0, 1.0 - adj_ret / 100.0)), 4),
                     "mean_entropy_bits": thermo_meta["mean_entropy_bits"],
+                }
+
+        if skel_events:
+            # Account for orphan file headers + orphan gap markers emitted under collapse_gaps=True
+            orphan_gap_tok = 0
+            if amort_pkt and use_gap_collapse and ev_by_skel_lbl:
+                body_lines_fin = set(body.splitlines()) if was_hard_clipped else set()
+                live_paths_fin = {ce.event.path for ce in comp.events}
+                orphan_paths = [
+                    p
+                    for p, evs in ev_by_skel_lbl.items()
+                    if p and evs and p not in live_paths_fin and ((not was_hard_clipped) or f"## {p}" in body_lines_fin)
+                ]
+                if orphan_paths:
+                    o_runs = collapse_elided_gap_runs(comp.events, {p: ev_by_skel_lbl[p] for p in orphan_paths})
+                    for op in orphan_paths:
+                        p_runs = o_runs.get(op)
+                        if not p_runs:
+                            continue
+                        orphan_gap_tok += _file_header_tokens(op)
+                        for r_start, r_end, r_cnt in p_runs:
+                            marker_s = f"# [-{max(1, r_end - r_start + 1)}L: L{r_start}-L{r_end}, {r_cnt} elided]"
+                            if (not was_hard_clipped) or (marker_s in body_lines_fin):
+                                orphan_gap_tok += estimate_tokens(marker_s)
+
+            # Audacity `FrameStats` (excludes unparsed 0-event files; reflects post-clip state & orphan headers!)
+            frame_stats = compute_frame_stats(
+                comp,
+                skel_sources,
+                gated_count=len(gated_ids),
+                unparsed_raw_tokens=unparsed_tok,
+                parsed_paths=parsed_ev_labels,
+                anchor_ids=effective_keys,
+                amortize_paths=amort_pkt,
+                extra_header_tokens=orphan_gap_tok,
+            )
+
+            # SQL-Ledger zero-sum token ledger (every raw token accounted for: sum == 0)
+            full_tok_sum = sum(ce.tokens_used for ce in comp.events if ce.mode == "full") + sum(
+                per_file_raw_tok[lbl] for lbl in passthrough_files
+            )
+            stub_tok_sum = sum(ce.tokens_used for ce in comp.events if ce.mode == "stub")
+            addr_tok_sum = sum(ce.tokens_used for ce in comp.events if ce.mode == "addr")
+            hdr_tok_sum = sum(header_tokens_by_band(comp.events, amortize_paths=amort_pkt).values()) + orphan_gap_tok
+            token_ledger = compute_token_ledger(
+                raw_total,
+                full_tokens=full_tok_sum,
+                stub_tokens=stub_tok_sum,
+                addr_tokens=addr_tok_sum,
+                unparsed_tokens=unparsed_tok,
+                header_tokens=hdr_tok_sum,
+            )
+
+            # Recompute stop-brake survival honestly against final post-demotion & post-clip state
+            if "stop_brake_info" in locals() and stop_brake_info is not None:
+                from prism.bio_primitives import extract_stop_brakes
+
+                _sb_lines_c = {p: split_source_lines(src) for p, src in skel_sources.items()}
+                _sb_comp_map = {ce.event.event_id: ce for ce in comp.events}
+                _sb_raw = 0
+                _sb_surv = 0
+                _sb_dropped: list[dict[str, Any]] = []
+                for _ev in skel_events:
+                    if _ev.kind not in ("func", "async_func", "method", "class", "block"):
+                        continue
+                    _slines = _sb_lines_c.get(_ev.path, ())
+                    if not _slines:
+                        continue
+                    _ebody = "\n".join(_slines[max(0, _ev.start_line - 1) : min(len(_slines), _ev.end_line)])
+                    _brakes = extract_stop_brakes(_ebody, mode="code")
+                    if not _brakes:
+                        continue
+                    _sb_raw += len(_brakes)
+                    _ce = _sb_comp_map.get(_ev.event_id)
+                    _ev_surv_norm = (
+                        re.sub(r"\s+", " ", surv_text_by_id.get(_ev.event_id, "")).lower()
+                        if was_hard_clipped
+                        else ""
+                    )
+                    if _ce is not None and _ce.mode == "full":
+                        if not was_hard_clipped:
+                            _sb_surv += len(_brakes)
+                        else:
+                            for _b in _brakes:
+                                _needle = (_b["trigger"] if blind_mode else _b["norm"]).lower()
+                                if _needle in _ev_surv_norm:
+                                    _sb_surv += 1
+                                else:
+                                    _sb_dropped.append(
+                                        {
+                                            "event_id": _ev.event_id,
+                                            "line": _ev.start_line + _b["line"] - 1,
+                                            "text": _b["text"][:100],
+                                        }
+                                    )
+                    elif _ce is not None and _ce.mode == "stub":
+                        for _b in _brakes:
+                            _needle = (_b["trigger"] if blind_mode else _b["norm"]).lower()
+                            if _b["line"] == 1 and (not was_hard_clipped or _needle in _ev_surv_norm):
+                                _sb_surv += 1
+                            else:
+                                _sb_dropped.append(
+                                    {
+                                        "event_id": _ev.event_id,
+                                        "line": _ev.start_line + _b["line"] - 1,
+                                        "text": _b["text"][:100],
+                                    }
+                                )
+                    else:
+                        for _b in _brakes[:2]:
+                            _sb_dropped.append(
+                                {
+                                    "event_id": _ev.event_id,
+                                    "line": _ev.start_line + _b["line"] - 1,
+                                    "text": _b["text"][:100],
+                                }
+                            )
+                _live_pins = [
+                    eid
+                    for eid in stop_brake_info.get("pinned_events", [])
+                    if eid in _sb_comp_map and _sb_comp_map[eid].mode == "full"
+                ]
+                stop_brake_info = {
+                    "raw_brakes": _sb_raw,
+                    "survived_brakes": _sb_surv,
+                    "survival_pct": round(100.0 * _sb_surv / max(1, _sb_raw), 1) if _sb_raw else 100.0,
+                    "pinned_events": _live_pins,
+                    "added_tokens": stop_brake_info.get("added_tokens", 0),
+                    "dropped_brake_snippets": _sb_dropped[:8],
                 }
 
         ratio = 0.0 if all_unparsed else (round(raw_total / max(1, pkt_tokens), 2) if raw_total else 1.0)
