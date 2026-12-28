@@ -2678,13 +2678,13 @@ _APEX_CLASS_RX = re.compile(
     re.I | re.M,
 )
 
-# Bounded-prefix content sniffers for empirically colliding extensions (#1-#12).
+# Bounded-prefix content sniffers for empirically colliding extensions (#1-#13).
 # Scans at most 64 KiB to collect up to 4 KiB of non-comment lines (linear-time O(N), zero ReDoS).
 _SNIFF_SCAN_CHARS = 65536
 _SNIFF_PREFIX_CHARS = 4096
 _COLLIDING_SUFFIXES = frozenset({
     ".prt", ".scl", ".list", ".mm", ".epd", ".sdf",
-    ".net", ".lib", ".ckt", ".dict", ".symbols", ".dat",
+    ".net", ".lib", ".ckt", ".dict", ".symbols", ".dat", ".gml",
 })
 _IDTECH_PRT_RX = re.compile(
     r"^[ \t]*(?:"
@@ -2850,9 +2850,26 @@ def _extract_code_head(
     return "\n".join(kept)[:out_limit]
 
 
-def _is_freemind_xml(body: str) -> bool:
-    """Detect FreeMind/Freeplane XML (optionally preceded by ``<!-- ... -->`` comments) in O(N)."""
-    chunk = body[:_SNIFF_SCAN_CHARS]
+_GML_XML_ROOT_TAGS: tuple[str, ...] = (
+    "<wfs:",
+    "<gml:",
+    "<featurecollection",
+    "<feature",
+    "<citymodel",
+    "<geometrycollection",
+    "<topocomplex",
+    "<dictionary",
+)
+_GML_XML_NS_MARKERS: tuple[str, ...] = ("xmlns:gml", "opengis.net/gml")
+
+
+def _has_xml_prologue(
+    body: str,
+    root_tags: tuple[str, ...] = (),
+    ns_markers: tuple[str, ...] = (),
+) -> bool:
+    """Detect XML documents (optionally preceded by ``<!-- ... -->`` comments) in O(N)."""
+    chunk = body.removeprefix("\ufeff")[:_SNIFF_SCAN_CHARS]
     pos = 0
     n = len(chunk)
     while pos < n:
@@ -2866,13 +2883,30 @@ def _is_freemind_xml(body: str) -> bool:
                 return False
             pos = end_idx + 3
             continue
-        tail = chunk[pos : pos + 8].lower()
-        if tail.startswith("<?xml"):
-            return len(tail) == 5 or tail[5] in " \t\r\n"
-        if tail.startswith("<map"):
-            return len(tail) == 4 or tail[4] in " \t\r\n>/"
+        if chunk[pos] != "<":
+            return False
+        head_low = chunk[pos : pos + 32].lower()
+        if head_low.startswith("<?xml"):
+            return len(head_low) == 5 or head_low[5] in " \t\r\n"
+        for tag in root_tags:
+            tlen = len(tag)
+            if head_low.startswith(tag):
+                if tag.endswith(":"):
+                    if len(head_low) > tlen and (head_low[tlen].isalpha() or head_low[tlen] == "_"):
+                        return True
+                elif len(head_low) == tlen or head_low[tlen] in " \t\r\n>/:":
+                    return True
+        if ns_markers and pos + 1 < n and (chunk[pos + 1].isalpha() or chunk[pos + 1] in "_?!"):
+            probe = chunk[pos : pos + _SNIFF_PREFIX_CHARS].lower()
+            if any(marker in probe for marker in ns_markers):
+                return True
         return False
     return False
+
+
+def _is_freemind_xml(body: str) -> bool:
+    """Detect FreeMind/Freeplane XML (optionally preceded by ``<!-- ... -->`` comments) in O(N)."""
+    return _has_xml_prologue(body, root_tags=("<map",))
 
 
 def _is_metamath(body: str) -> bool:
@@ -2937,7 +2971,9 @@ def _sniff_colliding_suffix(suf: str, body: str) -> tuple[int, str] | None:
     """Content-sniff colliding file extensions using bounded raw + comment-skipped prefixes."""
     default_hit = (_SUFFIX_RANK[suf], SUFFIX_DISPATCH[suf])
     if suf == ".mm":
-        return None if (_is_freemind_xml(body) or _is_metamath(body)) else default_hit
+        return None if (_has_xml_prologue(body, root_tags=("<map",)) or _is_metamath(body)) else default_hit
+    if suf == ".gml":
+        return None if _has_xml_prologue(body, root_tags=_GML_XML_ROOT_TAGS, ns_markers=_GML_XML_NS_MARKERS) else default_hit
     raw_head = body[:_SNIFF_PREFIX_CHARS].replace("\r\n", "\n").replace("\r", "\n")
     code_head = _extract_code_head(body, suf)
     if suf == ".prt":

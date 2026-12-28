@@ -68,7 +68,7 @@ domain demo_float
 # ---------------------------------------------------------------------------
 
 def test_all_builtin_scars_pass_verify_scar_and_have_unique_ids_and_hashes():
-    assert len(BUILTIN_SCARS) == 27
+    assert len(BUILTIN_SCARS) == 32
     ids = [sc["id"] for sc in BUILTIN_SCARS]
     shas = [sc["sha256"] for sc in BUILTIN_SCARS]
     assert len(ids) == len(set(ids))
@@ -87,7 +87,7 @@ def test_all_builtin_scars_pass_verify_scar_and_have_unique_ids_and_hashes():
         else:
             epistemic += 1
     assert mechanizable == 14
-    assert epistemic == 13
+    assert epistemic == 18
     gb_sc = next(sc for sc in BUILTIN_SCARS if sc["id"] == "disjoint_grab_bag_domain")
     assert gb_sc["doctor_code"] == "DISJOINT_GRAB_BAG_DOMAIN"
     wave2_ids = {
@@ -100,6 +100,19 @@ def test_all_builtin_scars_pass_verify_scar_and_have_unique_ids_and_hashes():
         "inline_markers_headerless_nan_csvs_and_silent_graph_drops",
     }
     assert wave2_ids.issubset(set(ids))
+    wave3_ids = {
+        "pbdb_taxonomic_tree_split_and_stage_straddle",
+        "raw_vs_canonical_and_antipodal_serial_order",
+        "silent_api_query_drop_and_page1_relevance_inversion",
+        "existential_import_empty_term_collapse",
+        "geodesy_elevation_drop_int32_epoch_and_antimeridian",
+    }
+    assert wave3_ids.issubset(set(ids))
+    from prism.ac.hindsight import VALID_TOPOLOGIES
+
+    for topo in sorted(VALID_TOPOLOGIES):
+        adv = advise_ac(topology=topo)
+        assert adv["est_tokens"] <= 450, f"advise_ac({topo}) exceeded 450 tokens: {adv['est_tokens']}"
 
 
 def test_verify_scar_catches_broken_and_tampered_scars():

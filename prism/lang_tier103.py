@@ -157,6 +157,26 @@ _DNS_RR_RE = re.compile(r"^([@A-Za-z0-9_.*-]+)\s+(?:\d+\s+)?(?:IN\s+)?(SOA|NS|MX
 _SQUID_RE = re.compile(r"^\s*(acl|http_access|http_port|https_port|cache_peer|cache_dir|refresh_pattern|ssl_bump|icap_service)\s+([^\s]+)")
 
 
+_DNS_MAX_SCAN_LINES = 50_000
+_DNS_ANCHOR_CAP = 120
+
+
+def _dns_stride_sample(items: List[Tuple[int, str, str, str]], limit: int) -> List[Tuple[int, str, str, str]]:
+    if len(items) <= limit:
+        return items
+    if limit <= 1:
+        return items[:limit]
+    n = len(items)
+    out: List[Tuple[int, str, str, str]] = []
+    seen_idx: set[int] = set()
+    for i in range(limit):
+        idx = round(i * (n - 1) / (limit - 1))
+        if idx not in seen_idx:
+            seen_idx.add(idx)
+            out.append(items[idx])
+    return out
+
+
 def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     lines = split_source_lines(source)
     ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
@@ -167,22 +187,43 @@ def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None 
             if m and len(anchors) < 120:
                 anchors.append((idx + 1, "const", f"squid:{m.group(1)}:{m.group(2)[:20]}", ln.strip()))
     elif ext in (".zone", ".rpz"):
+        n_lines = len(lines)
+        if n_lines <= _DNS_MAX_SCAN_LINES:
+            scan_indices = range(n_lines)
+        else:
+            scan_indices = [
+                round(i * (n_lines - 1) / (_DNS_MAX_SCAN_LINES - 1))
+                for i in range(_DNS_MAX_SCAN_LINES)
+            ]
+        pinned: List[Tuple[int, str, str, str]] = []
+        transitions: List[Tuple[int, str, str, str]] = []
         last_rr = ""
-        for idx, ln in enumerate(lines):
+        for idx in scan_indices:
+            ln = lines[idx]
             if not ln.strip() or ln.lstrip().startswith(";"):
                 continue
             m = _DNS_DIR_RE.match(ln)
-            if m and len(anchors) < 120:
+            if m:
                 kind = "imports" if m.group(1) == "$INCLUDE" else "const"
-                anchors.append((idx + 1, kind, f"dns:{m.group(1)}:{m.group(2).split()[0][:20]}", ln.strip()))
+                pinned.append((idx + 1, kind, f"dns:{m.group(1)}:{m.group(2).split()[0][:20]}", ln.strip()))
                 last_rr = ""
                 continue
             m = _DNS_RR_RE.match(ln)
-            if m and len(anchors) < 120:
+            if m:
                 rr = m.group(2)
-                if rr == "SOA" or rr != last_rr:
-                    anchors.append((idx + 1, "class" if rr == "SOA" else "const", f"dns:{rr}:{m.group(1)[:24]}", ln.strip()))
+                if rr == "SOA":
+                    pinned.append((idx + 1, "class", f"dns:SOA:{m.group(1)[:24]}", ln.strip()))
                     last_rr = rr
+                elif rr != last_rr:
+                    transitions.append((idx + 1, "const", f"dns:{rr}:{m.group(1)[:24]}", ln.strip()))
+                    last_rr = rr
+        if len(pinned) + len(transitions) <= _DNS_ANCHOR_CAP:
+            anchors = sorted(pinned + transitions, key=lambda a: a[0])
+        else:
+            pinned_cap = min(len(pinned), _DNS_ANCHOR_CAP // 2)
+            pinned_kept = _dns_stride_sample(pinned, pinned_cap)
+            trans_kept = _dns_stride_sample(transitions, _DNS_ANCHOR_CAP - len(pinned_kept))
+            anchors = sorted(pinned_kept + trans_kept, key=lambda a: a[0])
     return tuple(_anchors_to_events(path, lines, anchors, "dns", band=band))
 
 

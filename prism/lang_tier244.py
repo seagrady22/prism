@@ -132,12 +132,29 @@ _GEOJSONL_RX = re.compile(
     r")",
     re.I,
 )
+_GEOJSONL_NAME_RX = re.compile(r'"(?:name|NAME)"\s*:\s*"((?:[^"\\\n]|\\[^\n]){1,48})"')
+_GEOJSONL_ID_RX = re.compile(r'"id"\s*:\s*(?:"((?:[^"\\\n]|\\[^\n]){1,48})"|(-?\d{1,16}))')
+_GEOJSONL_GEOM_RX = re.compile(r'"geometry"\s*:\s*\{\s*"type"\s*:\s*"(Point|LineString|Polygon|MultiPoint|MultiLineString|MultiPolygon|GeometryCollection)"')
+_GEOJSONL_ANCHOR_CAP = 96
+_GEOJSONL_MAX_SCAN_LINES = 50_000
 
 
 def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     lines = split_source_lines(source)
-    anchors: list[tuple[int, str, str, str]] = []
-    for idx, line in enumerate(lines, start=1):
+    n_lines = len(lines)
+    if n_lines == 0:
+        return ()
+    if n_lines <= _GEOJSONL_MAX_SCAN_LINES:
+        scan_indices = range(n_lines)
+    else:
+        scan_indices = [
+            round(i * (n_lines - 1) / (_GEOJSONL_MAX_SCAN_LINES - 1))
+            for i in range(_GEOJSONL_MAX_SCAN_LINES)
+        ]
+    raw_anchors: list[tuple[int, str, str, str]] = []
+    for zero_idx in scan_indices:
+        idx = zero_idx + 1
+        line = lines[zero_idx]
         st = line.strip()
         if not st or st.startswith("#"):
             continue
@@ -145,12 +162,41 @@ def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | Non
         if not m:
             continue
         if m.group(1):
-            kind, nm = "section", _slug(f"{m.group(1).lower()}_{idx}", f"geo_{idx}")
+            ftype = m.group(1)
+            probe = st[:4096]
+            nm_m = _GEOJSONL_NAME_RX.search(probe)
+            label = nm_m.group(1).strip() if nm_m else ""
+            if not label:
+                id_m = _GEOJSONL_ID_RX.search(probe)
+                if id_m:
+                    label = (id_m.group(1) or id_m.group(2) or "").strip()
+            geom_m = _GEOJSONL_GEOM_RX.search(probe)
+            geom_part = f" ({geom_m.group(1)})" if geom_m else ""
+            if label:
+                kind = "section"
+                nm = _slug(f"{ftype.lower()}_{idx}", f"geo_{idx}")
+                sig = f'{ftype} "{label}"{geom_part}'
+            else:
+                kind = "section"
+                nm = _slug(f"{ftype.lower()}_{idx}", f"geo_{idx}")
+                sig = st[:110]
         elif m.group(2):
-            kind, nm = "class", _slug(f"{m.group(2)}_{idx}", f"gpx_{idx}")
+            kind, nm, sig = "class", _slug(f"{m.group(2)}_{idx}", f"gpx_{idx}"), st[:110]
         else:
-            kind, nm = "const", _slug(m.group(4), f"gh_{idx}")
-        _append_anchor(anchors, idx, kind, nm, st)
+            kind, nm, sig = "const", _slug(m.group(4), f"gh_{idx}"), st[:110]
+        raw_anchors.append((idx, kind, nm, sig))
+    if len(raw_anchors) > _GEOJSONL_ANCHOR_CAP:
+        n_raw = len(raw_anchors)
+        sampled: list[tuple[int, str, str, str]] = []
+        seen_idx: set[int] = set()
+        for i in range(_GEOJSONL_ANCHOR_CAP):
+            pos = round(i * (n_raw - 1) / (_GEOJSONL_ANCHOR_CAP - 1))
+            if pos not in seen_idx:
+                seen_idx.add(pos)
+                sampled.append(raw_anchors[pos])
+        anchors = sampled
+    else:
+        anchors = raw_anchors
     return _anchors_to_events(lines, path, "geo", anchors, band)
 
 
