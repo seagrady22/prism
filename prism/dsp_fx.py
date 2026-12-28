@@ -1799,7 +1799,36 @@ def mid_side_encode(
         return pkt_m, pt_m
 
     ms_placeholder_only = False
+    orig_ms_truncated = truncated
+    orig_ms_spans = list(ms_spans)
+    orig_ms_body = body
     packet, pkt_tok = _settle_ms_packet(body, mid_tokens, side_tokens, stereo_width)
+    unclipped_ms_tok = pkt_tok
+    min_req_ms = 0
+    if _include_internal and pkt_tok > budget_tokens:
+        if not orig_ms_spans:
+            min_req_ms = unclipped_ms_tok
+        else:
+            sp0_m = orig_ms_spans[0]
+            end_m_idx = (
+                sp0_m["hdr_idx"]
+                if sp0_m["is_single_line"]
+                else (sp0_m["content_idxs"][0] if sp0_m["content_idxs"] else sp0_m["hdr_idx"])
+            )
+            need_m_lns = max(1, end_m_idx - hdr_ms_cnt + 1)
+            orig_m_lns = split_source_lines(orig_ms_body)
+            prefix_m = "\n".join(orig_m_lns[:need_m_lns])
+            if need_m_lns >= len(orig_m_lns) and not orig_ms_truncated:
+                min_req_ms = unclipped_ms_tok
+            else:
+                _, t_dir_m = _settle_ms_packet(
+                    prefix_m + ("\n... [clipped to budget]" if need_m_lns < len(orig_m_lns) else ""),
+                    mid_tokens,
+                    side_tokens,
+                    stereo_width,
+                )
+                t_av_m = estimate_tokens(header) + 42 + math.ceil((len(prefix_m) + 28) / 4.0)
+                min_req_ms = max(t_dir_m, t_av_m) if orig_ms_truncated else min(unclipped_ms_tok, max(t_dir_m, t_av_m))
     if pkt_tok > budget_tokens:
         body, was_clipped_ms, ms_placeholder_only, ms_kept_cnt, ms_mid_clip = _clip_body_to_budget(header, body, 42, budget_tokens)
         if was_clipped_ms:
@@ -1889,6 +1918,8 @@ def mid_side_encode(
         res_ms["_block_spans"] = ms_spans
         if ms_placeholder_only:
             res_ms["_placeholder_only"] = True
+        if min_req_ms > 0:
+            res_ms["_min_required_tokens"] = min_req_ms
     return res_ms
 
 
@@ -2368,7 +2399,35 @@ def vocoder_cross_synth(
         return pkt_v, pt_v
 
     # Check whether the complete unclipped packet already fits budget_tokens before pre-clipping
+    orig_voc_truncated = truncated
+    orig_voc_spans = list(voc_spans)
+    orig_voc_body = body_txt
     packet, pkt_tok = _settle_voc_packet(body_txt, included_full, included_stub)
+    unclipped_voc_tok = pkt_tok
+    min_req_voc = 0
+    if _include_internal and pkt_tok > budget_tokens:
+        if not orig_voc_spans:
+            min_req_voc = unclipped_voc_tok
+        else:
+            sp0_v = orig_voc_spans[0]
+            end_v_idx = (
+                sp0_v["hdr_idx"]
+                if sp0_v["tier"] == "stub"
+                else (sp0_v["body_idxs"][0] if sp0_v["body_idxs"] else sp0_v["hdr_idx"])
+            )
+            need_v_lns = max(1, end_v_idx - hdr_ln_cnt + 1)
+            orig_v_lns = split_source_lines(orig_voc_body)
+            prefix_v = "\n".join(orig_v_lns[:need_v_lns])
+            if need_v_lns >= len(orig_v_lns) and not orig_voc_truncated:
+                min_req_voc = unclipped_voc_tok
+            else:
+                _, t_dir_v = _settle_voc_packet(
+                    prefix_v + ("\n... [clipped to budget]" if need_v_lns < len(orig_v_lns) else ""),
+                    1 if sp0_v["tier"] == "full" else 0,
+                    1 if sp0_v["tier"] == "stub" else 0,
+                )
+                t_av_v = estimate_tokens(header) + 44 + math.ceil((len(prefix_v) + 28) / 4.0)
+                min_req_voc = max(t_dir_v, t_av_v) if orig_voc_truncated else min(unclipped_voc_tok, max(t_dir_v, t_av_v))
     if pkt_tok > budget_tokens:
         # Hard budget ceiling enforcement on final vocoder body (prevents first-block overrun on tight budgets)
         avail_voc_body = budget_tokens - estimate_tokens(header) - 44
@@ -2465,6 +2524,8 @@ def vocoder_cross_synth(
         result["_voc_spans"] = voc_spans
         if voc_placeholder_only:
             result["_placeholder_only"] = True
+        if min_req_voc > 0:
+            result["_min_required_tokens"] = min_req_voc
     return result
 
 
@@ -3073,6 +3134,7 @@ def ambisonic_bformat_encode(
     # --- Channel X: Front Focus Lobe (Steered Direct Signal + Transient Phase-Locked Hotspots) ---
     x_blocks: list[str] = []
     x_used = 0
+    amb_rejected_cands: list[tuple[int, int, float, str]] = []  # (ch_order, min_t, ch_share, sample_section)
     x_cands = [
         r for r in scored_events
         if r["ev"].event_id not in emitted_ids and r["ev"].kind in _CODE_KINDS
@@ -3103,6 +3165,8 @@ def ambisonic_bformat_encode(
         elif x_blocks:
             truncated = True
             break
+        else:
+            amb_rejected_cands.append((1, t_stub, x_share, "## X · Front Focus Lobe (Direct Steered Signal)\n" + stub_blk))
 
     # --- Channel Y: Lateral Divergence Lobe (Cross-File Diffs & Unique Sibling Deltas) ---
     y_blocks: list[str] = []
@@ -3157,6 +3221,8 @@ def ambisonic_bformat_encode(
             blk = f"- `Y` {ev.event_id} (L{ev.start_line}-L{ev.end_line}, y={r['y']:+.2f}): {(ev.signature.splitlines() or [''])[0][:110]}"
         t = estimate_tokens(blk)
         if y_used + t > y_cap:
+            if not y_blocks:
+                amb_rejected_cands.append((2, t, y_share, "## Y · Lateral Divergence Lobe (Cross-File Diffs & Siblings)\n" + blk))
             truncated = True
             break
         y_blocks.append(blk)
@@ -3198,6 +3264,8 @@ def ambisonic_bformat_encode(
                 blk = f"- `{layer}` [{ev.band}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f}): {(ev.signature.splitlines() or [''])[0][:100]}"
         t = estimate_tokens(blk)
         if z_used + t > z_cap:
+            if not z_blocks:
+                amb_rejected_cands.append((3, t, z_share, "## Z · Vertical Abstraction Lobe (Contracts / Tests / FFI Seams)\n" + blk))
             truncated = True
             break
         z_blocks.append(blk)
@@ -3267,7 +3335,52 @@ def ambisonic_bformat_encode(
             pt_a = c_a
         return pkt_a, pt_a
 
+    orig_amb_truncated = truncated
+    orig_amb_spans = list(amb_spans)
+    orig_amb_body = body_txt
     packet, pkt_tok = _settle_amb_packet(body_txt, w_used, x_used, y_used, z_used)
+    unclipped_amb_tok = pkt_tok
+    min_req_amb = 0
+    if _include_internal and (pkt_tok > budget_tokens or amb_placeholder_only):
+        if orig_amb_spans:
+            sp0_a = orig_amb_spans[0]
+            end_a_idx = (
+                sp0_a["hdr_idx"]
+                if sp0_a["is_single_line"]
+                else (sp0_a["content_idxs"][0] if sp0_a["content_idxs"] else sp0_a["hdr_idx"])
+            )
+            need_a_lns = max(1, end_a_idx - hdr_amb_cnt + 1)
+            orig_a_lns = split_source_lines(orig_amb_body)
+            prefix_a = "\n".join(orig_a_lns[:need_a_lns])
+            if need_a_lns >= len(orig_a_lns) and not orig_amb_truncated:
+                min_req_amb = unclipped_amb_tok
+            else:
+                _, t_dir_a = _settle_amb_packet(
+                    prefix_a + ("\n... [clipped to budget]" if need_a_lns < len(orig_a_lns) else ""),
+                    w_used,
+                    x_used,
+                    y_used,
+                    z_used,
+                )
+                t_av_a = estimate_tokens(header) + 39 + math.ceil((len(prefix_a.encode("utf-8")) + 22) / 4.0)
+                min_req_amb = max(t_dir_a, t_av_a) if orig_amb_truncated else min(unclipped_amb_tok, max(t_dir_a, t_av_a))
+        elif has_eligible_amb and amb_rejected_cands:
+            best_amb: tuple[int, int, int] | None = None  # (t_cap_need, ch_order, total_need)
+            hdr_tok_a = estimate_tokens(header)
+            for ch_ord, min_t_c, ch_sh, sample_sec in amb_rejected_cands:
+                need_av = math.ceil(min_t_c / max(0.05, ch_sh))
+                while int(need_av * ch_sh) < min_t_c:
+                    need_av += 1
+                t_cap_need = hdr_tok_a + 56 + need_av
+                _, t_fit_need = _settle_amb_packet(sample_sec, 0, min_t_c, 0, 0)
+                t_av_need = hdr_tok_a + 39 + math.ceil((len(sample_sec.encode("utf-8")) + 22) / 4.0)
+                cand_key = (t_cap_need, ch_ord, max(unclipped_amb_tok, t_cap_need, t_fit_need, t_av_need))
+                if best_amb is None or cand_key[:2] < best_amb[:2]:
+                    best_amb = cand_key
+            if best_amb is not None:
+                min_req_amb = best_amb[2]
+        else:
+            min_req_amb = unclipped_amb_tok
     if pkt_tok > budget_tokens:
         avail_amb_body = budget_tokens - estimate_tokens(header) - 39
         if avail_amb_body > 0 and estimate_tokens(body_txt) > avail_amb_body:
@@ -3382,6 +3495,8 @@ def ambisonic_bformat_encode(
         res_amb["_block_spans"] = amb_spans
         if amb_placeholder_only:
             res_amb["_placeholder_only"] = True
+        if min_req_amb > 0:
+            res_amb["_min_required_tokens"] = min_req_amb
     return res_amb
 
 

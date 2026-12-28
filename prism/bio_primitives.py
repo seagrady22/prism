@@ -36,7 +36,7 @@ import re
 import subprocess
 import sys
 import tokenize
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -179,16 +179,76 @@ def audit_stop_brake_survival(
             "dropped_lines": [],
         }
 
-    def _split_code_slots(line: str) -> list[str]:
-        """Split a code line on `;` outside string literals and comments."""
-        slots: list[str] = []
+    _FLOOR_DIV_RHS_RX = re.compile(
+        r"^\s*(?:[-+~]\s*)?(?:\d|\.\d|[([]|"
+        r"[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:[;,)\]}[:.+\-*/%&|^<>=!]|$|\b(?:and|or|in|is|not|if|else)\b)|\())"
+    )
+
+    def _strip_code_comment(line: str) -> str:
+        """Strip trailing `#` or C-style `//` comments outside strings, preserving Python `//` floor-div."""
+        st = line.lstrip()
+        if st.startswith(("#", "//", "/*", "*")):
+            return st if _PROSE_BRAKE_RX.search(st) else ""
         buf: list[str] = []
         quote: str | None = None
         escaped = False
         i_ch = 0
         n_ch = len(line)
+        prev_nonws = ""
         while i_ch < n_ch:
             ch = line[i_ch]
+            if quote is not None:
+                buf.append(ch)
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+                    prev_nonws = ch
+                i_ch += 1
+                continue
+            if ch in ("'", '"', "`"):
+                quote = ch
+                buf.append(ch)
+                i_ch += 1
+                continue
+            if ch == "#":
+                break
+            if ch == "/" and i_ch + 1 < n_ch and line[i_ch + 1] == "/":
+                if prev_nonws and (prev_nonws.isalnum() or prev_nonws in ("_", ")", "]")):
+                    if i_ch + 2 < n_ch and line[i_ch + 2] == "=":
+                        buf.append("//=")
+                        prev_nonws = "="
+                        i_ch += 3
+                        continue
+                    if _FLOOR_DIV_RHS_RX.match(line[i_ch + 2 :]):
+                        buf.append("//")
+                        prev_nonws = "/"
+                        i_ch += 2
+                        continue
+                break
+            buf.append(ch)
+            if not ch.isspace():
+                prev_nonws = ch
+            i_ch += 1
+        return "".join(buf).strip()
+
+    def _split_code_slots(line: str) -> list[str]:
+        """Split a code line on `;` outside strings/comments, stripping non-invariant comments."""
+        cleaned = _strip_code_comment(line)
+        if not cleaned:
+            return []
+        if cleaned.startswith(("#", "//", "/*", "*")):
+            return [cleaned]
+        slots: list[str] = []
+        buf: list[str] = []
+        quote: str | None = None
+        escaped = False
+        i_ch = 0
+        n_ch = len(cleaned)
+        while i_ch < n_ch:
+            ch = cleaned[i_ch]
             if quote is not None:
                 buf.append(ch)
                 if escaped:
@@ -204,9 +264,6 @@ def audit_stop_brake_survival(
                 buf.append(ch)
                 i_ch += 1
                 continue
-            if ch == "#" or (ch == "/" and i_ch + 1 < n_ch and line[i_ch + 1] == "/"):
-                buf.append(line[i_ch:])
-                break
             if ch == ";":
                 part = "".join(buf).strip()
                 if part:
@@ -219,82 +276,204 @@ def audit_stop_brake_survival(
         tail = "".join(buf).strip()
         if tail:
             slots.append(tail)
-        return slots or [line.strip()]
+        return slots
 
-    def _max_bipartite_match(adj: list[list[int]], n_right: int) -> list[bool]:
-        """Order-independent maximum cardinality bipartite matching (Kuhn DFS)."""
-        match_r = [-1] * n_right
-
-        def _dfs(u: int, seen: list[bool]) -> bool:
-            for v in adj[u]:
-                if seen[v]:
-                    continue
-                seen[v] = True
-                if match_r[v] < 0 or _dfs(match_r[v], seen):
-                    match_r[v] = u
-                    return True
+    def _contains_bounded(needle: str, haystack: str) -> bool:
+        """Substring match respecting identifier/number word boundaries at word-char edges."""
+        if not needle or len(needle) > len(haystack):
             return False
+        need_l = needle[0].isalnum() or needle[0] == "_"
+        need_r = needle[-1].isalnum() or needle[-1] == "_"
+        pos = haystack.find(needle)
+        while pos >= 0:
+            ok_l = not need_l or pos == 0 or not (haystack[pos - 1].isalnum() or haystack[pos - 1] == "_")
+            end = pos + len(needle)
+            ok_r = not need_r or end == len(haystack) or not (haystack[end].isalnum() or haystack[end] == "_")
+            if ok_l and ok_r:
+                return True
+            pos = haystack.find(needle, pos + 1)
+        return False
 
-        for u in range(len(adj)):
-            if adj[u]:
-                _dfs(u, [False] * n_right)
-        out_m = [False] * len(adj)
-        for u in match_r:
-            if u >= 0:
-                out_m[u] = True
-        return out_m
+    def _max_bipartite_match_grouped(
+        left_groups: Sequence[tuple[Any, list[int]]],
+        right_groups: Sequence[tuple[Any, int]],
+        edge_fn: Any,
+    ) -> list[int]:
+        """Iterative Dinic max-flow over multiplicity-grouped bipartite graph (zero recursion, O(E sqrt V))."""
+        n_l = len(left_groups)
+        n_r = len(right_groups)
+        if not n_l or not n_r:
+            return []
+        src = 0
+        snk = 1 + n_l + n_r
+        n_nodes = snk + 1
+        graph: list[list[list[int]]] = [[] for _ in range(n_nodes)]
+
+        def _add_edge(u: int, v: int, cap: int) -> int:
+            fwd_i = len(graph[u])
+            rev_i = len(graph[v])
+            graph[u].append([v, cap, rev_i])
+            graph[v].append([u, 0, fwd_i])
+            return fwd_i
+
+        src_edges: list[int] = []
+        for i, (_, l_idxs) in enumerate(left_groups):
+            src_edges.append(_add_edge(src, 1 + i, len(l_idxs)))
+        for j, (_, r_cap) in enumerate(right_groups):
+            _add_edge(1 + n_l + j, snk, r_cap)
+        for i, (key_l, l_idxs) in enumerate(left_groups):
+            l_cap = len(l_idxs)
+            u_node = 1 + i
+            for j, (key_r, r_cap) in enumerate(right_groups):
+                if edge_fn(key_l, key_r):
+                    _add_edge(u_node, 1 + n_l + j, min(l_cap, r_cap))
+
+        while True:
+            level = [-1] * n_nodes
+            level[src] = 0
+            q: deque[int] = deque([src])
+            while q:
+                u = q.popleft()
+                if u == snk:
+                    continue
+                lu = level[u] + 1
+                for v, cap, _ in graph[u]:
+                    if cap > 0 and level[v] < 0:
+                        level[v] = lu
+                        q.append(v)
+            if level[snk] < 0:
+                break
+            ptr = [0] * n_nodes
+            path_u: list[int] = [src]
+            path_e: list[int] = []
+            while path_u:
+                u = path_u[-1]
+                if u == snk:
+                    bottleneck = 10**9
+                    for pu, pe in zip(path_u[:-1], path_e):
+                        c = graph[pu][pe][1]
+                        if c < bottleneck:
+                            bottleneck = c
+                    rewind_idx = len(path_e)
+                    for idx_p, (pu, pe) in enumerate(zip(path_u[:-1], path_e)):
+                        edge = graph[pu][pe]
+                        edge[1] -= bottleneck
+                        graph[edge[0]][edge[2]][1] += bottleneck
+                        if edge[1] == 0 and idx_p < rewind_idx:
+                            rewind_idx = idx_p
+                    del path_u[rewind_idx + 1 :]
+                    del path_e[rewind_idx:]
+                    continue
+                adj_u = graph[u]
+                advanced = False
+                while ptr[u] < len(adj_u):
+                    ei = ptr[u]
+                    v, cap, _ = adj_u[ei]
+                    if cap > 0 and level[v] == level[u] + 1:
+                        path_e.append(ei)
+                        path_u.append(v)
+                        advanced = True
+                        break
+                    ptr[u] += 1
+                if not advanced:
+                    level[u] = -1
+                    path_u.pop()
+                    if path_e:
+                        path_e.pop()
+
+        matched_ids: list[int] = []
+        for i, (_, l_idxs) in enumerate(left_groups):
+            used_flow = len(l_idxs) - graph[src][src_edges[i]][1]
+            if used_flow > 0:
+                matched_ids.extend(l_idxs[:used_flow])
+        return matched_ids
 
     n_br = len(raw_brakes)
     matched = [False] * n_br
     if resolved == "code":
+        comp_lines_raw = [ln.strip() for ln in split_source_lines(compressed_text) if ln.strip()]
+        comp_lines_clean = [_strip_code_comment(ln) for ln in comp_lines_raw]
+        exact_raw_q: dict[str, deque[int]] = defaultdict(deque)
+        exact_clean_q: dict[str, deque[int]] = defaultdict(deque)
+        for idx_l, (rln, cln) in enumerate(zip(comp_lines_raw, comp_lines_clean)):
+            exact_raw_q[_STOP_NORM_WS_RX.sub(" ", rln).strip().lower()].append(idx_l)
+            if cln:
+                cln_norm = _STOP_NORM_WS_RX.sub(" ", cln).strip().lower()
+                exact_clean_q[cln_norm].append(idx_l)
+                cln_nosemi = cln_norm.rstrip(";").strip()
+                if cln_nosemi and cln_nosemi != cln_norm:
+                    exact_clean_q[cln_nosemi].append(idx_l)
+
+        used_lines: set[int] = set()
+        # Pass 0: full-line exact equality BEFORE `;` splitting (handles multi-statement brakes like `assert a; assert b`)
+        for idx_b, br in enumerate(raw_brakes):
+            needle = br["norm"].lower()
+            rq = exact_raw_q.get(needle)
+            while rq and rq[0] in used_lines:
+                rq.popleft()
+            if rq:
+                used_lines.add(rq.popleft())
+                matched[idx_b] = True
+        for idx_b, br in enumerate(raw_brakes):
+            if matched[idx_b]:
+                continue
+            needle = br["norm"].lower()
+            cq = exact_clean_q.get(needle)
+            while cq and cq[0] in used_lines:
+                cq.popleft()
+            if cq:
+                used_lines.add(cq.popleft())
+                matched[idx_b] = True
+
+        # Split only unconsumed lines into `;`-separated statement slots (with trailing comments stripped)
         comp_slots = [
             slot
-            for ln in split_source_lines(compressed_text)
-            if ln.strip()
+            for idx_l, ln in enumerate(comp_lines_raw)
+            if idx_l not in used_lines
             for slot in _split_code_slots(ln)
         ]
         comp_norm_slots = [_STOP_NORM_WS_RX.sub(" ", s).strip().lower() for s in comp_slots]
-        comp_tok_slots = [_brake_signature_tokens(s) for s in comp_slots]
-        used_idx: set[int] = set()
-        # Pass 1a: exact full-slot matches (prevents `assert x == 1` eating `assert x == 10`)
+        comp_tok_slots = [frozenset(_brake_signature_tokens(s)) for s in comp_slots]
+        slot_exact_q: dict[str, deque[int]] = defaultdict(deque)
+        for s_i, cnorm in enumerate(comp_norm_slots):
+            slot_exact_q[cnorm].append(s_i)
+
+        used_slots: set[int] = set()
+        # Pass 1: O(N) exact full-slot matches
         for idx_b, br in enumerate(raw_brakes):
-            needle = br["norm"].lower()
-            for i, cnorm in enumerate(comp_norm_slots):
-                if i not in used_idx and cnorm == needle:
-                    used_idx.add(i)
-                    matched[idx_b] = True
-                    break
-        # Pass 1b: contained exact matches on remaining unconsumed slots (longest needle first)
-        for idx_b in sorted((k for k in range(n_br) if not matched[k]), key=lambda k: -len(raw_brakes[k]["norm"])):
-            needle = raw_brakes[idx_b]["norm"].lower()
-            for i, cnorm in enumerate(comp_norm_slots):
-                if i not in used_idx and needle in cnorm:
-                    used_idx.add(i)
-                    matched[idx_b] = True
-                    break
-        # Pass 2: order-independent maximum bipartite matching for fuzzy >=70% token overlap
+            if matched[idx_b]:
+                continue
+            sq = slot_exact_q.get(br["norm"].lower())
+            while sq and sq[0] in used_slots:
+                sq.popleft()
+            if sq:
+                used_slots.add(sq.popleft())
+                matched[idx_b] = True
+
+        # Pass 2: ONE unified order-independent iterative Dinic matcher for contained-substring + >=70% fuzzy edges
         rem_b = [k for k in range(n_br) if not matched[k]]
-        rem_s = [i for i in range(len(comp_slots)) if i not in used_idx]
+        rem_s = [i for i in range(len(comp_slots)) if i not in used_slots]
         if rem_b and rem_s:
-            adj_c: list[list[int]] = []
+            l_grouped: dict[tuple[str, frozenset[str]], list[int]] = defaultdict(list)
             for idx_b in rem_b:
-                sig = _brake_signature_tokens(raw_brakes[idx_b]["text"])
-                if len(sig) < 2:
-                    adj_c.append([])
-                else:
-                    adj_c.append(
-                        [
-                            r_pos
-                            for r_pos, s_i in enumerate(rem_s)
-                            if len(sig & comp_tok_slots[s_i]) / len(sig) >= 0.70
-                        ]
-                    )
-            for l_pos, ok_m in enumerate(_max_bipartite_match(adj_c, len(rem_s))):
-                if ok_m:
-                    matched[rem_b[l_pos]] = True
+                l_key = (raw_brakes[idx_b]["norm"].lower(), frozenset(_brake_signature_tokens(raw_brakes[idx_b]["text"])))
+                l_grouped[l_key].append(idx_b)
+            r_grouped: Counter[tuple[str, frozenset[str]]] = Counter()
+            for s_i in rem_s:
+                r_grouped[(comp_norm_slots[s_i], comp_tok_slots[s_i])] += 1
+
+            def _code_edge(kl: tuple[str, frozenset[str]], kr: tuple[str, frozenset[str]]) -> bool:
+                needle_l, sig_l = kl
+                cnorm_r, ctoks_r = kr
+                if _contains_bounded(needle_l, cnorm_r):
+                    return True
+                return len(sig_l) >= 2 and (len(sig_l & ctoks_r) / len(sig_l)) >= 0.70
+
+            for m_idx in _max_bipartite_match_grouped(list(l_grouped.items()), list(r_grouped.items()), _code_edge):
+                matched[m_idx] = True
     else:
         # Prose mode: preserve blank-line and list-item boundaries while allowing wrapped continuations,
-        # consume exact wrapped spans (longest first), then order-independent bipartite fuzzy match.
+        # consume exact wrapped spans (longest first), then iterative order-independent bipartite fuzzy match.
         _list_item_rx = re.compile(r"^\s*(?:[-*•+]|\d+[.)]|#+)\s+")
         para_parts: list[str] = []
         cur_para: list[str] = []
@@ -319,30 +498,27 @@ def audit_stop_brake_survival(
             if pos >= 0:
                 rem_flat = rem_flat[:pos] + "\x00" + rem_flat[pos + len(needle) :]
                 matched[idx_b] = True
-        rem_clauses: list[set[str]] = []
+        rem_clauses: list[frozenset[str]] = []
         for seg in rem_flat.split("\x00"):
             for clause in re.split(r"(?<=[.!?;])\s+", seg.strip()):
                 c_s = clause.strip()
                 if c_s:
-                    rem_clauses.append(_brake_signature_tokens(c_s))
+                    rem_clauses.append(frozenset(_brake_signature_tokens(c_s)))
         rem_bp = [k for k in range(n_br) if not matched[k]]
         if rem_bp and rem_clauses:
-            adj_p: list[list[int]] = []
+            lp_grouped: dict[frozenset[str], list[int]] = defaultdict(list)
             for idx_b in rem_bp:
-                sig = _brake_signature_tokens(raw_brakes[idx_b]["text"])
-                if len(sig) < 2:
-                    adj_p.append([])
-                else:
-                    adj_p.append(
-                        [
-                            c_i
-                            for c_i, cl_toks in enumerate(rem_clauses)
-                            if len(sig & cl_toks) / len(sig) >= 0.70
-                        ]
-                    )
-            for l_pos, ok_m in enumerate(_max_bipartite_match(adj_p, len(rem_clauses))):
-                if ok_m:
-                    matched[rem_bp[l_pos]] = True
+                sig = frozenset(_brake_signature_tokens(raw_brakes[idx_b]["text"]))
+                if len(sig) >= 2:
+                    lp_grouped[sig].append(idx_b)
+            rp_grouped: Counter[frozenset[str]] = Counter(rem_clauses)
+            if lp_grouped:
+                for m_idx in _max_bipartite_match_grouped(
+                    list(lp_grouped.items()),
+                    list(rp_grouped.items()),
+                    lambda sl, sr: (len(sl & sr) / len(sl)) >= 0.70,
+                ):
+                    matched[m_idx] = True
 
     survived: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []

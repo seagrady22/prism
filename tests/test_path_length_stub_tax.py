@@ -1590,3 +1590,160 @@ def test_r8_blind_stub_docstring_alignment_and_alt_mode_contracts(tmp_path: Path
         "paths": ["abc8.py"], "task": "needle", "mode": "vocoder", "budget_tokens": 128,
     })
     assert r8["ok"] is True and r8["excited_stub"] == 1 and r8["packet_tokens"] <= 128 and r8["truncated"] is False
+
+
+# ---------------------------------------------------------------------------
+# 13. Round-9 Regressions (M1..M9 Edge Cases)
+# ---------------------------------------------------------------------------
+
+def test_r9_m1_to_m5_audit_full_line_comments_floordiv_unified_dinic():
+    from prism.bio_primitives import audit_stop_brake_survival
+
+    # M1: multi-statement raw brake matches full compressed line before `;` splitting
+    r1 = audit_stop_brake_survival("assert enabled; assert ready\n", "assert enabled; assert ready\n", mode="code")
+    assert r1["raw_brakes"] == 1 and r1["survived_brakes"] == 1 and r1["watchdog_alert"] is False
+    r1c = audit_stop_brake_survival("assert enabled; assert ready\n", "assert enabled; assert ready; # ok\n", mode="code")
+    assert r1c["raw_brakes"] == 1 and r1c["survived_brakes"] == 1
+
+    # M2: commented-out brake after `;` is stripped and cannot match
+    r2 = audit_stop_brake_survival("assert ready\nassert enabled\n", "assert ready; # assert enabled\n", mode="code")
+    assert r2["raw_brakes"] == 2 and r2["survived_brakes"] == 1 and r2["watchdog_alert"] is True
+    r2c = audit_stop_brake_survival("assert ready\nassert x == 0\n", "assert ready; # assert x == 0\n", mode="code")
+    assert r2c["raw_brakes"] == 2 and r2c["survived_brakes"] == 1
+
+    # M3: Python floor-division `//` and `//=` do not hide later `;` statements, while C/JS `//` comments still strip
+    r3 = audit_stop_brake_survival("assert ready\nassert enabled\n", "n = count // 2; assert ready; assert enabled\n", mode="code")
+    assert r3["raw_brakes"] == 2 and r3["survived_brakes"] == 2 and r3["watchdog_alert"] is False
+    r3a = audit_stop_brake_survival("assert ready\nassert enabled\n", "n //= 2; assert ready; assert enabled\n", mode="code")
+    assert r3a["raw_brakes"] == 2 and r3a["survived_brakes"] == 2
+    r3b = audit_stop_brake_survival("assert ready\nassert enabled\n", "assert ready // assert enabled\n", mode="code")
+    assert r3b["raw_brakes"] == 2 and r3b["survived_brakes"] == 1
+
+    # M4: unified order-independent bipartite matching across contained-substring and fuzzy matches
+    r4 = audit_stop_brake_survival(
+        "assert ready\nassert ready and valid\n",
+        "assert ready and (valid)\nassert ready  # comment\n",
+        mode="code",
+    )
+    assert r4["raw_brakes"] == 2 and r4["survived_brakes"] == 2 and r4["watchdog_alert"] is False
+    r4b = audit_stop_brake_survival(
+        "assert ready\nassert ready and valid\n",
+        "assert ready and (valid)\nassert ready or False\n",
+        mode="code",
+    )
+    assert r4b["raw_brakes"] == 2 and r4b["survived_brakes"] == 2
+
+    # M5: iterative Dinic bipartite matcher handles 1,000+ repeated brakes without RecursionError
+    r5 = audit_stop_brake_survival("assert ready\n" * 1000, "assert (ready)\n" * 1000, mode="code")
+    assert r5["raw_brakes"] == 1000 and r5["survived_brakes"] == 1000 and r5["watchdog_alert"] is False
+    r5p = audit_stop_brake_survival("Never skip validation.\n" * 1000, "Never skip the validation!\n" * 1000, mode="prose")
+    assert r5p["raw_brakes"] == 1000 and r5p["survived_brakes"] == 1000 and r5p["watchdog_alert"] is False
+
+
+def test_r9_m6_to_m8_blind_method_docstring_inline_semi_and_bad_indent(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M6: class method with unindented docstring line (`Example`) reports docstring L5 dropped, real L7 survived
+    (tmp_path / "m6.py").write_text(
+        'class Box:\n    def needle(self):\n        """\nExample\n        assert False\n        """\n        assert False\n'
+        + "        x = 1\n" * 40 + "        return x\n",
+        encoding="utf-8",
+    )
+    for b in (128, 600):
+        r6 = srv.tool_prism_packet({
+            "paths": ["m6.py"], "task": "needle", "sidechain_key_ids": ["m6.py::Box.needle"],
+            "budget_tokens": b, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r6["ok"] is True
+        g6 = r6["stop_brake_gate"]
+        assert g6["raw_brakes"] == 2 and g6["survived_brakes"] == 1
+        assert [d["line"] for d in g6["dropped_brake_snippets"]] == [5]
+
+    # M6b: block-level docstring inside `if` matches blind_prime stripping 1-to-1 (L4 dropped, L6 survived)
+    (tmp_path / "m6b.py").write_text(
+        'def needle(x):\n    if x:\n        """\n        assert False\n        """\n        assert False\n'
+        + "    x += 1\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    for b in (128, 600):
+        r6b = srv.tool_prism_packet({
+            "paths": ["m6b.py"], "task": "needle", "sidechain_key_ids": ["m6b.py::needle"],
+            "budget_tokens": b, "passthrough_below_tokens": 0, "blind": True,
+        })
+        g6b = r6b["stop_brake_gate"]
+        assert g6b["raw_brakes"] == 2 and g6b["survived_brakes"] == 1
+        assert [d["line"] for d in g6b["dropped_brake_snippets"]] == [4]
+
+    # M7: single-line `"""doc"""; assert x is not None` retains executable brake in blind mode (1/1)
+    (tmp_path / "m7.py").write_text(
+        'def needle(x):\n    """doc"""; assert x is not None\n'
+        + "    x += 1\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    for b in (128, 600):
+        r7 = srv.tool_prism_packet({
+            "paths": ["m7.py"], "task": "needle", "sidechain_key_ids": ["m7.py::needle"],
+            "budget_tokens": b, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r7["ok"] is True
+        assert r7["stop_brake_gate"]["raw_brakes"] == 1 and r7["stop_brake_gate"]["survived_brakes"] == 1
+
+    # M8: malformed indentation in Python source never crashes blind line mapping with IndentationError
+    from prism.blind_prime import alpha_normalize_source
+    from prism.mcp_server import _map_blind_lines_to_raw, _stripped_blind_raw_lines
+
+    src_m8 = 'def needle(x):\n    """\n    assert False\n    """\n    assert x\n  return x\n' + "    x += 1\n" * 40
+    raw_m8 = src_m8.splitlines()
+    assert _stripped_blind_raw_lines(raw_m8, "m8.py") == {2, 3, 4}
+    bl_m8 = alpha_normalize_source(src_m8, path="m8.py", defined_names=("needle",)).blind_source.splitlines()
+    mp_m8 = _map_blind_lines_to_raw(raw_m8, bl_m8, path="m8.py", leaf="needle", fn_idx=0)
+    assert mp_m8[:4] == [1, 0, 5, 6]
+    (tmp_path / "m8.py").write_text(src_m8, encoding="utf-8")
+    for b in (128, 600):
+        r8 = srv.tool_prism_packet({
+            "paths": ["m8.py"], "task": "needle",
+            "sidechain_key_ids": ["m8.py::__file__"],
+            "budget_tokens": b, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r8["ok"] is True and "[MODEL:full]" in r8["packet"] and "assert v0" in r8["packet"]
+
+
+def test_r9_m9_alt_mode_min_budget_tokens_succeeds_on_first_retry(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M9a: vocoder oversized stub -> exact min_budget_tokens=214, first retry succeeds
+    (tmp_path / "abc.py").write_text(
+        "def needle(x='" + ("界" * 25) + ("a" * 500) + "'):\n    return x + 1\n",
+        encoding="utf-8",
+    )
+    rv1 = srv.tool_prism_packet({"paths": ["abc.py"], "task": "needle", "mode": "vocoder", "budget_tokens": 128})
+    assert rv1["ok"] is False and rv1["min_budget_tokens"] == 214
+    rv2 = srv.tool_prism_packet({"paths": ["abc.py"], "task": "needle", "mode": "vocoder", "budget_tokens": rv1["min_budget_tokens"]})
+    assert rv2["ok"] is True and rv2["packet_tokens"] <= rv1["min_budget_tokens"]
+
+    # M9b: mid_side blind empty-span refusal -> exact min_budget_tokens=112, first retry succeeds
+    (tmp_path / "a.py").write_text("import a\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("import b\n", encoding="utf-8")
+    rm1 = srv.tool_prism_skeleton({"paths": ["a.py", "b.py"], "task": "compare", "mode": "mid_side", "blind": True, "max_tokens": 80})
+    assert rm1["ok"] is False and rm1["min_budget_tokens"] == 112
+    rm2 = srv.tool_prism_skeleton({"paths": ["a.py", "b.py"], "task": "compare", "mode": "mid_side", "blind": True, "max_tokens": rm1["min_budget_tokens"]})
+    assert rm2["ok"] is True and rm2["packet_tokens"] <= rm1["min_budget_tokens"]
+
+    # M9c: ambisonic oversized stub refusal -> first retry at min_budget_tokens succeeds
+    (tmp_path / "amb_big.py").write_text(f"def needle{'x' * 135}(n):\n    return n\n", encoding="utf-8")
+    ra1 = srv.tool_prism_skeleton({"paths": ["amb_big.py"], "task": "needle", "mode": "ambisonic", "max_tokens": 94})
+    assert ra1["ok"] is False and ra1["min_budget_tokens"] > 94
+    ra2 = srv.tool_prism_skeleton({"paths": ["amb_big.py"], "task": "needle", "mode": "ambisonic", "max_tokens": ra1["min_budget_tokens"]})
+    assert ra2["ok"] is True and ra2["packet_tokens"] <= ra1["min_budget_tokens"]
+
+    # M9d: granular tight-budget refusal -> first retry at min_budget_tokens succeeds
+    repo_root = Path(__file__).resolve().parent.parent
+    srv_repo = PrismMCPServer(allowed_roots=[str(repo_root)])
+    rg1 = srv_repo.tool_prism_skeleton({
+        "paths": ["prism/skeleton.py"], "task": "estimate_tokens " + ("界" * 50), "mode": "granular", "max_tokens": 64,
+    })
+    assert rg1["ok"] is False and rg1["min_budget_tokens"] > 64
+    rg2 = srv_repo.tool_prism_skeleton({
+        "paths": ["prism/skeleton.py"], "task": "estimate_tokens " + ("界" * 50), "mode": "granular", "max_tokens": rg1["min_budget_tokens"],
+    })
+    assert rg2["ok"] is True and rg2["packet_tokens"] <= rg1["min_budget_tokens"]

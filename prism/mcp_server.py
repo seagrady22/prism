@@ -626,6 +626,7 @@ def _enforce_packet_mode_budget(
     voc_spans = out.pop("_voc_spans", None)
     block_spans = out.pop("_block_spans", None)
     placeholder_only = bool(out.pop("_placeholder_only", False))
+    min_req = int(out.pop("_min_required_tokens", 0) or 0)
     pkt = out.get("packet")
     if not isinstance(pkt, str):
         return out
@@ -633,19 +634,25 @@ def _enforce_packet_mode_budget(
     safe_files = [f"@F{i}" for i in range(len(raw_files))] if blind else raw_files
 
     def _framing_err(min_needed: int) -> dict[str, Any]:
+        req_tok = max(budget_tokens + 1, min_req if min_req > 0 else min_needed)
         return {
             "ok": False,
             "error": (
                 f"budget_tokens ({budget_tokens:,}) is too small to fit {out.get('mode', 'packet')} framing "
-                f"(need >= {min_needed:,} tokens). Increase budget_tokens or shorten task/paths."
+                f"(need >= {req_tok:,} tokens). Increase budget_tokens or shorten task/paths."
             ),
-            "min_budget_tokens": min_needed,
+            "min_budget_tokens": req_tok,
             "files": safe_files,
             "budget_tokens": budget_tokens,
         }
 
     cur_tok = estimate_tokens(pkt)
     mode_name = str(out.get("mode", ""))
+    orig_lines = split_source_lines(pkt)
+    if min_req <= 0 and mode_name == "granular" and grain_spans and grain_spans[0].get("body_idxs"):
+        g_end = grain_spans[0]["body_idxs"][0] + 1
+        if g_end <= len(orig_lines):
+            min_req = min(cur_tok, estimate_tokens("\n".join(orig_lines[:g_end]) + "\n... [clipped to budget]\n"))
     if placeholder_only:
         return _framing_err(max(budget_tokens + 1, cur_tok))
     if mode_name == "granular" and grain_spans is not None and int(out.get("grains_included") or 0) > 0:
@@ -654,7 +661,6 @@ def _enforce_packet_mode_budget(
     if cur_tok <= budget_tokens:
         out["packet_tokens"] = cur_tok
         return out
-    orig_lines = split_source_lines(pkt)
     if orig_lines and estimate_tokens(orig_lines[0] + "\n... [clipped to budget]\n") > budget_tokens:
         return _framing_err(max(budget_tokens + 1, cur_tok))
     clipped, kept_cnt, last_mid = _clip_lines_to_token_budget(orig_lines, budget_tokens)
@@ -857,44 +863,90 @@ def _scrub_blind_payload(
 _TaggedLine = tuple[str, str, str, int, bool]
 
 
-def _stripped_blind_raw_lines(raw_lines: Sequence[str], path: str) -> set[int]:
+def _stripped_blind_raw_lines(
+    raw_lines: Sequence[str],
+    path: str,
+    *,
+    full_source: str | None = None,
+    start_line: int = 1,
+) -> set[int]:
     """Return 1-based line numbers in ``raw_lines`` stripped by blind mode (docstrings & comment-only lines)."""
     stripped: set[int] = set()
     ext = Path(path).suffix.lower() if path else ""
     src = "\n".join(raw_lines)
     if ext in (".py", ".pyi", ".pyw"):
-        import ast
         import io
         import textwrap
         import tokenize
 
-        dedented = textwrap.dedent(src)
-        try:
-            tree = ast.parse(dedented)
-            for node in ast.walk(tree):
-                if not isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        def _py_tok_stripped(src_text: str) -> tuple[set[int], bool]:
+            try:
+                toks = list(tokenize.generate_tokens(io.StringIO(src_text).readline))
+            except (tokenize.TokenError, IndentationError, SyntaxError):
+                return set(), False
+            # Mirror blind_prime._alpha_normalize_python docstring token detection 1-to-1
+            doc_tok_idxs: set[int] = set()
+            prev_sig = tokenize.INDENT
+            prev_str = ""
+            n_t = len(toks)
+            idx_t = 0
+            while idx_t < n_t:
+                tk = toks[idx_t]
+                tt, ts = tk.type, tk.string
+                if tt in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENCODING):
+                    idx_t += 1
                     continue
-                body = getattr(node, "body", None)
-                if isinstance(body, list) and body:
-                    first = body[0]
-                    if (
-                        isinstance(first, ast.Expr)
-                        and isinstance(first.value, ast.Constant)
-                        and isinstance(first.value.value, str)
-                    ):
-                        s_l = getattr(first, "lineno", 0)
-                        e_l = getattr(first, "end_lineno", s_l) or s_l
-                        for ln_no in range(s_l, e_l + 1):
-                            stripped.add(ln_no)
-        except SyntaxError:
-            pass
-        try:
-            code_lns: set[int] = set()
+                at_doc = (prev_sig == tokenize.INDENT) or (prev_sig == tokenize.OP and prev_str == ":")
+                if at_doc and (tt == tokenize.STRING or (tt == tokenize.OP and ts == "(")):
+                    j = idx_t
+                    hits: list[int] = []
+                    paren_hits: list[int] = []
+                    pdepth = 0
+                    ok_doc = True
+                    while j < n_t:
+                        tj = toks[j]
+                        if tj.type in (tokenize.NL, tokenize.COMMENT):
+                            j += 1
+                            continue
+                        if tj.type == tokenize.STRING:
+                            hits.append(j)
+                            j += 1
+                            continue
+                        if tj.type == tokenize.OP and tj.string == "(":
+                            pdepth += 1
+                            paren_hits.append(j)
+                            j += 1
+                            continue
+                        if tj.type == tokenize.OP and tj.string == ")" and pdepth > 0:
+                            pdepth -= 1
+                            paren_hits.append(j)
+                            j += 1
+                            continue
+                        if pdepth == 0 and tj.type in (tokenize.NEWLINE, tokenize.ENDMARKER, tokenize.DEDENT):
+                            break
+                        ok_doc = False
+                        break
+                    if ok_doc and hits and pdepth == 0:
+                        doc_tok_idxs.update(hits)
+                        doc_tok_idxs.update(paren_hits)
+                        prev_sig = tokenize.STRING
+                        prev_str = ""
+                        idx_t = j
+                        continue
+                prev_sig = tt
+                prev_str = ts
+                idx_t += 1
+
+            doc_lns: set[int] = set()
             comment_lns: set[int] = set()
-            for tok in tokenize.generate_tokens(io.StringIO(dedented).readline):
-                tt = tok.type
+            exec_lns: set[int] = set()
+            for idx_k, tk in enumerate(toks):
+                tt = tk.type
                 if tt == tokenize.COMMENT:
-                    comment_lns.add(tok.start[0])
+                    comment_lns.add(tk.start[0])
+                elif idx_k in doc_tok_idxs:
+                    for ln_no in range(tk.start[0], tk.end[0] + 1):
+                        doc_lns.add(ln_no)
                 elif tt not in (
                     tokenize.NL,
                     tokenize.NEWLINE,
@@ -903,14 +955,44 @@ def _stripped_blind_raw_lines(raw_lines: Sequence[str], path: str) -> set[int]:
                     tokenize.ENDMARKER,
                     tokenize.ENCODING,
                 ):
-                    for ln_no in range(tok.start[0], tok.end[0] + 1):
-                        code_lns.add(ln_no)
-            stripped.update(comment_lns - code_lns)
-        except tokenize.TokenError:
-            for idx_l, rln in enumerate(raw_lines, start=1):
-                if rln.lstrip().startswith("#"):
-                    stripped.add(idx_l)
-        return stripped
+                    for ln_no in range(tk.start[0], tk.end[0] + 1):
+                        exec_lns.add(ln_no)
+            return (doc_lns | comment_lns) - exec_lns, True
+
+        loc_st, tok_ok = _py_tok_stripped(src)
+        if tok_ok:
+            return loc_st
+        loc_st_d, tok_ok_d = _py_tok_stripped(textwrap.dedent(src))
+        if tok_ok_d:
+            return loc_st_d
+        if full_source is not None:
+            file_st, tok_ok_f = _py_tok_stripped(full_source)
+            if tok_ok_f:
+                base_off = max(0, start_line - 1)
+                return {ln - base_off for ln in file_st if base_off < ln <= base_off + len(raw_lines)}
+        # Fallback matching blind_prime._alpha_normalize_generic(..., python_fallback=True)
+        _py_fb_rx = re.compile(
+            r"(?P<comment>#[^\n]*)"
+            r'|(?P<docstring>"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\')'
+            r"|(?P<string>[rRuUbBfF]{0,2}(?:\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'))"
+            r"|(?P<ws>\s+)"
+            r"|(?P<code>[^\s\"'#]+|[\"'#])"
+        )
+        fb_strip: set[int] = set()
+        fb_exec: set[int] = set()
+        cur_ln = 1
+        for m in _py_fb_rx.finditer(src):
+            txt_m = m.group(0)
+            n_nl = txt_m.count("\n")
+            kind = m.lastgroup
+            if kind in ("comment", "docstring"):
+                for ln_no in range(cur_ln, cur_ln + n_nl + 1):
+                    fb_strip.add(ln_no)
+            elif kind in ("string", "code"):
+                for ln_no in range(cur_ln, cur_ln + n_nl + 1):
+                    fb_exec.add(ln_no)
+            cur_ln += n_nl
+        return fb_strip - fb_exec
     in_block = False
     for idx_l, rln in enumerate(raw_lines, start=1):
         st = rln.strip()
@@ -935,11 +1017,13 @@ def _map_blind_lines_to_raw(
     path: str,
     leaf: str,
     fn_idx: int,
+    full_source: str | None = None,
+    start_line: int = 1,
 ) -> list[int]:
     """Map each alpha-normalized blind line back to its 1-based line number inside ``raw_lines``."""
     if not blind_lines:
         return []
-    stripped_lns = _stripped_blind_raw_lines(raw_lines, path)
+    stripped_lns = _stripped_blind_raw_lines(raw_lines, path, full_source=full_source, start_line=start_line)
     if len(blind_lines) == len(raw_lines):
         return [
             i + 1 if (bln.strip() and bln.strip() != '""' and (i + 1) not in stripped_lns) else 0
@@ -1038,7 +1122,15 @@ def _build_tagged_skeleton_lines(
                     "\n".join(raw_ev_lines), path=ev.path, defined_names=(leaf,), fn_start_index=fn_idx
                 )
                 blind_lns = split_source_lines(norm.blind_source) if norm.blind_source else ("",)
-                orig_lns = _map_blind_lines_to_raw(raw_ev_lines, blind_lns, path=ev.path, leaf=leaf, fn_idx=fn_idx)
+                orig_lns = _map_blind_lines_to_raw(
+                    raw_ev_lines,
+                    blind_lns,
+                    path=ev.path,
+                    leaf=leaf,
+                    fn_idx=fn_idx,
+                    full_source=sources_by_path.get(ev.path),
+                    start_line=ev.start_line,
+                )
                 tagged.append(("", "sep", ev.event_id, 0, False))
                 tagged.append((f"[{ev.band}:full] {loc}", "event_hdr", ev.event_id, 0, False))
                 for bln, oln in zip(blind_lns, orig_lns):
@@ -6192,7 +6284,13 @@ class PrismMCPServer:
                                 )
                                 _bl_lns = split_source_lines(_norm_b.blind_source) if _norm_b.blind_source else ()
                                 _bl_map = _map_blind_lines_to_raw(
-                                    _raw_ev_lns, _bl_lns, path=_ev.path, leaf=_leaf_b, fn_idx=0
+                                    _raw_ev_lns,
+                                    _bl_lns,
+                                    path=_ev.path,
+                                    leaf=_leaf_b,
+                                    fn_idx=0,
+                                    full_source=skel_sources.get(_ev.path),
+                                    start_line=_ev.start_line,
                                 )
                                 _bl_by_ln = {oln: bln for bln, oln in zip(_bl_lns, _bl_map) if oln > 0}
                                 for _b in _brakes:
