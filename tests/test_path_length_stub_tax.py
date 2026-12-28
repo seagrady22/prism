@@ -7,7 +7,15 @@ from pathlib import Path
 import pytest
 
 from prism.bands import BandCompressorSpec
-from prism.mcp_server import PrismMCPServer, _demote_compressed_to_budget
+from prism.dsp_fx import (
+    apply_anti_alias_oversample,
+    apply_cross_adaptive_unmask,
+    apply_lookahead_soft_knee,
+    apply_split_band_deesser,
+    compute_frame_stats,
+    compute_token_ledger,
+)
+from prism.mcp_server import PrismMCPServer, _demote_compressed_to_budget, _rebuild_compressed
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -16,12 +24,15 @@ from prism.skeleton import (
     amortized_event_tokens,
     compress_skeleton,
     estimate_tokens,
+    event_mode_tokens,
     extract_skeleton,
+    header_tokens_by_band,
     hydrate_spans,
     main as skeleton_cli_main,
     render_skeleton,
 )
 from prism.skeleton_types import SkeletonEvent
+from prism.synth import apply_reverb_halo, phaser_order_events
 
 
 # ---------------------------------------------------------------------------
@@ -326,3 +337,369 @@ def test_live_vol064_archaeopteryx_path_length_invariance_if_mounted():
     # Winner invariance: .wikitext beats .md across ALL 3 path depths (never flips!)
     for label in ("basename", "relpath", "abspath"):
         assert results["wikitext"][label] < results["md"][label], f"Winner flipped at {label}: {results}"
+
+
+# ---------------------------------------------------------------------------
+# 6. Round-2 Regressions (H1, H2a/H2b, M1-M9)
+# ---------------------------------------------------------------------------
+
+def test_h1_deep_path_packet_and_deesser_zero_spurious_gating(tmp_path: Path):
+    src20 = "".join(f"def fn{i}(): return {i}\n" for i in range(20))
+    short_f = tmp_path / "a.py"
+    deep_rel = ("d/" * 50) + "a.py"
+    deep_f = tmp_path / deep_rel
+    deep_f.parent.mkdir(parents=True)
+    short_f.write_text(src20, encoding="utf-8")
+    deep_f.write_text(src20, encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    pkt_s = srv.tool_prism_packet({
+        "paths": ["a.py"], "budget_tokens": 1000, "task": "unrelated",
+        "passthrough_below_tokens": 0, "focus_top_k": 0,
+    })
+    pkt_d = srv.tool_prism_packet({
+        "paths": [deep_rel], "budget_tokens": 1000, "task": "unrelated",
+        "passthrough_below_tokens": 0, "focus_top_k": 0,
+    })
+    assert pkt_s["ok"] is True and pkt_d["ok"] is True
+    assert pkt_s["frame_stats"]["gated_count"] == 0
+    assert pkt_d["frame_stats"]["gated_count"] == 0
+    assert pkt_s["included_events"] == pkt_d["included_events"] == 20
+    # FrameStats and zero-sum Token Ledger include amortized ## path header tokens consistently
+    hdr_delta = _file_header_tokens(deep_rel) - _file_header_tokens("a.py")
+    assert 0 <= pkt_d["frame_stats"]["compressed_tokens"] - pkt_s["frame_stats"]["compressed_tokens"] <= hdr_delta
+    assert pkt_d["frame_stats"]["compressed_tokens"] == pkt_d["token_ledger"]["accounted_tokens"]
+    assert pkt_s["frame_stats"]["compressed_tokens"] == pkt_s["token_ledger"]["accounted_tokens"]
+    assert pkt_d["token_ledger"]["balanced"] is True
+    assert pkt_d["token_ledger"]["sum_signed_tokens"] == 0
+    hdr_rows = [e for e in pkt_d["token_ledger"]["entries"] if e["account"] == "headers"]
+    assert hdr_rows == [{"account": "headers", "signed_tokens": -_file_header_tokens(deep_rel)}]
+
+    # Default compute_token_ledger without header_tokens stays 6-entry backward compatible
+    legacy_led = compute_token_ledger(100, full_tokens=20, stub_tokens=10, addr_tokens=5)
+    assert all(e["account"] != "headers" for e in legacy_led["entries"])
+    assert legacy_led["balanced"] is True
+
+
+def test_h2a_skeleton_hard_utf8_budget_and_passthrough_newline(tmp_path: Path):
+    cjk_f = tmp_path / "cjk.py"
+    cjk_f.write_text('def foo():\n    return "' + ("界" * 80) + '"\n', encoding="utf-8")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # Pin foo as sidechain key so it stays full and hits the UTF-8 emergency clip at max_tokens=64
+    sk = srv.tool_prism_skeleton({
+        "paths": ["cjk.py"], "max_tokens": 64, "passthrough_below_tokens": 0,
+        "sidechain_key_ids": ["cjk.py::foo"],
+    })
+    assert sk["ok"] is True
+    assert sk["truncated"] is True
+    assert sk["skeleton_tokens"] <= 64
+    assert estimate_tokens(sk["skeleton"]) == sk["skeleton_tokens"] <= 64
+
+    # Single giant CJK line with no line breaks clips on clean UTF-8 boundary <= 64 tok
+    one_ln = tmp_path / "one_cjk.py"
+    one_ln.write_text('X = "' + ("界" * 120) + '"\n', encoding="utf-8")
+    sk1 = srv.tool_prism_skeleton({
+        "paths": ["one_cjk.py"], "max_tokens": 64, "passthrough_below_tokens": 0,
+        "sidechain_key_ids": ["one_cjk.py::X"],
+    })
+    assert sk1["ok"] is True and sk1["truncated"] is True
+    assert sk1["skeleton_tokens"] <= 64 and estimate_tokens(sk1["skeleton"]) <= 64
+
+    # Passthrough trailing newline boundary (258B block + '\n' = 259B = 65 tok > 64) never overflows
+    for n in range(130, 210):
+        pf = tmp_path / f"pt_{n}.py"
+        pf.write_text('x = "' + ("a" * n) + '"\n', encoding="utf-8")
+        res = srv.tool_prism_skeleton({"paths": [f"pt_{n}.py"], "max_tokens": 64, "passthrough_below_tokens": 1000})
+        assert res["ok"] is True
+        assert res["skeleton_tokens"] <= 64 and estimate_tokens(res["skeleton"]) <= 64
+
+
+def test_h2b_packet_hard_utf8_budget_pinned_long_task_and_deep_path(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # Case 1: min_check passes <= 128, pinned body pushes past 128 -> clips cleanly to <= 128
+    pin_f = tmp_path / "s.py"
+    pin_f.write_text("def a():\n" + "    x = 1\n" * 20 + "    return x\n", encoding="utf-8")
+    r_clip = srv.tool_prism_packet({
+        "paths": ["s.py"], "task": "a " + ("z" * 100),
+        "sidechain_key_ids": ["s.py::a"], "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert r_clip["ok"] is True
+    assert r_clip["truncated"] is True
+    assert r_clip["packet_tokens"] == estimate_tokens(r_clip["packet"]) <= 128
+
+    # Case 2: pinned key + 185-char task AND deep path at budget_tokens=128 NEVER silently exceed 128
+    r_long = srv.tool_prism_packet({
+        "paths": ["s.py"], "task": "z" * 185,
+        "sidechain_key_ids": ["s.py::a"], "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    if r_long["ok"]:
+        assert r_long["packet_tokens"] == estimate_tokens(r_long["packet"]) <= 128
+    else:
+        assert r_long["min_budget_tokens"] > 128
+
+    deep_rel = ("d/" * 50) + "a.py"
+    deep_f = tmp_path / deep_rel
+    deep_f.parent.mkdir(parents=True)
+    deep_f.write_text("def fn0(): return 0\n", encoding="utf-8")
+    r_deep = srv.tool_prism_packet({
+        "paths": [deep_rel], "task": "fn0", "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    if r_deep["ok"]:
+        assert r_deep["packet_tokens"] == estimate_tokens(r_deep["packet"]) <= 128
+    else:
+        assert r_deep["min_budget_tokens"] > 128
+
+    # Case 3: unparsed file whose header + footer alone exceed budget_tokens=128 -> clean budget error
+    huge_bin_rel = ("very_long_segment/" * 15) + "blob.bin"
+    huge_bin = tmp_path / huge_bin_rel
+    huge_bin.parent.mkdir(parents=True)
+    huge_bin.write_text("opaque data\n", encoding="utf-8")
+    r_hdr = srv.tool_prism_packet({
+        "paths": [huge_bin_rel], "task": "t" * 180, "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert r_hdr["ok"] is False and r_hdr["min_budget_tokens"] > 128
+
+
+def test_m1_m8_amortized_full_ceil_and_synthetic_ordering_and_prefilter():
+    # M1: def a(x:int):pass -> amortized full=11 > stub=10, never falsely triggers full_cheaper_than_stub
+    evs = extract_skeleton("def a(x:int):pass\n", "a.py")
+    assert amortized_event_tokens(evs[0], "full") == 11
+    assert amortized_event_tokens(evs[0], "stub") == 10
+    pad = SkeletonEvent("a.py::pad", "a.py", 2, 10, "const", "MODEL", "X = 1", 20, 12, 8, 0.0, 0.5, 25)
+    comp = compress_skeleton([evs[0], pad], rack={"MODEL": BandCompressorSpec(20, 8, 20)}, amortize_paths=True)
+    assert comp.events[0].mode == "stub"
+    assert comp.events[0].reason == "multiband_limit"
+
+    # M8a: synthetic full < stub ordering never inverts under deep path
+    p_long = ("d/" * 30) + "m.py"
+    syn = SkeletonEvent(
+        event_id=f"{p_long}::f", path=p_long, start_line=1, end_line=1, kind="func", band="MODEL",
+        signature="def f():", raw_tokens=20, stub_tokens=51, addr_tokens=40,
+        novelty_crest=0.5, section_progress=0.0, full_tokens=50,
+    )
+    assert amortized_event_tokens(syn, "full") < amortized_event_tokens(syn, "stub")
+
+    # M8b: synthetic stub_tokens=900 does not poison _fits prefilter on valid <= 65 candidate
+    src = "def alpha():\n" + "    x = 1\n" * 20 + "    return x\n\ndef beta():\n    return 2\n"
+    evs2 = extract_skeleton(src, "m8.py")
+    bad_stub = SkeletonEvent(
+        event_id=evs2[1].event_id, path="m8.py", start_line=evs2[1].start_line, end_line=evs2[1].end_line,
+        kind="func", band="MODEL", signature=evs2[1].signature,
+        raw_tokens=evs2[1].raw_tokens, stub_tokens=900, addr_tokens=evs2[1].addr_tokens,
+        novelty_crest=0.5, section_progress=0.5, full_tokens=evs2[1].full_tokens,
+    )
+    comp_syn = CompressedSkeleton(
+        events=(
+            CompressedEvent(evs2[0], "full", evs2[0].full_tokens, "multiband_fit"),
+            CompressedEvent(bad_stub, "stub", 900, "multiband_limit"),
+        ),
+        raw_total_tokens=evs2[0].raw_tokens + bad_stub.raw_tokens,
+        compressed_total_tokens=evs2[0].full_tokens + 900,
+        compression_ratio=1.0, per_band_raw={}, per_band_compressed={}, sidechain_active=False,
+    )
+    dem, om, trunc = _demote_compressed_to_budget(comp_syn, {"m8.py": src}, max_tokens=65)
+    assert not om and not trunc and len(dem.events) == 2
+    assert estimate_tokens(render_skeleton(dem, {"m8.py": src})) <= 65
+
+
+def test_m2_m3_contiguous_run_headers_and_noop_rebuild_identity():
+    # M2: interleaved [a[0], b[0], a[1]] emits 3 headers -> charges 3 headers
+    ea = extract_skeleton("def a1(): return 1\ndef a2(): return 2\n", "pkg/a.py")
+    eb = extract_skeleton("def b1(): return 1\n", "pkg/b.py")
+    inter = [ea[0], eb[0], ea[1]]
+    hdrs = header_tokens_by_band(inter, amortize_paths=True)
+    expected_hdr = 2 * _file_header_tokens("pkg/a.py") + _file_header_tokens("pkg/b.py")
+    assert sum(hdrs.values()) == expected_hdr
+    ci = compress_skeleton(inter, amortize_paths=True)
+    assert ci.compressed_total_tokens == expected_hdr + sum(ce.tokens_used for ce in ci.events)
+    rend = render_skeleton(ci, {"pkg/a.py": "def a1(): return 1\ndef a2(): return 2\n", "pkg/b.py": "def b1(): return 1\n"})
+    assert rend.count("## pkg/a.py") == 2 and rend.count("## pkg/b.py") == 1
+
+    # M3: no-op _rebuild_compressed preserves per_band_compressed identically even across bands
+    e_m = SkeletonEvent("p/a.py::m", "p/a.py", 1, 2, "func", "MODEL", "def m():", 5, 10, 6, 0.1, 0.0, 12, frozenset({"m"}))
+    e_c = SkeletonEvent("p/a.py::c", "p/a.py", 3, 4, "func", "CONTRACT", "def c():", 5, 10, 6, 0.9, 0.5, 12, frozenset({"c"}))
+    c3 = compress_skeleton([e_m, e_c], sidechain_key_ids=("p/a.py::c",), amortize_paths=True)
+    r3 = _rebuild_compressed(c3, c3.events, amortize_paths=True)
+    assert c3.per_band_compressed == r3.per_band_compressed
+    assert c3.compressed_total_tokens == r3.compressed_total_tokens
+
+
+def test_m4_demote_explicit_and_inferred_accounting_mode():
+    deep_p = ("d/" * 25) + "mod.py"
+    src = "".join(f"def fn_{i}(x):\n    return x + {i}\n" for i in range(12))
+    evs = extract_skeleton(src, deep_p)
+
+    # Legacy flat compress_skeleton(evs) stays flat on both large AND tight budgets when amortize_paths=None
+    flat_c = compress_skeleton(evs, amortize_paths=False)
+    for budget in (500, 80):
+        dem_flat, _, _ = _demote_compressed_to_budget(flat_c, {deep_p: src}, max_tokens=budget)
+        assert dem_flat.compressed_total_tokens == sum(ce.tokens_used for ce in dem_flat.events)
+        assert all(ce.tokens_used == event_mode_tokens(ce.event, ce.mode, amortize_paths=False) for ce in dem_flat.events)
+
+    # Amortized comp passed with blind=True stays amortized (never mixes conventions)
+    amort_c = compress_skeleton(evs, amortize_paths=True)
+    dem_ab, _, _ = _demote_compressed_to_budget(amort_c, {deep_p: src}, max_tokens=70, blind=True)
+    expected_hdr = sum(header_tokens_by_band(dem_ab.events, amortize_paths=True).values())
+    assert dem_ab.compressed_total_tokens == expected_hdr + sum(ce.tokens_used for ce in dem_ab.events)
+    assert all(ce.tokens_used == amortized_event_tokens(ce.event, ce.mode) for ce in dem_ab.events)
+
+    # Explicit amortize_paths=True overrides flat input cleanly when demoting
+    dem_exp, _, _ = _demote_compressed_to_budget(flat_c, {deep_p: src}, max_tokens=80, amortize_paths=True)
+    exp_hdr = sum(header_tokens_by_band(dem_exp.events, amortize_paths=True).values())
+    assert dem_exp.compressed_total_tokens == exp_hdr + sum(ce.tokens_used for ce in dem_exp.events)
+    assert all(ce.tokens_used == amortized_event_tokens(ce.event, ce.mode) for ce in dem_exp.events)
+
+
+def test_m5_demote_pass1a_non_inflation_with_pi_and_call_edges():
+    src = (
+        "def aaa(): return 1\n"
+        "def long_callee_alpha_name():\n    x = 1\n    y = 2\n    return x + y\n"
+        "def long_callee_beta_name():\n    x = 3\n    y = 4\n    return x + y\n"
+        "def long_callee_gamma_name():\n    x = 5\n    y = 6\n    return x + y\n"
+    )
+    evs = extract_skeleton(src, "p.py")
+    full_c = _rebuild_compressed(
+        compress_skeleton(evs, amortize_paths=True),
+        [CompressedEvent(e, "full", amortized_event_tokens(e, "full"), "multiband_fit") for e in evs],
+        amortize_paths=True,
+    )
+    edges = {"p.py::aaa": ("p.py::long_callee_alpha_name", "p.py::long_callee_beta_name", "p.py::long_callee_gamma_name")}
+    target_c = _rebuild_compressed(
+        full_c,
+        [full_c.events[0], *(CompressedEvent(e, "stub", amortized_event_tokens(e, "stub"), "multiband_fit") for e in evs[1:])],
+        amortize_paths=True,
+    )
+    target_tok = estimate_tokens(render_skeleton(target_c, {"p.py": src}, call_edges=edges, position_independent=True))
+    dem, om, _ = _demote_compressed_to_budget(
+        full_c, {"p.py": src}, max_tokens=target_tok + 2, call_edges=edges, position_independent=True, amortize_paths=True
+    )
+    aaa_ce = next(ce for ce in dem.events if ce.event.event_id == "p.py::aaa")
+    assert aaa_ce.mode == "full" and not om
+
+
+def test_m6_reverb_halo_dsp_fx_and_phaser_amortized_parity():
+    src = "def root():\n    return leaf()\n\ndef leaf():\n    return 1\n"
+    short_p = "r.py"
+    deep_p = ("d/" * 40) + "r.py"
+    for p in (short_p, deep_p):
+        evs = extract_skeleton(src, p)
+        base = compress_skeleton(evs, sidechain_key_ids=(evs[0].event_id,), amortize_paths=True)
+        seeded = _rebuild_compressed(
+            base,
+            [base.events[0], CompressedEvent(evs[1], "addr", amortized_event_tokens(evs[1], "addr"), "sidechain_ducked")],
+            amortize_paths=True,
+        )
+        out, meta = apply_reverb_halo(
+            seeded, evs, {p: src}, seed_ids=[evs[0].event_id], max_added_tokens=8, amortize_paths=True
+        )
+        assert meta["promoted_hop1"] == 1
+        assert out.events[1].mode == "stub"
+        assert out.compressed_total_tokens == _file_header_tokens(p) + sum(ce.tokens_used for ce in out.events)
+        fstats = compute_frame_stats(out, {p: src}, amortize_paths=True)
+        assert fstats["compressed_tokens"] == out.compressed_total_tokens
+
+    # Phaser reorder recomputes contiguous-run headers accurately when amortize_paths=True
+    sa = "def k(): return 1\ndef a(): return 2\n"
+    sb = "def b(): return 3\n"
+    ea = extract_skeleton(sa, "x/a.py")
+    eb = extract_skeleton(sb, "x/b.py")
+    mixed = _rebuild_compressed(
+        compress_skeleton(ea + eb, amortize_paths=True),
+        [
+            CompressedEvent(ea[0], "addr", amortized_event_tokens(ea[0], "addr"), "multiband_limit"),
+            CompressedEvent(eb[0], "stub", amortized_event_tokens(eb[0], "stub"), "task"),
+            CompressedEvent(ea[1], "full", amortized_event_tokens(ea[1], "full"), "sidechain_key"),
+        ],
+        amortize_paths=True,
+    )
+    phased = phaser_order_events(mixed, amortize_paths=True)
+    exp_ph_hdr = sum(header_tokens_by_band(phased.events, amortize_paths=True).values())
+    assert phased.compressed_total_tokens == exp_ph_hdr + sum(ce.tokens_used for ce in phased.events)
+
+    # Split-band deesser, unmask, soft-knee, anti-alias all keep amortized header accounting
+    src_multi_a = "".join(f"CONST_{i} = {i}\n" for i in range(6)) + "def work_a(x):\n    if x < 0:\n        raise ValueError()\n    if x == 0:\n        return 0\n    return x * 2\n"
+    src_multi_b = "".join(f"def helper_b_{i}(x):\n    return x + {i}\n" for i in range(10))
+    pa = ("deep/" * 20) + "a.py"
+    pb = ("deep/" * 20) + "b.py"
+    evs_ab = extract_skeleton(src_multi_a, pa) + extract_skeleton(src_multi_b, pb)
+    c_ab = compress_skeleton(evs_ab, amortize_paths=True)
+    c_de, _, _ = apply_split_band_deesser(c_ab, 200, task="work_a", amortize_paths=True)
+    assert c_de.compressed_total_tokens == sum(header_tokens_by_band(c_de.events, amortize_paths=True).values()) + sum(ce.tokens_used for ce in c_de.events)
+    c_sk, _ = apply_lookahead_soft_knee(c_de, 180, task="work_a", amortize_paths=True)
+    assert c_sk.compressed_total_tokens == sum(header_tokens_by_band(c_sk.events, amortize_paths=True).values()) + sum(ce.tokens_used for ce in c_sk.events)
+    c_un, _ = apply_cross_adaptive_unmask(c_sk, anchor_path=pa, task="work_a", collision_floor_tokens=20, amortize_paths=True)
+    assert c_un.compressed_total_tokens == sum(header_tokens_by_band(c_un.events, amortize_paths=True).values()) + sum(ce.tokens_used for ce in c_un.events)
+    c_aa, _ = apply_anti_alias_oversample(c_un, {pa: src_multi_a, pb: src_multi_b}, task="work_a", headroom_tokens=100, amortize_paths=True)
+    assert c_aa.compressed_total_tokens == sum(header_tokens_by_band(c_aa.events, amortize_paths=True).values()) + sum(ce.tokens_used for ce in c_aa.events)
+
+
+def test_m7_min_check_byte_ranking_and_position_independent(tmp_path: Path):
+    paths = []
+    for k in range(5):
+        f = tmp_path / f"f{k}.py"
+        f.write_text(
+            ("\n" * 1200)
+            + f"def a{k}():\n    return {k}\n\n"
+            + f"def a{k}_x():\n    return {k}\n",
+            encoding="utf-8",
+        )
+        paths.append(f"f{k}.py")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    r_no = srv.tool_prism_packet({
+        "paths": paths, "task": "t", "budget_tokens": 128,
+        "passthrough_below_tokens": 0, "position_independent": False,
+    })
+    r_pi = srv.tool_prism_packet({
+        "paths": paths, "task": "t", "budget_tokens": 128,
+        "passthrough_below_tokens": 0, "position_independent": True,
+    })
+    assert r_no["ok"] is False and r_no["min_budget_tokens"] > 128
+    assert r_pi["ok"] is True and r_pi["packet_tokens"] <= 128
+
+
+def test_m9_demote_collapse_gaps_orphan_header_and_interleaved_drop():
+    pa = ("alpha_dir/" * 12) + "a.py"
+    pb = ("beta_dir/" * 12) + "b.py"
+    sa = "def keep_a():\n    return 1\n"
+    sb = "".join(f"def drop_b_{i}():\n    return {i}\n" for i in range(6))
+    ea = extract_skeleton(sa, pa)
+    eb = extract_skeleton(sb, pb)
+    c9 = compress_skeleton(ea + eb, sidechain_key_ids=(ea[0].event_id,), amortize_paths=True)
+    rend_orphan = render_skeleton(
+        _rebuild_compressed(c9, [c9.events[0]], amortize_paths=True),
+        {pa: sa, pb: sb},
+        collapse_gaps=True,
+        all_events_by_path={pa: ea, pb: eb},
+    )
+    assert f"## {pb}" in rend_orphan
+    orphan_tok = estimate_tokens(rend_orphan)
+    full_tok = estimate_tokens(
+        render_skeleton(c9, {pa: sa, pb: sb}, collapse_gaps=True, all_events_by_path={pa: ea, pb: eb})
+    )
+    assert full_tok > orphan_tok
+    dem, om, trunc = _demote_compressed_to_budget(
+        c9, {pa: sa, pb: sb}, max_tokens=orphan_tok + 1,
+        collapse_gaps=True, all_events_by_path={pa: ea, pb: eb}, amortize_paths=True,
+    )
+    assert trunc is True and all(e.event_id in om for e in eb)
+    actual = estimate_tokens(
+        render_skeleton(dem, {pa: sa, pb: sb}, collapse_gaps=True, all_events_by_path={pa: ea, pb: eb})
+    )
+    assert actual <= orphan_tok + 1
+
+    # Interleaved [a[0], b[0], a[1]] dropping b[0] merges the two a runs -> only 1 ## a header
+    sa2 = "def a1():\n    return 1\n\ndef a2():\n    return 2\n"
+    ea2 = extract_skeleton(sa2, pa)
+    sb1 = "def drop_b():\n    return 2\n"
+    eb1 = extract_skeleton(sb1, pb)
+    inter_c = compress_skeleton([ea2[0], eb1[0], ea2[1]], sidechain_key_ids=(ea2[0].event_id, ea2[1].event_id), amortize_paths=True)
+    rend_merged = render_skeleton(
+        _rebuild_compressed(inter_c, [inter_c.events[0], inter_c.events[2]], amortize_paths=True),
+        {pa: sa2, pb: sb1},
+    )
+    assert rend_merged.count(f"## {pa}") == 1 and f"## {pb}" not in rend_merged
+    dem_i, om_i, trunc_i = _demote_compressed_to_budget(
+        inter_c, {pa: sa2, pb: sb1}, max_tokens=estimate_tokens(rend_merged) + 2, amortize_paths=True,
+    )
+    assert trunc_i is True and eb1[0].event_id in om_i
+    assert dem_i.compressed_total_tokens == _file_header_tokens(pa) + sum(ce.tokens_used for ce in dem_i.events)

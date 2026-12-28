@@ -32,7 +32,9 @@ from prism.skeleton import (
     SkeletonEvent,
     _terms,
     estimate_tokens,
+    event_mode_tokens,
     extract_call_edges,
+    header_tokens_by_band,
 )
 
 __all__ = [
@@ -434,6 +436,7 @@ def apply_reverb_halo(
     max_added_tokens: int | None = None,
     duck_gain: float = 1.0,
     call_edges: Mapping[str, Sequence[str]] | None = None,
+    amortize_paths: bool = False,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
     """Convolve seed symbols with a decaying 2-hop call-graph reverb halo (1-hop [stub], 2-hop [addr]).
 
@@ -483,13 +486,19 @@ def apply_reverb_halo(
             )
         )
     ]
-    hop1_cands.sort(key=lambda i: (-items[i].event.novelty_crest, items[i].event.stub_tokens))
+    hop1_cands.sort(
+        key=lambda i: (
+            -items[i].event.novelty_crest,
+            event_mode_tokens(items[i].event, "stub", amortize_paths=amortize_paths),
+        )
+    )
     for i in hop1_cands:
         ce = items[i]
-        delta = max(0, ce.event.stub_tokens - ce.tokens_used)
+        stub_t = event_mode_tokens(ce.event, "stub", amortize_paths=amortize_paths)
+        delta = max(0, stub_t - ce.tokens_used)
         if eff_max_added is not None and (added_tok + delta) > eff_max_added:
             continue
-        items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, "reverb_1hop")
+        items[i] = CompressedEvent(ce.event, "stub", stub_t, "reverb_1hop")
         added_tok += delta
         promoted_hop1 += 1
         changed = True
@@ -498,7 +507,8 @@ def apply_reverb_halo(
     for i, ce in enumerate(items):
         eid = ce.event.event_id
         if eid in hop2 and ce.mode == "addr" and ce.reason not in _blocked_reverb:
-            items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "reverb_2hop")
+            addr_t = event_mode_tokens(ce.event, "addr", amortize_paths=amortize_paths)
+            items[i] = CompressedEvent(ce.event, "addr", addr_t, "reverb_2hop")
             changed = True
 
     meta = {
@@ -512,7 +522,7 @@ def apply_reverb_halo(
         return comp, meta
 
     raw_by_b: dict[str, int] = {}
-    comp_by_b: dict[str, int] = {}
+    comp_by_b = header_tokens_by_band(items, amortize_paths=amortize_paths)
     for ce in items:
         raw_by_b[ce.event.band] = raw_by_b.get(ce.event.band, 0) + ce.event.raw_tokens
         comp_by_b[ce.event.band] = comp_by_b.get(ce.event.band, 0) + ce.tokens_used
@@ -536,6 +546,7 @@ def phaser_order_events(
     anchor_path: str = "",
     fused_files: Sequence[str] = (),
     call_edges: Mapping[str, Sequence[str]] | None = None,
+    amortize_paths: bool = False,
 ) -> CompressedSkeleton:
     """All-pass Phaser: reorder events into causal attention phase at zero token cost.
 
@@ -598,6 +609,20 @@ def phaser_order_events(
         ordered = tuple(regrouped)
     if ordered == comp.events:
         return comp
+    if amortize_paths:
+        comp_by_b = header_tokens_by_band(ordered, amortize_paths=True)
+        for ce in ordered:
+            comp_by_b[ce.event.band] = comp_by_b.get(ce.event.band, 0) + ce.tokens_used
+        comp_tot = sum(comp_by_b.values())
+        return CompressedSkeleton(
+            events=ordered,
+            raw_total_tokens=comp.raw_total_tokens,
+            compressed_total_tokens=comp_tot,
+            compression_ratio=round(comp.raw_total_tokens / max(1, comp_tot), 2),
+            per_band_raw=comp.per_band_raw,
+            per_band_compressed=comp_by_b,
+            sidechain_active=comp.sidechain_active,
+        )
     return CompressedSkeleton(
         events=ordered,
         raw_total_tokens=comp.raw_total_tokens,

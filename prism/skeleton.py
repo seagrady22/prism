@@ -2339,23 +2339,61 @@ def amortized_event_tokens(ev: SkeletonEvent, mode: str) -> int:
     """Rendered token cost of ``ev`` in ``mode`` without repeating ``ev.path`` per event."""
     if mode not in ("addr", "stub", "full"):
         raise ValueError(f"unknown mode: {mode!r}")
+    orig = {"full": ev.full_tokens, "stub": ev.stub_tokens, "addr": ev.addr_tokens}[mode]
     cid = _compact_event_id(ev)
     if cid == ev.event_id:
-        return {"full": ev.full_tokens, "stub": ev.stub_tokens, "addr": ev.addr_tokens}[mode]
-    full_h = f"[{ev.band}:{mode}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})"
-    comp_h = f"[{ev.band}:{mode}] {cid} (L{ev.start_line}-L{ev.end_line})"
-    if mode == "stub" and ev.signature:
-        full_h = f"{full_h}: {ev.signature}"
-        comp_h = f"{comp_h}: {ev.signature}"
-    if mode in ("addr", "stub"):
-        full_t, comp_t = estimate_tokens(full_h), estimate_tokens(comp_h)
-        orig = ev.addr_tokens if mode == "addr" else ev.stub_tokens
-        return comp_t if orig == full_t else max(1, orig - max(0, full_t - comp_t))
-    full_b = len(full_h) if full_h.isascii() else len(full_h.encode("utf-8", "replace"))
-    comp_b = len(comp_h) if comp_h.isascii() else len(comp_h.encode("utf-8", "replace"))
-    if abs(ev.full_tokens - max(1, round((2 + full_b) / 4.0) + ev.raw_tokens)) <= 2:
-        return min(ev.full_tokens, max(1, round((2 + comp_b) / 4.0) + ev.raw_tokens))
-    return max(1, ev.full_tokens - max(0, estimate_tokens(full_h) - estimate_tokens(comp_h)))
+        return orig
+    af = f"[{ev.band}:addr] {ev.event_id} (L{ev.start_line}-L{ev.end_line})"
+    ac = f"[{ev.band}:addr] {cid} (L{ev.start_line}-L{ev.end_line})"
+    sig_s = f": {ev.signature}" if ev.signature else ""
+    sf = f"[{ev.band}:stub] {ev.event_id} (L{ev.start_line}-L{ev.end_line}){sig_s}"
+    sc = f"[{ev.band}:stub] {cid} (L{ev.start_line}-L{ev.end_line}){sig_s}"
+    ff = f"[{ev.band}:full] {ev.event_id} (L{ev.start_line}-L{ev.end_line})"
+    fc = f"[{ev.band}:full] {cid} (L{ev.start_line}-L{ev.end_line})"
+    af_t, ac_t = estimate_tokens(af), estimate_tokens(ac)
+    sf_t, sc_t = estimate_tokens(sf), estimate_tokens(sc)
+    fb = len(ff) if ff.isascii() else len(ff.encode("utf-8", "replace"))
+    cb = len(fc) if fc.isascii() else len(fc.encode("utf-8", "replace"))
+    if (
+        ev.addr_tokens == af_t
+        and ev.stub_tokens == sf_t
+        and abs(ev.full_tokens - max(1, round((2 + fb) / 4.0) + ev.raw_tokens)) <= 1
+    ):
+        if mode == "addr":
+            return ac_t
+        if mode == "stub":
+            return sc_t
+        return min(ev.full_tokens, max(1, math.ceil((2 + cb) / 4.0) + ev.raw_tokens))
+    return max(1, orig - max(0, af_t - ac_t))
+
+
+def event_mode_tokens(ev: SkeletonEvent, mode: str, *, amortize_paths: bool = False) -> int:
+    if amortize_paths:
+        return amortized_event_tokens(ev, mode)
+    if mode == "full":
+        return ev.full_tokens
+    if mode == "stub":
+        return ev.stub_tokens
+    if mode == "addr":
+        return ev.addr_tokens
+    raise ValueError(f"unknown mode: {mode!r}")
+
+
+def header_tokens_by_band(
+    events: Sequence[CompressedEvent | SkeletonEvent],
+    *,
+    amortize_paths: bool = False,
+) -> dict[str, int]:
+    if not amortize_paths:
+        return {}
+    by_band: dict[str, int] = {}
+    prev_path: str | None = None
+    for item in events:
+        ev = item.event if isinstance(item, CompressedEvent) else item
+        if ev.path and ev.path != prev_path:
+            by_band[ev.band] = by_band.get(ev.band, 0) + _file_header_tokens(ev.path)
+        prev_path = ev.path
+    return by_band
 
 
 def compress_skeleton(
@@ -2382,8 +2420,8 @@ def compress_skeleton(
       (words only in its source lines count half), a rare word counting more than a common
       one. The five best-scoring entries are full if the budget allows; other matches come
       before the rest for stubs. A task that matches nothing is ignored.
-    - `amortize_paths` (opt-in, off by default): charges ``## path`` once per unique emitted
-      file and bills each event at `amortized_event_tokens(ev, mode)` without repeating
+    - `amortize_paths` (opt-in, off by default): charges ``## path`` once per contiguous file
+      run and bills each event at `amortized_event_tokens(ev, mode)` without repeating
       `ev.path`, matching `render_skeleton(..., suppress_repeat_headers=True)`.
     """
     ranked = assign_relative_tiers(events)
@@ -2403,6 +2441,9 @@ def compress_skeleton(
     for e in ranked:
         raw_by_band[e.band] = raw_by_band.get(e.band, 0) + e.raw_tokens
     remaining = dict(multiband_compress_bands(raw_by_band, rack=rack).per_band_compressed)
+    if amortize_paths:
+        for b, hdr_t in header_tokens_by_band(ranked, amortize_paths=True).items():
+            remaining[b] = max(0, remaining.get(b, 0) - hdr_t)
 
     tier_pri = {"high": 0, "mid": 1, "low": 2}
     decl_kinds = frozenset({"func", "async_func", "method", "class", "heading"})
@@ -2417,37 +2458,18 @@ def compress_skeleton(
         ),
     )
 
-    def ev_cost(ev: SkeletonEvent, mode: str) -> int:
-        if amortize_paths:
-            return amortized_event_tokens(ev, mode)
-        return {"full": ev.full_tokens, "stub": ev.stub_tokens, "addr": ev.addr_tokens}[mode]
-
-    header_charged: set[str] = set()
-    header_by_band: dict[str, int] = {}
-
     def take(i: int, mode: str, reason: str) -> None:
         ev = ranked[i]
-        cost = ev_cost(ev, mode)
-        hdr = 0
-        if amortize_paths and ev.path and ev.path not in header_charged:
-            header_charged.add(ev.path)
-            hdr = _file_header_tokens(ev.path)
-            header_by_band[ev.band] = header_by_band.get(ev.band, 0) + hdr
+        cost = event_mode_tokens(ev, mode, amortize_paths=amortize_paths)
         chosen[i] = CompressedEvent(ev, mode, cost, reason)
-        remaining[ev.band] = max(0, remaining.get(ev.band, 0) - hdr - cost)
+        remaining[ev.band] = max(0, remaining.get(ev.band, 0) - cost)
 
     chosen: dict[int, CompressedEvent] = {}
     for i in order:
         ev = ranked[i]
-        rem = remaining.get(ev.band, 0)
-        hdr_pending = (
-            _file_header_tokens(ev.path)
-            if (amortize_paths and ev.path and ev.path not in header_charged)
-            else 0
-        )
-        rem_eff = max(0, rem - hdr_pending)
-        full_c = ev_cost(ev, "full")
-        stub_c = ev_cost(ev, "stub")
+        rem_eff = remaining.get(ev.band, 0)
+        full_c = event_mode_tokens(ev, "full", amortize_paths=amortize_paths)
+        stub_c = event_mode_tokens(ev, "stub", amortize_paths=amortize_paths)
         if is_key[i]:
             take(i, "full", "sidechain_key")
             continue
@@ -2492,7 +2514,7 @@ def compress_skeleton(
             take(i, "addr", "multiband_limit")
 
     ordered = tuple(chosen[i] for i in range(len(ranked)))
-    comp_by_band: dict[str, int] = dict(header_by_band)
+    comp_by_band = header_tokens_by_band(ordered, amortize_paths=amortize_paths)
     for ce in ordered:
         comp_by_band[ce.event.band] = comp_by_band.get(ce.event.band, 0) + ce.tokens_used
     raw_total = sum(raw_by_band.values())

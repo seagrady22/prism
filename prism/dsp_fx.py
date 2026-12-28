@@ -54,7 +54,9 @@ from prism.skeleton import (
     SkeletonEvent,
     _terms,
     estimate_tokens,
+    event_mode_tokens,
     extract_call_edges,
+    header_tokens_by_band,
     score_task_relevance,
 )
 
@@ -281,9 +283,14 @@ def _detect_arch_motifs(text: str) -> dict[str, int]:
     return found
 
 
-def _rebuild_comp(comp: CompressedSkeleton, items: Sequence[CompressedEvent]) -> CompressedSkeleton:
+def _rebuild_comp(
+    comp: CompressedSkeleton,
+    items: Sequence[CompressedEvent],
+    *,
+    amortize_paths: bool = False,
+) -> CompressedSkeleton:
     raw_by_b: dict[str, int] = {}
-    comp_by_b: dict[str, int] = {}
+    comp_by_b = header_tokens_by_band(items, amortize_paths=amortize_paths)
     for ce in items:
         raw_by_b[ce.event.band] = raw_by_b.get(ce.event.band, 0) + ce.event.raw_tokens
         comp_by_b[ce.event.band] = comp_by_b.get(ce.event.band, 0) + ce.tokens_used
@@ -399,6 +406,7 @@ def apply_anti_alias_oversample(
     max_oversample_tokens: int = 260,
     max_upgrades: int = 5,
     headroom_tokens: int | None = None,
+    amortize_paths: bool = False,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
     """Ch. 6 Anti-Aliasing Oversampling Filter: promote Nyquist-exceeding spans to prevent rework."""
     if not comp.events:
@@ -466,16 +474,18 @@ def apply_anti_alias_oversample(
             continue
 
         ev = ce.event
+        stub_t = event_mode_tokens(ev, "stub", amortize_paths=amortize_paths)
+        full_t = event_mode_tokens(ev, "full", amortize_paths=True) if amortize_paths else ev.raw_tokens
         if gamma_duck:
-            new_mode, new_tok = "stub", ev.stub_tokens
+            new_mode, new_tok = "stub", stub_t
         elif ce.mode == "addr":
             # Promote addr -> full only if compact & directly relevant; else addr -> stub
             if ev.raw_tokens <= max_oversample_tokens and (r_score >= 0.25 or ce.reason in ("synergy_fuse", "focus")):
-                new_mode, new_tok = "full", ev.raw_tokens
+                new_mode, new_tok = "full", full_t
             else:
-                new_mode, new_tok = "stub", ev.stub_tokens
+                new_mode, new_tok = "stub", stub_t
         elif ce.mode == "stub" and ev.raw_tokens <= max_oversample_tokens and (r_score > 0.0 or ce.reason in ("reverb_1hop", "synergy_fuse", "focus")):
-            new_mode, new_tok = "full", ev.raw_tokens
+            new_mode, new_tok = "full", full_t
         else:
             continue
 
@@ -483,9 +493,9 @@ def apply_anti_alias_oversample(
         if headroom_tokens is not None and (added_tokens + delta) > headroom_tokens:
             # Try degrading full target to stub if that still upgrades addr -> stub inside headroom
             if ce.mode == "addr" and new_mode == "full":
-                stub_delta = max(0, ev.stub_tokens - ce.tokens_used)
+                stub_delta = max(0, stub_t - ce.tokens_used)
                 if added_tokens + stub_delta <= headroom_tokens:
-                    new_mode, new_tok, delta = "stub", ev.stub_tokens, stub_delta
+                    new_mode, new_tok, delta = "stub", stub_t, stub_delta
                 else:
                     continue
             else:
@@ -495,7 +505,7 @@ def apply_anti_alias_oversample(
         added_tokens += delta
         oversampled_ids.append(ev.event_id)
 
-    rebuilt = _rebuild_comp(comp, items) if oversampled_ids else comp
+    rebuilt = _rebuild_comp(comp, items, amortize_paths=amortize_paths) if oversampled_ids else comp
     return rebuilt, {
         "oversampled": len(oversampled_ids),
         "oversampled_ids": oversampled_ids,
@@ -628,6 +638,7 @@ def apply_split_band_deesser(
     task: str = "",
     addr_floor_cap_ratio: float = 0.45,
     addr_floor_cap_min: int = 240,
+    amortize_paths: bool = False,
 ) -> tuple[CompressedSkeleton, list[str], dict[str, Any]]:
     """Ch. 12 Fig. 12.10 & Fig. 12.14a: Split-Band De-Esser + Pre-Compression Noise Gate.
 
@@ -673,15 +684,17 @@ def apply_split_band_deesser(
             if ce.mode == "addr" or ce.reason in _PINNED_REASONS or ce.reason in ("synergy_fuse", "reverb_1hop"):
                 continue
             is_sibilant = ce.event.kind in _SIBILANT_KINDS or ce.event.band in _SIBILANT_BANDS
-            if is_sibilant and rel_sym[i] <= gate_thresh and ce.event.addr_tokens < ce.tokens_used:
-                tokens_saved += ce.tokens_used - ce.event.addr_tokens
-                items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "deess_notch")
+            addr_t = event_mode_tokens(ce.event, "addr", amortize_paths=amortize_paths)
+            if is_sibilant and rel_sym[i] <= gate_thresh and addr_t < ce.tokens_used:
+                tokens_saved += ce.tokens_used - addr_t
+                items[i] = CompressedEvent(ce.event, "addr", addr_t, "deess_notch")
                 deessed += 1
 
     # Stage 2: Pre-Compression Noise Gate — guarantee addr floor never swamps >=55% of budget
     # (Ch. 12 Fig. 12.10 + p. 298 #2: gate lowest-signal tail BEFORE compression so wanted code stays [full]/[stub])
     gated_ids: list[str] = []
-    addr_floor_tok = sum(ce.event.addr_tokens for ce in items)
+    hdr_floor = sum(header_tokens_by_band(items, amortize_paths=amortize_paths).values())
+    addr_floor_tok = hdr_floor + sum(event_mode_tokens(ce.event, "addr", amortize_paths=amortize_paths) for ce in items)
     noise_ceiling = max(240, int(0.35 * budget_tokens))
     addr_floor_cap = max(int(addr_floor_cap_min), int(addr_floor_cap_ratio * budget_tokens))
     _signal_reasons = frozenset({"synergy_fuse", "reverb_1hop", "neighbor_guard", "task", "bus_hub", "parallel_upward"})
@@ -735,7 +748,7 @@ def apply_split_band_deesser(
                 continue
             drop_mask[idx] = True
             file_counts[p] -= 1
-            freed_addr += items[idx].event.addr_tokens
+            freed_addr += event_mode_tokens(items[idx].event, "addr", amortize_paths=amortize_paths)
             freed_tok += items[idx].tokens_used
             tokens_saved += items[idx].tokens_used
             gated_ids.append(items[idx].event.event_id)
@@ -743,7 +756,7 @@ def apply_split_band_deesser(
         if gated_ids:
             items = [ce for i, ce in enumerate(items) if not drop_mask[i]]
 
-    rebuilt = _rebuild_comp(comp, items) if (deessed or gated_ids) else comp
+    rebuilt = _rebuild_comp(comp, items, amortize_paths=amortize_paths) if (deessed or gated_ids) else comp
     return rebuilt, gated_ids, {
         "deessed_events": deessed,
         "gated_events": len(gated_ids),
@@ -762,6 +775,7 @@ def apply_cross_adaptive_unmask(
     anchor_path: str = "",
     task: str = "",
     collision_floor_tokens: int = 100,
+    amortize_paths: bool = False,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
     """Ch. 4 & Ch. 12 Dynamic Unmasking EQ H(w, L): level-dependent notch on colliding companion bands."""
     paths = {ce.event.path for ce in comp.events}
@@ -830,27 +844,29 @@ def apply_cross_adaptive_unmask(
                     break
                 ce = items[i]
                 ev = ce.event
+                stub_t = event_mode_tokens(ev, "stub", amortize_paths=amortize_paths)
+                addr_t = event_mode_tokens(ev, "addr", amortize_paths=amortize_paths)
                 if ce.mode == "full":
-                    if ev.stub_tokens < ce.tokens_used:
-                        saved = ce.tokens_used - ev.stub_tokens
-                        items[i] = CompressedEvent(ev, "stub", ev.stub_tokens, "unmask_notch")
+                    if stub_t < ce.tokens_used:
+                        saved = ce.tokens_used - stub_t
+                        items[i] = CompressedEvent(ev, "stub", stub_t, "unmask_notch")
                         tokens_saved += saved
                         cut_so_far += saved
                         notched += 1
-                    elif rel[i] <= 0.0 and ev.addr_tokens < ce.tokens_used:
-                        saved = ce.tokens_used - ev.addr_tokens
-                        items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, "unmask_notch")
+                    elif rel[i] <= 0.0 and addr_t < ce.tokens_used:
+                        saved = ce.tokens_used - addr_t
+                        items[i] = CompressedEvent(ev, "addr", addr_t, "unmask_notch")
                         tokens_saved += saved
                         cut_so_far += saved
                         notched += 1
-                elif ce.mode == "stub" and level_ratio >= 1.5 and rel[i] <= 0.0 and ev.addr_tokens < ce.tokens_used:
-                    saved = ce.tokens_used - ev.addr_tokens
-                    items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, "unmask_notch")
+                elif ce.mode == "stub" and level_ratio >= 1.5 and rel[i] <= 0.0 and addr_t < ce.tokens_used:
+                    saved = ce.tokens_used - addr_t
+                    items[i] = CompressedEvent(ev, "addr", addr_t, "unmask_notch")
                     tokens_saved += saved
                     cut_so_far += saved
                     notched += 1
 
-    rebuilt = _rebuild_comp(comp, items) if notched else comp
+    rebuilt = _rebuild_comp(comp, items, amortize_paths=amortize_paths) if notched else comp
     out_meta: dict[str, Any] = {
         "notched_events": notched,
         "colliding_bands": sorted(colliding_bands),
@@ -967,6 +983,7 @@ def apply_lookahead_soft_knee(
     knee_width: float = 0.25,
     full_promote_raw_cap: int = 220,
     hysteresis_margin: float = 0.0,
+    amortize_paths: bool = False,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
     """Ch. 6 Lookahead Soft-Knee + Ch. 12 Sidechain HPF (p. 301) & Parallel Upward Boost (pp. 298-299).
 
@@ -1011,11 +1028,13 @@ def apply_lookahead_soft_knee(
         )
         base = 0.05 if ducked_only else 0.20
         file_weight[p] = base + 2.0 * rms_rel + min(3.0, pin_boost)
-        shortest = min(comp.events[i].event.stub_tokens for i in idxs)
+        shortest = min(event_mode_tokens(comp.events[i].event, "stub", amortize_paths=amortize_paths) for i in idxs)
         file_floor[p] = min(file_tok[p], max(24, shortest))
 
+    hdr_total = sum(header_tokens_by_band(comp.events, amortize_paths=amortize_paths).values())
+    eff_budget = max(1, budget_tokens - hdr_total)
     total_w = sum(file_weight.values()) or 1.0
-    fair_shares = {p: max(float(file_floor[p]), budget_tokens * (file_weight[p] / total_w)) for p in paths}
+    fair_shares = {p: max(float(file_floor[p]), eff_budget * (file_weight[p] / total_w)) for p in paths}
 
     items = list(comp.events)
     demoted = 0
@@ -1031,7 +1050,7 @@ def apply_lookahead_soft_knee(
         under_paths = [p for p in paths if file_tok[p] <= fair_shares[p]]
         over_paths = [p for p in paths if file_tok[p] > fair_shares[p]]
         locked_tok = sum(file_tok[p] for p in under_paths)
-        over_budget = max(sum(file_floor[p] for p in over_paths), budget_tokens - locked_tok)
+        over_budget = max(sum(file_floor[p] for p in over_paths), eff_budget - locked_tok)
 
         raw_targets: dict[str, float] = {}
         for p in over_paths:
@@ -1066,8 +1085,9 @@ def apply_lookahead_soft_knee(
                 if curr <= quota:
                     break
                 ev = items[i].event
-                curr -= max(0, items[i].tokens_used - ev.stub_tokens)
-                items[i] = CompressedEvent(ev, "stub", ev.stub_tokens, items[i].reason)
+                stub_t = event_mode_tokens(ev, "stub", amortize_paths=amortize_paths)
+                curr -= max(0, items[i].tokens_used - stub_t)
+                items[i] = CompressedEvent(ev, "stub", stub_t, items[i].reason)
                 demoted += 1
 
             # Pass B: stub -> addr inside over-quota file (keep >= 1 stub per non-ducked file)
@@ -1077,8 +1097,9 @@ def apply_lookahead_soft_knee(
                     if curr <= quota:
                         break
                     ev = items[i].event
-                    curr -= max(0, items[i].tokens_used - ev.addr_tokens)
-                    items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, items[i].reason)
+                    addr_t = event_mode_tokens(ev, "addr", amortize_paths=amortize_paths)
+                    curr -= max(0, items[i].tokens_used - addr_t)
+                    items[i] = CompressedEvent(ev, "addr", addr_t, items[i].reason)
                     demoted += 1
 
             gr = -20.0 * math.log10(max(1e-3, curr / max(1, orig_p)))
@@ -1087,7 +1108,7 @@ def apply_lookahead_soft_knee(
     # Ch. 12 pp. 298-299 (Fig. 12.12) Parallel Upward Compression:
     # Lift quiet/under-threshold companion files (curr < fair_share) when budget headroom remains,
     # preserving quiet invariants without disturbing loud hot-path peaks!
-    curr_total = sum(ce.tokens_used for ce in items)
+    curr_total = hdr_total + sum(ce.tokens_used for ce in items)
     headroom = budget_tokens - curr_total
     if headroom >= 24:
         for p in paths:
@@ -1115,7 +1136,11 @@ def apply_lookahead_soft_knee(
                 target_mode = "full" if (items[i].mode == "stub" and ev.raw_tokens <= full_promote_raw_cap) else ("stub" if items[i].mode == "addr" else None)
                 if target_mode is None:
                     continue
-                target_tok = ev.raw_tokens if target_mode == "full" else ev.stub_tokens
+                target_tok = (
+                    event_mode_tokens(ev, "full", amortize_paths=True)
+                    if (target_mode == "full" and amortize_paths)
+                    else (ev.raw_tokens if target_mode == "full" else event_mode_tokens(ev, "stub", amortize_paths=amortize_paths))
+                )
                 delta = target_tok - items[i].tokens_used
                 if delta <= 0 or delta > headroom or (curr_p + delta) > fair_shares[p] * 1.15:
                     continue
@@ -1125,7 +1150,7 @@ def apply_lookahead_soft_knee(
                 parallel_boosted += 1
 
     changed = demoted > 0 or parallel_boosted > 0
-    rebuilt = _rebuild_comp(comp, items) if changed else comp
+    rebuilt = _rebuild_comp(comp, items, amortize_paths=amortize_paths) if changed else comp
     total_gr_db = -20.0 * math.log10(max(1e-3, rebuilt.compressed_total_tokens / max(1, comp.compressed_total_tokens)))
     return rebuilt, {
         "active": changed,
@@ -3147,6 +3172,7 @@ def compute_frame_stats(
     unparsed_raw_tokens: int | None = None,
     parsed_paths: Sequence[str] | None = None,
     anchor_ids: Sequence[str] = (),
+    amortize_paths: bool = False,
 ) -> dict[str, Any]:
     """Audacity-style `FrameStats` of one compressed frame: what was kept, dropped, and how honestly.
 
@@ -3177,7 +3203,8 @@ def compute_frame_stats(
     )
     unparsed = auto_unparsed if unparsed_raw_tokens is None else max(0, int(unparsed_raw_tokens))
 
-    compressed_tokens = sum(ce.tokens_used for ce in comp.events)
+    hdr_tokens = sum(header_tokens_by_band(comp.events, amortize_paths=amortize_paths).values())
+    compressed_tokens = hdr_tokens + sum(ce.tokens_used for ce in comp.events)
     ratio = round(parsed_raw / compressed_tokens, 2) if compressed_tokens > 0 and parsed_raw > 0 else 0.0
 
     peak_slew = 0.0
@@ -3243,21 +3270,26 @@ def compute_token_ledger(
     stub_tokens: int,
     addr_tokens: int,
     unparsed_tokens: int = 0,
+    header_tokens: int = 0,
 ) -> dict[str, Any]:
     """Double-entry token ledger of one frame: every raw token is accounted for, so the rows sum to 0.
 
-    Rows are signed: `+raw` (what came in), then `-full`, `-stub`, `-addr`, `-unparsed` (where it
-    went) and `-elided` (the rest: tokens left out). When the outputs exceed `raw` (headers and
-    stub lines cost tokens the source did not have), `elided` is 0 and a positive `overflow` row
-    books the excess, so `sum(entry["signed_tokens"]) == 0` always holds (`balanced`).
+    Rows are signed: `+raw` (what came in), then `-full`, `-stub`, `-addr`, `-unparsed` (plus
+    `-headers` when amortized file headers are charged) and `-elided` (the rest: tokens left out).
+    When the outputs exceed `raw` (headers and stub lines cost tokens the source did not have),
+    `elided` is 0 and a positive `overflow` row books the excess, so
+    `sum(entry["signed_tokens"]) == 0` always holds (`balanced`).
     """
     raw = max(0, int(raw_tokens))
-    spent = {
+    spent: dict[str, int] = {
         "full": max(0, int(full_tokens)),
         "stub": max(0, int(stub_tokens)),
         "addr": max(0, int(addr_tokens)),
         "unparsed": max(0, int(unparsed_tokens)),
     }
+    hdr = max(0, int(header_tokens))
+    if hdr > 0:
+        spent["headers"] = hdr
     accounted = sum(spent.values())
     elided = max(0, raw - accounted)
     overflow = max(0, accounted - raw)
