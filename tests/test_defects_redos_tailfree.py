@@ -700,29 +700,41 @@ TIMED_SHAPES = [
 ]
 
 
-TIMED_SIZES = (4_000, 8_000, 16_000, 32_000, 64_000)
+# Growth is measured from 125 to 2,000 characters. On the inputs that make the group iterate once
+# every character or two, the engine's backtracking stack outgrows fast memory somewhere between
+# 8k and 32k characters and the cost per character steps up two to four times, on every platform
+# measured. Either side of that step the cost is linear, and a ratio taken across it measures the
+# machine's memory rather than the pattern. Quadratic work shows just as clearly at these sizes
+# (256x over the span, against 16x for linear), and a failing case fails in milliseconds.
+GROWTH_SIZES = (125, 250, 500, 1_000, 2_000)
 MAX_GROWTH = 64.0
-SMALLEST_CEILING = 0.1  # seconds for 4k characters; the slowest accepted shape needs about 3 ms
+# One run at the size hostile inputs are usually quoted at, as an absolute ceiling only.
+SCALE_SIZE = 64_000
+SCALE_CEILING = 2.0  # seconds; the slowest accepted shape needs about 25 ms on a slow CI runner
+# No accepted shape needs even a millisecond for one run at the growth sizes. One that needs this
+# long is far worse than quadratic, and is failed on the spot instead of being measured further.
+SLOW_RUN = 0.25  # seconds
 
 
 def _seconds_at_doubling_sizes(rx: "re.Pattern[str]", texts: list[str]) -> list[float]:
-    """Seconds per input, smallest first. Stops at the first input that is already `MAX_GROWTH`
-    times slower than the smallest: larger inputs could only take longer, and a regression has
-    to fail within seconds rather than stall the suite."""
+    """Seconds per input, smallest first, each the best of several runs: at this scale one run
+    that the scheduler interrupts is slower than the whole span. Stops at the first input that is
+    already `MAX_GROWTH` times slower than the smallest, since larger inputs could only take
+    longer."""
 
     def run(text: str, repeats: int) -> float:
-        return _best_seconds(lambda: _exercise(rx, text), repeats=repeats)
+        first = _best_seconds(lambda: _exercise(rx, text), repeats=1)
+        if first >= SLOW_RUN:
+            first = _best_seconds(lambda: _exercise(rx, text), repeats=1)  # once more: a stall is not backtracking
+            assert first < SLOW_RUN, f"{rx.pattern!r} took {first:.2f}s on {len(text)} characters"
+        return min(first, _best_seconds(lambda: _exercise(rx, text), repeats=repeats - 1))
 
-    smallest = run(texts[0], 1)
-    if smallest >= SMALLEST_CEILING:
-        smallest = run(texts[0], 1)  # once more: a scheduler stall is not backtracking
-    assert smallest < SMALLEST_CEILING, f"{rx.pattern!r} took {smallest:.3f}s on {len(texts[0])} characters"
-    smallest = min(smallest, run(texts[0], 4))
+    smallest = run(texts[0], 25)
     times = [smallest]
     for text in texts[1:]:
-        took = run(text, 1)
+        took = run(text, 3)
         if took < MAX_GROWTH * smallest:
-            took = min(took, run(text, 2))
+            took = min(took, run(text, 6))
         times.append(took)
         if took >= MAX_GROWTH * smallest:
             break
@@ -731,29 +743,34 @@ def _seconds_at_doubling_sizes(rx: "re.Pattern[str]", texts: list[str]) -> list[
 
 @pytest.mark.parametrize("index", range(len(TIMED_SHAPES)))
 def test_accepted_shapes_stay_near_linear_at_doubling_sizes(index: int) -> None:
-    """Each accepted shape is timed on hostile input at 4k, 8k, 16k, 32k and 64k characters.
+    """Each accepted shape is timed on hostile input at 125, 250, 500, 1,000 and 2,000 characters.
 
-    Across that 16x span linear work grows 16x and quadratic work 256x. The bound of 64x sits
-    a factor of four from each, more than the spread seen between runs with every core busy.
-    A round that only just misses the bound at the largest size is retried; one that passes it
-    before the largest size is a real regression and fails at once.
+    Across that 16x span linear work grows 16x and quadratic work 256x; the bound of 64x sits a
+    factor of four from each. A round that misses the bound is measured again, up to three times
+    in all; a real regression misses it every time, and at these sizes that costs a second or so.
+    The same shape must then get through 64,000 characters well inside a fixed ceiling.
     """
     from prism._defects_regex import _is_tailfree_linear_repeat
 
     pattern, flags, build = TIMED_SHAPES[index]
     assert _is_tailfree_linear_repeat(pattern, multiline=bool(flags & re.MULTILINE)), pattern
     rx = re.compile(pattern, flags)
-    texts = [build(n) for n in TIMED_SIZES]
+    texts = [build(n) for n in GROWTH_SIZES]
 
     times: list[float] = []
     for _attempt in range(3):
         times = _seconds_at_doubling_sizes(rx, texts)
-        if len(times) < len(texts):
+        if len(times) == len(texts) and times[-1] < MAX_GROWTH * times[0]:
             break
-        if times[-1] < MAX_GROWTH * times[0]:
-            return
-    steps = ", ".join(f"{n // 1000}k: {t * 1e3:.2f}ms" for n, t in zip(TIMED_SIZES, times))
-    pytest.fail(f"{pattern!r} is not near-linear (linear grows 16x over this span, quadratic 256x): {steps}")
+    else:
+        steps = ", ".join(f"{n}: {t * 1e6:.0f}us" for n, t in zip(GROWTH_SIZES, times))
+        pytest.fail(f"{pattern!r} is not near-linear (linear grows 16x over this span, quadratic 256x): {steps}")
+
+    big = build(SCALE_SIZE)
+    took = _best_seconds(lambda: _exercise(rx, big), repeats=1)
+    if took >= SCALE_CEILING:
+        took = _best_seconds(lambda: _exercise(rx, big), repeats=1)  # once more: a stall is not backtracking
+    assert took < SCALE_CEILING, f"{pattern!r} took {took:.2f}s on {SCALE_SIZE} characters"
 
 
 def test_randomly_generated_accepted_patterns_never_blow_up() -> None:
