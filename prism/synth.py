@@ -26,6 +26,7 @@ from typing import Any, Mapping, Sequence
 
 from prism.harmonics import order_for_min_group_delay
 from prism.radiation import measure_event_radiation
+from prism.skeleton_types import split_source_lines
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -100,6 +101,7 @@ def granular_cloud(
     budget_tokens: int = 2_000,
     max_grains: int = 48,
     blind: bool = False,
+    _include_spans: bool = False,
 ) -> dict[str, Any]:
     """Granular Synthesis: slice multi-file corpora into Hanning-windowed micro-grains under budget."""
     exact_lits, stems = _extract_query_tokens(query)
@@ -107,7 +109,7 @@ def granular_cloud(
         raise ValueError("Granular query must contain at least one searchable term.")
 
     window = max(0, min(12, int(window)))
-    all_lines_by_path: dict[str, list[str]] = {p: txt.splitlines() for p, txt in sources_by_path.items()}
+    all_lines_by_path: dict[str, list[str]] = {p: list(split_source_lines(txt)) for p, txt in sources_by_path.items()}
     raw_total_tokens = sum(estimate_tokens(txt) for txt in sources_by_path.values())
     total_files = max(1, len(all_lines_by_path))
     path_to_alias: dict[str, str] = {}
@@ -210,7 +212,7 @@ def granular_cloud(
             # Combined grain score: Hann-windowed cluster energy favors centered dense hits over edge sidelobes
             grain_score = round(peak_sc + 0.35 * math.log1p(hann_sum) + 0.8 * max_hits, 3)
             norm_hash = hashlib.sha256(
-                "\n".join(ln.strip() for ln in body.splitlines() if ln.strip()).encode("utf-8", errors="replace")
+                "\n".join(ln.strip() for ln in split_source_lines(body) if ln.strip()).encode("utf-8", errors="replace")
             ).hexdigest()[:16]
             raw_grains.append(
                 {
@@ -277,11 +279,34 @@ def granular_cloud(
             file_peak[g["path"]] = g["score"]
     selected.sort(key=lambda g: (-file_peak[g["path"]], g["path"], g["start_line"]))
 
-    def _render_cloud(sel_grains: list[dict[str, Any]], omit_cnt: int) -> tuple[str, int, list[str]]:
+    def _render_cloud(
+        sel_grains: list[dict[str, Any]], omit_cnt: int
+    ) -> tuple[str, int, list[str], list[dict[str, Any]]]:
         blks: list[str] = []
-        for g in sel_grains:
+        spans: list[dict[str, Any]] = []
+        cur_ln = len(split_source_lines(header)) + 1
+        for g_idx, g in enumerate(sel_grains):
+            if g_idx > 0:
+                cur_ln += 1
             dup_tag = f" | +{len(g['dupes'])} dupes: {', '.join(g['dupes'][:3])}" if g["dupes"] else ""
             hdr = f"## GRAIN {path_to_alias[g['path']]}:L{g['start_line']}-L{g['end_line']} (score={g['score']:.2f}{dup_tag})"
+            hdr_idx = cur_ln
+            cur_ln += 1
+            g_body_lns = split_source_lines(g["body"])
+            real_body_idxs = [
+                cur_ln + j
+                for j, bl in enumerate(g_body_lns)
+                if bl.strip() and bl != "... [clipped to budget]"
+            ]
+            cur_ln += len(g_body_lns)
+            spans.append(
+                {
+                    "path": g["path"],
+                    "alias": path_to_alias[g["path"]],
+                    "hdr_idx": hdr_idx,
+                    "body_idxs": real_body_idxs,
+                }
+            )
             blks.append(f"{hdr}\n{g['body']}")
         b_txt = "\n\n".join(blks) if blks else "(No matching granular micro-spans found.)"
         f_hit = sorted({g["path"] for g in sel_grains})
@@ -300,15 +325,15 @@ def granular_cloud(
             if counted == c_tok:
                 break
             c_tok = counted
-        return c_out, c_tok, f_hit
+        return c_out, c_tok, f_hit, spans
 
-    cloud, cloud_tok, files_hit = _render_cloud(selected, omitted)
+    cloud, cloud_tok, files_hit, grain_spans = _render_cloud(selected, omitted)
     # Enforce hard final budget_tokens ceiling (drop lowest-scoring grains or trim final grain body)
     while cloud_tok > budget_tokens and len(selected) > 1:
         drop_idx = min(range(len(selected)), key=lambda idx: (selected[idx]["score"], -selected[idx]["tokens"]))
         selected.pop(drop_idx)
         omitted += 1
-        cloud, cloud_tok, files_hit = _render_cloud(selected, omitted)
+        cloud, cloud_tok, files_hit, grain_spans = _render_cloud(selected, omitted)
     if cloud_tok > budget_tokens and len(selected) == 1:
         over_chars = max(32, (cloud_tok - budget_tokens + 16) * 4)
         g0 = dict(selected[0])
@@ -316,7 +341,7 @@ def granular_cloud(
             g0["body"] = g0["body"][: len(g0["body"]) - over_chars].rstrip() + "\n... [clipped to budget]"
             selected = [g0]
             clipped_first = True
-            cloud, cloud_tok, files_hit = _render_cloud(selected, omitted)
+            cloud, cloud_tok, files_hit, grain_spans = _render_cloud(selected, omitted)
 
     ratio = round(raw_total_tokens / max(1, cloud_tok), 2) if raw_total_tokens else 1.0
     saved = round(100.0 * (1.0 - cloud_tok / max(1, raw_total_tokens)), 1) if raw_total_tokens else 0.0
@@ -336,6 +361,8 @@ def granular_cloud(
     if blind:
         res_gc["blind"] = True
         res_gc["blind_file_map"] = blind_file_map
+    if _include_spans:
+        res_gc["_grain_spans"] = grain_spans
     return res_gc
 
 

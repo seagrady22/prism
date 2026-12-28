@@ -2336,7 +2336,11 @@ def _file_header_tokens(path: str) -> int:
 
 
 def amortized_event_tokens(ev: SkeletonEvent, mode: str) -> int:
-    """Rendered token cost of ``ev`` in ``mode`` without repeating ``ev.path`` per event."""
+    """Rendered token cost of ``ev`` in ``mode`` without repeating ``ev.path`` per event.
+
+    Extracted-matching events price strictly from path-independent compact widths
+    rather than path-dependent ``full_tokens - stub_tokens`` rounding seams.
+    """
     if mode not in ("addr", "stub", "full"):
         raise ValueError(f"unknown mode: {mode!r}")
     orig = {"full": ev.full_tokens, "stub": ev.stub_tokens, "addr": ev.addr_tokens}[mode]
@@ -2363,10 +2367,7 @@ def amortized_event_tokens(ev: SkeletonEvent, mode: str) -> int:
             return ac_t
         if mode == "stub":
             return sc_t
-        est = max(1, math.ceil((2 + cb) / 4.0) + ev.raw_tokens)
-        if ev.full_tokens < ev.stub_tokens:
-            return min(est, max(1, sc_t - (ev.stub_tokens - ev.full_tokens)))
-        return est
+        return max(1, math.ceil((2 + cb) / 4.0) + ev.raw_tokens)
     pos_vals = [t for t in (ev.addr_tokens, ev.stub_tokens, ev.full_tokens) if t > 0]
     lo = min(pos_vals) if pos_vals else 1
     eff_delta = min(max(0, af_t - ac_t), max(0, lo - 1))

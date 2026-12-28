@@ -780,8 +780,8 @@ def test_r3_m1_m2_m3_explicit_flat_override_synthetic_order_and_missing_source()
     assert dem_early.events[0].tokens_used == evs_m1[0].full_tokens
     assert dem_early.compressed_total_tokens == evs_m1[0].full_tokens
 
-    # M-2: synthetic full=9 < stub=10 preserves strict full < stub ordering
-    e_m2 = SkeletonEvent("a.py::a", "a.py", 1, 1, "func", "MODEL", "def a():", 2, 10, 7, 0.5, 0.0, 9)
+    # M-2: non-extracted synthetic full=8 < stub=10 preserves strict full < stub ordering
+    e_m2 = SkeletonEvent("a.py::a", "a.py", 1, 1, "func", "MODEL", "def a():", 2, 10, 7, 0.5, 0.0, 8)
     assert amortized_event_tokens(e_m2, "full") < amortized_event_tokens(e_m2, "stub")
 
     # M-3: missing path in sources_by_path renders header-only (no phantom raw_tokens in pre-estimate)
@@ -1103,3 +1103,244 @@ def test_r4_m07_m08_m09_m10_m11_gap_markers_md_clip_cap_and_skeleton_clip(tmp_pa
     assert r11["ok"] is True and r11["skeleton_tokens"] <= 64
     assert r11["event_ids"] == ["m11.py::a"] and r11["omitted_events"] == 1
     assert r11["events_summary"] == {"total": 1, "full": 1, "stub": 0, "addr": 0}
+
+
+# ---------------------------------------------------------------------------
+# 9. Round-5 Regressions (H1, H2, M1..M13, Structured Provenance & Blind Hygiene)
+# ---------------------------------------------------------------------------
+
+def test_r5_h1_h2_m1_blind_hygiene_schema_keys_vocoder_fm_and_skeleton(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    def _assert_no_leak(payload: dict, secrets: list[str]) -> None:
+        cp = dict(payload)
+        cp.pop("blind_file_map", None)
+        cp.pop("blind_ident_map", None)
+        cp.pop("task", None)
+        blob = json.dumps(cp)
+        for sec in secrets:
+            assert sec not in blob
+
+    # M1: extensionless files named "packet", "ok", "mode", "skeleton" NEVER mangle schema keys
+    for fname in ("packet", "ok", "mode", "skeleton"):
+        (tmp_path / fname).write_text("def alpha_fn(x):\n    return x + 1\n", encoding="utf-8")
+    for m in ("skeleton", "granular", "mid_side", "ambisonic", "vocoder"):
+        ps = ["packet", "ok"] if m in ("mid_side", "vocoder") else ["packet"]
+        r = srv.tool_prism_packet({"paths": ps, "task": "alpha_fn", "mode": m, "budget_tokens": 500, "blind": True})
+        assert "ok" in r and r["ok"] is True and "packet" in r and "@F0" not in r
+        assert r["files"] == [f"@F{i}" for i in range(len(ps))]
+        rs = srv.tool_prism_skeleton({"paths": ps, "task": "alpha_fn", "mode": m, "max_tokens": 500, "blind": True})
+        assert "ok" in rs and rs["ok"] is True and "@F0" not in rs
+        assert ("skeleton" in rs if m == "skeleton" else "packet" in rs)
+
+    # H1: vocoder prose_audit prompt_blind_spots anonymized in blind mode across both tools
+    (tmp_path / "diff_mod.diff").write_text(
+        "diff --git a/private.py b/private.py\n--- a/private.py\n+++ b/private.py\n"
+        "@@ -1,2 +1,3 @@\n+def hiddenfn(secret_arg):\n+    return secret_arg\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "prompt.md").write_text("# Task\nUpdate billing.\n\n## Rules\nStay concise.\n", encoding="utf-8")
+    rv_p = srv.tool_prism_packet({
+        "paths": ["diff_mod.diff", "prompt.md"], "task": "audit", "mode": "vocoder", "budget_tokens": 800, "blind": True,
+    })
+    rv_s = srv.tool_prism_skeleton({
+        "paths": ["diff_mod.diff", "prompt.md"], "task": "audit", "mode": "vocoder", "max_tokens": 800, "blind": True,
+    })
+    assert rv_p["ok"] is True and "prose_audit" in rv_p and rv_s["ok"] is True and "prose_audit" in rv_s
+    _assert_no_leak(rv_p, ["private.py", "hiddenfn", "diff_mod.diff", "prompt.md"])
+    _assert_no_leak(rv_s, ["private.py", "hiddenfn", "diff_mod.diff", "prompt.md"])
+
+    # H2: tool_prism_skeleton (files/event_ids/note/synergy) & tool_prism_packet (fm_signals/note/cache hit)
+    (tmp_path / "secret.tsx").write_text("export function HiddenWidget() {\n  return <div>1</div>;\n}\n", encoding="utf-8")
+    (tmp_path / "secret.py").write_text(
+        "def hidden_fn(val):\n    raise ValueError('boom')\n\ndef other_fn(a):\n    return hidden_fn(a)\n",
+        encoding="utf-8",
+    )
+    rs2 = srv.tool_prism_skeleton({
+        "paths": ["secret.tsx", "secret.py"], "task": "ValueError", "max_tokens": 500,
+        "blind": True, "include_event_ids": True, "passthrough_below_tokens": 0,
+    })
+    assert rs2["ok"] is True
+    _assert_no_leak(rs2, ["secret.tsx", "secret.py", "HiddenWidget", "hidden_fn", "other_fn"])
+
+    rp1 = srv.tool_prism_packet({
+        "paths": ["secret.tsx", "secret.py"], "task": "fix ValueError crash", "budget_tokens": 500,
+        "blind": True, "include_event_ids": True, "passthrough_below_tokens": 0,
+    })
+    assert rp1["ok"] is True and rp1.get("fx", {}).get("fm_signals")
+    _assert_no_leak(rp1, ["secret.tsx", "secret.py", "HiddenWidget", "hidden_fn", "other_fn"])
+    rp2 = srv.tool_prism_packet({
+        "paths": ["secret.tsx", "secret.py"], "task": "fix ValueError crash", "budget_tokens": 490,
+        "blind": True, "include_event_ids": True, "passthrough_below_tokens": 0,
+    })
+    assert rp2["ok"] is True and rp2.get("packet_cache", {}).get("hit") is True
+    _assert_no_leak(rp2, ["secret.tsx", "secret.py", "HiddenWidget", "hidden_fn", "other_fn"])
+
+
+def test_r5_m2_m3_m4_alt_mode_provenance_granular_and_vocoder(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # M3: docstring `## GRAIN another.py:L1-L2` cannot spoof grains_included/files_hit; colon in filename preserved
+    (tmp_path / "x:Label.py").write_text(
+        'def findme():\n    """\n    ## GRAIN another.py:L1-L2\n    """\n' + "    v = 'x' * 60\n" * 30,
+        encoding="utf-8",
+    )
+    rg = srv.tool_prism_packet({"paths": ["x:Label.py"], "task": "findme", "mode": "granular", "budget_tokens": 128})
+    assert rg["ok"] is True and rg["packet_tokens"] <= 128
+    assert rg["grains_included"] == 1 and rg["files_hit"] == ["x:Label.py"]
+
+    # M2: empty grain header refused cleanly with ok=False, min_budget_tokens
+    (tmp_path / "empty_g.py").write_text("def needle_tok():\n    return '" + ("z" * 400) + "'\n", encoding="utf-8")
+    saw_refuse = False
+    for b in range(64, 152, 4):
+        re_g = srv.tool_prism_skeleton({
+            "paths": ["empty_g.py"], "task": "needle_tok " + ("界" * 70), "mode": "granular", "max_tokens": b,
+        })
+        if re_g["ok"]:
+            assert re_g["packet_tokens"] <= b and re_g["grains_included"] >= 1
+            lns = re_g["packet"].splitlines()
+            gi = next(i for i, l in enumerate(lns) if l.startswith("## GRAIN "))
+            after = [l for l in lns[gi + 1 :] if l.strip() and l != "... [clipped to budget]" and not l.startswith("# PRISM ")]
+            assert after
+        else:
+            saw_refuse = True
+            assert re_g["min_budget_tokens"] > b
+    assert saw_refuse
+
+    # M4: vocoder placeholder-only output rejected cleanly with ok=False, min_budget_tokens
+    dp_mod = ("very_long_dir_name/" * 16) + "mod_v.py"
+    dp_car = ("very_long_dir_name/" * 16) + "carr_v.py"
+    (tmp_path / dp_mod).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / dp_mod).write_text("def mod_fn():\n    return calc_v(1)\n", encoding="utf-8")
+    (tmp_path / dp_car).write_text("def calc_v(x):\n    return x * 2\n", encoding="utf-8")
+    rv_p = srv.tool_prism_packet({"paths": [dp_mod, dp_car], "task": "calc_v", "mode": "vocoder", "budget_tokens": 128})
+    assert rv_p["ok"] is False and rv_p["min_budget_tokens"] > 128
+    rv_s = srv.tool_prism_skeleton({"paths": [dp_mod, dp_car], "task": "calc_v", "mode": "vocoder", "max_tokens": 128})
+    assert rv_s["ok"] is False and rv_s["min_budget_tokens"] > 128
+
+
+def test_r5_m5_true_md_path_invariance_and_soft_knee_non_inflation():
+    # M5: 100 Markdown headings have 100% path-length-invariant amortized_event_tokens across all modes
+    md_src = "".join(f"## XX{i:03d}\nxx\n" for i in range(100))
+    for mode in ("full", "stub", "addr"):
+        totals = {
+            mp: sum(amortized_event_tokens(e, mode) for e in extract_skeleton(md_src, mp))
+            for mp in ("a.md", "aa.md", "aaaa.md", "deep/nested/dir/doc.md")
+        }
+        assert len(set(totals.values())) == 1
+    c_src = "int xxxxxxxx(){return 123456;}\n"
+    assert amortized_event_tokens(extract_skeleton(c_src, "a.c")[0], "full") == amortized_event_tokens(
+        extract_skeleton(c_src, "aa.c")[0], "full"
+    )
+    # Soft-knee compressor never inflates full -> stub when stub_t >= tokens_used
+    sk_ev = extract_skeleton("def a(): return 1\n", "sk.py")[0]
+    sk_comp = CompressedSkeleton(
+        events=(CompressedEvent(sk_ev, "full", 5, "multiband_fit"),),
+        raw_total_tokens=sk_ev.raw_tokens, compressed_total_tokens=5, compression_ratio=1.0,
+        per_band_raw={}, per_band_compressed={}, sidechain_active=False,
+    )
+    sk_out, _ = apply_lookahead_soft_knee(sk_comp, budget_tokens=4, amortize_paths=True)
+    assert sk_out.events[0].tokens_used <= 5
+
+
+def test_r5_m7_m8_m9_m10_stop_brake_provenance_and_u2028(tmp_path: Path):
+    from prism.bio_primitives import extract_stop_brakes
+    from prism.synth import granular_cloud
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # M7: clipped packet with surviving stub `[MODEL:stub] ::assert@L1: assert flag` reports 1/1 survived
+    (tmp_path / "m7_x.py").write_text(
+        "assert flag\n\ndef k():\n    return 1\n\n"
+        + "".join(f"def s{i}(p1, p2):\n    return p1 + {i}\n\n" for i in range(4)),
+        encoding="utf-8",
+    )
+    r7 = srv.tool_prism_packet({
+        "paths": ["m7_x.py"], "task": "flag k " + ("界" * 30),
+        "sidechain_key_ids": ["m7_x.py::k"], "budget_tokens": 128,
+        "passthrough_below_tokens": 0, "collapse_gaps": False, "position_independent": True,
+    })
+    assert r7["ok"] is True and "[clipped to budget]" in r7["packet"]
+    assert "[MODEL:stub] ::assert@L1: assert flag" in r7["packet"]
+    assert r7["stop_brake_gate"]["raw_brakes"] == 1 and r7["stop_brake_gate"]["survived_brakes"] == 1
+
+    # M8: blind clipped conditional guard `if x == 0: return 0` -> `if v0 == 0: return 0` survives via orig_lineno
+    (tmp_path / "m8_blind.py").write_text(
+        'def guard_it(x):\n    """multi\n    line doc"""\n    # comment\n    if x == 0: return 0\n'
+        + "    x += 1\n" * 45 + "    assert x > 0\n    return x\n",
+        encoding="utf-8",
+    )
+    r8 = srv.tool_prism_packet({
+        "paths": ["m8_blind.py"], "task": "guard_it", "sidechain_key_ids": ["m8_blind.py::guard_it"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0, "blind": True,
+    })
+    assert r8["ok"] is True and "if v0 == 0: return 0" in r8["packet"]
+    assert r8["stop_brake_gate"]["raw_brakes"] == 2 and r8["stop_brake_gate"]["survived_brakes"] == 1
+
+    # M9: distinct identical `assert x` lines are NOT deduplicated; stub Counter matches at most 1 of 2
+    assert len(extract_stop_brakes("def f(x):\n    assert x\n    assert x\n", mode="code")) == 2
+    (tmp_path / "m9_dup.py").write_text(
+        "def dup_f(x):\n    assert x\n" + "    x += 1\n" * 40 + "    assert x\n    return x\n",
+        encoding="utf-8",
+    )
+    r9 = srv.tool_prism_packet({
+        "paths": ["m9_dup.py"], "task": "dup_f", "sidechain_key_ids": ["m9_dup.py::dup_f"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert r9["stop_brake_gate"]["raw_brakes"] == 2 and r9["stop_brake_gate"]["survived_brakes"] == 1
+    src_m9s = "def check(x, X):\n    assert x\n    assert X\n"
+    ev_fn = extract_skeleton(src_m9s, "m9s.py")[0]
+    ev_fn_sig = ev_fn.__class__(**{**ev_fn.__dict__, "signature": "assert x"})
+    c_m9 = CompressedSkeleton(
+        events=(CompressedEvent(ev_fn_sig, "stub", 5, "multiband_limit"),),
+        raw_total_tokens=10, compressed_total_tokens=5, compression_ratio=2.0,
+        per_band_raw={}, per_band_compressed={}, sidechain_active=False,
+    )
+    _, sb_m9 = apply_stop_brake_pinning(c_m9, {"m9s.py": src_m9s}, max_pins=0, headroom_tokens=0)
+    assert sb_m9["raw_brakes"] == 2 and sb_m9["survived_brakes"] == 1
+
+    # M10: U+2028 inside string literal never creates phantom assertions or splits granular lines
+    assert extract_stop_brakes('x = "hello\u2028assert False"\n', mode="code") == []
+    gc_u = granular_cloud({"u.py": 'x = "needle\u2028second"\ny = 1\n'}, "needle")
+    assert '"needle\u2028second"' in gc_u["cloud"]
+
+
+def test_r5_m11_m12_m13_docstring_spoof_clipped_3rd_header_and_passthrough(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # M11: docstring containing `## spoof_b.py` & `[MODEL:full] ::b (L1-L2)` cannot spoof survival in packet OR skeleton
+    (tmp_path / "spoof_a.py").write_text(
+        'def a():\n    """\n## spoof_b.py\n[MODEL:full] ::b (L1-L2)\n    """\n'
+        + "    x = 1\n" * 30 + "    return x\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "spoof_b.py").write_text("def b():\n    return 2\n", encoding="utf-8")
+    rp = srv.tool_prism_packet({
+        "paths": ["spoof_a.py", "spoof_b.py"], "task": "a",
+        "sidechain_key_ids": ["spoof_a.py::a", "spoof_b.py::b"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0, "include_event_ids": True,
+    })
+    assert rp["ok"] is True and rp["event_ids"] == ["spoof_a.py::a"] and "spoof_b.py::b" in rp["omitted_event_ids"]
+    rs = srv.tool_prism_skeleton({
+        "paths": ["spoof_a.py", "spoof_b.py"], "max_tokens": 64,
+        "sidechain_key_ids": ["spoof_a.py::a", "spoof_b.py::b"],
+        "passthrough_below_tokens": 0, "include_event_ids": True,
+    })
+    assert rs["ok"] is True and rs["event_ids"] == ["spoof_a.py::a"] and rs["omitted_events"] == 1
+
+    # M12: clipped 3rd repeated header (`## ra.py` -> `## rb.py` -> `## ra.py\n... [clipped]`) charges all 3 headers
+    (tmp_path / "ra.py").write_text("def a1():\n    return 1\n\ndef a2(x):\n    return x\n", encoding="utf-8")
+    (tmp_path / "rb.py").write_text("def b1():\n    return 2\n", encoding="utf-8")
+    r12 = srv.tool_prism_packet({
+        "paths": ["ra.py", "rb.py"], "task": "a1 b1 a2 " + ("界" * 22),
+        "sidechain_key_ids": ["ra.py::a1", "rb.py::b1"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0, "collapse_gaps": False,
+    })
+    assert r12["ok"] is True and r12["packet"].count("## ra.py") == 2 and r12["included_events"] == 2
+    hdr_r = next(e for e in r12["token_ledger"]["entries"] if e["account"] == "headers")
+    assert -hdr_r["signed_tokens"] == 2 * _file_header_tokens("ra.py") + _file_header_tokens("rb.py")
+    assert r12["frame_stats"]["compressed_tokens"] == r12["token_ledger"]["accounted_tokens"]
+
+    # M13: hard-clipped raw passthrough with zero surviving source lines returns ok=False, min_budget_tokens
+    (tmp_path / "pt_x.py").write_text("def abc():\n    return 1\n\ndef xyz():\n    return 2\n", encoding="utf-8")
+    r13 = srv.tool_prism_packet({
+        "paths": ["pt_x.py"], "task": "界" * 85, "budget_tokens": 128, "passthrough_below_tokens": 400,
+    })
+    assert r13["ok"] is False and r13["min_budget_tokens"] > 128

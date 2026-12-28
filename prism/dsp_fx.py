@@ -1100,25 +1100,40 @@ def apply_lookahead_soft_knee(
                 substantive = 0 if ce.event.kind in _SIBILANT_KINDS else 1
                 return (pinned, substantive, round(rel[i], 4), -ce.tokens_used)
 
-            # Pass A: full -> stub inside over-quota file
+            # Pass A: full -> stub inside over-quota file (never inflate cost)
             for i in sorted([k for k in file_idxs[p] if items[k].mode == "full" and items[k].reason not in _PINNED_REASONS], key=_ev_pri):
                 if curr <= quota:
                     break
                 ev = items[i].event
                 stub_t = event_mode_tokens(ev, "stub", amortize_paths=amortize_paths)
-                curr -= max(0, items[i].tokens_used - stub_t)
+                if stub_t >= items[i].tokens_used:
+                    continue
+                curr -= items[i].tokens_used - stub_t
                 items[i] = CompressedEvent(ev, "stub", stub_t, items[i].reason)
                 demoted += 1
 
-            # Pass B: stub -> addr inside over-quota file (keep >= 1 stub per non-ducked file)
-            stubs = [k for k in file_idxs[p] if items[k].mode == "stub" and items[k].reason not in _PINNED_REASONS]
+            # Pass B: stub (or full whose stub>=cost) -> addr inside over-quota file (keep >= 1 stub per non-ducked file)
+            stubs = [
+                k
+                for k in file_idxs[p]
+                if (
+                    items[k].mode == "stub"
+                    or (
+                        items[k].mode == "full"
+                        and event_mode_tokens(items[k].event, "stub", amortize_paths=amortize_paths) >= items[k].tokens_used
+                    )
+                )
+                and items[k].reason not in _PINNED_REASONS
+            ]
             if curr > quota and len(stubs) > 1:
                 for i in sorted(stubs, key=_ev_pri)[:-1]:
                     if curr <= quota:
                         break
                     ev = items[i].event
                     addr_t = event_mode_tokens(ev, "addr", amortize_paths=amortize_paths)
-                    curr -= max(0, items[i].tokens_used - addr_t)
+                    if addr_t >= items[i].tokens_used:
+                        continue
+                    curr -= items[i].tokens_used - addr_t
                     items[i] = CompressedEvent(ev, "addr", addr_t, items[i].reason)
                     demoted += 1
 
@@ -1247,6 +1262,7 @@ def mid_side_encode(
     budget_tokens: int = 2_000,
     fuzzy_mid_threshold: float = 0.50,
     blind: bool = False,
+    _include_internal: bool = False,
 ) -> dict[str, Any]:
     """Ch. 10 Mid/Side (`M/S`) Matrix: emit shared core ONCE (Mid) and unique deltas per channel (Side).
 
@@ -1640,30 +1656,34 @@ def mid_side_encode(
     side_tokens = max(0, side_tok_used)
     stereo_width = round(side_tokens / max(1, mid_tokens + side_tokens), 3)
 
-    def _clip_body_to_budget(hdr: str, b_txt: str, ftr_est_tok: int, budget_tok: int) -> tuple[str, bool]:
+    def _clip_body_to_budget(hdr: str, b_txt: str, ftr_est_tok: int, budget_tok: int) -> tuple[str, bool, bool]:
         """Hard-enforce budget_tokens ceiling on rendered packet body when framing alone fits."""
         avail_body_tok = budget_tok - estimate_tokens(hdr) - ftr_est_tok
         if avail_body_tok <= 0:
-            return "(Budget too tight for body; increase budget_tokens.)", True
+            return "(Budget too tight for body; increase budget_tokens.)", True, True
         if estimate_tokens(b_txt) <= avail_body_tok:
-            return b_txt, False
+            return b_txt, False, False
         max_chars = max(32, avail_body_tok * 4 - 28)
         lines_kept: list[str] = []
         used_c = 0
-        for ln in b_txt.splitlines():
+        for ln in split_source_lines(b_txt):
             ln_c = len(ln) + 1
             if used_c + ln_c > max_chars:
                 break
             lines_kept.append(ln)
             used_c += ln_c
         if not lines_kept:
-            return b_txt[:max_chars].rstrip() + "\n... [clipped to budget]", True
-        return "\n".join(lines_kept) + "\n... [clipped to budget]", True
+            return b_txt[:max_chars].rstrip() + "\n... [clipped to budget]", True, False
+        return "\n".join(lines_kept) + "\n... [clipped to budget]", True, False
 
     body = f"{mid_body}\n\n{side_body}"
-    body, was_clipped_ms = _clip_body_to_budget(header, body, 42, budget_tokens)
+    body, was_clipped_ms, ms_placeholder_only = _clip_body_to_budget(header, body, 42, budget_tokens)
     if was_clipped_ms:
         truncated = True
+    if ms_placeholder_only:
+        mid_tokens = 0
+        side_tokens = 0
+        stereo_width = 0.0
     pkt_tok = estimate_tokens(header + "\n" + body) + 40
     packet = ""
     fuzzy_note = f", fuzzy={fuzzy_mid_clusters}" if fuzzy_mid_clusters else ""
@@ -1707,6 +1727,8 @@ def mid_side_encode(
     if blind:
         res_ms["blind"] = True
         res_ms["blind_file_map"] = blind_file_map
+    if _include_internal and ms_placeholder_only:
+        res_ms["_placeholder_only"] = True
     return res_ms
 
 
@@ -1726,6 +1748,7 @@ def vocoder_cross_synth(
     budget_tokens: int = 2_000,
     carrier_mode: str = "auto",
     blind: bool = False,
+    _include_internal: bool = False,
 ) -> dict[str, Any]:
     """Ch. 8-9 Channel Vocoder + Ch. 7 Ring-Mod Difference Sideband (f_carrier - f_modulator).
 
@@ -1866,16 +1889,26 @@ def vocoder_cross_synth(
         carrier_blob_lower = "\n".join(carrier_sources.values()).lower()
         blind_spots: list[str] = []
         seen_bs: set[str] = set()
+        bs_file_idx = 0
         for fp in diff_files_raw:
             fpl = fp.lower()
             bn = fpl.rsplit("/", 1)[-1]
             if fpl not in carrier_blob_lower and bn not in carrier_blob_lower and fpl not in seen_bs:
                 seen_bs.add(fpl)
-                blind_spots.append(f"file:{fp}")
+                if blind:
+                    blind_spots.append(f"file:@M{bs_file_idx}")
+                    bs_file_idx += 1
+                else:
+                    blind_spots.append(f"file:{fp}")
+        bs_sym_idx = 0
         for sym in sorted(mod_defs):
             if sym not in carrier_blob_lower and sym not in seen_bs:
                 seen_bs.add(sym)
-                blind_spots.append(f"sym:{sym}")
+                if blind:
+                    blind_spots.append(f"sym:@S{bs_sym_idx}")
+                    bs_sym_idx += 1
+                else:
+                    blind_spots.append(f"sym:{sym}")
 
         unexcited_ev = [r["event"] for r in scored if r["excitation"] < 0.30]
         excited_ev_n = len(scored) - len(unexcited_ev)
@@ -2019,6 +2052,7 @@ def vocoder_cross_synth(
     full_budget_cap = max(320, int(avail * 0.78))
 
     blocks: list[str] = []
+    block_meta: list[tuple[str, int]] = []  # (tier: "full"|"stub", top_resonances_idx or -1)
     top_resonances: list[dict[str, Any]] = []
     full_leaf_counts: Counter[str] = Counter()
     used = 0
@@ -2068,6 +2102,7 @@ def vocoder_cross_synth(
                     used += t
                     included_full += 1
                     full_leaf_counts[short_leaf] += 1
+                    res_idx = -1
                     if len(top_resonances) < 12:
                         rec_r: dict[str, Any] = {
                             "event_id": ev.event_id,
@@ -2078,7 +2113,9 @@ def vocoder_cross_synth(
                         }
                         if blind:
                             rec_r["blind_addr"] = b_addr
+                        res_idx = len(top_resonances)
                         top_resonances.append(rec_r)
+                    block_meta.append(("full", res_idx))
                     continue
         if exc >= 0.30:
             if blind:
@@ -2091,6 +2128,7 @@ def vocoder_cross_synth(
                 blocks.append(blk)
                 used += t
                 included_stub += 1
+                res_idx = -1
                 if len(top_resonances) < 12:
                     rec_s: dict[str, Any] = {
                         "event_id": ev.event_id,
@@ -2101,7 +2139,9 @@ def vocoder_cross_synth(
                     }
                     if blind:
                         rec_s["blind_addr"] = b_addr
+                    res_idx = len(top_resonances)
                     top_resonances.append(rec_s)
+                block_meta.append(("stub", res_idx))
                 continue
             truncated = True
         else:
@@ -2132,22 +2172,64 @@ def vocoder_cross_synth(
                 f"{prose_audit['prompt_blind_spot_count']} unmentioned anchors): {top_b}"
             )
 
+    # Compute exact line-index provenance for each emitted vocoder block inside final packet
+    hdr_ln_cnt = len(split_source_lines(header)) + 1  # f"{header}\n{body_txt}" -> body starts at hdr_ln_cnt
+    voc_spans: list[dict[str, Any]] = []
+    b_cur = hdr_ln_cnt
+    for b_i, (blk_s, (tier_s, r_idx)) in enumerate(zip(blocks, block_meta)):
+        if b_i > 0:
+            b_cur += 1
+        blk_lns = split_source_lines(blk_s)
+        hdr_i = b_cur
+        body_is = [b_cur + j for j in range(1, len(blk_lns)) if blk_lns[j].strip()]
+        b_cur += len(blk_lns)
+        voc_spans.append({"tier": tier_s, "res_idx": r_idx, "hdr_idx": hdr_i, "body_idxs": body_is})
+
     body_txt = ("\n\n".join(blocks) if blocks else "(No carrier symbols excited by modulator.)") + ring_note
+    voc_placeholder_only = False
     # Hard budget ceiling enforcement on final vocoder body (prevents first-block overrun on tight budgets)
     avail_voc_body = budget_tokens - estimate_tokens(header) - 44
     if avail_voc_body > 0 and estimate_tokens(body_txt) > avail_voc_body:
         max_c = max(32, avail_voc_body * 4 - 28)
         kept_lns: list[str] = []
         used_c = 0
-        for ln in body_txt.splitlines():
+        for ln in split_source_lines(body_txt):
             if used_c + len(ln) + 1 > max_c:
                 break
             kept_lns.append(ln)
             used_c += len(ln) + 1
+        kept_cnt = len(kept_lns) if kept_lns else (1 if body_txt[:max_c].rstrip() else 0)
         body_txt = ("\n".join(kept_lns) if kept_lns else body_txt[:max_c].rstrip()) + "\n... [clipped to budget]"
         truncated = True
+        if blocks:
+            kept_pkt_lns = hdr_ln_cnt + kept_cnt
+            surv_spans = [
+                sp
+                for sp in voc_spans
+                if sp["hdr_idx"] < kept_pkt_lns
+                and (sp["tier"] == "stub" or any(bi < kept_pkt_lns for bi in sp["body_idxs"]))
+            ]
+            included_full = sum(1 for sp in surv_spans if sp["tier"] == "full")
+            included_stub = sum(1 for sp in surv_spans if sp["tier"] == "stub")
+            surv_res_idxs = {sp["res_idx"] for sp in surv_spans if sp["res_idx"] >= 0}
+            top_resonances = [r for i, r in enumerate(top_resonances) if i in surv_res_idxs]
+            voc_spans = [
+                {
+                    **sp,
+                    "res_idx": next((ni for ni, oi in enumerate(sorted(surv_res_idxs)) if oi == sp["res_idx"]), -1),
+                    "body_idxs": [bi for bi in sp["body_idxs"] if bi < kept_pkt_lns],
+                }
+                for sp in surv_spans
+            ]
+            if not surv_spans:
+                voc_placeholder_only = True
     elif avail_voc_body <= 0:
         body_txt = "(Budget too tight for body; increase budget_tokens.)"
+        included_full = 0
+        included_stub = 0
+        top_resonances = []
+        voc_spans = []
+        voc_placeholder_only = True
         truncated = True
     pkt_tok = estimate_tokens(header + "\n" + body_txt) + 42
     packet = ""
@@ -2191,6 +2273,10 @@ def vocoder_cross_synth(
     if blind:
         result["blind"] = True
         result["blind_file_map"] = blind_file_map
+    if _include_internal:
+        result["_voc_spans"] = voc_spans
+        if voc_placeholder_only:
+            result["_placeholder_only"] = True
     return result
 
 
@@ -2540,6 +2626,7 @@ def ambisonic_bformat_encode(
     steer_azimuth_deg: float | None = None,
     steer_elevation_deg: float | None = None,
     blind: bool = False,
+    _include_internal: bool = False,
 ) -> dict[str, Any]:
     """Ch. 9 (pp. 220-221, Eq. 9.13-9.16) First-Order 3D Ambisonics B-Format (W, X, Y, Z).
 
@@ -2940,12 +3027,13 @@ def ambisonic_bformat_encode(
         sections.append("## Z · Vertical Abstraction Lobe (Contracts / Tests / FFI Seams)\n" + "\n".join(z_blocks))
 
     body_txt = "\n\n".join(sections) if sections else "(No Ambisonic B-format symbols extracted.)"
+    amb_placeholder_only = False
     avail_amb_body = budget_tokens - estimate_tokens(header) - 44
     if avail_amb_body > 0 and estimate_tokens(body_txt) > avail_amb_body:
         max_c = max(32, avail_amb_body * 4 - 28)
         kept_lns = []
         used_c = 0
-        for ln in body_txt.splitlines():
+        for ln in split_source_lines(body_txt):
             if used_c + len(ln) + 1 > max_c:
                 break
             kept_lns.append(ln)
@@ -2954,6 +3042,8 @@ def ambisonic_bformat_encode(
         truncated = True
     elif avail_amb_body <= 0:
         body_txt = "(Budget too tight for body; increase budget_tokens.)"
+        w_used = x_used = y_used = z_used = 0
+        amb_placeholder_only = True
         truncated = True
     pkt_tok = estimate_tokens(header + "\n" + body_txt) + 40
     packet = ""
@@ -3000,6 +3090,8 @@ def ambisonic_bformat_encode(
     if blind:
         res_amb["blind"] = True
         res_amb["blind_file_map"] = blind_file_map
+    if _include_internal and amb_placeholder_only:
+        res_amb["_placeholder_only"] = True
     return res_amb
 
 

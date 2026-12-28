@@ -131,8 +131,7 @@ def extract_stop_brakes(text: str, *, mode: str = "auto") -> list[dict[str, Any]
     resolved = _detect_brake_mode(text) if mode == "auto" else mode
     rx = _CODE_BRAKE_RX if resolved == "code" else _PROSE_BRAKE_RX
     brakes: list[dict[str, Any]] = []
-    seen_norm: set[str] = set()
-    for lineno, raw_ln in enumerate(text.splitlines(), start=1):
+    for lineno, raw_ln in enumerate(split_source_lines(text), start=1):
         stripped = raw_ln.strip()
         if not stripped or len(stripped) < 4:
             continue
@@ -144,9 +143,6 @@ def extract_stop_brakes(text: str, *, mode: str = "auto") -> list[dict[str, Any]
         if not m:
             continue
         norm = _STOP_NORM_WS_RX.sub(" ", stripped)
-        if norm in seen_norm:
-            continue
-        seen_norm.add(norm)
         brakes.append(
             {
                 "line": lineno,
@@ -185,7 +181,7 @@ def audit_stop_brake_survival(
 
     comp_norm = _STOP_NORM_WS_RX.sub(" ", compressed_text).lower()
     comp_lines = [
-        _brake_signature_tokens(ln) for ln in compressed_text.splitlines() if ln.strip()
+        _brake_signature_tokens(ln) for ln in split_source_lines(compressed_text) if ln.strip()
     ]
 
     survived: list[dict[str, Any]] = []
@@ -266,10 +262,15 @@ def apply_stop_brake_pinning(
         if ce.mode == "full":
             survived_brakes += len(brakes)
         else:
-            # Count ONLY brakes whose normalized text actually survives inside `ev.signature`
+            # Count ONLY brakes whose normalized text survives inside `ev.signature` (multiset-exact)
             if ce.mode == "stub" and ev.signature:
-                sig_norms = {sb["norm"].lower() for sb in extract_stop_brakes(ev.signature, mode="code")}
-                sig_hits = sum(1 for b in brakes if b["norm"].lower() in sig_norms)
+                sig_counts = Counter(sb["norm"].lower() for sb in extract_stop_brakes(ev.signature, mode="code"))
+                sig_hits = 0
+                for b in brakes:
+                    nk = b["norm"].lower()
+                    if sig_counts[nk] > 0:
+                        sig_counts[nk] -= 1
+                        sig_hits += 1
             else:
                 sig_hits = 0
             survived_brakes += sig_hits
