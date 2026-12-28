@@ -245,7 +245,7 @@ def _geojsonl_scan_depth1_strings(
                 depth_obj -= 1
                 pos += 1
                 if depth_obj <= 0:
-                    return found, True
+                    return found, False
             elif ch == "[":
                 depth_arr += 1
                 pos += 1
@@ -259,7 +259,7 @@ def _geojsonl_scan_depth1_strings(
         pos = wm.start()
         ch = text[pos]
         if ch == "}":
-            return found, True
+            return found, False
         if ch == ",":
             expect_key = True
             pos += 1
@@ -325,7 +325,7 @@ def _geojsonl_scan_depth1_strings(
         else:
             se = _GEOJSONL_JSON_SCALAR_END_RE.search(text, pos)
             pos = se.start() if se else n
-    return found, False
+    return found, (steps >= max_steps and pos < n)
 
 
 def _geojsonl_scan_tail_depth1_strings(
@@ -366,12 +366,21 @@ def _geojsonl_scan_tail_depth1_strings(
             if depth == 0:
                 if ch == "{":
                     root_open = pos
+                else:
+                    return {}
                 break
             depth -= 1
         elif ch == "," and depth == 0:
             last_comma = pos
         pos -= 1
-    if root_open != -1 and not in_str and depth == 0:
+    if root_open != -1:
+        if in_str or depth != 0:
+            return {}
+        prev_idx = tail_start + root_open - 1
+        while prev_idx >= 0 and source[prev_idx] in " \t\r\n":
+            prev_idx -= 1
+        if prev_idx >= 0:
+            return {}
         frag = tail[root_open : end + 1]
     elif not in_str and depth == 0 and pos < 0:
         prev_idx = tail_start - 1
@@ -436,8 +445,8 @@ def _geojsonl_parse_feature(st: str) -> tuple[str, str] | None:
                     return ftype, _geojsonl_safe_utf8(f"{ftype} id={id_str}{geom_part}")
             return ftype, _geojsonl_safe_utf8(f"{ftype}{geom_part}" if gtype else st[:110])
     wanted = frozenset({"type", "id", "name"})
-    top_fields, complete = _geojsonl_scan_depth1_strings(st, wanted)
-    if not complete and "type" not in top_fields:
+    top_fields, hit_cap = _geojsonl_scan_depth1_strings(st, wanted)
+    if hit_cap and "type" not in top_fields:
         trimmed_end = len(st)
         while trimmed_end > 0 and st[trimmed_end - 1] in " \t\r\n":
             trimmed_end -= 1

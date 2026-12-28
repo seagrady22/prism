@@ -684,6 +684,31 @@ def test_slice5a_r6_step_cap_fail_closed_id_sentinel_and_blank_prefix_coverage()
     assert sum(e.end_line - e.start_line + 1 for e in evs_3b) / len(r6_3b.splitlines()) >= 0.85
 
 
+# ---------------------------------------------------------------------------
+# 12. Slice 5A Round-7 Regressions (#210 truncated JSON missing outer `}`)
+# ---------------------------------------------------------------------------
+
+def test_slice5a_r7_truncated_json_missing_outer_brace_never_promotes_nested():
+    from prism.lang_tier91 import _geo_json_summary_anchor
+    from prism.lang_tier244 import _geojsonl_parse_feature
+
+    # Repro 1: truncated JSON without hitting step cap (EOF before outer `}`)
+    trunc1 = r'{"properties":{"t\u0079pe":"Feature"}'
+    assert _geojsonl_parse_feature(trunc1) is None
+    assert _geo_json_summary_anchor(trunc1, ".geojson") is None
+
+    # Repro 2: truncated JSON hitting step cap with nested `{...}` inside tail window
+    trunc2 = '{"data":[' + ("[],") * 125_000 + '0],"properties":{"type":"Feature","pad":"' + ("x" * 4096) + '"}'
+    assert _geojsonl_parse_feature(trunc2) is None
+    assert _geo_json_summary_anchor(trunc2, ".geojson") is None
+
+    # Repro 3: truncated JSON array element missing outer `]`
+    trunc3 = '{"data":[' + ("[],") * 125_000 + '0],"items":[{"a":1,"type":"Feature"}'
+    assert _geojsonl_parse_feature(trunc3) is None
+    assert _geo_json_summary_anchor(trunc3, ".geojson") is None
+
+
+
 
 
 

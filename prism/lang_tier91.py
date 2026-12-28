@@ -340,7 +340,7 @@ def _geo_scan_depth1_strings(
                 depth_obj -= 1
                 pos += 1
                 if depth_obj <= 0:
-                    return found, seen_keys, True
+                    return found, seen_keys, False
             elif ch == "[":
                 depth_arr += 1
                 pos += 1
@@ -354,7 +354,7 @@ def _geo_scan_depth1_strings(
         pos = wm.start()
         ch = text[pos]
         if ch == "}":
-            return found, seen_keys, True
+            return found, seen_keys, False
         if ch == ",":
             expect_key = True
             pos += 1
@@ -416,7 +416,7 @@ def _geo_scan_depth1_strings(
         else:
             se = _GEO_JSON_SCALAR_END_RE.search(text, pos)
             pos = se.start() if se else n
-    return found, seen_keys, False
+    return found, seen_keys, (steps >= max_steps and pos < n)
 
 
 def _geo_scan_tail_depth1_strings(
@@ -458,12 +458,21 @@ def _geo_scan_tail_depth1_strings(
             if depth == 0:
                 if ch == "{":
                     root_open = pos
+                else:
+                    return {}, set()
                 break
             depth -= 1
         elif ch == "," and depth == 0:
             last_comma = pos
         pos -= 1
-    if root_open != -1 and not in_str and depth == 0:
+    if root_open != -1:
+        if in_str or depth != 0:
+            return {}, set()
+        prev_idx = tail_start + root_open - 1
+        while prev_idx >= 0 and source[prev_idx] in " \t\r\n":
+            prev_idx -= 1
+        if prev_idx >= 0:
+            return {}, set()
         frag = tail[root_open : end + 1]
     elif not in_str and depth == 0 and pos < 0:
         prev_idx = tail_start - 1
@@ -527,8 +536,8 @@ def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str]
             return (1, "class", f"geo:{root_type}", _geo_safe_utf8(f"{fmt} {root_type}: {detail}{meta_str}"))
     wanted = frozenset({"type", "name"})
     track = frozenset({"bbox", "features", "objects", "arcs"})
-    top_fields, top_keys, complete = _geo_scan_depth1_strings(source, wanted, track_keys=track)
-    if not complete and ("type" not in top_fields or "name" not in top_fields):
+    top_fields, top_keys, hit_cap = _geo_scan_depth1_strings(source, wanted, track_keys=track)
+    if hit_cap and ("type" not in top_fields or "name" not in top_fields):
         trimmed_end = len(source)
         while trimmed_end > 0 and source[trimmed_end - 1] in " \t\r\n":
             trimmed_end -= 1
