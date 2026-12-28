@@ -179,24 +179,55 @@ def audit_stop_brake_survival(
             "dropped_lines": [],
         }
 
-    comp_norm = _STOP_NORM_WS_RX.sub(" ", compressed_text).lower()
-    comp_lines = [
-        _brake_signature_tokens(ln) for ln in split_source_lines(compressed_text) if ln.strip()
+    rem_lines = [
+        _STOP_NORM_WS_RX.sub(" ", ln).lower() for ln in split_source_lines(compressed_text) if ln.strip()
     ]
+
+    def _consume_tokens(line_txt: str, toks: set[str]) -> str:
+        out_ln = line_txt
+        for tok in sorted(toks, key=len, reverse=True):
+            if tok and tok[0].isalnum():
+                out_ln = re.sub(rf"(?<!\w){re.escape(tok)}(?!\w)", " ", out_ln, count=1)
+            elif tok:
+                out_ln = out_ln.replace(tok, " ", 1)
+        return out_ln
 
     survived: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     for br in raw_brakes:
         needle = br["norm"].lower()
-        if needle in comp_norm:
+        exact_hit = False
+        for i, rln in enumerate(rem_lines):
+            pos = rln.find(needle)
+            if pos >= 0:
+                rem_lines[i] = rln[:pos] + " \x00 " + rln[pos + len(needle) :]
+                exact_hit = True
+                break
+        if not exact_hit and len(rem_lines) > 1:
+            joined_rem = " ".join(rem_lines)
+            if needle in joined_rem:
+                # Cross-line wrapped prose match: consume matching signature tokens once across lines
+                need_toks = set(_brake_signature_tokens(br["text"]))
+                for i in range(len(rem_lines)):
+                    if not need_toks:
+                        break
+                    present = need_toks & _brake_signature_tokens(rem_lines[i])
+                    if present:
+                        rem_lines[i] = _consume_tokens(rem_lines[i], present)
+                        need_toks -= present
+                exact_hit = True
+        if exact_hit:
             survived.append(br)
             continue
-        # Fuzzy line-level match: >= 70% of signature tokens appear together on a surviving line
+        # Fuzzy line-level match: >= 70% of signature tokens appear together on a surviving unconsumed line
         sig = _brake_signature_tokens(br["text"])
         hit = False
         if len(sig) >= 2:
-            for cl_toks in comp_lines:
-                if len(sig & cl_toks) / len(sig) >= 0.70:
+            for i, rln in enumerate(rem_lines):
+                cl_toks = _brake_signature_tokens(rln)
+                overlap = sig & cl_toks
+                if len(overlap) / len(sig) >= 0.70:
+                    rem_lines[i] = _consume_tokens(rln, overlap)
                     hit = True
                     break
         if hit:

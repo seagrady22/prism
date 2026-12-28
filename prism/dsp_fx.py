@@ -1656,13 +1656,107 @@ def mid_side_encode(
     side_tokens = max(0, side_tok_used)
     stereo_width = round(side_tokens / max(1, mid_tokens + side_tokens), 3)
 
-    def _clip_body_to_budget(hdr: str, b_txt: str, ftr_est_tok: int, budget_tok: int) -> tuple[str, bool, bool]:
+    # Exact line-index provenance for substantive Mid/Side blocks inside final packet
+    hdr_ms_cnt = len(split_source_lines(header)) + 1  # f"{header}\n{body}" -> body starts at hdr_ms_cnt
+    ms_spans: list[dict[str, Any]] = []
+    ms_cur = hdr_ms_cnt
+    if emitted_mid:
+        for m_i, m_blk in enumerate(emitted_mid):
+            if m_i > 0:
+                ms_cur += 1
+            m_lns = split_source_lines(m_blk)
+            c_idxs = [ms_cur + j for j in range(1, len(m_lns)) if m_lns[j].strip()]
+            ms_spans.append(
+                {
+                    "channel": "mid",
+                    "hdr_idx": ms_cur,
+                    "content_idxs": c_idxs if c_idxs else ([ms_cur] if len(m_lns) == 1 else []),
+                    "is_single_line": len(m_lns) == 1,
+                    "start_idx": ms_cur,
+                    "end_idx": ms_cur + len(m_lns),
+                }
+            )
+            ms_cur += len(m_lns)
+    else:
+        ms_cur += len(split_source_lines(mid_body))
+    ms_cur += 1  # blank line separating mid_body and side_body
+    for s_i, sec_txt in enumerate(emitted_side_sections):
+        if s_i > 0:
+            ms_cur += 1
+        sec_lns = split_source_lines(sec_txt)
+        sec_start = ms_cur
+        # Line 0 is `## SIDE · <path> (unique delta)` (framing header); substantive blocks start at line 1
+        pos_s = 1
+        while pos_s < len(sec_lns):
+            ln_s = sec_lns[pos_s]
+            if not ln_s.strip():
+                pos_s += 1
+                continue
+            blk_start = sec_start + pos_s
+            if ln_s.startswith("# ") and ("[SIDE full]" in ln_s or "[SIDE stub]" in ln_s):
+                # Multi-line [SIDE full]/[SIDE stub]: next non-section lines belong to this block
+                end_p = pos_s + 1
+                while end_p < len(sec_lns):
+                    nxt_s = sec_lns[end_p]
+                    if nxt_s.startswith(("# ", "--- ", "## ")) and (
+                        "[SIDE " in nxt_s or nxt_s.startswith(("# unique imports", "--- "))
+                    ):
+                        break
+                    end_p += 1
+                c_idxs = [sec_start + j for j in range(pos_s + 1, end_p) if sec_lns[j].strip()]
+                ms_spans.append(
+                    {
+                        "channel": "side",
+                        "hdr_idx": blk_start,
+                        "content_idxs": c_idxs,
+                        "is_single_line": False,
+                        "start_idx": blk_start,
+                        "end_idx": sec_start + end_p,
+                    }
+                )
+                pos_s = end_p
+            elif ln_s.startswith("--- "):
+                end_p = pos_s + 1
+                while end_p < len(sec_lns):
+                    nxt_s = sec_lns[end_p]
+                    if nxt_s.startswith(("# ", "## ")) and ("[SIDE " in nxt_s or nxt_s.startswith("# unique imports")):
+                        break
+                    if nxt_s.startswith("--- "):
+                        break
+                    end_p += 1
+                c_idxs = [sec_start + j for j in range(pos_s + 1, end_p) if sec_lns[j].strip()]
+                ms_spans.append(
+                    {
+                        "channel": "side",
+                        "hdr_idx": blk_start,
+                        "content_idxs": c_idxs,
+                        "is_single_line": False,
+                        "start_idx": blk_start,
+                        "end_idx": sec_start + end_p,
+                    }
+                )
+                pos_s = end_p
+            else:
+                ms_spans.append(
+                    {
+                        "channel": "side",
+                        "hdr_idx": blk_start,
+                        "content_idxs": [blk_start],
+                        "is_single_line": True,
+                        "start_idx": blk_start,
+                        "end_idx": blk_start + 1,
+                    }
+                )
+                pos_s += 1
+        ms_cur += len(sec_lns)
+
+    def _clip_body_to_budget(hdr: str, b_txt: str, ftr_est_tok: int, budget_tok: int) -> tuple[str, bool, bool, int, bool]:
         """Hard-enforce budget_tokens ceiling on rendered packet body when framing alone fits."""
         avail_body_tok = budget_tok - estimate_tokens(hdr) - ftr_est_tok
         if avail_body_tok <= 0:
-            return "(Budget too tight for body; increase budget_tokens.)", True, True
+            return "(Budget too tight for body; increase budget_tokens.)", True, True, 0, False
         if estimate_tokens(b_txt) <= avail_body_tok:
-            return b_txt, False, False
+            return b_txt, False, False, len(split_source_lines(b_txt)), False
         max_chars = max(32, avail_body_tok * 4 - 28)
         lines_kept: list[str] = []
         used_c = 0
@@ -1673,13 +1767,61 @@ def mid_side_encode(
             lines_kept.append(ln)
             used_c += ln_c
         if not lines_kept:
-            return b_txt[:max_chars].rstrip() + "\n... [clipped to budget]", True, False
-        return "\n".join(lines_kept) + "\n... [clipped to budget]", True, False
+            part = b_txt[:max_chars].rstrip()
+            return part + "\n... [clipped to budget]", True, False, (1 if part else 0), True
+        return "\n".join(lines_kept) + "\n... [clipped to budget]", True, False, len(lines_kept), False
 
     body = f"{mid_body}\n\n{side_body}"
-    body, was_clipped_ms, ms_placeholder_only = _clip_body_to_budget(header, body, 42, budget_tokens)
+    body, was_clipped_ms, ms_placeholder_only, ms_kept_cnt, ms_mid_clip = _clip_body_to_budget(header, body, 42, budget_tokens)
     if was_clipped_ms:
         truncated = True
+        if not ms_placeholder_only and ms_spans:
+            kept_pkt_lns = hdr_ms_cnt + ms_kept_cnt
+            surv_ms = [
+                sp
+                for sp in ms_spans
+                if sp["hdr_idx"] < kept_pkt_lns
+                and (
+                    (sp["is_single_line"] and not (ms_mid_clip and sp["hdr_idx"] == kept_pkt_lns - 1))
+                    or (
+                        not sp["is_single_line"]
+                        and any(
+                            ci < kept_pkt_lns and not (ms_mid_clip and ci == kept_pkt_lns - 1)
+                            for ci in sp["content_idxs"]
+                        )
+                    )
+                )
+            ]
+            if not surv_ms:
+                ms_placeholder_only = True
+                ms_spans = []
+            else:
+                body_lns_k = split_source_lines(body)
+                mid_lns_k = [
+                    body_lns_k[idx - hdr_ms_cnt]
+                    for sp in surv_ms
+                    if sp["channel"] == "mid"
+                    for idx in range(sp["start_idx"], min(sp["end_idx"], kept_pkt_lns))
+                    if 0 <= idx - hdr_ms_cnt < len(body_lns_k)
+                ]
+                side_lns_k = [
+                    body_lns_k[idx - hdr_ms_cnt]
+                    for sp in surv_ms
+                    if sp["channel"] == "side"
+                    for idx in range(sp["start_idx"], min(sp["end_idx"], kept_pkt_lns))
+                    if 0 <= idx - hdr_ms_cnt < len(body_lns_k)
+                ]
+                mid_tokens = estimate_tokens("\n".join(mid_lns_k)) if mid_lns_k else 0
+                side_tokens = estimate_tokens("\n".join(side_lns_k)) if side_lns_k else 0
+                stereo_width = round(side_tokens / max(1, mid_tokens + side_tokens), 3)
+                ms_spans = [
+                    {
+                        **sp,
+                        "content_idxs": [ci for ci in sp["content_idxs"] if ci < kept_pkt_lns],
+                        "end_idx": min(sp["end_idx"], kept_pkt_lns),
+                    }
+                    for sp in surv_ms
+                ]
     if ms_placeholder_only:
         mid_tokens = 0
         side_tokens = 0
@@ -1727,8 +1869,10 @@ def mid_side_encode(
     if blind:
         res_ms["blind"] = True
         res_ms["blind_file_map"] = blind_file_map
-    if _include_internal and ms_placeholder_only:
-        res_ms["_placeholder_only"] = True
+    if _include_internal:
+        res_ms["_block_spans"] = ms_spans
+        if ms_placeholder_only:
+            res_ms["_placeholder_only"] = True
     return res_ms
 
 
@@ -2199,6 +2343,7 @@ def vocoder_cross_synth(
             kept_lns.append(ln)
             used_c += len(ln) + 1
         kept_cnt = len(kept_lns) if kept_lns else (1 if body_txt[:max_c].rstrip() else 0)
+        voc_mid_clipped = not kept_lns
         body_txt = ("\n".join(kept_lns) if kept_lns else body_txt[:max_c].rstrip()) + "\n... [clipped to budget]"
         truncated = True
         if blocks:
@@ -2207,7 +2352,16 @@ def vocoder_cross_synth(
                 sp
                 for sp in voc_spans
                 if sp["hdr_idx"] < kept_pkt_lns
-                and (sp["tier"] == "stub" or any(bi < kept_pkt_lns for bi in sp["body_idxs"]))
+                and (
+                    (sp["tier"] == "stub" and not (voc_mid_clipped and sp["hdr_idx"] == kept_pkt_lns - 1))
+                    or (
+                        sp["tier"] == "full"
+                        and any(
+                            bi < kept_pkt_lns and not (voc_mid_clipped and bi == kept_pkt_lns - 1)
+                            for bi in sp["body_idxs"]
+                        )
+                    )
+                )
             ]
             included_full = sum(1 for sp in surv_spans if sp["tier"] == "full")
             included_stub = sum(1 for sp in surv_spans if sp["tier"] == "stub")
@@ -3017,32 +3171,107 @@ def ambisonic_bformat_encode(
         emitted_ids.add(ev.event_id)
 
     sections: list[str] = []
-    if w_blocks:
-        sections.append("\n\n".join(w_blocks))
-    if x_blocks:
-        sections.append("## X · Front Focus Lobe (Direct Steered Signal)\n" + "\n\n".join(x_blocks))
-    if y_blocks:
-        sections.append("## Y · Lateral Divergence Lobe (Cross-File Diffs & Siblings)\n" + "\n".join(y_blocks))
-    if z_blocks:
-        sections.append("## Z · Vertical Abstraction Lobe (Contracts / Tests / FFI Seams)\n" + "\n".join(z_blocks))
+    hdr_amb_cnt = len(split_source_lines(header)) + 1
+    amb_spans: list[dict[str, Any]] = []
+    amb_cur = hdr_amb_cnt
+
+    def _add_amb_section(ch: str, banner: str | None, blks: list[str], sep: str) -> None:
+        nonlocal amb_cur
+        if not blks:
+            return
+        if sections:
+            amb_cur += 1  # blank line from "\n\n".join(sections)
+        if banner is not None:
+            sections.append(banner + "\n" + sep.join(blks))
+            amb_cur += 1  # section banner line is framing only
+        else:
+            sections.append(sep.join(blks))
+        sep_blanks = 1 if sep == "\n\n" else 0
+        for b_idx, blk_s in enumerate(blks):
+            if b_idx > 0:
+                amb_cur += sep_blanks
+            b_lns = split_source_lines(blk_s)
+            c_idxs = [amb_cur + j for j in range(1, len(b_lns)) if b_lns[j].strip()]
+            amb_spans.append(
+                {
+                    "channel": ch,
+                    "hdr_idx": amb_cur,
+                    "content_idxs": c_idxs if c_idxs else ([amb_cur] if len(b_lns) == 1 else []),
+                    "is_single_line": len(b_lns) == 1,
+                    "start_idx": amb_cur,
+                    "end_idx": amb_cur + len(b_lns),
+                }
+            )
+            amb_cur += len(b_lns)
+
+    _add_amb_section("W", None, w_blocks, "\n\n")
+    _add_amb_section("X", "## X · Front Focus Lobe (Direct Steered Signal)", x_blocks, "\n\n")
+    _add_amb_section("Y", "## Y · Lateral Divergence Lobe (Cross-File Diffs & Siblings)", y_blocks, "\n")
+    _add_amb_section("Z", "## Z · Vertical Abstraction Lobe (Contracts / Tests / FFI Seams)", z_blocks, "\n")
 
     body_txt = "\n\n".join(sections) if sections else "(No Ambisonic B-format symbols extracted.)"
     amb_placeholder_only = False
-    avail_amb_body = budget_tokens - estimate_tokens(header) - 44
+    avail_amb_body = budget_tokens - estimate_tokens(header) - 39
     if avail_amb_body > 0 and estimate_tokens(body_txt) > avail_amb_body:
-        max_c = max(32, avail_amb_body * 4 - 28)
+        max_c = max(32, avail_amb_body * 4 - 22)
         kept_lns = []
         used_c = 0
         for ln in split_source_lines(body_txt):
-            if used_c + len(ln) + 1 > max_c:
+            ln_b = len(ln.encode("utf-8")) + (1 if kept_lns else 0)
+            if used_c + ln_b > max_c:
                 break
             kept_lns.append(ln)
-            used_c += len(ln) + 1
+            used_c += ln_b
+        amb_mid_clipped = not kept_lns
+        kept_cnt_a = len(kept_lns) if kept_lns else (1 if body_txt[:max_c].rstrip() else 0)
         body_txt = ("\n".join(kept_lns) if kept_lns else body_txt[:max_c].rstrip()) + "\n... [clipped to budget]"
         truncated = True
+        if amb_spans:
+            kept_pkt_lns = hdr_amb_cnt + kept_cnt_a
+            surv_amb = [
+                sp
+                for sp in amb_spans
+                if sp["hdr_idx"] < kept_pkt_lns
+                and (
+                    (sp["is_single_line"] and not (amb_mid_clipped and sp["hdr_idx"] == kept_pkt_lns - 1))
+                    or (
+                        not sp["is_single_line"]
+                        and any(
+                            ci < kept_pkt_lns and not (amb_mid_clipped and ci == kept_pkt_lns - 1)
+                            for ci in sp["content_idxs"]
+                        )
+                    )
+                )
+            ]
+            if not surv_amb:
+                w_used = x_used = y_used = z_used = 0
+                amb_spans = []
+                amb_placeholder_only = True
+            else:
+                body_lns_a = split_source_lines(body_txt)
+                ch_toks_a: dict[str, int] = {"W": 0, "X": 0, "Y": 0, "Z": 0}
+                for ch_k in ("W", "X", "Y", "Z"):
+                    ch_lns = [
+                        body_lns_a[idx - hdr_amb_cnt]
+                        for sp in surv_amb
+                        if sp["channel"] == ch_k
+                        for idx in range(sp["start_idx"], min(sp["end_idx"], kept_pkt_lns))
+                        if 0 <= idx - hdr_amb_cnt < len(body_lns_a)
+                    ]
+                    ch_toks_a[ch_k] = estimate_tokens("\n".join(ch_lns)) if ch_lns else 0
+                w_used, x_used, y_used, z_used = ch_toks_a["W"], ch_toks_a["X"], ch_toks_a["Y"], ch_toks_a["Z"]
+                amb_spans = [
+                    {
+                        **sp,
+                        "content_idxs": [ci for ci in sp["content_idxs"] if ci < kept_pkt_lns],
+                        "end_idx": min(sp["end_idx"], kept_pkt_lns),
+                    }
+                    for sp in surv_amb
+                ]
     elif avail_amb_body <= 0:
         body_txt = "(Budget too tight for body; increase budget_tokens.)"
         w_used = x_used = y_used = z_used = 0
+        amb_spans = []
         amb_placeholder_only = True
         truncated = True
     pkt_tok = estimate_tokens(header + "\n" + body_txt) + 40
@@ -3090,8 +3319,10 @@ def ambisonic_bformat_encode(
     if blind:
         res_amb["blind"] = True
         res_amb["blind_file_map"] = blind_file_map
-    if _include_internal and amb_placeholder_only:
-        res_amb["_placeholder_only"] = True
+    if _include_internal:
+        res_amb["_block_spans"] = amb_spans
+        if amb_placeholder_only:
+            res_amb["_placeholder_only"] = True
     return res_amb
 
 

@@ -200,6 +200,8 @@ def granular_cloud(
             body_lines = lines[s_ln - 1 : e_ln]
             raw_body = "\n".join(body_lines)
             body = alpha_normalize_source(raw_body, path=p).blind_source if blind else raw_body
+            if not body.strip():
+                continue
             peak_sc = max(x[1] for x in cl)
             # Ch. 8 Eq. 8.2 (pp. 192-193) Hann window taper: damp edge sidelobes vs rectangular window
             win_len = max(2, e_ln - s_ln + 1)

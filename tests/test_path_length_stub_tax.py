@@ -1344,3 +1344,90 @@ def test_r5_m11_m12_m13_docstring_spoof_clipped_3rd_header_and_passthrough(tmp_p
         "paths": ["pt_x.py"], "task": "界" * 85, "budget_tokens": 128, "passthrough_below_tokens": 400,
     })
     assert r13["ok"] is False and r13["min_budget_tokens"] > 128
+
+
+# ---------------------------------------------------------------------------
+# 10. Round-6 Regressions (M1..M7)
+# ---------------------------------------------------------------------------
+
+def test_r6_m1_m2_audit_consumption_and_blind_comment_brake(tmp_path: Path):
+    from prism.bio_primitives import audit_stop_brake_survival
+
+    # M1: duplicate brakes in audit_stop_brake_survival consume occurrences once
+    r1 = audit_stop_brake_survival("assert ready\n" * 5 + "raise ValueError()\n", "assert ready\n", mode="code")
+    assert r1["raw_brakes"] == 6 and r1["survived_brakes"] == 1 and r1["watchdog_alert"] is True
+
+    # M2: blind mode comment stripping does NOT credit blank lines as surviving brakes (clipped & unclipped)
+    (tmp_path / "m2_c.py").write_text(
+        "def needle(x):\n    # invariant: never skip\n" + "    x += 1\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    for budget in (128, 600):
+        r2 = srv.tool_prism_packet({
+            "paths": ["m2_c.py"], "task": "needle", "sidechain_key_ids": ["m2_c.py::needle"],
+            "budget_tokens": budget, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r2["ok"] is True
+        assert r2["stop_brake_gate"]["raw_brakes"] == 1 and r2["stop_brake_gate"]["survived_brakes"] == 0
+
+
+def test_r6_m3_m4_skeleton_zero_events_and_blank_passthrough(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # M3: tool_prism_skeleton refuses when zero events survive under tight max_tokens (both demoted & clipped)
+    deep_p = ("abc/" * 52) + "a.py"
+    (tmp_path / deep_p).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / deep_p).write_text("def alpha():\n    return 1\n", encoding="utf-8")
+    r3 = srv.tool_prism_skeleton({"paths": [deep_p], "max_tokens": 64, "passthrough_below_tokens": 0})
+    assert r3["ok"] is False and r3["min_budget_tokens"] > 64
+    r3_pin = srv.tool_prism_skeleton({
+        "paths": [deep_p], "max_tokens": 64, "passthrough_below_tokens": 0,
+        "sidechain_key_ids": [f"{deep_p}::alpha"],
+    })
+    assert r3_pin["ok"] is False and r3_pin["min_budget_tokens"] > 64
+
+    # M4: raw passthrough clipped to only a leading blank line refuses cleanly
+    (tmp_path / "m4_pt.py").write_text("\ndef long_func_name_here(alpha, beta, gamma, delta):\n    return 1234\n", encoding="utf-8")
+    r4 = srv.tool_prism_packet({
+        "paths": ["m4_pt.py"], "task": "界" * 65, "budget_tokens": 128, "passthrough_below_tokens": 400,
+    })
+    assert r4["ok"] is False and r4["min_budget_tokens"] > 128
+
+
+def test_r6_m5_m6_m7_alt_mode_block_spans_vocoder_stubs_and_blind_empty_grain(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    repo_root = Path(__file__).resolve().parent.parent
+    srv_repo = PrismMCPServer(allowed_roots=[str(repo_root)])
+
+    # M5: ambisonic and mid_side framing-only clips return ok=False, min_budget_tokens
+    r_amb = srv_repo.tool_prism_skeleton({
+        "paths": ["prism/skeleton_types.py"], "task": "skeleton", "mode": "ambisonic", "max_tokens": 128,
+    })
+    assert r_amb["ok"] is False and r_amb["min_budget_tokens"] > 128
+    r_ms = srv_repo.tool_prism_skeleton({
+        "paths": ["prism/skeleton_types.py", "prism/bands.py"], "task": "bands", "mode": "mid_side", "max_tokens": 85,
+    })
+    assert r_ms["ok"] is False and r_ms["min_budget_tokens"] > 85
+
+    # M6a: mid-stub truncated vocoder entry rejected; M6b: complete vocoder stub accepted
+    r_v_trunc = srv_repo.tool_prism_skeleton({
+        "paths": ["prism/skeleton_types.py"], "task": "split_source_lines", "mode": "vocoder", "max_tokens": 75,
+    })
+    assert r_v_trunc["ok"] is False and r_v_trunc["min_budget_tokens"] > 75
+    (tmp_path / "m6b.py").write_text("def needle(x='" + ("界" * 71) + "'):\n    return x + 1\n", encoding="utf-8")
+    r_v_ok = srv.tool_prism_packet({
+        "paths": ["m6b.py"], "task": "needle", "mode": "vocoder", "budget_tokens": 128,
+    })
+    assert r_v_ok["ok"] is True and r_v_ok["excited_stub"] == 1 and r_v_ok["packet_tokens"] <= 128
+
+    # M7: blind comment-only granular grains are skipped instead of emitting empty grains or bogus min_budget_tokens
+    (tmp_path / "first.py").write_text("# needle\n", encoding="utf-8")
+    (tmp_path / "second.py").write_text("def needle():\n    return 1\n", encoding="utf-8")
+    r_pair = srv.tool_prism_packet({
+        "paths": ["first.py", "second.py"], "task": "needle", "mode": "granular", "budget_tokens": 500, "blind": True,
+    })
+    assert r_pair["ok"] is True and r_pair["grains_included"] == 1 and r_pair["files_hit"] == ["@F1"]
+    r_solo = srv.tool_prism_packet({
+        "paths": ["first.py"], "task": "needle", "mode": "granular", "budget_tokens": 5000, "blind": True,
+    })
+    assert r_solo["ok"] is True and r_solo["grains_included"] == 0 and r_solo["files_hit"] == []

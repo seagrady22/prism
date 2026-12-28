@@ -624,6 +624,7 @@ def _enforce_packet_mode_budget(
     """Enforce hard UTF-8 token ceiling ``estimate_tokens(out['packet']) <= budget_tokens`` on alternate modes."""
     grain_spans = out.pop("_grain_spans", None)
     voc_spans = out.pop("_voc_spans", None)
+    block_spans = out.pop("_block_spans", None)
     placeholder_only = bool(out.pop("_placeholder_only", False))
     pkt = out.get("packet")
     if not isinstance(pkt, str):
@@ -661,10 +662,9 @@ def _enforce_packet_mode_budget(
     if new_tok > budget_tokens or not clipped.strip():
         return _framing_err(max(budget_tokens + 1, cur_tok))
     clipped_lines = [ln for ln in split_source_lines(clipped) if ln != "... [clipped to budget]"]
-    body_kept = [ln for ln in clipped_lines[1:] if ln.strip() and not ln.startswith("# ")]
-    if len(orig_lines) >= 2 and not body_kept:
-        return _framing_err(max(budget_tokens + 1, cur_tok))
+    used_structured_span_check = False
     if mode_name == "granular" and grain_spans is not None:
+        used_structured_span_check = True
         surv_grains = [
             sp
             for sp in grain_spans
@@ -679,20 +679,14 @@ def _enforce_packet_mode_budget(
         out["grains_included"] = len(surv_grains)
         out["files_hit"] = sorted({sp["path"] for sp in surv_grains})
     elif mode_name == "vocoder" and voc_spans is not None:
+        used_structured_span_check = True
         orig_excited = int(out.get("excited_full") or 0) + int(out.get("excited_stub") or 0)
         surv_voc = [
             sp
             for sp in voc_spans
             if sp["hdr_idx"] < kept_cnt
             and (
-                (
-                    sp["tier"] == "stub"
-                    and (
-                        not last_mid
-                        or sp["hdr_idx"] < kept_cnt - 1
-                        or (sp["hdr_idx"] < len(clipped_lines) and bool(clipped_lines[sp["hdr_idx"]].strip()))
-                    )
-                )
+                (sp["tier"] == "stub" and (not last_mid or sp["hdr_idx"] < kept_cnt - 1))
                 or (
                     sp["tier"] == "full"
                     and any(
@@ -709,6 +703,65 @@ def _enforce_packet_mode_budget(
         if isinstance(out.get("top_resonances"), list):
             surv_r = {sp["res_idx"] for sp in surv_voc if sp["res_idx"] >= 0}
             out["top_resonances"] = [r for i, r in enumerate(out["top_resonances"]) if i in surv_r]
+        if orig_excited == 0:
+            used_structured_span_check = False
+    elif mode_name in ("mid_side", "ambisonic") and block_spans is not None:
+        if block_spans:
+            used_structured_span_check = True
+            surv_blks = [
+                sp
+                for sp in block_spans
+                if sp["hdr_idx"] < kept_cnt
+                and (
+                    (sp["is_single_line"] and (not last_mid or sp["hdr_idx"] < kept_cnt - 1))
+                    or (
+                        not sp["is_single_line"]
+                        and any(
+                            ci < kept_cnt and (not last_mid or ci < kept_cnt - 1 or (ci < len(clipped_lines) and bool(clipped_lines[ci].strip())))
+                            for ci in sp["content_idxs"]
+                        )
+                    )
+                )
+            ]
+            if not surv_blks:
+                return _framing_err(max(budget_tokens + 1, cur_tok))
+            if mode_name == "mid_side":
+                mid_lns = [
+                    clipped_lines[i]
+                    for sp in surv_blks
+                    if sp["channel"] == "mid"
+                    for i in range(sp["start_idx"], min(sp["end_idx"], len(clipped_lines)))
+                ]
+                side_lns = [
+                    clipped_lines[i]
+                    for sp in surv_blks
+                    if sp["channel"] == "side"
+                    for i in range(sp["start_idx"], min(sp["end_idx"], len(clipped_lines)))
+                ]
+                m_t = estimate_tokens("\n".join(mid_lns)) if mid_lns else 0
+                s_t = estimate_tokens("\n".join(side_lns)) if side_lns else 0
+                out["mid_tokens"] = m_t
+                out["side_tokens"] = s_t
+                out["stereo_width"] = round(s_t / max(1, m_t + s_t), 3)
+            elif mode_name == "ambisonic":
+                ch_toks: dict[str, int] = {"W": 0, "X": 0, "Y": 0, "Z": 0}
+                for ch_k in ("W", "X", "Y", "Z"):
+                    ch_lns = [
+                        clipped_lines[i]
+                        for sp in surv_blks
+                        if sp["channel"] == ch_k
+                        for i in range(sp["start_idx"], min(sp["end_idx"], len(clipped_lines)))
+                    ]
+                    ch_toks[ch_k] = estimate_tokens("\n".join(ch_lns)) if ch_lns else 0
+                out["channel_tokens"] = ch_toks
+    if not used_structured_span_check:
+        body_kept = [
+            ln
+            for ln in clipped_lines[1:]
+            if ln.strip() and (ln.startswith("# VOCODER [") or not ln.startswith("# "))
+        ]
+        if len(orig_lines) >= 2 and not body_kept:
+            return _framing_err(max(budget_tokens + 1, cur_tok))
     raw_tok = int(out.get("raw_tokens") or 0)
     out["packet"] = clipped
     out["packet_tokens"] = new_tok
@@ -815,7 +868,7 @@ def _map_blind_lines_to_raw(
     if not blind_lines:
         return []
     if len(blind_lines) == len(raw_lines):
-        return list(range(1, len(raw_lines) + 1))
+        return [i + 1 if (bln.strip() and bln.strip() != '""') else 0 for i, bln in enumerate(blind_lines)]
     from prism.blind_prime import alpha_normalize_source
 
     unstripped = alpha_normalize_source(
@@ -3656,7 +3709,9 @@ class PrismMCPServer:
         else:
             rendered = rendered_skel
         skel_tokens = estimate_tokens(rendered)
+        pt_has_surviving_body = bool(pt_text)
         if skel_tokens > max_tokens:
+            orig_skel_tokens = skel_tokens
             truncated = True
             is_verbatim_skel_clip = use_verbatim_on_bloat and not rendered_skel.startswith("# PRISM SKELETON")
             if comp.events and not is_verbatim_skel_clip:
@@ -3676,6 +3731,7 @@ class PrismMCPServer:
                     tagged_s.extend(_build_tagged_passthrough_lines(passthrough_files, passthrough_blocks, event_labels))
                 rendered, kept_tagged_s = _clip_tagged_to_token_budget(tagged_s, max_tokens)
                 skel_tokens = estimate_tokens(rendered)
+                pt_has_surviving_body = any(t[1] == "passthrough_body" and t[0].strip() for t in kept_tagged_s)
                 surv_s, surv_txt_s, _, _ = _surviving_events_from_tagged(comp.events, kept_tagged_s)
                 surv_ids_s = {ce.event.event_id for ce in surv_s}
                 clipped_out_s = [ce.event.event_id for ce in comp.events if ce.event.event_id not in surv_ids_s]
@@ -3695,6 +3751,46 @@ class PrismMCPServer:
             else:
                 rendered = _clip_text_to_token_budget(rendered, max_tokens)
                 skel_tokens = estimate_tokens(rendered)
+        if skel_events and not comp.events and not pt_has_surviving_body:
+            cheapest_ev = min(
+                skel_events,
+                key=lambda e: (event_mode_tokens(e, "addr", amortize_paths=not blind_mode), e.event_id),
+            )
+            min_one_c = CompressedSkeleton(
+                events=(CompressedEvent(cheapest_ev, "addr", event_mode_tokens(cheapest_ev, "addr", amortize_paths=not blind_mode), "min_check"),),
+                raw_total_tokens=raw_total,
+                compressed_total_tokens=event_mode_tokens(cheapest_ev, "addr", amortize_paths=not blind_mode),
+                compression_ratio=1.0,
+                per_band_raw={},
+                per_band_compressed={},
+                sidechain_active=False,
+            )
+            min_one_tok = estimate_tokens(
+                render_skeleton(
+                    min_one_c,
+                    skel_sources,
+                    position_independent=position_independent,
+                    blind=blind_mode,
+                    blind_path_order=blind_order_skel,
+                )
+            ) + (pt_tokens if pt_text else 0)
+            min_s_need = max(max_tokens + 1, min_one_tok)
+            err_s: dict[str, Any] = {
+                "ok": False,
+                "error": (
+                    f"max_tokens ({max_tokens:,}) is too small to fit any skeleton event "
+                    f"(need >= {min_s_need:,} tokens). Increase max_tokens or pass fewer/shorter paths."
+                ),
+                "min_budget_tokens": min_s_need,
+                "files": files,
+                **resolved_meta,
+                "max_tokens": max_tokens,
+            }
+            return (
+                _scrub_blind_payload(err_s, files=files, event_labels=event_labels, all_events=all_events)
+                if blind_mode
+                else err_s
+            )
         ratio = round(raw_total / max(1, skel_tokens), 2) if raw_total else 1.0
         savings_pct = round(100.0 * (1.0 - skel_tokens / max(1, raw_total)), 1) if raw_total else 0.0
 
@@ -5869,8 +5965,8 @@ class PrismMCPServer:
                         }
                     )
                 avail_bytes = max(0, avail_bytes - 4)
-            # Refuse clipped skeleton if clipping dropped every event and left zero source lines
-            if skel_events and not comp.events and not any(t[1] == "passthrough_body" for t in kept_tagged_final):
+            # Refuse clipped skeleton if clipping dropped every event and left zero non-whitespace source lines
+            if skel_events and not comp.events and not any(t[1] == "passthrough_body" and t[0].strip() for t in kept_tagged_final):
                 min_skel_need = max(budget_tokens + 1, pre_clip_pkt_tokens)
                 return _scrub_early_blind(
                     {
@@ -5885,10 +5981,10 @@ class PrismMCPServer:
                         "budget_tokens": budget_tokens,
                     }
                 )
-            # Refuse pure raw passthrough if clipping left zero source lines (only framing/passthrough header)
+            # Refuse pure raw passthrough if clipping left zero non-whitespace source lines (only framing/blank lines)
             if not skel_events and pt_text:
                 kept_pt_body = [t for t in kept_tagged_final if t[1] == "passthrough_body"]
-                if not kept_pt_body:
+                if not any(t[0].strip() for t in kept_pt_body):
                     min_pt_need = max(budget_tokens + 1, pre_clip_pkt_tokens)
                     return _scrub_early_blind(
                         {
@@ -6005,14 +6101,27 @@ class PrismMCPServer:
                     _ce = _sb_comp_map.get(_ev.event_id)
                     if _ce is not None and _ce.mode == "full":
                         if not was_hard_clipped:
-                            _sb_surv += len(_brakes)
+                            if blind_mode:
+                                for _b in _brakes:
+                                    if _b["text"].lstrip().startswith(("#", "//", "/*", "*")):
+                                        _sb_dropped.append(
+                                            {
+                                                "event_id": _ev.event_id,
+                                                "line": _ev.start_line + _b["line"] - 1,
+                                                "text": _b["text"][:100],
+                                            }
+                                        )
+                                    else:
+                                        _sb_surv += 1
+                            else:
+                                _sb_surv += len(_brakes)
                         else:
                             _ev_surv_body = surv_body_by_eid.get(_ev.event_id, {})
                             for _b in _brakes:
                                 _ln_info = _ev_surv_body.get(_b["line"])
                                 if _ln_info is not None:
                                     _ln_txt, _mid_c = _ln_info
-                                    if not _mid_c or bool(extract_stop_brakes(_ln_txt, mode="code")):
+                                    if _ln_txt.strip() and (not _mid_c or bool(extract_stop_brakes(_ln_txt, mode="code"))):
                                         _sb_surv += 1
                                         continue
                                 _sb_dropped.append(
