@@ -9,6 +9,7 @@ import tokenize
 from prism.skeleton import infer_se_band
 
 __all__ = [
+    "MAX_REDOS_PATTERN_CHARS",
     "_RE_FUNCS",
     "_RE_FLAG_NAMES",
     "_PATH_PREFIX_HINTS",
@@ -275,10 +276,13 @@ def _branch_has_redos_inside_quantified_group(branch: str) -> bool:
     return False
 
 
+MAX_REDOS_PATTERN_CHARS: int = 4096
+
+
 def _has_nested_quantifier_redos(pattern: str) -> bool:
     """Detect genuine exponential backtracking (ReDoS CWE-1333) nested quantifiers while ignoring
     safe disjoint delimited loops (`(?:\\.\\d+)*`, `(?:public\\s+)*`) and possessive/atomic groups."""
-    if len(pattern) > 500 or not any(q in pattern for q in ("+", "*", "{")):
+    if len(pattern) > MAX_REDOS_PATTERN_CHARS or not any(q in pattern for q in ("+", "*", "{")):
         return False
     # Walk top-level and nested groups; whenever a group has an outer unbounded quantifier, inspect its branches.
     n = len(pattern)
