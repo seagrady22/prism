@@ -269,7 +269,7 @@ def _geo_emit_chunks(
 _GEO_JSON_STRUCT_RE = re.compile(r'["{}\[\]]')
 _GEO_JSON_WS_SKIP_RE = re.compile(r"[^ \t\r\n]")
 _GEO_JSON_SCALAR_END_RE = re.compile(r'[ \t\r\n,}"{\[]')
-_GEO_SCAN_MAX_STEPS = 250_000
+_GEO_SCAN_MAX_STEPS = 500_000
 
 
 def _geo_skip_json_str(text: str, quote_pos: int) -> int:
@@ -307,14 +307,14 @@ def _geo_scan_depth1_strings(
     *,
     track_keys: frozenset[str] = frozenset(),
     max_steps: int = _GEO_SCAN_MAX_STEPS,
-) -> Tuple[dict[str, str], set[str], bool]:
+) -> Tuple[dict[str, str], set[str]]:
     """C-accelerated O(N) depth-1 JSON string-field & key scanner (decodes \\uXXXX escapes)."""
     found: dict[str, str] = {}
     seen_keys: set[str] = set()
     n = len(text)
     ws_m = _GEO_JSON_WS_SKIP_RE.search(text)
     if ws_m is None or text[ws_m.start()] != "{":
-        return found, seen_keys, False
+        return found, seen_keys
     pos = ws_m.start() + 1
     depth_obj = 1
     depth_arr = 0
@@ -325,13 +325,13 @@ def _geo_scan_depth1_strings(
         if depth_obj > 1 or depth_arr > 0:
             sm = _GEO_JSON_STRUCT_RE.search(text, pos)
             if sm is None:
-                return found, seen_keys, False
+                return found, seen_keys
             pos = sm.start()
             ch = text[pos]
             if ch == '"':
                 end_q = _geo_skip_json_str(text, pos)
                 if end_q == -1:
-                    return found, seen_keys, False
+                    return found, seen_keys
                 pos = end_q + 1
             elif ch == "{":
                 depth_obj += 1
@@ -340,7 +340,7 @@ def _geo_scan_depth1_strings(
                 depth_obj -= 1
                 pos += 1
                 if depth_obj <= 0:
-                    return found, seen_keys, False
+                    return found, seen_keys
             elif ch == "[":
                 depth_arr += 1
                 pos += 1
@@ -350,11 +350,11 @@ def _geo_scan_depth1_strings(
             continue
         wm = _GEO_JSON_WS_SKIP_RE.search(text, pos)
         if wm is None:
-            return found, seen_keys, False
+            return found, seen_keys
         pos = wm.start()
         ch = text[pos]
         if ch == "}":
-            return found, seen_keys, False
+            return found, seen_keys
         if ch == ",":
             expect_key = True
             pos += 1
@@ -362,14 +362,14 @@ def _geo_scan_depth1_strings(
         if ch == '"':
             end_q = _geo_skip_json_str(text, pos)
             if end_q == -1:
-                return found, seen_keys, False
+                return found, seen_keys
             if expect_key:
                 expect_key = False
                 k_start, k_end = pos, end_q
                 pos = end_q + 1
                 cm = _GEO_JSON_WS_SKIP_RE.search(text, pos)
                 if cm is None:
-                    return found, seen_keys, False
+                    return found, seen_keys
                 pos = cm.start()
                 if text[pos] == ":":
                     kstr = _geo_decode_json_str(text, k_start, k_end)
@@ -378,13 +378,13 @@ def _geo_scan_depth1_strings(
                     pos += 1
                     vm = _GEO_JSON_WS_SKIP_RE.search(text, pos)
                     if vm is None:
-                        return found, seen_keys, False
+                        return found, seen_keys
                     pos = vm.start()
                     vch = text[pos]
                     if vch == '"':
                         v_end = _geo_skip_json_str(text, pos)
                         if v_end == -1:
-                            return found, seen_keys, False
+                            return found, seen_keys
                         if kstr in wanted and kstr not in found:
                             vstr = _geo_decode_json_str(text, pos, v_end)
                             if vstr is not None:
@@ -416,80 +416,7 @@ def _geo_scan_depth1_strings(
         else:
             se = _GEO_JSON_SCALAR_END_RE.search(text, pos)
             pos = se.start() if se else n
-    return found, seen_keys, (steps >= max_steps and pos < n)
-
-
-def _geo_scan_tail_depth1_strings(
-    source: str,
-    tail_start: int,
-    wanted: frozenset[str],
-    track_keys: frozenset[str] = frozenset(),
-) -> Tuple[dict[str, str], set[str]]:
-    """Read top-level string fields from ``source[tail_start:]`` when full scan hit step cap."""
-    tail = source[tail_start:]
-    end = len(tail) - 1
-    while end >= 0 and tail[end] in " \t\r\n":
-        end -= 1
-    if end < 0 or tail[end] != "}":
-        return {}, set()
-    pos = end - 1
-    depth = 0
-    in_str = False
-    last_comma = -1
-    root_open = -1
-    while pos >= 0:
-        ch = tail[pos]
-        if in_str:
-            if ch == '"':
-                bs = 0
-                j = pos - 1
-                while j >= 0 and tail[j] == "\\":
-                    bs += 1
-                    j -= 1
-                if bs % 2 == 0:
-                    in_str = False
-            pos -= 1
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch in "}]":
-            depth += 1
-        elif ch in "{[":
-            if depth == 0:
-                if ch == "{":
-                    root_open = pos
-                else:
-                    return {}, set()
-                break
-            depth -= 1
-        elif ch == "," and depth == 0:
-            last_comma = pos
-        pos -= 1
-    if root_open != -1:
-        if in_str or depth != 0:
-            return {}, set()
-        prev_idx = tail_start + root_open - 1
-        while prev_idx >= 0 and source[prev_idx] in " \t\r\n":
-            prev_idx -= 1
-        if prev_idx >= 0:
-            return {}, set()
-        frag = tail[root_open : end + 1]
-    elif not in_str and depth == 0 and pos < 0:
-        prev_idx = tail_start - 1
-        while prev_idx >= 0 and source[prev_idx] in " \t\r\n":
-            prev_idx -= 1
-        if prev_idx >= 0 and source[prev_idx] in ",{":
-            frag = "{" + tail[: end + 1]
-        elif last_comma != -1:
-            frag = "{" + tail[last_comma + 1 : end + 1]
-        else:
-            return {}, set()
-    elif last_comma != -1:
-        frag = "{" + tail[last_comma + 1 : end + 1]
-    else:
-        return {}, set()
-    found, keys, _ = _geo_scan_depth1_strings(frag, wanted, track_keys=track_keys)
-    return found, keys
+    return found, seen_keys
 
 
 def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str] | None:
@@ -536,22 +463,7 @@ def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str]
             return (1, "class", f"geo:{root_type}", _geo_safe_utf8(f"{fmt} {root_type}: {detail}{meta_str}"))
     wanted = frozenset({"type", "name"})
     track = frozenset({"bbox", "features", "objects", "arcs"})
-    top_fields, top_keys, hit_cap = _geo_scan_depth1_strings(source, wanted, track_keys=track)
-    if hit_cap and ("type" not in top_fields or "name" not in top_fields):
-        trimmed_end = len(source)
-        while trimmed_end > 0 and source[trimmed_end - 1] in " \t\r\n":
-            trimmed_end -= 1
-        if trimmed_end > 0:
-            tail_start = max(0, trimmed_end - 16_384)
-            tail_fields, tail_keys = _geo_scan_tail_depth1_strings(
-                source[:trimmed_end],
-                tail_start,
-                wanted,
-                track_keys=track,
-            )
-            for k, v in tail_fields.items():
-                top_fields.setdefault(k, v)
-            top_keys.update(tail_keys)
+    top_fields, top_keys = _geo_scan_depth1_strings(source, wanted, track_keys=track)
     top_type = top_fields.get("type", "")
     if not (top_type and top_type in _GEO_JSON_ROOT_TYPES):
         return None

@@ -652,7 +652,7 @@ def test_slice5a_r5_tail_boundary_middle_root_unicode_escapes_and_blank_prefix()
 def test_slice5a_r6_step_cap_fail_closed_id_sentinel_and_blank_prefix_coverage():
     import json
 
-    # [#208 #1] Step-cap + trailing ws recovers 16KiB tail root cleanly; unreachable root fails closed (never promotes nested Feature)
+    # [#208 #1] 40k children (<= 500k steps) recovers exact depth-1 root; >500k steps fails closed (never promotes nested Feature)
     child = '{"type":"Feature","geometry":null,"properties":{}}'
     r6_rec = '{"features":[' + ",".join([child] * 40_000) + '],"type":"FeatureCollection","note":"' + ("x" * 4060) + '"}\n'
     evs_rec_gj = extract_kml_gpx_geojson_skeleton(r6_rec, "rec.geojson")
@@ -660,7 +660,7 @@ def test_slice5a_r6_step_cap_fail_closed_id_sentinel_and_blank_prefix_coverage()
     evs_rec_gjl = extract_geojsonl_spatial_skeleton(r6_rec, "rec.geojsonl")
     assert len(evs_rec_gjl) == 1 and evs_rec_gjl[0].event_id.endswith("::geo:featurecollection_1")
 
-    r6_unreach = '{"features":[' + ",".join([child] * 40_000) + '],"type":"FeatureCollection","note":"' + ("x" * 20_000) + '"}\n'
+    r6_unreach = '{"features":[' + ("[],") * 260_000 + child + '],"type":"FeatureCollection"}\n'
     evs_un_gj = extract_kml_gpx_geojson_skeleton(r6_unreach, "unreach.geojson")
     assert all(not e.event_id.endswith("::geo:Feature") for e in evs_un_gj)
     evs_un_gjl = extract_geojsonl_spatial_skeleton(r6_unreach, "unreach.geojsonl")
@@ -706,6 +706,15 @@ def test_slice5a_r7_truncated_json_missing_outer_brace_never_promotes_nested():
     trunc3 = '{"data":[' + ("[],") * 125_000 + '0],"items":[{"a":1,"type":"Feature"}'
     assert _geojsonl_parse_feature(trunc3) is None
     assert _geo_json_summary_anchor(trunc3, ".geojson") is None
+
+    # [#212 R8] Truncated nested object whose `{` is >16KiB before end (both <=500k and >500k steps) fails closed
+    trunc4 = '{"properties":{"data":[' + ("[],") * 125_000 + '0],"type":"Feature"}'
+    assert _geojsonl_parse_feature(trunc4) is None
+    assert _geo_json_summary_anchor(trunc4, ".geojson") is None
+
+    trunc5 = '{"properties":{"data":[' + ("[],") * 260_000 + '0],"type":"Feature"}'
+    assert _geojsonl_parse_feature(trunc5) is None
+    assert _geo_json_summary_anchor(trunc5, ".geojson") is None
 
 
 
