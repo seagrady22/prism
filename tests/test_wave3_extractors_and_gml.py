@@ -595,4 +595,55 @@ def test_slice5a_r4_depth1_root_types_dns_aliasing_json5_multiline_and_xml_pi():
     assert "geo:gpx" in m7_ids and "geo:trk" in m7_ids
 
 
+# ---------------------------------------------------------------------------
+# 10. Slice 5A Round-5 Regressions (all #206 4 MEDIUM repros)
+# ---------------------------------------------------------------------------
+
+def test_slice5a_r5_tail_boundary_middle_root_unicode_escapes_and_blank_prefix():
+    import json
+
+    # [#206 #1] Root "type" starting at exact -4096 boundary must be detected cleanly
+    child = {
+        "geometry": {"type": "Point", "coordinates": [0, 0]},
+        "properties": {"pad": "x" * 2_000_001},
+        "type": "Feature",
+    }
+    r5_1 = json.dumps({"features": [child], "type": "FeatureCollection", "note": "x" * 4059}, separators=(",", ":"))
+    assert r5_1[-4096:].startswith('"type"')
+    evs_1_gj = extract_kml_gpx_geojson_skeleton(r5_1 + "\n", "b.geojson")
+    assert len(evs_1_gj) == 1 and evs_1_gj[0].event_id.endswith("::geo:FeatureCollection")
+    evs_1_gjl = extract_geojsonl_spatial_skeleton(r5_1 + "\n", "b.geojsonl")
+    assert len(evs_1_gjl) == 1 and evs_1_gjl[0].event_id.endswith("::geo:featurecollection_1")
+
+    # [#206 #2] Root "type":"Feature" sitting between 17KiB properties and 2MB note must win over nested types
+    r5_2_gj = json.dumps(
+        {"properties": {"type": "Topology", "pad": "x" * 17_000}, "type": "Feature", "geometry": None, "note": "x" * 2_000_001}
+    )
+    evs_2_gj = extract_kml_gpx_geojson_skeleton(r5_2_gj + "\n", "mid.geojson")
+    assert len(evs_2_gj) == 1 and evs_2_gj[0].event_id.endswith("::geo:Feature")
+    r5_2_gjl = json.dumps(
+        {"properties": {"type": "FeatureCollection", "pad": "x" * 17_000}, "type": "Feature", "geometry": None, "note": "x" * 2_000_001}
+    )
+    evs_2_gjl = extract_geojsonl_spatial_skeleton(r5_2_gjl + "\n", "mid.geojsonl")
+    assert len(evs_2_gjl) == 1 and evs_2_gjl[0].event_id.endswith("::geo:feature_1")
+
+    # [#206 #3] Unicode-escaped root key/value ("t\u0079pe" / "Fe\u0061ture") decoded accurately on >2MB / >32KiB lines
+    r5_3 = (
+        json.dumps({"type": "Feature", "geometry": None, "properties": {"type": "Topology", "pad": "x" * 2_000_001}})
+        .replace('"type"', r'"t\u0079pe"', 1)
+        .replace('"Feature"', r'"Fe\u0061ture"', 1)
+    )
+    evs_3_gj = extract_kml_gpx_geojson_skeleton(r5_3 + "\n", "esc.geojson")
+    assert len(evs_3_gj) == 1 and evs_3_gj[0].event_id.endswith("::geo:Feature")
+    evs_3_gjl = extract_geojsonl_spatial_skeleton(r5_3 + "\n", "esc.geojsonl")
+    assert len(evs_3_gjl) == 1 and evs_3_gjl[0].event_id.endswith("::geo:feature_1")
+
+    # [#206 #4] Trailing blank line before first deep anchor must not drop coverage below 85%
+    r5_4 = '{\n  "/": {\n\n      "items": []\n  }\n}\n'
+    evs_4 = extract_json5_jsonld_skeleton(r5_4, "blank_pfx.jsonld")
+    covered = sum(e.end_line - e.start_line + 1 for e in evs_4)
+    assert covered / len(r5_4.splitlines()) >= 0.85
+
+
+
 
