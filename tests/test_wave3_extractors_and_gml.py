@@ -281,3 +281,182 @@ def test_live_prism_library_wave3_six_targets_if_mounted():
         comp = compress_skeleton(evs)
         out = render_skeleton(comp, {"books/072/dataset/ne_110m_admin_0_countries.geojson": src}, verbatim_on_bloat=True)
         assert estimate_tokens(out) < estimate_tokens(src)
+
+
+# ---------------------------------------------------------------------------
+# 7. Slice 5A Round-2 Regressions (all #196 H1-H3 & M1-M18 repros)
+# ---------------------------------------------------------------------------
+
+def test_slice5a_r2_xml_pis_doctype_and_rejected_collision_filename_fallthrough():
+    # [M1] XML PIs & <!DOCTYPE> with internal subset handled O(N) for both .gml and .mm
+    pi_gml = '<?xml-stylesheet type="text/xsl" href="a.xsl"?>\n<gml:Point xmlns:gml="http://www.opengis.net/gml"/>\n'
+    pi_export_gml = "<?export?><FeatureCollection/>\n"
+    doctype_gml = '<!DOCTYPE FeatureCollection [ <!ENTITY x ">"> <!-- ]> --> ]><FeatureCollection/>\n'
+    pi_mm = '<?xml-stylesheet type="text/xsl" href="a.xsl"?>\n<map version="1.0.1"/>\n'
+    assert resolve_extractor_name("a.gml", pi_gml) is None
+    assert resolve_extractor_name("b.gml", pi_export_gml) is None
+    assert resolve_extractor_name("c.gml", doctype_gml) is None
+    assert resolve_extractor_name("d.mm", pi_mm) is None
+
+    # [M2] Rejected colliding suffix MUST NOT fall through to Kconfig.* / config-* filename rules
+    ogc = '<gml:Point xmlns:gml="http://www.opengis.net/gml"/>\n'
+    assert resolve_extractor_name("Kconfig.gml", ogc) is None
+    assert resolve_extractor_name("config-test.gml", ogc) is None
+    assert resolve_extractor_name("Kconfig.mm", pi_mm) is None
+
+
+def test_slice5a_r2_dns_whitespace_directive_unique_ids_and_large_zone_priority():
+    # [H1] Whitespace-only directive arg must not raise IndexError
+    ws_zone = ("a A 0.0.0.0\nb AAAA ::1\n" * 60) + "$TTL  \n"
+    evs_ws = extract_dns_zone_squid_skeleton(ws_zone, "ws.zone")
+    assert evs_ws
+
+    # [H2-dns] Literal '#2' directive arg must never duplicate generated '#2' event ID
+    dup_zone = ("a A 0.0.0.0\nb AAAA ::1\n" * 10) + "$INCLUDE x\n$INCLUDE x\n$INCLUDE x#2\n"
+    evs_dup = extract_dns_zone_squid_skeleton(dup_zone, "dup.zone")
+    ids_dup = [e.event_id for e in evs_dup]
+    assert len(ids_dup) == len(set(ids_dup)), f"Duplicate DNS IDs: {ids_dup}"
+
+    # [M12] SOA/$ORIGIN/$TTL prioritized ahead of 118 $INCLUDEs and full 120 slots utilized
+    inc_zone = (
+        "$ORIGIN example.org.\n"
+        "@ 86400 IN SOA ns1.example.org. admin.example.org. 1 2 3 4 5\n"
+        "$TTL 3600\n"
+        + "".join(f"$INCLUDE part{i}.inc\n" for i in range(118))
+    )
+    evs_inc = extract_dns_zone_squid_skeleton(inc_zone, "inc.zone")
+    assert len(evs_inc) == 120
+    inc_ids = [e.event_id.split("::", 1)[-1] for e in evs_inc]
+    assert any(eid.startswith("dns:SOA:") for eid in inc_ids)
+    assert any(eid.startswith("dns:$ORIGIN:") for eid in inc_ids)
+    assert any(eid.startswith("dns:$TTL:") for eid in inc_ids)
+
+    # [M11] 100k-line zone preserves SOA at L2 and both alternating RR families (NS + MX)
+    big_zone = "; header\n@ 86400 IN SOA ns1.ex. host.ex. 1 2 3 4 5\n" + ("@ NS ns1.ex.\n@ MX 10 mail.ex.\n" * 50_000)
+    evs_big = extract_dns_zone_squid_skeleton(big_zone, "big.zone")
+    big_ids = [e.event_id.split("::", 1)[-1] for e in evs_big]
+    assert any(eid.startswith("dns:SOA:") for eid in big_ids)
+    assert any(eid.startswith("dns:NS:") for eid in big_ids)
+    assert any(eid.startswith("dns:MX:") for eid in big_ids)
+
+
+def test_slice5a_r2_geojsonl_redos_nested_metadata_chunks_and_gpxx():
+    # [H3] Leading spaces must execute in milliseconds (no quadratic ReDoS)
+    redos_line = (" " * 16_000) + '{"id":1,"type":"Feature","geometry":null,"properties":{}}\n'
+    t0 = time.perf_counter()
+    evs_r = extract_geojsonl_spatial_skeleton(redos_line, "pad.geojsonl")
+    assert (time.perf_counter() - t0) < 0.15
+    assert len(evs_r) == 1 and "id=1" in evs_r[0].signature
+
+    # [M13+M14] Nested properties must not hijack top-level name/geometry; >48-char name & float/sci/17-digit IDs preserved
+    nested_src = (
+        '{"type":"Feature","properties":{"author":{"name":"Ann"},"name":"Park","geometry":{"type":"Polygon"}},"geometry":{"type":"Point","coordinates":[0,0]}}\n'
+        '{"type":"Feature","properties":{"name":"' + ("A" * 55) + '"},"geometry":{"type":"MultiPoint","coordinates":[[0,0]]}}\n'
+        '{"type":"Feature","id":17.9,"properties":{},"geometry":null}\n'
+        '{"type":"Feature","id":1.21e+20,"properties":{},"geometry":null}\n'
+        '{"type":"Feature","id":12345678901234567,"properties":{},"geometry":null}\n'
+    )
+    evs_n = extract_geojsonl_spatial_skeleton(nested_src, "nested.geojsonl")
+    assert evs_n[0].signature == 'Feature "Park" (Point)'
+    assert evs_n[1].signature == f'Feature "{"A" * 48}" (MultiPoint)'
+    assert "id=17.9" in evs_n[2].signature
+    assert "id=1.21e+20" in evs_n[3].signature
+    assert "id=12345678901234567" in evs_n[4].signature
+
+    # [M15] Continuation chunks (>160 lines between sampled anchors) label chunk by chunk's own start line
+    many_feats = "\n".join(
+        f'{{"type":"Feature","id":{i},"properties":{{"name":"F{i}"}},"geometry":null}}'
+        for i in range(1, 20_001)
+    ) + "\n"
+    evs_many = extract_geojsonl_spatial_skeleton(many_feats, "many.geojsonl")
+    assert len({e.event_id for e in evs_many}) == len(evs_many)
+    for ev in evs_many:
+        assert f'"F{ev.start_line}"' in ev.signature, f"Chunk sig mismatched start line L{ev.start_line}: {ev.signature}"
+
+    # [M16] Large .gpxx with <gpx> at L2 and 99k comments must not lose <gpx>
+    big_gpxx = '<?xml version="1.0"?>\n<gpx>\n' + ("<!--x-->\n" * 60_000) + "</gpx>\n"
+    evs_gpxx = extract_geojsonl_spatial_skeleton(big_gpxx, "track.gpxx")
+    assert any("gpx_2" in e.event_id for e in evs_gpxx)
+
+
+def test_slice5a_r2_tier91_geojson_root_counts_multiline_comments_and_blanks():
+    # [M6+M7] Root FeatureCollection after features, nested properties.type ignored, >60-char name kept, MultiLineString supported
+    long_name = "Natural_Earth_Admin_0_Countries_WGS84_110m_Canonical_Dataset_Name_Long"
+    src_fc = (
+        '{"features":[{"type":"Feature","properties":{"type":"Feature"},"geometry":{"type":"MultiLineString","coordinates":[]}}],'
+        f'"name":"{long_name}","type":"FeatureCollection"}}\n'
+    )
+    evs_fc = extract_kml_gpx_geojson_skeleton(src_fc, "fc.geojson")
+    assert len(evs_fc) == 1
+    assert evs_fc[0].event_id.endswith("::geo:FeatureCollection")
+    assert "GeoJSON FeatureCollection: 1 features" in evs_fc[0].signature
+    assert f'name="{long_name[:36]}"' in evs_fc[0].signature
+
+    # [M8] 2 conventional JSON header keys do not suppress multiline feature probe
+    feat_ln = '        {"type":"Feature","geometry":{"type":"Point","coordinates":[0,0]},"properties":{}}'
+    ml_fc = '{"type":"FeatureCollection",\n"features":[\n' + ",\n".join([feat_ln] * 120) + "\n]}\n"
+    evs_ml = extract_kml_gpx_geojson_skeleton(ml_fc, "ml.geojson")
+    assert len(evs_ml) >= 60
+    assert max(e.start_line for e in evs_ml) >= 115
+
+    # [M9] XML comments & CDATA ignored for multiline tags
+    xml_comm = (
+        '<?xml version="1.0"?>\n'
+        "<!--\n<trk\n id=\"dummy\"/>\n-->\n"
+        "<![CDATA[\n<gpx\n version=\"1.1\">\n]]>\n"
+        "<gpx>\n  <trk>\n  </trk>\n</gpx>\n"
+    )
+    evs_xc = extract_kml_gpx_geojson_skeleton(xml_comm, "comm.gpx")
+    assert all("dummy" not in e.event_id for e in evs_xc)
+    assert any(e.event_id.endswith("::geo:gpx") and e.start_line == 10 for e in evs_xc)
+
+    # [M10] Multi-closing-tag </ele></trkpt> skipped & blank-only 120-line chunks dropped
+    blank_gpx = (
+        "<gpx>\n<trkseg>\n"
+        + ("  </ele></trkpt>\n" * 130)
+        + ("\n" * 140)
+        + '<trkpt lat="1" lon="2"><ele>5</ele></trkpt>\n'
+        + "</trkseg>\n</gpx>\n"
+    )
+    evs_bg = extract_kml_gpx_geojson_skeleton(blank_gpx, "blank.gpx")
+    for e in evs_bg:
+        assert not e.signature.strip().startswith("</")
+        assert e.signature.strip() != ""
+
+    # [H2-geo] Unique IDs even when Placemark id literals contain '#2'
+    dup_kml = '<kml>\n<Placemark id="a"/>\n<Placemark id="a"/>\n<Placemark id="a#2"/>\n</kml>\n'
+    evs_dk = extract_kml_gpx_geojson_skeleton(dup_kml, "dup.kml")
+    ids_dk = [e.event_id for e in evs_dk]
+    assert len(ids_dk) == len(set(ids_dk))
+
+
+def test_slice5a_r2_tier100_leading_prefix_comments_and_unique_ids():
+    # [M3] Deep key at L5 must not drop lines 1..4 (>=85% coverage preserved)
+    src_m3 = '{\n  "path/a": 1,\n  "a\\"b": 2,\n  "outer key": {\n      "items": []\n  }\n}\n'
+    evs_m3 = extract_json5_jsonld_skeleton(src_m3, "m3.jsonld")
+    covered = sum(e.end_line - e.start_line + 1 for e in evs_m3)
+    assert covered / len(src_m3.splitlines()) >= 0.85
+    assert evs_m3[0].start_line == 1
+
+    # [M4] JSON5/JSONC /* ... */ and // comments must not be anchored as keys
+    src_m4 = (
+        "{\n"
+        "  /*\n"
+        '      "items": [1, 2, 3],\n'
+        "  */\n"
+        '  // "records": [],\n'
+        '  "real_key": "http://example.org/ok"\n'
+        "}\n"
+    )
+    evs_m4 = extract_json5_jsonld_skeleton(src_m4, "m4.json5")
+    ids_m4 = [e.event_id.split("::", 1)[-1] for e in evs_m4]
+    assert "json:items" not in ids_m4
+    assert "json:records" not in ids_m4
+    assert "json:real_key" in ids_m4
+
+    # [H2-json] Literal '#2' key must never duplicate generated '#2' event ID
+    src_dup = '{\n  "a": 1,\n  "a": 2,\n  "a#2": 3\n}\n'
+    evs_dup = extract_json5_jsonld_skeleton(src_dup, "dup.json5")
+    ids_dup = [e.event_id for e in evs_dup]
+    assert len(ids_dup) == len(set(ids_dup))
+

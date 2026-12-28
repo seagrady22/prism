@@ -141,16 +141,15 @@ _JSONX_PUNCT_ONLY_RE = re.compile(r"^[ \t{}\[\],:;]+$")
 _JSONX_ANCHOR_CAP = 100
 
 
-def _stride_sample_anchors(
-    items: List[Tuple[int, str, str, str]],
-    limit: int,
-) -> List[Tuple[int, str, str, str]]:
+def _stride_sample_indices(items: List[int], limit: int) -> List[int]:
     if len(items) <= limit:
-        return items
-    if limit <= 1:
-        return items[:limit]
+        return list(items)
+    if limit <= 0:
+        return []
+    if limit == 1:
+        return [items[0]]
     n = len(items)
-    out: List[Tuple[int, str, str, str]] = []
+    out: List[int] = []
     seen_idx: set[int] = set()
     for i in range(limit):
         idx = round(i * (n - 1) / (limit - 1))
@@ -158,6 +157,69 @@ def _stride_sample_anchors(
             seen_idx.add(idx)
             out.append(items[idx])
     return out
+
+
+def _jsonx_reserve_id(base: str, used_ids: set[str]) -> str:
+    if base not in used_ids:
+        used_ids.add(base)
+        return base
+    n = 2
+    while f"{base}#{n}" in used_ids:
+        n += 1
+    cand = f"{base}#{n}"
+    used_ids.add(cand)
+    return cand
+
+
+def _strip_jsonx_line_comments(line: str, in_block: bool) -> Tuple[str, bool]:
+    """Strip JSON5/JSONC ``//`` and ``/* ... */`` comments while preserving leading indent."""
+    out: List[str] = []
+    pos = 0
+    n = len(line)
+    in_str: str | None = None
+    while pos < n:
+        ch = line[pos]
+        if in_block:
+            end = line.find("*/", pos)
+            if end == -1:
+                return "".join(out), True
+            pos = end + 2
+            in_block = False
+            continue
+        if in_str is not None:
+            out.append(ch)
+            if ch == "\\" and pos + 1 < n:
+                out.append(line[pos + 1])
+                pos += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            pos += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            out.append(ch)
+            pos += 1
+            continue
+        if ch == "/" and pos + 1 < n:
+            nxt = line[pos + 1]
+            if nxt == "/":
+                break
+            if nxt == "*":
+                pos += 2
+                in_block = True
+                continue
+        out.append(ch)
+        pos += 1
+    return "".join(out), in_block
+
+
+def _has_jsonx_content_line(lines: List[str], s: int, e: int) -> bool:
+    for ln_no in range(s, e + 1):
+        st = lines[ln_no - 1].strip()
+        if st and not _JSONX_PUNCT_ONLY_RE.match(st) and any(ch.isalnum() for ch in st):
+            return True
+    return False
 
 
 def _pick_jsonx_sig(lines: List[str], cs: int, ce: int, base: str, part: int, first_sig: str = "") -> str:
@@ -179,7 +241,7 @@ def _emit_jsonx_chunks(
     e: int,
     kind: str,
     base: str,
-    seen: dict[str, int],
+    used_ids: set[str],
     *,
     first_sig: str = "",
     max_chunk: int = 120,
@@ -197,7 +259,8 @@ def _emit_jsonx_chunks(
             ce -= 1
         if cs <= ce:
             sig = _pick_jsonx_sig(lines, cs, ce, base, part, first_sig=first_sig)
-            out.append(_make_ev(lines, path, kind, _dedup_id(f"{base}:L{cs}", seen), cs, ce, sig, band=band))
+            eid = _jsonx_reserve_id(f"{base}:L{cs}", used_ids)
+            out.append(_make_ev(lines, path, kind, eid, cs, ce, sig, band=band))
             part += 1
         cur = end + 1
     return out
@@ -208,28 +271,47 @@ def extract_json5_jsonld_skeleton(source: str, path: str, *, band: str | None = 
     n = len(lines)
     if n == 0:
         return ()
-    candidates: List[Tuple[int, str, str, str]] = []
+    # Pass 1: collect matching line indices only (tiny memory on huge files), skipping JSON5/JSONC comments
+    match_indices: List[int] = []
+    ended_block_lines: set[int] = set()
+    in_block = False
     for idx, ln in enumerate(lines):
-        m = _JSONK_RE.match(ln) or _JSONLD_DEEP_KEY_RE.match(ln)
+        started_in_block = in_block
+        if in_block or "/" in ln:
+            eff, in_block = _strip_jsonx_line_comments(ln, in_block)
+        else:
+            eff = ln
+        if eff and (_JSONK_RE.match(eff) or _JSONLD_DEEP_KEY_RE.match(eff)):
+            match_indices.append(idx)
+            if started_in_block:
+                ended_block_lines.add(idx)
+    chosen_indices = _stride_sample_indices(match_indices, _JSONX_ANCHOR_CAP)
+    # Pass 2: materialize anchor tuples only for the <= 100 sampled indices
+    anchors: List[Tuple[int, str, str, str]] = []
+    for idx in chosen_indices:
+        ln = lines[idx]
+        st_blk = idx in ended_block_lines
+        eff, _ = _strip_jsonx_line_comments(ln, st_blk) if (st_blk or "/" in ln) else (ln, False)
+        m = _JSONK_RE.match(eff) or _JSONLD_DEEP_KEY_RE.match(eff)
         if m:
             key = m.group(1) or m.group(2) or m.group(3)
             kind = "imports" if key in ("@context", "$schema", "extends", "imports", "dependencies") else "const"
-            candidates.append((idx + 1, kind, f"json:{key[:30]}", ln.strip()))
-    anchors = _stride_sample_anchors(candidates, _JSONX_ANCHOR_CAP)
-    seen: dict[str, int] = {}
+            anchors.append((idx + 1, kind, f"json:{key[:30]}", eff.strip() or ln.strip()))
+    used_ids: set[str] = set()
     if not anchors:
-        events = _emit_jsonx_chunks(lines, path, 1, n, "doc", "jsonx", seen, band=band)
+        events = _emit_jsonx_chunks(lines, path, 1, n, "doc", "jsonx", used_ids, band=band)
         return tuple(_finalize_disjoint(path, lines, events, "jsonx", band=band))
     events: List[SkeletonEvent] = []
-    if anchors[0][0] > 6 and sum(1 for k in range(1, anchors[0][0]) if lines[k - 1].strip()) >= 2:
-        events.extend(_emit_jsonx_chunks(lines, path, 1, anchors[0][0] - 1, "doc", "jsonx", seen, band=band))
+    if anchors[0][0] > 1 and _has_jsonx_content_line(lines, 1, anchors[0][0] - 1):
+        events.extend(_emit_jsonx_chunks(lines, path, 1, anchors[0][0] - 1, "doc", "jsonx", used_ids, band=band))
     for k, (s, kind, base, sig) in enumerate(anchors):
         e = (anchors[k + 1][0] - 1) if k + 1 < len(anchors) else n
         while e > s and not lines[e - 1].strip():
             e -= 1
         if e - s + 1 > 140:
-            events.extend(_emit_jsonx_chunks(lines, path, s, e, kind, base, seen, first_sig=sig, band=band))
+            events.extend(_emit_jsonx_chunks(lines, path, s, e, kind, base, used_ids, first_sig=sig, band=band))
         else:
             clean_sig = _pick_jsonx_sig(lines, s, e, base, 1, first_sig=sig)
-            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, clean_sig, band=band))
+            eid = _jsonx_reserve_id(base, used_ids)
+            events.append(_make_ev(lines, path, kind, eid, s, e, clean_sig, band=band))
     return tuple(_finalize_disjoint(path, lines, events, "jsonx", band=band))

@@ -2868,7 +2868,7 @@ def _has_xml_prologue(
     root_tags: tuple[str, ...] = (),
     ns_markers: tuple[str, ...] = (),
 ) -> bool:
-    """Detect XML documents (optionally preceded by ``<!-- ... -->`` comments) in O(N)."""
+    """Detect XML documents (skipping leading comments, PIs, and ``<!DOCTYPE>``) in O(N)."""
     chunk = body.removeprefix("\ufeff")[:_SNIFF_SCAN_CHARS]
     pos = 0
     n = len(chunk)
@@ -2883,11 +2883,53 @@ def _has_xml_prologue(
                 return False
             pos = end_idx + 3
             continue
+        if chunk.startswith("<?", pos):
+            pi_head = chunk[pos : pos + 6].lower()
+            if pi_head.startswith("<?xml") and (len(pi_head) == 5 or pi_head[5] in " \t\r\n"):
+                return True
+            end_idx = chunk.find("?>", pos + 2)
+            if end_idx == -1:
+                return False
+            pos = end_idx + 2
+            continue
+        if (
+            chunk[pos : pos + 9].lower() == "<!doctype"
+            and (pos + 9 == n or chunk[pos + 9] in " \t\r\n[>")
+        ):
+            pos += 9
+            bracket_depth = 0
+            quote: str | None = None
+            closed = False
+            while pos < n:
+                ch = chunk[pos]
+                if quote is not None:
+                    if ch == quote:
+                        quote = None
+                    pos += 1
+                    continue
+                if bracket_depth > 0 and chunk.startswith("<!--", pos):
+                    c_end = chunk.find("-->", pos + 4)
+                    if c_end == -1:
+                        return False
+                    pos = c_end + 3
+                    continue
+                if ch in ("'", '"'):
+                    quote = ch
+                elif ch == "[":
+                    bracket_depth += 1
+                elif ch == "]" and bracket_depth > 0:
+                    bracket_depth -= 1
+                elif ch == ">" and bracket_depth == 0:
+                    pos += 1
+                    closed = True
+                    break
+                pos += 1
+            if not closed:
+                return False
+            continue
         if chunk[pos] != "<":
             return False
         head_low = chunk[pos : pos + 32].lower()
-        if head_low.startswith("<?xml"):
-            return len(head_low) == 5 or head_low[5] in " \t\r\n"
         for tag in root_tags:
             tlen = len(tag)
             if head_low.startswith(tag):
@@ -3059,8 +3101,9 @@ def resolve_extractor_name(path: str, source: str) -> str | None:
             best_rank, best_fn = 1166, "extract_dotnet_wpr_config_skeleton"
     elif suf in _COLLIDING_SUFFIXES:
         hit = _sniff_colliding_suffix(suf, body)
-        if hit is not None:
-            best_rank, best_fn = hit
+        if hit is None:
+            return None
+        best_rank, best_fn = hit
     elif suf in SUFFIX_DISPATCH:
         best_rank = _SUFFIX_RANK[suf]
         best_fn = SUFFIX_DISPATCH[suf]

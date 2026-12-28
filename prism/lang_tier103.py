@@ -152,22 +152,23 @@ def extract_genbank_embl_msf_skeleton(source: str, path: str, *, band: str | Non
 
 
 # 4. BIND DNS Zone / RPZ / Squid / HTPasswd (#500!) (.zone, .rpz, .squid, .htpasswd)
-_DNS_DIR_RE = re.compile(r"^(\$ORIGIN|\$TTL|\$INCLUDE|\$GENERATE)\s+(.+)")
+_DNS_DIR_RE = re.compile(r"^(\$ORIGIN|\$TTL|\$INCLUDE|\$GENERATE)[ \t]+(\S[^\n]*)")
 _DNS_RR_RE = re.compile(r"^([@A-Za-z0-9_.*-]+)\s+(?:\d+\s+)?(?:IN\s+)?(SOA|NS|MX|TXT|SRV|CAA|CNAME|A|AAAA|PTR|DS|DNSKEY)\b")
 _SQUID_RE = re.compile(r"^\s*(acl|http_access|http_port|https_port|cache_peer|cache_dir|refresh_pattern|ssl_bump|icap_service)\s+([^\s]+)")
-
-
-_DNS_MAX_SCAN_LINES = 50_000
+_DNS_SEQ_SCAN_LIMIT = 250_000
+_DNS_PREAMBLE_LINES = 256
 _DNS_ANCHOR_CAP = 120
 
 
-def _dns_stride_sample(items: List[Tuple[int, str, str, str]], limit: int) -> List[Tuple[int, str, str, str]]:
+def _dns_stride_indices(items: List[int], limit: int) -> List[int]:
     if len(items) <= limit:
-        return items
-    if limit <= 1:
-        return items[:limit]
+        return list(items)
+    if limit <= 0:
+        return []
+    if limit == 1:
+        return [items[0]]
     n = len(items)
-    out: List[Tuple[int, str, str, str]] = []
+    out: List[int] = []
     seen_idx: set[int] = set()
     for i in range(limit):
         idx = round(i * (n - 1) / (limit - 1))
@@ -177,8 +178,69 @@ def _dns_stride_sample(items: List[Tuple[int, str, str, str]], limit: int) -> Li
     return out
 
 
+def _dns_reserve_id(base: str, used_ids: set[str]) -> str:
+    if base not in used_ids:
+        used_ids.add(base)
+        return base
+    n = 2
+    while f"{base}#{n}" in used_ids:
+        n += 1
+    cand = f"{base}#{n}"
+    used_ids.add(cand)
+    return cand
+
+
+def _dns_emit_chunks(
+    lines: List[str],
+    path: str,
+    s: int,
+    e: int,
+    kind: str,
+    prefix: str,
+    used_ids: set[str],
+    *,
+    first_sig: str = "",
+    max_chunk: int = 120,
+    band: str | None = None,
+) -> List[SkeletonEvent]:
+    out: List[SkeletonEvent] = []
+    cur = s
+    part = 1
+    while cur <= e:
+        end = min(e, cur + max_chunk - 1)
+        cs, ce = cur, end
+        while cs <= ce and not lines[cs - 1].strip():
+            cs += 1
+        while ce >= cs and not lines[ce - 1].strip():
+            ce -= 1
+        if cs <= ce:
+            sig = first_sig if (part == 1 and first_sig) else lines[cs - 1].strip()
+            eid = _dns_reserve_id(f"{prefix}:L{cs}", used_ids)
+            out.append(_make_ev(lines, path, kind, eid, cs, ce, sig, band=band))
+            part += 1
+        cur = end + 1
+    return out
+
+
+def _dns_build_anchor(idx: int, ln: str) -> Tuple[int, str, str, str] | None:
+    m = _DNS_DIR_RE.match(ln)
+    if m:
+        parts = m.group(2).split()
+        arg = parts[0][:20] if parts else ""
+        kind = "imports" if m.group(1) == "$INCLUDE" else "const"
+        return (idx + 1, kind, f"dns:{m.group(1)}:{arg}", ln.strip())
+    m = _DNS_RR_RE.match(ln)
+    if m:
+        rr = m.group(2)
+        return (idx + 1, "class" if rr == "SOA" else "const", f"dns:{rr}:{m.group(1)[:24]}", ln.strip())
+    return None
+
+
 def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     lines = split_source_lines(source)
+    n_lines = len(lines)
+    if n_lines == 0:
+        return ()
     ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
     anchors: List[Tuple[int, str, str, str]] = []
     if ext == ".squid":
@@ -187,44 +249,75 @@ def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None 
             if m and len(anchors) < 120:
                 anchors.append((idx + 1, "const", f"squid:{m.group(1)}:{m.group(2)[:20]}", ln.strip()))
     elif ext in (".zone", ".rpz"):
-        n_lines = len(lines)
-        if n_lines <= _DNS_MAX_SCAN_LINES:
+        if n_lines <= _DNS_SEQ_SCAN_LIMIT:
             scan_indices = range(n_lines)
         else:
-            scan_indices = [
-                round(i * (n_lines - 1) / (_DNS_MAX_SCAN_LINES - 1))
-                for i in range(_DNS_MAX_SCAN_LINES)
+            pre_end = min(n_lines, _DNS_PREAMBLE_LINES)
+            tail_budget = _DNS_SEQ_SCAN_LIMIT - pre_end
+            tail_span = n_lines - pre_end
+            scan_indices = list(range(pre_end)) + [
+                pre_end + round(i * (tail_span - 1) / max(1, tail_budget - 1))
+                for i in range(tail_budget)
             ]
-        pinned: List[Tuple[int, str, str, str]] = []
-        transitions: List[Tuple[int, str, str, str]] = []
+        pinned_core: List[int] = []
+        pinned_extra: List[int] = []
+        transitions: List[int] = []
         last_rr = ""
         for idx in scan_indices:
             ln = lines[idx]
-            if not ln.strip() or ln.lstrip().startswith(";"):
+            if not ln:
                 continue
-            m = _DNS_DIR_RE.match(ln)
-            if m:
-                kind = "imports" if m.group(1) == "$INCLUDE" else "const"
-                pinned.append((idx + 1, kind, f"dns:{m.group(1)}:{m.group(2).split()[0][:20]}", ln.strip()))
-                last_rr = ""
+            ch0 = ln[0]
+            if ch0 == ";" or ch0 in " \t\r\n":
+                continue
+            if ch0 == "$":
+                m = _DNS_DIR_RE.match(ln)
+                if m:
+                    if m.group(1) in ("$ORIGIN", "$TTL"):
+                        pinned_core.append(idx)
+                    else:
+                        pinned_extra.append(idx)
+                    last_rr = ""
                 continue
             m = _DNS_RR_RE.match(ln)
             if m:
                 rr = m.group(2)
                 if rr == "SOA":
-                    pinned.append((idx + 1, "class", f"dns:SOA:{m.group(1)[:24]}", ln.strip()))
+                    pinned_core.append(idx)
                     last_rr = rr
                 elif rr != last_rr:
-                    transitions.append((idx + 1, "const", f"dns:{rr}:{m.group(1)[:24]}", ln.strip()))
+                    transitions.append(idx)
                     last_rr = rr
-        if len(pinned) + len(transitions) <= _DNS_ANCHOR_CAP:
-            anchors = sorted(pinned + transitions, key=lambda a: a[0])
+        total_pinned = len(pinned_core) + len(pinned_extra)
+        if total_pinned + len(transitions) <= _DNS_ANCHOR_CAP:
+            chosen_indices = sorted(pinned_core + pinned_extra + transitions)
         else:
-            pinned_cap = min(len(pinned), _DNS_ANCHOR_CAP // 2)
-            pinned_kept = _dns_stride_sample(pinned, pinned_cap)
-            trans_kept = _dns_stride_sample(transitions, _DNS_ANCHOR_CAP - len(pinned_kept))
-            anchors = sorted(pinned_kept + trans_kept, key=lambda a: a[0])
-    return tuple(_anchors_to_events(path, lines, anchors, "dns", band=band))
+            pinned_budget = min(total_pinned, max(_DNS_ANCHOR_CAP // 2, _DNS_ANCHOR_CAP - len(transitions)))
+            core_kept = _dns_stride_indices(pinned_core, min(len(pinned_core), pinned_budget))
+            extra_kept = _dns_stride_indices(pinned_extra, max(0, pinned_budget - len(core_kept)))
+            trans_kept = _dns_stride_indices(transitions, max(0, _DNS_ANCHOR_CAP - len(core_kept) - len(extra_kept)))
+            chosen_indices = sorted(core_kept + extra_kept + trans_kept)
+        for idx in chosen_indices:
+            built = _dns_build_anchor(idx, lines[idx])
+            if built is not None:
+                anchors.append(built)
+    used_ids: set[str] = set()
+    if not anchors:
+        events = _dns_emit_chunks(lines, path, 1, n_lines, "doc", "dns", used_ids, band=band)
+        return tuple(_finalize_disjoint(path, lines, events, "dns", band=band))
+    events: List[SkeletonEvent] = []
+    if anchors[0][0] > 6 and sum(1 for k in range(1, anchors[0][0]) if lines[k - 1].strip()) >= 2:
+        events.extend(_dns_emit_chunks(lines, path, 1, anchors[0][0] - 1, "doc", "dns", used_ids, band=band))
+    for k, (s, kind, base, sig) in enumerate(anchors):
+        e = (anchors[k + 1][0] - 1) if k + 1 < len(anchors) else n_lines
+        while e > s and not lines[e - 1].strip():
+            e -= 1
+        if e - s + 1 > 140:
+            events.extend(_dns_emit_chunks(lines, path, s, e, kind, base, used_ids, first_sig=sig, band=band))
+        else:
+            eid = _dns_reserve_id(base, used_ids)
+            events.append(_make_ev(lines, path, kind, eid, s, e, sig, band=band))
+    return tuple(_finalize_disjoint(path, lines, events, "dns", band=band))
 
 
 # 5. Fountain / Final Draft / SMIL / SubViewer / Nyquist / TidalCycles (#501!) (.fountain, .fdx, .smil, .sbv, .ny, .tidal)

@@ -5,6 +5,7 @@ monotonically increasing line spans covering >= 85% of source lines.
 """
 from __future__ import annotations
 
+import json
 import re
 from typing import List, Tuple
 
@@ -91,20 +92,23 @@ _GEO_XML_RE = re.compile(
 )
 _GEO_JSON_RE = re.compile(r'^\s{0,6}"(type|name|crs|bbox|features|objects|arcs|transform|geometry|properties)"\s*:')
 _GEO_INLINE_TYPE_RE = re.compile(
-    r'"type"\s*:\s*"(FeatureCollection|Feature|Point|LineString|Polygon|MultiPolygon|GeometryCollection|Topology)"'
+    r'"type"\s*:\s*"(FeatureCollection|Feature|Point|LineString|Polygon|MultiPolygon|MultiPoint|MultiLineString|GeometryCollection|Topology)"'
 )
-_GEO_NAME_RE = re.compile(r'"name"\s*:\s*"([^"\n\\]{1,60})"')
-_GEO_CLOSING_TAG_RE = re.compile(r"^\s*</[^>]+>\s*$")
+_GEO_NAME_RE = re.compile(r'"name"[ \t]*:[ \t]*"((?:[^"\\\n]|\\[^\n])+)"')
+_GEO_CLOSING_TAG_RE = re.compile(r"^\s*(?:</[^>]+>\s*)+$")
 _GEO_PUNCT_ONLY_RE = re.compile(r"^[ \t{}\[\],:;]+$")
 _GEO_SCAN_BYTES = 262_144
+_GEO_JSON_PARSE_LIMIT = 2_000_000
 _GEO_ANCHOR_CAP = 120
 
 
 def _geo_stride_sample(items: List[Tuple[int, str, str, str]], limit: int) -> List[Tuple[int, str, str, str]]:
     if len(items) <= limit:
         return items
-    if limit <= 1:
-        return items[:limit]
+    if limit <= 0:
+        return []
+    if limit == 1:
+        return items[:1]
     n = len(items)
     out: List[Tuple[int, str, str, str]] = []
     seen_idx: set[int] = set()
@@ -116,6 +120,53 @@ def _geo_stride_sample(items: List[Tuple[int, str, str, str]], limit: int) -> Li
     return out
 
 
+def _geo_reserve_id(base: str, used_ids: set[str]) -> str:
+    if base not in used_ids:
+        used_ids.add(base)
+        return base
+    n = 2
+    while f"{base}#{n}" in used_ids:
+        n += 1
+    cand = f"{base}#{n}"
+    used_ids.add(cand)
+    return cand
+
+
+def _geo_strip_xml_comments_cdata(line: str, in_comment: bool, in_cdata: bool) -> Tuple[str, bool, bool]:
+    out: List[str] = []
+    pos = 0
+    n = len(line)
+    while pos < n:
+        if in_comment:
+            end = line.find("-->", pos)
+            if end == -1:
+                return "".join(out), True, False
+            pos = end + 3
+            in_comment = False
+            continue
+        if in_cdata:
+            end = line.find("]]>", pos)
+            if end == -1:
+                return "".join(out), False, True
+            pos = end + 3
+            in_cdata = False
+            continue
+        nxt_c = line.find("<!--", pos)
+        nxt_d = line.find("<![CDATA[", pos)
+        if nxt_c == -1 and nxt_d == -1:
+            out.append(line[pos:])
+            break
+        if nxt_c != -1 and (nxt_d == -1 or nxt_c < nxt_d):
+            out.append(line[pos:nxt_c])
+            pos = nxt_c + 4
+            in_comment = True
+        else:
+            out.append(line[pos:nxt_d])
+            pos = nxt_d + 9
+            in_cdata = True
+    return "".join(out), in_comment, in_cdata
+
+
 def _geo_emit_chunks(
     lines: List[str],
     path: str,
@@ -123,7 +174,7 @@ def _geo_emit_chunks(
     e: int,
     kind: str,
     prefix: str,
-    seen: dict[str, int],
+    used_ids: set[str],
     *,
     first_sig: str = "",
     max_chunk: int = 120,
@@ -134,23 +185,103 @@ def _geo_emit_chunks(
     part = 1
     while cur <= e:
         end = min(e, cur + max_chunk - 1)
-        if part == 1 and first_sig and not _GEO_CLOSING_TAG_RE.match(first_sig) and not _GEO_PUNCT_ONLY_RE.match(first_sig):
-            sig = first_sig
-        else:
-            sig = next(
-                (
-                    lines[k - 1].strip()
-                    for k in range(cur, end + 1)
-                    if lines[k - 1].strip()
-                    and not _GEO_CLOSING_TAG_RE.match(lines[k - 1])
-                    and not _GEO_PUNCT_ONLY_RE.match(lines[k - 1].strip())
-                ),
-                f"{prefix} (part {part})",
-            )
-        out.append(_make_ev(lines, path, kind, _dedup_id(f"{prefix}:L{cur}", seen), cur, end, sig, band=band))
+        cs, ce = cur, end
+        while cs <= ce and not lines[cs - 1].strip():
+            cs += 1
+        while ce >= cs and not lines[ce - 1].strip():
+            ce -= 1
+        if cs <= ce:
+            if part == 1 and first_sig and not _GEO_CLOSING_TAG_RE.match(first_sig) and not _GEO_PUNCT_ONLY_RE.match(first_sig.strip()):
+                sig = first_sig
+            else:
+                sig = next(
+                    (
+                        lines[k - 1].strip()
+                        for k in range(cs, ce + 1)
+                        if lines[k - 1].strip()
+                        and not _GEO_CLOSING_TAG_RE.match(lines[k - 1])
+                        and not _GEO_PUNCT_ONLY_RE.match(lines[k - 1].strip())
+                    ),
+                    f"{prefix} (part {part})",
+                )
+            eid = _geo_reserve_id(f"{prefix}:L{cs}", used_ids)
+            out.append(_make_ev(lines, path, kind, eid, cs, ce, sig, band=band))
+            part += 1
         cur = end + 1
-        part += 1
     return out
+
+
+def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str] | None:
+    if len(source) <= _GEO_JSON_PARSE_LIMIT:
+        try:
+            obj = json.loads(source)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict) and isinstance(obj.get("type"), str):
+            root_type = obj["type"]
+            fmt = "TopoJSON" if (ext == ".topojson" or root_type == "Topology") else "GeoJSON"
+            if root_type == "FeatureCollection" and isinstance(obj.get("features"), list):
+                detail = f"{len(obj['features'])} features"
+            elif root_type == "Topology" and isinstance(obj.get("objects"), dict):
+                detail = f"{len(obj['objects'])} objects"
+            elif root_type == "GeometryCollection" and isinstance(obj.get("geometries"), list):
+                detail = f"{len(obj['geometries'])} geometries"
+            elif root_type == "Feature" and isinstance(obj.get("geometry"), dict) and isinstance(obj["geometry"].get("type"), str):
+                detail = f"1 {obj['geometry']['type']}"
+            else:
+                detail = f"1 {root_type}"
+            meta_bits: List[str] = []
+            raw_nm = obj.get("name")
+            if isinstance(raw_nm, str) and raw_nm.strip():
+                meta_bits.append(f'name="{" ".join(raw_nm.strip().split())[:36]}"')
+            for mk_key in ("bbox", "features", "objects", "arcs"):
+                if mk_key in obj:
+                    meta_bits.append(mk_key)
+            meta_str = f" ({', '.join(meta_bits)})" if meta_bits else ""
+            return (1, "class", f"geo:{root_type}", f"{fmt} {root_type}: {detail}{meta_str}")
+    head_str = source[:_GEO_SCAN_BYTES]
+    head_bytes = head_str.encode("utf-8")
+    truncated = (len(source) > _GEO_SCAN_BYTES) or (len(head_bytes) > _GEO_SCAN_BYTES)
+    head = head_bytes[:_GEO_SCAN_BYTES].decode("utf-8", errors="ignore")
+    counts: dict[str, int] = {}
+    first_type = ""
+    for m in _GEO_INLINE_TYPE_RE.finditer(head):
+        t = m.group(1)
+        if not first_type:
+            first_type = t
+        counts[t] = counts.get(t, 0) + 1
+    if not first_type:
+        return None
+    tail_probe = source[-4096:] if truncated else ""
+    root_type = first_type
+    if '"FeatureCollection"' in head[:4096] or '"FeatureCollection"' in tail_probe:
+        root_type = "FeatureCollection"
+    elif '"Topology"' in head[:4096] or '"Topology"' in tail_probe:
+        root_type = "Topology"
+    meta_head = head[:4096]
+    cut_positions = [p for k in ('"features"', '"objects"', '"crs"') if (p := meta_head.find(k)) != -1]
+    pre_body = meta_head[: min(cut_positions)] if cut_positions else meta_head
+    name_m = _GEO_NAME_RE.search(pre_body)
+    meta_bits = []
+    if name_m and name_m.group(1).strip():
+        meta_bits.append(f'name="{" ".join(name_m.group(1).strip().split())[:36]}"')
+    for mk_key in ("bbox", "features", "objects"):
+        if f'"{mk_key}"' in meta_head:
+            meta_bits.append(mk_key)
+    fmt = "TopoJSON" if (ext == ".topojson" or root_type == "Topology") else "GeoJSON"
+    feat_cnt = counts.get("Feature", 0)
+    if truncated:
+        if feat_cnt:
+            detail = f"~{feat_cnt} features in first 256KiB"
+        else:
+            detail = f"{root_type} (first 256KiB scanned)"
+    elif feat_cnt:
+        detail = f"{feat_cnt} features"
+    else:
+        sub_parts = [f"{cnt} {tp}" for tp, cnt in counts.items() if tp != root_type][:2]
+        detail = ", ".join(sub_parts) if sub_parts else f"1 {root_type}"
+    meta_str = f" ({', '.join(meta_bits)})" if meta_bits else ""
+    return (1, "class", f"geo:{root_type}", f"{fmt} {root_type}: {detail}{meta_str}")
 
 
 def extract_kml_gpx_geojson_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -165,9 +296,9 @@ def extract_kml_gpx_geojson_skeleton(source: str, path: str, *, band: str | None
             m = _GEO_JSON_RE.match(ln)
             if m:
                 anchors.append((idx + 1, "const", f"geo:{m.group(1)}", ln.strip()))
-        if anchors:
-            anchors = _geo_stride_sample(anchors, _GEO_ANCHOR_CAP)
-        else:
+        if not anchors or (n > 20 and len(anchors) <= 4):
+            existing_lines = {a[0] for a in anchors}
+            inline_anchors: List[Tuple[int, str, str, str]] = []
             if n > 1:
                 max_probe_lines = 512
                 probe_indices = (
@@ -175,73 +306,56 @@ def extract_kml_gpx_geojson_skeleton(source: str, path: str, *, band: str | None
                     if n <= max_probe_lines
                     else [round(i * (n - 1) / (max_probe_lines - 1)) for i in range(max_probe_lines)]
                 )
-                inline_anchors: List[Tuple[int, str, str, str]] = []
                 for idx in probe_indices:
+                    ln_no = idx + 1
+                    if ln_no in existing_lines:
+                        continue
                     ln = lines[idx]
-                    probe = ln[:512]
-                    m = _GEO_INLINE_TYPE_RE.search(probe)
+                    m = _GEO_INLINE_TYPE_RE.search(ln[:512])
                     if m:
-                        inline_anchors.append((idx + 1, "const", f"geo:{m.group(1)}", ln.strip()[:110]))
-                if len(inline_anchors) >= 2:
-                    anchors = _geo_stride_sample(inline_anchors, _GEO_ANCHOR_CAP)
-            if not anchors:
-                head = source[:_GEO_SCAN_BYTES]
-                counts: dict[str, int] = {}
-                first_type = ""
-                for m in _GEO_INLINE_TYPE_RE.finditer(head):
-                    t = m.group(1)
-                    if not first_type:
-                        first_type = t
-                    counts[t] = counts.get(t, 0) + 1
-                if first_type:
-                    truncated = len(source) > _GEO_SCAN_BYTES
-                    suffix = "+" if truncated else ""
-                    meta_head = head[:4096]
-                    cut_positions = [
-                        p for k in ('"features"', '"objects"', '"crs"') if (p := meta_head.find(k)) != -1
-                    ]
-                    pre_body = meta_head[: min(cut_positions)] if cut_positions else meta_head
-                    name_m = _GEO_NAME_RE.search(pre_body)
-                    meta_bits: List[str] = []
-                    if name_m:
-                        meta_bits.append(f'name="{name_m.group(1)[:36]}"')
-                    for mk_key in ("bbox", "features", "objects"):
-                        if f'"{mk_key}"' in meta_head:
-                            meta_bits.append(mk_key)
-                    fmt = "TopoJSON" if (ext == ".topojson" or first_type == "Topology") else "GeoJSON"
-                    feat_cnt = counts.get("Feature", 0)
-                    if feat_cnt:
-                        detail = f"{feat_cnt}{suffix} features"
-                    else:
-                        sub_parts = [f"{cnt}{suffix} {tp}" for tp, cnt in counts.items() if tp != first_type][:2]
-                        detail = ", ".join(sub_parts) if sub_parts else f"1{suffix} {first_type}"
-                    meta_str = f" ({', '.join(meta_bits)})" if meta_bits else ""
-                    summary_sig = f"{fmt} {first_type}: {detail}{meta_str}"
-                    anchors.append((1, "class", f"geo:{first_type}", summary_sig))
+                        inline_anchors.append((ln_no, "const", f"geo:{m.group(1)}", ln.strip()[:110]))
+            if len(inline_anchors) >= 2:
+                extra_budget = max(0, _GEO_ANCHOR_CAP - len(anchors))
+                anchors = sorted(anchors + _geo_stride_sample(inline_anchors, extra_budget), key=lambda a: a[0])
+            elif not anchors:
+                summary = _geo_json_summary_anchor(source, ext)
+                if summary is not None:
+                    anchors.append(summary)
+        elif len(anchors) > _GEO_ANCHOR_CAP:
+            anchors = _geo_stride_sample(anchors, _GEO_ANCHOR_CAP)
     else:
+        in_comment = False
+        in_cdata = False
         for idx, ln in enumerate(lines):
-            if (len(ln) - len(ln.lstrip())) <= 10:
-                m = _GEO_XML_RE.match(ln)
+            eff, in_comment, in_cdata = _geo_strip_xml_comments_cdata(ln, in_comment, in_cdata)
+            if not eff.strip():
+                continue
+            if (len(eff) - len(eff.lstrip())) <= 10:
+                m = _GEO_XML_RE.match(eff)
                 if m:
                     tag = m.group(1)
                     mid = re.search(r'\bid\s*=\s*"([^"]+)"', m.group(2))
                     lbl = f"{tag}_{mid.group(1)[:18]}" if mid else tag
                     kind = "class" if tag in ("kml", "Document", "Folder", "gpx", "trk") else "func"
-                    anchors.append((idx + 1, kind, f"geo:{lbl}", ln.strip()))
+                    anchors.append((idx + 1, kind, f"geo:{lbl}", eff.strip()))
         if len(anchors) > _GEO_ANCHOR_CAP:
             anchors = _geo_stride_sample(anchors, _GEO_ANCHOR_CAP)
+    used_ids: set[str] = set()
+    if not anchors:
+        events = _geo_emit_chunks(lines, path, 1, n, "doc", "geo_data", used_ids, max_chunk=120, band=band)
+        return tuple(_finalize_disjoint(path, lines, events, "geo_data", band=band))
     events: List[SkeletonEvent] = []
-    seen: dict[str, int] = {}
-    if anchors and anchors[0][0] > 6 and sum(1 for k in range(1, anchors[0][0]) if lines[k - 1].strip()) >= 2:
-        events.extend(_geo_emit_chunks(lines, path, 1, anchors[0][0] - 1, "doc", "geo_data", seen, max_chunk=120, band=band))
+    if anchors[0][0] > 6 and sum(1 for k in range(1, anchors[0][0]) if lines[k - 1].strip()) >= 2:
+        events.extend(_geo_emit_chunks(lines, path, 1, anchors[0][0] - 1, "doc", "geo_data", used_ids, max_chunk=120, band=band))
     for k, (s, kind, base, sig) in enumerate(anchors):
         e = (anchors[k + 1][0] - 1) if k + 1 < len(anchors) else n
         while e > s and not lines[e - 1].strip():
             e -= 1
         if e - s + 1 > 140:
-            events.extend(_geo_emit_chunks(lines, path, s, e, kind, base, seen, first_sig=sig, max_chunk=120, band=band))
+            events.extend(_geo_emit_chunks(lines, path, s, e, kind, base, used_ids, first_sig=sig, max_chunk=120, band=band))
         else:
-            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
+            eid = _geo_reserve_id(base, used_ids)
+            events.append(_make_ev(lines, path, kind, eid, s, e, sig, band=band))
     return tuple(_finalize_disjoint(path, lines, events, "geo_data", band=band))
 
 

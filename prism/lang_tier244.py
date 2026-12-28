@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 
@@ -124,19 +125,104 @@ def extract_cc65_linker_retro_skeleton(source: str, path: str, *, band: str | No
     return _anchors_to_events(lines, path, "ld65", anchors, band)
 
 
+_GEOJSONL_TYPES: frozenset[str] = frozenset({
+    "FeatureCollection",
+    "Feature",
+    "Point",
+    "LineString",
+    "Polygon",
+    "MultiPolygon",
+    "MultiPoint",
+    "MultiLineString",
+    "GeometryCollection",
+})
 _GEOJSONL_RX = re.compile(
-    r"^\s*(?:"
-    r"\x1e?\s*\{\s*\"type\"\s*:\s*\"(FeatureCollection|Feature|Point|LineString|Polygon|MultiPolygon)\""
-    r"|<(gpx|trk|rte|wpt|gpxx:[A-Za-z0-9_]+)\b([^>]{0,80})>"
-    r"|([0-9b-hjkmnp-z]{4,12})\s*[,:\t]\s*(.{0,60})"
+    r"^(?:"
+    r'\{\s*"type"\s*:\s*"(FeatureCollection|Feature|Point|LineString|Polygon|MultiPolygon|MultiPoint|MultiLineString|GeometryCollection)"'
+    r"|<(gpx|trk|rte|wpt|gpxx:[A-Za-z0-9_]+)\b([^>\n]{0,80})>"
+    r"|([0-9b-hjkmnp-z]{4,12})[ \t]*[,:\t][ \t]*([^\n]{0,60})"
     r")",
     re.I,
 )
-_GEOJSONL_NAME_RX = re.compile(r'"(?:name|NAME)"\s*:\s*"((?:[^"\\\n]|\\[^\n]){1,48})"')
-_GEOJSONL_ID_RX = re.compile(r'"id"\s*:\s*(?:"((?:[^"\\\n]|\\[^\n]){1,48})"|(-?\d{1,16}))')
-_GEOJSONL_GEOM_RX = re.compile(r'"geometry"\s*:\s*\{\s*"type"\s*:\s*"(Point|LineString|Polygon|MultiPoint|MultiLineString|MultiPolygon|GeometryCollection)"')
+_GEOJSONL_TYPE_FB_RX = re.compile(
+    r'"type"[ \t]*:[ \t]*"(FeatureCollection|Feature|Point|LineString|Polygon|MultiPolygon|MultiPoint|MultiLineString|GeometryCollection)"'
+)
+_GEOJSONL_NAME_RX = re.compile(r'"(?:name|NAME)"[ \t]*:[ \t]*"((?:[^"\\\n]|\\[^\n])+)"')
+_GEOJSONL_ID_RX = re.compile(
+    r'"id"[ \t]*:[ \t]*(?:"((?:[^"\\\n]|\\[^\n])+)"|(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=[,\s}]))'
+)
+_GEOJSONL_GEOM_RX = re.compile(
+    r'"geometry"[ \t]*:[ \t]*\{[ \t]*"type"[ \t]*:[ \t]*"(Point|LineString|Polygon|MultiPoint|MultiLineString|MultiPolygon|GeometryCollection)"'
+)
 _GEOJSONL_ANCHOR_CAP = 96
 _GEOJSONL_MAX_SCAN_LINES = 50_000
+_GEOJSONL_PREAMBLE_LINES = 256
+_GEOJSONL_JSON_PARSE_LIMIT = 32_768
+
+
+def _geojsonl_parse_feature(st: str) -> tuple[str, str] | None:
+    if not st.startswith("{"):
+        return None
+    if len(st) <= _GEOJSONL_JSON_PARSE_LIMIT:
+        try:
+            obj = json.loads(st)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            ftype = obj.get("type")
+            if isinstance(ftype, str) and ftype in _GEOJSONL_TYPES:
+                props = obj.get("properties")
+                name_val = ""
+                if isinstance(props, dict):
+                    raw_nm = props.get("name")
+                    if not (isinstance(raw_nm, str) and raw_nm.strip()):
+                        raw_nm = props.get("NAME")
+                    if isinstance(raw_nm, str) and raw_nm.strip():
+                        name_val = " ".join(raw_nm.strip().split())[:48]
+                geom = obj.get("geometry")
+                gtype = geom.get("type") if isinstance(geom, dict) and isinstance(geom.get("type"), str) else ""
+                geom_part = f" ({gtype})" if gtype else ""
+                if name_val:
+                    return ftype, f'{ftype} "{name_val}"{geom_part}'
+                id_val = obj.get("id")
+                if id_val is not None and not isinstance(id_val, bool) and isinstance(id_val, (str, int, float)):
+                    id_str = " ".join(str(id_val).strip().split())[:48]
+                    if id_str:
+                        if isinstance(id_val, str):
+                            return ftype, f'{ftype} "{id_str}"{geom_part}'
+                        return ftype, f"{ftype} id={id_str}{geom_part}"
+                return ftype, (f"{ftype}{geom_part}" if gtype else st[:110])
+    probe = st[:8192]
+    tm = _GEOJSONL_TYPE_FB_RX.search(probe)
+    if not tm:
+        return None
+    ftype = tm.group(1)
+    geom_m = _GEOJSONL_GEOM_RX.search(probe)
+    geom_part = f" ({geom_m.group(1)})" if geom_m else ""
+    nm_m = _GEOJSONL_NAME_RX.search(probe)
+    if nm_m and nm_m.group(1).strip():
+        label = " ".join(nm_m.group(1).strip().split())[:48]
+        return ftype, f'{ftype} "{label}"{geom_part}'
+    id_m = _GEOJSONL_ID_RX.search(probe)
+    if id_m:
+        if id_m.group(1) and id_m.group(1).strip():
+            label = " ".join(id_m.group(1).strip().split())[:48]
+            return ftype, f'{ftype} "{label}"{geom_part}'
+        if id_m.group(2):
+            return ftype, f"{ftype} id={id_m.group(2)[:48]}{geom_part}"
+    return ftype, (f"{ftype}{geom_part}" if geom_part else st[:110])
+
+
+def _geojsonl_reserve_id(base: str, used_ids: set[str]) -> str:
+    if base not in used_ids:
+        used_ids.add(base)
+        return base
+    n = 2
+    while f"{base}_{n}" in used_ids:
+        n += 1
+    cand = f"{base}_{n}"
+    used_ids.add(cand)
+    return cand
 
 
 def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -144,47 +230,39 @@ def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | Non
     n_lines = len(lines)
     if n_lines == 0:
         return ()
-    if n_lines <= _GEOJSONL_MAX_SCAN_LINES:
-        scan_indices = range(n_lines)
-    else:
-        scan_indices = [
-            round(i * (n_lines - 1) / (_GEOJSONL_MAX_SCAN_LINES - 1))
-            for i in range(_GEOJSONL_MAX_SCAN_LINES)
+    ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
+    is_geojsonl = ext in (".geojsonl", ".ndgeojson")
+    if is_geojsonl and n_lines > _GEOJSONL_MAX_SCAN_LINES:
+        pre_end = min(n_lines, _GEOJSONL_PREAMBLE_LINES)
+        tail_budget = _GEOJSONL_MAX_SCAN_LINES - pre_end
+        tail_span = n_lines - pre_end
+        scan_indices = list(range(pre_end)) + [
+            pre_end + round(i * (tail_span - 1) / max(1, tail_budget - 1))
+            for i in range(tail_budget)
         ]
+    else:
+        scan_indices = range(n_lines)
     raw_anchors: list[tuple[int, str, str, str]] = []
     for zero_idx in scan_indices:
         idx = zero_idx + 1
-        line = lines[zero_idx]
-        st = line.strip()
+        st = lines[zero_idx].strip()
         if not st or st.startswith("#"):
             continue
-        m = _GEOJSONL_RX.match(line)
+        if st.startswith("{"):
+            parsed = _geojsonl_parse_feature(st)
+            if parsed is not None:
+                ftype, sig = parsed
+                raw_anchors.append((idx, "section", _slug(f"{ftype.lower()}_{idx}", f"geo_{idx}"), sig))
+            continue
+        m = _GEOJSONL_RX.match(st)
         if not m:
             continue
-        if m.group(1):
-            ftype = m.group(1)
-            probe = st[:4096]
-            nm_m = _GEOJSONL_NAME_RX.search(probe)
-            label = nm_m.group(1).strip() if nm_m else ""
-            if not label:
-                id_m = _GEOJSONL_ID_RX.search(probe)
-                if id_m:
-                    label = (id_m.group(1) or id_m.group(2) or "").strip()
-            geom_m = _GEOJSONL_GEOM_RX.search(probe)
-            geom_part = f" ({geom_m.group(1)})" if geom_m else ""
-            if label:
-                kind = "section"
-                nm = _slug(f"{ftype.lower()}_{idx}", f"geo_{idx}")
-                sig = f'{ftype} "{label}"{geom_part}'
-            else:
-                kind = "section"
-                nm = _slug(f"{ftype.lower()}_{idx}", f"geo_{idx}")
-                sig = st[:110]
-        elif m.group(2):
-            kind, nm, sig = "class", _slug(f"{m.group(2)}_{idx}", f"gpx_{idx}"), st[:110]
-        else:
-            kind, nm, sig = "const", _slug(m.group(4), f"gh_{idx}"), st[:110]
-        raw_anchors.append((idx, kind, nm, sig))
+        if m.group(2):
+            raw_anchors.append((idx, "class", _slug(f"{m.group(2)}_{idx}", f"gpx_{idx}"), st[:110]))
+        elif m.group(4):
+            raw_anchors.append((idx, "const", _slug(m.group(4), f"gh_{idx}"), st[:110]))
+    if not raw_anchors:
+        return _chunk_fallback(lines, path, "geo", band)
     if len(raw_anchors) > _GEOJSONL_ANCHOR_CAP:
         n_raw = len(raw_anchors)
         sampled: list[tuple[int, str, str, str]] = []
@@ -197,7 +275,37 @@ def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | Non
         anchors = sampled
     else:
         anchors = raw_anchors
-    return _anchors_to_events(lines, path, "geo", anchors, band)
+    out: list[SkeletonEvent] = []
+    used_ids: set[str] = set()
+    if anchors[0][0] > 1:
+        hsig = next((lines[k - 1].strip() for k in range(1, anchors[0][0]) if lines[k - 1].strip()), "geo header")
+        out.append(_make_ev(lines, path, "block", _geojsonl_reserve_id("geo:header", used_ids), 1, anchors[0][0] - 1, hsig, band))
+    max_span = 160
+    for a_idx, (s, kind, name, sig) in enumerate(anchors):
+        e = (anchors[a_idx + 1][0] - 1) if a_idx + 1 < len(anchors) else n_lines
+        if e < s:
+            continue
+        cur = s
+        part = 1
+        while cur <= e:
+            seg_end = min(e, cur + max_span - 1)
+            base_nm = f"geo:{name}" if part == 1 else f"geo:{name}_L{cur}"
+            eid = _geojsonl_reserve_id(base_nm, used_ids)
+            if part == 1:
+                seg_sig = sig
+            else:
+                first_st = next((lines[k - 1].strip() for k in range(cur, seg_end + 1) if lines[k - 1].strip()), "")
+                parsed_seg = _geojsonl_parse_feature(first_st) if first_st.startswith("{") else None
+                if parsed_seg is not None:
+                    seg_sig = parsed_seg[1]
+                elif first_st:
+                    seg_sig = first_st[:110]
+                else:
+                    seg_sig = f"geo L{cur}-{seg_end}"
+            out.append(_make_ev(lines, path, kind, eid, cur, seg_end, seg_sig, band))
+            cur = seg_end + 1
+            part += 1
+    return tuple(out)
 
 
 _CDISC_ODM_RX = re.compile(
