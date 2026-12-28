@@ -2325,6 +2325,39 @@ def score_task_relevance(
     ]
 
 
+def _compact_event_id(ev: SkeletonEvent) -> str:
+    if ev.path and ev.event_id.startswith(ev.path) and len(ev.event_id) > len(ev.path):
+        return ev.event_id[len(ev.path) :]
+    return ev.event_id
+
+
+def _file_header_tokens(path: str) -> int:
+    return estimate_tokens(f"## {path}") if path else 0
+
+
+def amortized_event_tokens(ev: SkeletonEvent, mode: str) -> int:
+    """Rendered token cost of ``ev`` in ``mode`` without repeating ``ev.path`` per event."""
+    if mode not in ("addr", "stub", "full"):
+        raise ValueError(f"unknown mode: {mode!r}")
+    cid = _compact_event_id(ev)
+    if cid == ev.event_id:
+        return {"full": ev.full_tokens, "stub": ev.stub_tokens, "addr": ev.addr_tokens}[mode]
+    full_h = f"[{ev.band}:{mode}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})"
+    comp_h = f"[{ev.band}:{mode}] {cid} (L{ev.start_line}-L{ev.end_line})"
+    if mode == "stub" and ev.signature:
+        full_h = f"{full_h}: {ev.signature}"
+        comp_h = f"{comp_h}: {ev.signature}"
+    if mode in ("addr", "stub"):
+        full_t, comp_t = estimate_tokens(full_h), estimate_tokens(comp_h)
+        orig = ev.addr_tokens if mode == "addr" else ev.stub_tokens
+        return comp_t if orig == full_t else max(1, orig - max(0, full_t - comp_t))
+    full_b = len(full_h) if full_h.isascii() else len(full_h.encode("utf-8", "replace"))
+    comp_b = len(comp_h) if comp_h.isascii() else len(comp_h.encode("utf-8", "replace"))
+    if abs(ev.full_tokens - max(1, round((2 + full_b) / 4.0) + ev.raw_tokens)) <= 2:
+        return min(ev.full_tokens, max(1, round((2 + comp_b) / 4.0) + ev.raw_tokens))
+    return max(1, ev.full_tokens - max(0, estimate_tokens(full_h) - estimate_tokens(comp_h)))
+
+
 def compress_skeleton(
     events: Sequence[SkeletonEvent],
     *,
@@ -2333,6 +2366,7 @@ def compress_skeleton(
     focus_ids: Sequence[str] = (),
     neighbor_ids: Sequence[str] = (),
     task: str = "",
+    amortize_paths: bool = False,
 ) -> CompressedSkeleton:
     """Fit the entries to per-band budgets: each is shown full, as a stub, or as an address.
 
@@ -2348,6 +2382,9 @@ def compress_skeleton(
       (words only in its source lines count half), a rare word counting more than a common
       one. The five best-scoring entries are full if the budget allows; other matches come
       before the rest for stubs. A task that matches nothing is ignored.
+    - `amortize_paths` (opt-in, off by default): charges ``## path`` once per unique emitted
+      file and bills each event at `amortized_event_tokens(ev, mode)` without repeating
+      `ev.path`, matching `render_skeleton(..., suppress_repeat_headers=True)`.
     """
     ranked = assign_relative_tiers(events)
     keys, focus, neighbors = set(sidechain_key_ids), set(focus_ids), set(neighbor_ids)
@@ -2380,16 +2417,37 @@ def compress_skeleton(
         ),
     )
 
+    def ev_cost(ev: SkeletonEvent, mode: str) -> int:
+        if amortize_paths:
+            return amortized_event_tokens(ev, mode)
+        return {"full": ev.full_tokens, "stub": ev.stub_tokens, "addr": ev.addr_tokens}[mode]
+
+    header_charged: set[str] = set()
+    header_by_band: dict[str, int] = {}
+
     def take(i: int, mode: str, reason: str) -> None:
         ev = ranked[i]
-        cost = {"full": ev.full_tokens, "stub": ev.stub_tokens, "addr": ev.addr_tokens}[mode]
+        cost = ev_cost(ev, mode)
+        hdr = 0
+        if amortize_paths and ev.path and ev.path not in header_charged:
+            header_charged.add(ev.path)
+            hdr = _file_header_tokens(ev.path)
+            header_by_band[ev.band] = header_by_band.get(ev.band, 0) + hdr
         chosen[i] = CompressedEvent(ev, mode, cost, reason)
-        remaining[ev.band] = max(0, remaining.get(ev.band, 0) - cost)
+        remaining[ev.band] = max(0, remaining.get(ev.band, 0) - hdr - cost)
 
     chosen: dict[int, CompressedEvent] = {}
     for i in order:
         ev = ranked[i]
         rem = remaining.get(ev.band, 0)
+        hdr_pending = (
+            _file_header_tokens(ev.path)
+            if (amortize_paths and ev.path and ev.path not in header_charged)
+            else 0
+        )
+        rem_eff = max(0, rem - hdr_pending)
+        full_c = ev_cost(ev, "full")
+        stub_c = ev_cost(ev, "stub")
         if is_key[i]:
             take(i, "full", "sidechain_key")
             continue
@@ -2401,11 +2459,11 @@ def compress_skeleton(
             if is_neighbor[i]:
                 take(i, "stub", "neighbor_guard")
             else:
-                take(i, "stub" if detail and rem >= ev.stub_tokens else "addr", "sidechain_ducked")
+                take(i, "stub" if detail and rem_eff >= stub_c else "addr", "sidechain_ducked")
             continue
         spec = rack.get(ev.band, BandCompressorSpec(4_000, 3.0, 12_000))
         if task_terms:
-            if relevance[i] > 0 and task_fulls < _TASK_FULL and rem >= ev.full_tokens:
+            if relevance[i] > 0 and task_fulls < _TASK_FULL and rem_eff >= full_c:
                 take(i, "full", "task")
                 task_fulls += 1
                 continue
@@ -2416,25 +2474,25 @@ def compress_skeleton(
                 or (spec.ratio <= 1.10 and ev.relative_tier == "mid")
                 or spec.ratio <= 1.02
             )
-            if spec.ratio < 8.0 and tier_allowed and ev.kind in _NOVEL_FULL_KINDS and rem >= ev.full_tokens:
+            if spec.ratio < 8.0 and tier_allowed and ev.kind in _NOVEL_FULL_KINDS and rem_eff >= full_c:
                 take(i, "full", "multiband_fit")
                 continue
-        if rem >= ev.stub_tokens:
-            if ev.full_tokens < ev.stub_tokens or (
-                ev.full_tokens == ev.stub_tokens
+        if rem_eff >= stub_c:
+            if full_c < stub_c or (
+                full_c == stub_c
                 and not task_terms
                 and ev.kind not in ("imports", "const", "block")
             ):
                 take(i, "full", "full_cheaper_than_stub")
             else:
                 take(i, "stub", "multiband_limit")
-        elif ev.full_tokens < ev.stub_tokens and rem >= ev.full_tokens:
+        elif full_c < stub_c and rem_eff >= full_c:
             take(i, "full", "full_cheaper_than_stub")
         else:
             take(i, "addr", "multiband_limit")
 
     ordered = tuple(chosen[i] for i in range(len(ranked)))
-    comp_by_band: dict[str, int] = {}
+    comp_by_band: dict[str, int] = dict(header_by_band)
     for ce in ordered:
         comp_by_band[ce.event.band] = comp_by_band.get(ce.event.band, 0) + ce.tokens_used
     raw_total = sum(raw_by_band.values())
@@ -3676,7 +3734,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not events:
         print("No supported code or Markdown entries found.", file=sys.stderr)
         return 1
-    comp = compress_skeleton(events, sidechain_key_ids=args.key, focus_ids=args.focus, task=args.task)
+    comp = compress_skeleton(
+        events,
+        sidechain_key_ids=args.key,
+        focus_ids=args.focus,
+        task=args.task,
+        amortize_paths=not args.flat and not args.blind,
+    )
     sys.stdout.write(render_skeleton(
         comp, sources, suppress_repeat_headers=not args.flat, blind=args.blind, radiation_badges=args.radiation,
     ))

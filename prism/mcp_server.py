@@ -124,8 +124,11 @@ from prism.skeleton import (
     CompressedSkeleton,
     FrozenPrefixSession,
     SkeletonEvent,
+    _compact_event_id,
+    _file_header_tokens,
     _format_branch_guard_suffix,
     _select_call_edge_targets,
+    amortized_event_tokens,
     compress_skeleton,
     estimate_tokens,
     extract_ast_seam_edges,
@@ -459,10 +462,20 @@ def _jsx_or_low_ratio_note(skeletonized_files: Sequence[str], ratio: float) -> s
     return None
 
 
-def _rebuild_compressed(comp: CompressedSkeleton, curr: Sequence[CompressedEvent]) -> CompressedSkeleton:
+def _rebuild_compressed(
+    comp: CompressedSkeleton,
+    curr: Sequence[CompressedEvent],
+    *,
+    amortize_paths: bool = False,
+) -> CompressedSkeleton:
     per_comp: dict[str, int] = {}
+    seen_paths: set[str] = set()
     for ce in curr:
-        per_comp[ce.event.band] = per_comp.get(ce.event.band, 0) + ce.tokens_used
+        band = ce.event.band
+        if amortize_paths and ce.event.path and ce.event.path not in seen_paths:
+            seen_paths.add(ce.event.path)
+            per_comp[band] = per_comp.get(band, 0) + _file_header_tokens(ce.event.path)
+        per_comp[band] = per_comp.get(band, 0) + ce.tokens_used
     comp_total = sum(per_comp.values())
     return CompressedSkeleton(
         events=tuple(curr),
@@ -598,6 +611,7 @@ def _compress_with_shared_bus(
     task: str = "",
     enable_bus_task_ducking: bool = False,
     call_edges: Mapping[str, Sequence[str]] | None = None,
+    amortize_paths: bool = False,
 ) -> CompressedSkeleton:
     """Compress skeleton events with explicit sidechain or multi-file shared-bus ducking.
 
@@ -637,6 +651,7 @@ def _compress_with_shared_bus(
         sidechain_key_ids=active_keys,
         neighbor_ids=neighbor_ids,
         task=task,
+        amortize_paths=amortize_paths,
     )
     if auto_bus_keys:
         relabeled = [
@@ -645,7 +660,7 @@ def _compress_with_shared_bus(
             else ce
             for ce in comp.events
         ]
-        comp = _rebuild_compressed(comp, relabeled)
+        comp = _rebuild_compressed(comp, relabeled, amortize_paths=amortize_paths)
     return comp
 
 
@@ -656,6 +671,7 @@ def _apply_synergy_bus(
     *,
     task: str = "",
     explicit_keys: Sequence[str] = (),
+    amortize_paths: bool = False,
 ) -> tuple[CompressedSkeleton, dict[str, Any] | None]:
     """Apply Hermitian cross-file Synergy auto-fusion and auto-ducking on multi-file batches.
 
@@ -729,10 +745,12 @@ def _apply_synergy_bus(
             best_i = max(cands, key=lambda i: (rel_by_id.get(items[i].event.event_id, 0.0), items[i].event.novelty_crest))
             ev = items[best_i].event
             if items[best_i].mode == "addr":
-                if rel_by_id.get(ev.event_id, 0.0) > 0.0 and ev.full_tokens <= 600:
-                    items[best_i] = CompressedEvent(ev, "full", ev.full_tokens, "synergy_fuse")
+                ev_full_t = amortized_event_tokens(ev, "full") if amortize_paths else ev.full_tokens
+                ev_stub_t = amortized_event_tokens(ev, "stub") if amortize_paths else ev.stub_tokens
+                if rel_by_id.get(ev.event_id, 0.0) > 0.0 and ev_full_t <= 600:
+                    items[best_i] = CompressedEvent(ev, "full", ev_full_t, "synergy_fuse")
                 else:
-                    items[best_i] = CompressedEvent(ev, "stub", ev.stub_tokens, "synergy_fuse")
+                    items[best_i] = CompressedEvent(ev, "stub", ev_stub_t, "synergy_fuse")
                 changed = True
             elif items[best_i].reason not in hard_protected:
                 # Tag top fused-prime symbol with synergy_fuse priority so budget demotion protects it!
@@ -752,19 +770,21 @@ def _apply_synergy_bus(
             ce = items[i]
             if ce.reason in hard_protected:
                 continue
+            ev_stub_t = amortized_event_tokens(ce.event, "stub") if amortize_paths else ce.event.stub_tokens
+            ev_addr_t = amortized_event_tokens(ce.event, "addr") if amortize_paths else ce.event.addr_tokens
             if ce.mode == "full":
                 # Keep at most 1 [stub] if top entry had strong task relevance; duck rest to [addr]
                 if i == top_orth_i and rel_by_id.get(ce.event.event_id, 0.0) > 0.0:
-                    items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, "synergy_duck")
+                    items[i] = CompressedEvent(ce.event, "stub", ev_stub_t, "synergy_duck")
                 else:
-                    items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "synergy_duck")
+                    items[i] = CompressedEvent(ce.event, "addr", ev_addr_t, "synergy_duck")
                 changed = True
             elif ce.mode == "stub" and not (i == top_orth_i and rel_by_id.get(ce.event.event_id, 0.0) > 0.0):
-                items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "synergy_duck")
+                items[i] = CompressedEvent(ce.event, "addr", ev_addr_t, "synergy_duck")
                 changed = True
 
     if changed:
-        comp = _rebuild_compressed(comp, items)
+        comp = _rebuild_compressed(comp, items, amortize_paths=amortize_paths)
     return comp, synergy
 
 
@@ -1048,32 +1068,58 @@ def _demote_compressed_to_budget(
         for i in range(len(items))
     ]
 
+    amortize_paths = not blind
+    if amortize_paths:
+        items = [
+            CompressedEvent(ce.event, ce.mode, amortized_event_tokens(ce.event, ce.mode), ce.reason)
+            for ce in items
+        ]
+
     # When a task is active in packet mode, ensure top task-relevant entries start with signatures (`stub`)
     # even if their band limiter pushed them down to `addr`, so irrelevant constants demote/drop first.
     if task.strip() and preserve_per_file:
         for i, ce in enumerate(items):
             if ce.mode == "addr" and (rel_sym[i] > 0.0 or (is_substantive[i] and rel_path[i] > 0.0)) and orig_reason[i] not in ("synergy_duck", "callee_edge"):
-                items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, ce.reason)
+                stub_t = amortized_event_tokens(ce.event, "stub") if amortize_paths else ce.event.stub_tokens
+                items[i] = CompressedEvent(ce.event, "stub", stub_t, ce.reason)
 
     # Pre-estimate compact rendered tokens per entry (matching suppress_repeat_headers=True) in O(N)
-    # so we skip full render_skeleton calls while clearly over budget without the ~40% path-prefix overcount.
+    # so we skip full render_skeleton calls while clearly over budget without per-event path-prefix overcount.
     def _compact_entry_tokens(ev: SkeletonEvent, mode: str) -> int:
+        if amortize_paths:
+            if mode == "full":
+                return amortized_event_tokens(ev, "full")
+            if not branch_guards and not position_independent:
+                return amortized_event_tokens(ev, mode)
+            cid = _compact_event_id(ev)
+            if position_independent:
+                head = f"[{ev.band}:{mode}] {cid}"
+                if mode == "stub" and ev.signature:
+                    head = f"{head}: {ev.signature}"
+            else:
+                head = f"[{ev.band}:{mode}] {cid} (L{ev.start_line}-L{ev.end_line})"
+                if mode == "stub" and ev.signature:
+                    head = f"{head}: {ev.signature}"
+            if branch_guards:
+                head += _format_branch_guard_suffix(ev, branch_guards, include_line=not position_independent)
+            return estimate_tokens(head)
         if mode == "full":
             return ev.full_tokens
-        head = _render_head(ev, mode)
-        if ev.event_id.startswith(ev.path) and len(ev.event_id) > len(ev.path):
-            head = head.replace(f"] {ev.event_id} (L", f"] {ev.event_id[len(ev.path):]} (L", 1)
-        if branch_guards and not blind:
-            head += _format_branch_guard_suffix(ev, branch_guards, include_line=not position_independent)
-        return estimate_tokens(head)
+        return estimate_tokens(_render_head(ev, mode))
 
+    keep_flags = [True] * len(items)
+    file_counts = Counter(ce.event.path for ce in items)
     est_tokens = [_compact_entry_tokens(ce.event, ce.mode) for ce in items]
-    est_total = sum(est_tokens) + 32
+    header_total = sum(_file_header_tokens(p) for p in file_counts) if amortize_paths else 0
+    est_total = sum(est_tokens) + header_total + 32
 
     def _set_mode(idx: int, mode: str) -> None:
         nonlocal est_total
         ev = items[idx].event
-        tok_used = ev.full_tokens if mode == "full" else (ev.stub_tokens if mode == "stub" else ev.addr_tokens)
+        if amortize_paths:
+            tok_used = amortized_event_tokens(ev, mode)
+        else:
+            tok_used = ev.full_tokens if mode == "full" else (ev.stub_tokens if mode == "stub" else ev.addr_tokens)
         items[idx] = CompressedEvent(ev, mode, tok_used, orig_reason[idx])
         new_est = _compact_entry_tokens(ev, mode)
         est_total += new_est - est_tokens[idx]
@@ -1081,8 +1127,14 @@ def _demote_compressed_to_budget(
 
     def _drop_idx(idx: int) -> None:
         nonlocal est_total
+        if not keep_flags[idx]:
+            return
         keep_flags[idx] = False
         est_total -= est_tokens[idx]
+        p = items[idx].event.path
+        file_counts[p] -= 1
+        if amortize_paths and file_counts[p] == 0:
+            est_total -= _file_header_tokens(p)
 
     def _drop_order(indices: Sequence[int]) -> list[int]:
         return sorted(
@@ -1093,7 +1145,7 @@ def _demote_compressed_to_budget(
     def _fits(curr: Sequence[CompressedEvent]) -> CompressedSkeleton | None:
         if not blind and not collapse_gaps and est_total > int(max_tokens * 1.15) + 96:
             return None
-        cand = _rebuild_compressed(comp, curr)
+        cand = _rebuild_compressed(comp, curr, amortize_paths=amortize_paths)
         if (
             estimate_tokens(
                 render_skeleton(
@@ -1112,8 +1164,6 @@ def _demote_compressed_to_budget(
             return cand
         return None
 
-    keep_flags = [True] * len(items)
-    file_counts = Counter(ce.event.path for ce in items)
     _protected_reasons = frozenset(
         {"sidechain_key", "fm_modulator", "focus", "anti_alias", "callee_edge", "synergy_fuse", "parallel_upward", "neighbor_guard", "reverb_1hop"}
     )
@@ -1142,9 +1192,9 @@ def _demote_compressed_to_budget(
                 i for i, ce in enumerate(items)
                 if ce.mode == "full"
                 and orig_reason[i] != "sidechain_key"
-                and ce.event.full_tokens > oversize_cap
+                and est_tokens[i] > oversize_cap
             ],
-            key=lambda i: (-items[i].event.full_tokens, orig_pri[i]),
+            key=lambda i: (-est_tokens[i], orig_pri[i]),
         )
         for idx in oversized_full:
             if _compact_entry_tokens(items[idx].event, "stub") >= est_tokens[idx]:
@@ -1188,7 +1238,6 @@ def _demote_compressed_to_budget(
             if file_counts[p] <= 1:
                 continue
             _drop_idx(idx)
-            file_counts[p] -= 1
             kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
             fitted = _fits(kept)
             if fitted is not None:
@@ -1225,7 +1274,6 @@ def _demote_compressed_to_budget(
         if preserve_per_file and file_counts[p] <= 1:
             continue
         _drop_idx(idx)
-        file_counts[p] -= 1
         kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
         fitted = _fits(kept)
         if fitted is not None:
@@ -1266,7 +1314,6 @@ def _demote_compressed_to_budget(
                 deferred.append(idx)
                 continue
             _drop_idx(idx)
-            file_counts[p] -= 1
             kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
             fitted = _fits(kept)
             if fitted is not None:
@@ -1286,7 +1333,7 @@ def _demote_compressed_to_budget(
 
     kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
     omitted_ids = [items[k].event.event_id for k in range(len(items)) if not keep_flags[k]]
-    return _rebuild_compressed(comp, kept), omitted_ids, True
+    return _rebuild_compressed(comp, kept, amortize_paths=amortize_paths), omitted_ids, True
 
 
 def _resolve_event_ids(
@@ -2732,6 +2779,7 @@ class PrismMCPServer:
             explicit_keys=resolved_keys,
             task=task,
             enable_bus_task_ducking=multi_file_bus_duck,
+            amortize_paths=not blind_mode,
         )
         synergy_summary: dict[str, Any] | None = None
         if multi_file_bus_duck:
@@ -2741,6 +2789,7 @@ class PrismMCPServer:
                 skel_sources,
                 task=task,
                 explicit_keys=resolved_keys,
+                amortize_paths=not blind_mode,
             )
 
         # Large Markdown (>10k raw tok) with no task/sidechain/EQ -> compact headings-only TOC!
@@ -2753,10 +2802,11 @@ class PrismMCPServer:
             toc_events: list[CompressedEvent] = []
             for ce in comp.events:
                 if ce.event.path in large_md_ev_paths and ce.mode != "stub":
-                    toc_events.append(CompressedEvent(ce.event, "stub", ce.event.stub_tokens, "md_toc"))
+                    toc_stub = amortized_event_tokens(ce.event, "stub") if not blind_mode else ce.event.stub_tokens
+                    toc_events.append(CompressedEvent(ce.event, "stub", toc_stub, "md_toc"))
                 else:
                     toc_events.append(ce)
-            comp = _rebuild_compressed(comp, toc_events)
+            comp = _rebuild_compressed(comp, toc_events, amortize_paths=not blind_mode)
             notes.append(
                 "Large Markdown (>10k tok, no task): rendered as headings-only TOC; "
                 "pass task='...' or call prism_hydrate(path, ['#heading-slug']) for exact sections."
@@ -3483,7 +3533,7 @@ class PrismMCPServer:
 
             file_events = events_by_canonical[label]
             if file_events:
-                comp = compress_skeleton(file_events)
+                comp = compress_skeleton(file_events, amortize_paths=True)
                 skel_tok = estimate_tokens(render_skeleton(comp, {ev_label: text}))
             else:
                 skel_tok = est_tok
@@ -3545,7 +3595,7 @@ class PrismMCPServer:
             worst = max(per_file, key=lambda r: (r["risk_score"], r["rework_risk_r"]))
             agg_spec = _compute_text_spectrum(combined_text, event_labels[worst["path"]])
             if all_events:
-                agg_comp = compress_skeleton(all_events)
+                agg_comp = compress_skeleton(all_events, amortize_paths=True)
                 agg_skel_tok = estimate_tokens(render_skeleton(agg_comp, sources_by_ev))
             else:
                 agg_skel_tok = total_skel_tokens
@@ -3988,8 +4038,12 @@ class PrismMCPServer:
         if files_with_events:
             one_per_file: list[CompressedEvent] = []
             for lbl in files_with_events:
-                shortest_ev = min(events_by_canonical[lbl], key=lambda e: e.stub_tokens)
-                one_per_file.append(CompressedEvent(shortest_ev, "stub", shortest_ev.stub_tokens, "min_check"))
+                shortest_ev = min(
+                    events_by_canonical[lbl],
+                    key=lambda e: amortized_event_tokens(e, "stub") if not blind_mode else e.stub_tokens,
+                )
+                shortest_tok = amortized_event_tokens(shortest_ev, "stub") if not blind_mode else shortest_ev.stub_tokens
+                one_per_file.append(CompressedEvent(shortest_ev, "stub", shortest_tok, "min_check"))
             min_comp = CompressedSkeleton(
                 events=tuple(one_per_file),
                 raw_total_tokens=raw_total,
@@ -4052,7 +4106,14 @@ class PrismMCPServer:
         token_ledger: dict[str, Any] | None = None
         cost_passthrough_info: dict[str, Any] | None = None
         if len(files) == 1 and events_by_canonical[files[0]]:
-            _single_skel_est = sum(ev.stub_tokens for ev in events_by_canonical[files[0]])
+            _single_evs = events_by_canonical[files[0]]
+            if blind_mode:
+                _single_skel_est = sum(ev.stub_tokens for ev in _single_evs)
+            else:
+                _single_skel_est = (
+                    _file_header_tokens(event_labels[files[0]])
+                    + sum(amortized_event_tokens(ev, "stub") for ev in _single_evs)
+                )
             _prefer_raw, _cost_meta = should_passthrough_cost_based(raw_total, _single_skel_est)
             cost_passthrough_info = {"prefer_raw": _prefer_raw, **_cost_meta}
         req_preset = str(arguments.get("preset", "") or "").strip().upper()
@@ -4143,6 +4204,7 @@ class PrismMCPServer:
                 task=task,
                 enable_bus_task_ducking=multi_file_bus_duck,
                 call_edges=shared_call_edges,
+                amortize_paths=not blind_mode,
             )
             # Distinguish auto-extracted FM modulators from explicit user-pinned sidechain_key_ids:
             # FM modulators keep top priority (reason="fm_modulator") but can degrade full->stub if
@@ -4159,6 +4221,7 @@ class PrismMCPServer:
                             else ce
                             for ce in comp.events
                         ],
+                        amortize_paths=not blind_mode,
                     )
             if multi_file_bus_duck:
                 comp, synergy_summary_pkt = _apply_synergy_bus(
@@ -4167,6 +4230,7 @@ class PrismMCPServer:
                     skel_sources,
                     task=task,
                     explicit_keys=effective_keys,
+                    amortize_paths=not blind_mode,
                 )
             anchor_p = synergy_summary_pkt["anchor"] if synergy_summary_pkt else (event_labels[skeleton_files[0]] if skeleton_files else "")
             fused_p = [r["file"] for r in synergy_summary_pkt["fused_primes"]] if synergy_summary_pkt else []
