@@ -136,6 +136,15 @@ _GEOJSONL_TYPES: frozenset[str] = frozenset({
     "MultiLineString",
     "GeometryCollection",
 })
+_GEOJSONL_GEOM_TYPES: frozenset[str] = frozenset({
+    "Point",
+    "LineString",
+    "Polygon",
+    "MultiPolygon",
+    "MultiPoint",
+    "MultiLineString",
+    "GeometryCollection",
+})
 _GEOJSONL_RX = re.compile(
     r"^(?:"
     r'\{\s*"type"\s*:\s*"(FeatureCollection|Feature|Point|LineString|Polygon|MultiPolygon|MultiPoint|MultiLineString|GeometryCollection)"'
@@ -160,57 +169,91 @@ _GEOJSONL_PREAMBLE_LINES = 256
 _GEOJSONL_JSON_PARSE_LIMIT = 32_768
 
 
+def _geojsonl_safe_utf8(text: str) -> str:
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def _geojsonl_parse_feature(st: str) -> tuple[str, str] | None:
     if not st.startswith("{"):
         return None
     if len(st) <= _GEOJSONL_JSON_PARSE_LIMIT:
+        parsed_json = False
+        obj: object = None
         try:
             obj = json.loads(st)
-        except ValueError:
-            obj = None
-        if isinstance(obj, dict):
+            parsed_json = True
+        except (ValueError, RecursionError):
+            parsed_json = False
+        if parsed_json:
+            if not isinstance(obj, dict):
+                return None
             ftype = obj.get("type")
-            if isinstance(ftype, str) and ftype in _GEOJSONL_TYPES:
-                props = obj.get("properties")
-                name_val = ""
-                if isinstance(props, dict):
-                    raw_nm = props.get("name")
-                    if not (isinstance(raw_nm, str) and raw_nm.strip()):
-                        raw_nm = props.get("NAME")
-                    if isinstance(raw_nm, str) and raw_nm.strip():
-                        name_val = " ".join(raw_nm.strip().split())[:48]
-                geom = obj.get("geometry")
-                gtype = geom.get("type") if isinstance(geom, dict) and isinstance(geom.get("type"), str) else ""
-                geom_part = f" ({gtype})" if gtype else ""
-                if name_val:
-                    return ftype, f'{ftype} "{name_val}"{geom_part}'
-                id_val = obj.get("id")
-                if id_val is not None and not isinstance(id_val, bool) and isinstance(id_val, (str, int, float)):
-                    id_str = " ".join(str(id_val).strip().split())[:48]
-                    if id_str:
-                        if isinstance(id_val, str):
-                            return ftype, f'{ftype} "{id_str}"{geom_part}'
-                        return ftype, f"{ftype} id={id_str}{geom_part}"
-                return ftype, (f"{ftype}{geom_part}" if gtype else st[:110])
+            if not (isinstance(ftype, str) and ftype in _GEOJSONL_TYPES):
+                return None
+            props = obj.get("properties")
+            name_val = ""
+            if isinstance(props, dict):
+                raw_nm = props.get("name")
+                if not (isinstance(raw_nm, str) and raw_nm.strip()):
+                    raw_nm = props.get("NAME")
+                if isinstance(raw_nm, str) and raw_nm.strip():
+                    name_val = " ".join(_geojsonl_safe_utf8(raw_nm).strip().split())[:48]
+            geom = obj.get("geometry")
+            gtype = (
+                geom.get("type")
+                if isinstance(geom, dict)
+                and isinstance(geom.get("type"), str)
+                and geom.get("type") in _GEOJSONL_GEOM_TYPES
+                else ""
+            )
+            geom_part = f" ({gtype})" if gtype else ""
+            if name_val:
+                return ftype, _geojsonl_safe_utf8(f'{ftype} "{name_val}"{geom_part}')
+            id_val = obj.get("id")
+            if id_val is not None and not isinstance(id_val, bool) and isinstance(id_val, (str, int, float)):
+                id_str = " ".join(_geojsonl_safe_utf8(str(id_val)).strip().split())[:48]
+                if id_str:
+                    if isinstance(id_val, str):
+                        return ftype, _geojsonl_safe_utf8(f'{ftype} "{id_str}"{geom_part}')
+                    return ftype, _geojsonl_safe_utf8(f"{ftype} id={id_str}{geom_part}")
+            return ftype, _geojsonl_safe_utf8(f"{ftype}{geom_part}" if gtype else st[:110])
     probe = st[:8192]
-    tm = _GEOJSONL_TYPE_FB_RX.search(probe)
-    if not tm:
+    first_t = ""
+    preferred_t = ""
+    for tm in _GEOJSONL_TYPE_FB_RX.finditer(probe):
+        t = tm.group(1)
+        if not first_t:
+            first_t = t
+        if t == "FeatureCollection":
+            preferred_t = t
+            break
+        if t == "Feature" and not preferred_t:
+            preferred_t = t
+    if not preferred_t and len(st) > 8192:
+        for tm in _GEOJSONL_TYPE_FB_RX.finditer(st[-4096:]):
+            t = tm.group(1)
+            if t == "FeatureCollection":
+                preferred_t = t
+                break
+            if t == "Feature" and not preferred_t:
+                preferred_t = t
+    ftype = preferred_t or first_t
+    if not ftype:
         return None
-    ftype = tm.group(1)
     geom_m = _GEOJSONL_GEOM_RX.search(probe)
     geom_part = f" ({geom_m.group(1)})" if geom_m else ""
     nm_m = _GEOJSONL_NAME_RX.search(probe)
     if nm_m and nm_m.group(1).strip():
-        label = " ".join(nm_m.group(1).strip().split())[:48]
-        return ftype, f'{ftype} "{label}"{geom_part}'
+        label = " ".join(_geojsonl_safe_utf8(nm_m.group(1)).strip().split())[:48]
+        return ftype, _geojsonl_safe_utf8(f'{ftype} "{label}"{geom_part}')
     id_m = _GEOJSONL_ID_RX.search(probe)
     if id_m:
         if id_m.group(1) and id_m.group(1).strip():
-            label = " ".join(id_m.group(1).strip().split())[:48]
-            return ftype, f'{ftype} "{label}"{geom_part}'
+            label = " ".join(_geojsonl_safe_utf8(id_m.group(1)).strip().split())[:48]
+            return ftype, _geojsonl_safe_utf8(f'{ftype} "{label}"{geom_part}')
         if id_m.group(2):
-            return ftype, f"{ftype} id={id_m.group(2)[:48]}{geom_part}"
-    return ftype, (f"{ftype}{geom_part}" if geom_part else st[:110])
+            return ftype, _geojsonl_safe_utf8(f"{ftype} id={id_m.group(2)[:48]}{geom_part}")
+    return ftype, _geojsonl_safe_utf8(f"{ftype}{geom_part}" if geom_part else st[:110])
 
 
 def _geojsonl_reserve_id(base: str, used_ids: set[str]) -> str:

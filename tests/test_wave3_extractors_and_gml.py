@@ -460,3 +460,82 @@ def test_slice5a_r2_tier100_leading_prefix_comments_and_unique_ids():
     ids_dup = [e.event_id for e in evs_dup]
     assert len(ids_dup) == len(set(ids_dup))
 
+
+# ---------------------------------------------------------------------------
+# 8. Slice 5A Round-3 Regressions (all #199 4 HIGH + 4 MEDIUM repros)
+# ---------------------------------------------------------------------------
+
+def test_slice5a_r3_json_recursion_surrogates_injection_and_quadratic_xml():
+    # [#199 #1 HIGH] Deeply nested JSON must not crash with RecursionError
+    deep = '{"type":"Feature","geometry":null,"properties":{"x":' + ("[" * 2000) + "0" + ("]" * 2000) + "}}\n"
+    evs_gj = extract_kml_gpx_geojson_skeleton(deep, "deep.geojson")
+    evs_gjl = extract_geojsonl_spatial_skeleton(deep, "deep.geojsonl")
+    assert evs_gj and evs_gjl
+
+    # [#199 #2 HIGH] Unpaired UTF-16 surrogates from json.loads must be sanitized so UTF-8 encode succeeds
+    sur_gjl = r'{"type":"Feature","properties":{"name":"\ud800"},"geometry":null}' + "\n"
+    sur_gj = r'{"type":"FeatureCollection","name":"\ud800","features":[]}' + "\n"
+    ev_sgjl = extract_geojsonl_spatial_skeleton(sur_gjl, "sur.geojsonl")
+    ev_sgj = extract_kml_gpx_geojson_skeleton(sur_gj, "sur.geojson")
+    for ev in ev_sgjl + ev_sgj:
+        ev.event_id.encode("utf-8")
+        ev.signature.encode("utf-8")
+
+    # [#199 #3 HIGH] Unvalidated obj["type"] cannot inject newlines/headers into event_id
+    inj = r'{"type":"Point\n## made-up","coordinates":[1,2]}' + "\n"
+    evs_inj = extract_kml_gpx_geojson_skeleton(inj, "inj.geojson")
+    for ev in evs_inj:
+        assert "\n" not in ev.event_id
+        assert "## made-up" not in ev.event_id
+
+    # [#199 #4 HIGH] 40k XML comments on one line must run in linear O(N) time (< 0.25s)
+    many_xml_c = "<gpx>" + ("<!--x-->" * 40_000) + "</gpx>\n"
+    t0 = time.perf_counter()
+    evs_xc = extract_kml_gpx_geojson_skeleton(many_xml_c, "fast.gpx")
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.25, f"XML comment/CDATA scan took {elapsed:.3f}s (expected O(N))"
+    assert evs_xc
+
+
+def test_slice5a_r3_kconfig_doctype_pis_non_geo_fallback_and_soa_priority():
+    import json
+
+    # [#199 #5 MEDIUM] Valid Kconfig.list / config-test.dat preserved; DOCTYPE internal subset PIs handled
+    assert resolve_extractor_name("Kconfig.list", 'config TEST\n\tbool "Test"\n') == "extract_kconfig_skeleton"
+    assert resolve_extractor_name("config-test.dat", "CONFIG_TEST=y\n") == "extract_kernel_config_skeleton"
+    assert resolve_extractor_name("a.gml", "<!DOCTYPE FeatureCollection [<?p [?>]><FeatureCollection/>\n") is None
+    assert resolve_extractor_name("b.mm", "<!DOCTYPE map [<?p ]?>]><map/>\n") is None
+
+    # [#199 #6 MEDIUM] Non-GeoJSON dict must not fall through to nested Feature; >32KiB line prefers Feature over geometry Point
+    non_geo = '{"type":"Metadata","properties":{"type":"Feature","name":"Oops"}}\n'
+    evs_ng = extract_geojsonl_spatial_skeleton(non_geo, "meta.geojsonl")
+    assert all('Feature "Oops"' not in e.signature for e in evs_ng)
+
+    big_line = (
+        '{"geometry":{"type":"Point","coordinates":[0,0]},"blob":"'
+        + ("a" * 34_000)
+        + '","type":"Feature","properties":{"name":"TailFeat"}}\n'
+    )
+    evs_bl = extract_geojsonl_spatial_skeleton(big_line, "big.geojsonl")
+    assert len(evs_bl) == 1
+    assert evs_bl[0].event_id.endswith("::geo:feature_1")
+    assert evs_bl[0].signature.startswith("Feature")
+
+    # [#199 #7 MEDIUM] >2MB fallback must not misclassify property value "Topology" as TopoJSON root
+    big_fc = json.dumps({"type": "Feature", "properties": {"name": "Topology", "blob": "a" * 2_000_050}, "geometry": None}) + "\n"
+    evs_bfc = extract_kml_gpx_geojson_skeleton(big_fc, "big_feat.geojson")
+    assert len(evs_bfc) == 1
+    assert evs_bfc[0].event_id.endswith("::geo:Feature")
+    assert evs_bfc[0].signature.startswith("GeoJSON Feature:")
+
+    # [#199 #8 MEDIUM] Sole SOA preserved ahead of 178 $ORIGIN/$TTL directives
+    many_orig = (
+        "$ORIGIN a.example.\n"
+        "@ 86400 IN SOA ns1.example. admin.example. 1 2 3 4 5\n"
+        "$TTL 3600\n"
+        + "".join(f"$ORIGIN sub{i}.example.\n" for i in range(177))
+    )
+    evs_mo = extract_dns_zone_squid_skeleton(many_orig, "orig.zone")
+    assert any(e.event_id.split("::", 1)[-1].startswith("dns:SOA:") for e in evs_mo)
+
+

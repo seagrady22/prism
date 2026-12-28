@@ -94,12 +94,38 @@ _GEO_JSON_RE = re.compile(r'^\s{0,6}"(type|name|crs|bbox|features|objects|arcs|t
 _GEO_INLINE_TYPE_RE = re.compile(
     r'"type"\s*:\s*"(FeatureCollection|Feature|Point|LineString|Polygon|MultiPolygon|MultiPoint|MultiLineString|GeometryCollection|Topology)"'
 )
+_GEO_ROOT_TYPE_RE = re.compile(r'"type"[ \t]*:[ \t]*"(FeatureCollection|Topology)"')
+_GEO_JSON_ROOT_TYPES: frozenset[str] = frozenset({
+    "FeatureCollection",
+    "Feature",
+    "Point",
+    "LineString",
+    "Polygon",
+    "MultiPolygon",
+    "MultiPoint",
+    "MultiLineString",
+    "GeometryCollection",
+    "Topology",
+})
+_GEO_JSON_GEOM_TYPES: frozenset[str] = frozenset({
+    "Point",
+    "LineString",
+    "Polygon",
+    "MultiPolygon",
+    "MultiPoint",
+    "MultiLineString",
+    "GeometryCollection",
+})
 _GEO_NAME_RE = re.compile(r'"name"[ \t]*:[ \t]*"((?:[^"\\\n]|\\[^\n])+)"')
 _GEO_CLOSING_TAG_RE = re.compile(r"^\s*(?:</[^>]+>\s*)+$")
 _GEO_PUNCT_ONLY_RE = re.compile(r"^[ \t{}\[\],:;]+$")
 _GEO_SCAN_BYTES = 262_144
 _GEO_JSON_PARSE_LIMIT = 2_000_000
 _GEO_ANCHOR_CAP = 120
+
+
+def _geo_safe_utf8(text: str) -> str:
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _geo_stride_sample(items: List[Tuple[int, str, str, str]], limit: int) -> List[Tuple[int, str, str, str]]:
@@ -136,6 +162,8 @@ def _geo_strip_xml_comments_cdata(line: str, in_comment: bool, in_cdata: bool) -
     out: List[str] = []
     pos = 0
     n = len(line)
+    nxt_c = -2
+    nxt_d = -2
     while pos < n:
         if in_comment:
             end = line.find("-->", pos)
@@ -151,8 +179,10 @@ def _geo_strip_xml_comments_cdata(line: str, in_comment: bool, in_cdata: bool) -
             pos = end + 3
             in_cdata = False
             continue
-        nxt_c = line.find("<!--", pos)
-        nxt_d = line.find("<![CDATA[", pos)
+        if nxt_c != -1 and nxt_c < pos:
+            nxt_c = line.find("<!--", pos)
+        if nxt_d != -1 and nxt_d < pos:
+            nxt_d = line.find("<![CDATA[", pos)
         if nxt_c == -1 and nxt_d == -1:
             out.append(line[pos:])
             break
@@ -213,12 +243,19 @@ def _geo_emit_chunks(
 
 def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str] | None:
     if len(source) <= _GEO_JSON_PARSE_LIMIT:
+        parsed_json = False
+        obj: object = None
         try:
             obj = json.loads(source)
-        except ValueError:
-            obj = None
-        if isinstance(obj, dict) and isinstance(obj.get("type"), str):
-            root_type = obj["type"]
+            parsed_json = True
+        except (ValueError, RecursionError):
+            parsed_json = False
+        if parsed_json:
+            if not isinstance(obj, dict):
+                return None
+            root_type = obj.get("type")
+            if not (isinstance(root_type, str) and root_type in _GEO_JSON_ROOT_TYPES):
+                return None
             fmt = "TopoJSON" if (ext == ".topojson" or root_type == "Topology") else "GeoJSON"
             if root_type == "FeatureCollection" and isinstance(obj.get("features"), list):
                 detail = f"{len(obj['features'])} features"
@@ -226,21 +263,28 @@ def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str]
                 detail = f"{len(obj['objects'])} objects"
             elif root_type == "GeometryCollection" and isinstance(obj.get("geometries"), list):
                 detail = f"{len(obj['geometries'])} geometries"
-            elif root_type == "Feature" and isinstance(obj.get("geometry"), dict) and isinstance(obj["geometry"].get("type"), str):
+            elif (
+                root_type == "Feature"
+                and isinstance(obj.get("geometry"), dict)
+                and isinstance(obj["geometry"].get("type"), str)
+                and obj["geometry"]["type"] in _GEO_JSON_GEOM_TYPES
+            ):
                 detail = f"1 {obj['geometry']['type']}"
             else:
                 detail = f"1 {root_type}"
             meta_bits: List[str] = []
             raw_nm = obj.get("name")
             if isinstance(raw_nm, str) and raw_nm.strip():
-                meta_bits.append(f'name="{" ".join(raw_nm.strip().split())[:36]}"')
+                safe_nm = " ".join(_geo_safe_utf8(raw_nm).strip().split())[:36]
+                if safe_nm:
+                    meta_bits.append(f'name="{safe_nm}"')
             for mk_key in ("bbox", "features", "objects", "arcs"):
                 if mk_key in obj:
                     meta_bits.append(mk_key)
             meta_str = f" ({', '.join(meta_bits)})" if meta_bits else ""
-            return (1, "class", f"geo:{root_type}", f"{fmt} {root_type}: {detail}{meta_str}")
+            return (1, "class", f"geo:{root_type}", _geo_safe_utf8(f"{fmt} {root_type}: {detail}{meta_str}"))
     head_str = source[:_GEO_SCAN_BYTES]
-    head_bytes = head_str.encode("utf-8")
+    head_bytes = head_str.encode("utf-8", "replace")
     truncated = (len(source) > _GEO_SCAN_BYTES) or (len(head_bytes) > _GEO_SCAN_BYTES)
     head = head_bytes[:_GEO_SCAN_BYTES].decode("utf-8", errors="ignore")
     counts: dict[str, int] = {}
@@ -253,18 +297,15 @@ def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str]
     if not first_type:
         return None
     tail_probe = source[-4096:] if truncated else ""
-    root_type = first_type
-    if '"FeatureCollection"' in head[:4096] or '"FeatureCollection"' in tail_probe:
-        root_type = "FeatureCollection"
-    elif '"Topology"' in head[:4096] or '"Topology"' in tail_probe:
-        root_type = "Topology"
+    root_m = _GEO_ROOT_TYPE_RE.search(head[:4096]) or (_GEO_ROOT_TYPE_RE.search(tail_probe) if tail_probe else None)
+    root_type = root_m.group(1) if root_m else first_type
     meta_head = head[:4096]
     cut_positions = [p for k in ('"features"', '"objects"', '"crs"') if (p := meta_head.find(k)) != -1]
     pre_body = meta_head[: min(cut_positions)] if cut_positions else meta_head
     name_m = _GEO_NAME_RE.search(pre_body)
     meta_bits = []
     if name_m and name_m.group(1).strip():
-        meta_bits.append(f'name="{" ".join(name_m.group(1).strip().split())[:36]}"')
+        meta_bits.append(f'name="{" ".join(_geo_safe_utf8(name_m.group(1)).strip().split())[:36]}"')
     for mk_key in ("bbox", "features", "objects"):
         if f'"{mk_key}"' in meta_head:
             meta_bits.append(mk_key)
@@ -281,7 +322,7 @@ def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str]
         sub_parts = [f"{cnt} {tp}" for tp, cnt in counts.items() if tp != root_type][:2]
         detail = ", ".join(sub_parts) if sub_parts else f"1 {root_type}"
     meta_str = f" ({', '.join(meta_bits)})" if meta_bits else ""
-    return (1, "class", f"geo:{root_type}", f"{fmt} {root_type}: {detail}{meta_str}")
+    return (1, "class", f"geo:{root_type}", _geo_safe_utf8(f"{fmt} {root_type}: {detail}{meta_str}"))
 
 
 def extract_kml_gpx_geojson_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:

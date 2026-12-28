@@ -2913,6 +2913,12 @@ def _has_xml_prologue(
                         return False
                     pos = c_end + 3
                     continue
+                if bracket_depth > 0 and chunk.startswith("<?", pos):
+                    p_end = chunk.find("?>", pos + 2)
+                    if p_end == -1:
+                        return False
+                    pos = p_end + 2
+                    continue
                 if ch in ("'", '"'):
                     quote = ch
                 elif ch == "[":
@@ -3101,9 +3107,10 @@ def resolve_extractor_name(path: str, source: str) -> str | None:
             best_rank, best_fn = 1166, "extract_dotnet_wpr_config_skeleton"
     elif suf in _COLLIDING_SUFFIXES:
         hit = _sniff_colliding_suffix(suf, body)
-        if hit is None:
+        if hit is not None:
+            best_rank, best_fn = hit
+        elif suf in (".gml", ".mm"):
             return None
-        best_rank, best_fn = hit
     elif suf in SUFFIX_DISPATCH:
         best_rank = _SUFFIX_RANK[suf]
         best_fn = SUFFIX_DISPATCH[suf]

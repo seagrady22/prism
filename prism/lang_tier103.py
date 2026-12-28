@@ -259,7 +259,8 @@ def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None 
                 pre_end + round(i * (tail_span - 1) / max(1, tail_budget - 1))
                 for i in range(tail_budget)
             ]
-        pinned_core: List[int] = []
+        pinned_soa: List[int] = []
+        pinned_org_ttl: List[int] = []
         pinned_extra: List[int] = []
         transitions: List[int] = []
         last_rr = ""
@@ -274,7 +275,7 @@ def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None 
                 m = _DNS_DIR_RE.match(ln)
                 if m:
                     if m.group(1) in ("$ORIGIN", "$TTL"):
-                        pinned_core.append(idx)
+                        pinned_org_ttl.append(idx)
                     else:
                         pinned_extra.append(idx)
                     last_rr = ""
@@ -283,20 +284,25 @@ def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None 
             if m:
                 rr = m.group(2)
                 if rr == "SOA":
-                    pinned_core.append(idx)
+                    pinned_soa.append(idx)
                     last_rr = rr
                 elif rr != last_rr:
                     transitions.append(idx)
                     last_rr = rr
-        total_pinned = len(pinned_core) + len(pinned_extra)
+        total_pinned = len(pinned_soa) + len(pinned_org_ttl) + len(pinned_extra)
         if total_pinned + len(transitions) <= _DNS_ANCHOR_CAP:
-            chosen_indices = sorted(pinned_core + pinned_extra + transitions)
+            chosen_indices = sorted(pinned_soa + pinned_org_ttl + pinned_extra + transitions)
         else:
             pinned_budget = min(total_pinned, max(_DNS_ANCHOR_CAP // 2, _DNS_ANCHOR_CAP - len(transitions)))
-            core_kept = _dns_stride_indices(pinned_core, min(len(pinned_core), pinned_budget))
-            extra_kept = _dns_stride_indices(pinned_extra, max(0, pinned_budget - len(core_kept)))
-            trans_kept = _dns_stride_indices(transitions, max(0, _DNS_ANCHOR_CAP - len(core_kept) - len(extra_kept)))
-            chosen_indices = sorted(core_kept + extra_kept + trans_kept)
+            soa_kept = _dns_stride_indices(pinned_soa, min(len(pinned_soa), pinned_budget))
+            rem_pinned = max(0, pinned_budget - len(soa_kept))
+            org_kept = _dns_stride_indices(pinned_org_ttl, min(len(pinned_org_ttl), rem_pinned))
+            extra_kept = _dns_stride_indices(pinned_extra, max(0, rem_pinned - len(org_kept)))
+            trans_kept = _dns_stride_indices(
+                transitions,
+                max(0, _DNS_ANCHOR_CAP - len(soa_kept) - len(org_kept) - len(extra_kept)),
+            )
+            chosen_indices = sorted(soa_kept + org_kept + extra_kept + trans_kept)
         for idx in chosen_indices:
             built = _dns_build_anchor(idx, lines[idx])
             if built is not None:
