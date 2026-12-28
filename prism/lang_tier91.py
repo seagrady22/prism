@@ -528,33 +528,33 @@ def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str]
     wanted = frozenset({"type", "name"})
     track = frozenset({"bbox", "features", "objects", "arcs"})
     top_fields, top_keys, complete = _geo_scan_depth1_strings(source, wanted, track_keys=track)
-    if not complete and ("type" not in top_fields or "name" not in top_fields) and len(source) > 4096:
-        tail_fields, tail_keys = _geo_scan_tail_depth1_strings(source, len(source) - 4096, wanted, track_keys=track)
-        for k, v in tail_fields.items():
-            top_fields.setdefault(k, v)
-        top_keys.update(tail_keys)
+    if not complete and ("type" not in top_fields or "name" not in top_fields):
+        trimmed_end = len(source)
+        while trimmed_end > 0 and source[trimmed_end - 1] in " \t\r\n":
+            trimmed_end -= 1
+        if trimmed_end > 0:
+            tail_start = max(0, trimmed_end - 16_384)
+            tail_fields, tail_keys = _geo_scan_tail_depth1_strings(
+                source[:trimmed_end],
+                tail_start,
+                wanted,
+                track_keys=track,
+            )
+            for k, v in tail_fields.items():
+                top_fields.setdefault(k, v)
+            top_keys.update(tail_keys)
+    top_type = top_fields.get("type", "")
+    if not (top_type and top_type in _GEO_JSON_ROOT_TYPES):
+        return None
+    root_type = top_type
     head_str = source[:_GEO_SCAN_BYTES]
     head_bytes = head_str.encode("utf-8", "replace")
     truncated = (len(source) > _GEO_SCAN_BYTES) or (len(head_bytes) > _GEO_SCAN_BYTES)
     head = head_bytes[:_GEO_SCAN_BYTES].decode("utf-8", errors="ignore")
     counts: dict[str, int] = {}
-    first_type = ""
     for m in _GEO_INLINE_TYPE_RE.finditer(head):
         t = m.group(1)
-        if not first_type:
-            first_type = t
         counts[t] = counts.get(t, 0) + 1
-    top_type = top_fields.get("type", "")
-    if top_type:
-        if top_type not in _GEO_JSON_ROOT_TYPES:
-            return None
-        root_type = top_type
-    elif complete:
-        return None
-    elif first_type:
-        root_type = first_type
-    else:
-        return None
     meta_bits = []
     top_name = top_fields.get("name", "")
     if top_name.strip():

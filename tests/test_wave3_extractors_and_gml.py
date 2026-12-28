@@ -645,5 +645,45 @@ def test_slice5a_r5_tail_boundary_middle_root_unicode_escapes_and_blank_prefix()
     assert covered / len(r5_4.splitlines()) >= 0.85
 
 
+# ---------------------------------------------------------------------------
+# 11. Slice 5A Round-6 Regressions (all #208 3 MEDIUM repros)
+# ---------------------------------------------------------------------------
+
+def test_slice5a_r6_step_cap_fail_closed_id_sentinel_and_blank_prefix_coverage():
+    import json
+
+    # [#208 #1] Step-cap + trailing ws recovers 16KiB tail root cleanly; unreachable root fails closed (never promotes nested Feature)
+    child = '{"type":"Feature","geometry":null,"properties":{}}'
+    r6_rec = '{"features":[' + ",".join([child] * 40_000) + '],"type":"FeatureCollection","note":"' + ("x" * 4060) + '"}\n'
+    evs_rec_gj = extract_kml_gpx_geojson_skeleton(r6_rec, "rec.geojson")
+    assert len(evs_rec_gj) == 1 and evs_rec_gj[0].event_id.endswith("::geo:FeatureCollection")
+    evs_rec_gjl = extract_geojsonl_spatial_skeleton(r6_rec, "rec.geojsonl")
+    assert len(evs_rec_gjl) == 1 and evs_rec_gjl[0].event_id.endswith("::geo:featurecollection_1")
+
+    r6_unreach = '{"features":[' + ",".join([child] * 40_000) + '],"type":"FeatureCollection","note":"' + ("x" * 20_000) + '"}\n'
+    evs_un_gj = extract_kml_gpx_geojson_skeleton(r6_unreach, "unreach.geojson")
+    assert all(not e.event_id.endswith("::geo:Feature") for e in evs_un_gj)
+    evs_un_gjl = extract_geojsonl_spatial_skeleton(r6_unreach, "unreach.geojsonl")
+    assert all(not e.event_id.endswith("::geo:feature_1") for e in evs_un_gjl)
+
+    # [#208 #2] String id "=7" must not collide with numeric id 7 on >32KiB GeoJSONL line
+    r6_id_str = json.dumps({"type": "Feature", "id": "=7", "geometry": None, "properties": {}, "pad": "x" * 32_768}) + "\n"
+    evs_id_str = extract_geojsonl_spatial_skeleton(r6_id_str, "id_str.geojsonl")
+    assert len(evs_id_str) == 1 and evs_id_str[0].signature == 'Feature "=7"'
+    r6_id_num = json.dumps({"type": "Feature", "id": 7, "geometry": None, "properties": {}, "pad": "x" * 32_768}) + "\n"
+    evs_id_num = extract_geojsonl_spatial_skeleton(r6_id_num, "id_num.geojsonl")
+    assert len(evs_id_num) == 1 and evs_id_num[0].signature == "Feature id=7"
+
+    # [#208 #3] Blank prefixes and blank-only prefix chunks preserve >=85% coverage
+    r6_3a = '{\n\n  "items": []\n}\n'
+    evs_3a = extract_json5_jsonld_skeleton(r6_3a, "r6a.jsonld")
+    assert sum(e.end_line - e.start_line + 1 for e in evs_3a) / len(r6_3a.splitlines()) >= 0.85
+
+    r6_3b = '{\n  "/": {\n' + ("\n" * 140) + '      "items": []\n  }\n}\n'
+    evs_3b = extract_json5_jsonld_skeleton(r6_3b, "r6b.jsonld")
+    assert sum(e.end_line - e.start_line + 1 for e in evs_3b) / len(r6_3b.splitlines()) >= 0.85
+
+
+
 
 

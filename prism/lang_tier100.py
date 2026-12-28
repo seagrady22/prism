@@ -271,9 +271,6 @@ def _emit_jsonx_chunks(
                 cs += 1
             while ce >= cs and not lines[ce - 1].strip():
                 ce -= 1
-        elif not any(lines[k - 1].strip() for k in range(cs, ce + 1)):
-            cur = end + 1
-            continue
         if cs <= ce:
             sig = _pick_jsonx_sig(lines, cs, ce, base, part, first_sig=first_sig)
             eid = _jsonx_reserve_id(f"{base}:L{cs}", used_ids)
@@ -320,7 +317,10 @@ def extract_json5_jsonld_skeleton(source: str, path: str, *, band: str | None = 
         events = _emit_jsonx_chunks(lines, path, 1, n, "doc", "jsonx", used_ids, band=band)
         return tuple(_finalize_disjoint(path, lines, events, "jsonx", band=band))
     events: List[SkeletonEvent] = []
-    if anchors[0][0] > 1 and _has_jsonx_content_line(lines, 1, anchors[0][0] - 1):
+    if anchors[0][0] > 1 and (
+        anchors[0][0] - 1 >= 2
+        or _has_jsonx_content_line(lines, 1, anchors[0][0] - 1)
+    ):
         events.extend(
             _emit_jsonx_chunks(
                 lines,

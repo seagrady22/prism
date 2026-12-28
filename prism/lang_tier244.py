@@ -305,10 +305,10 @@ def _geojsonl_scan_depth1_strings(
                     se = _GEOJSONL_JSON_SCALAR_END_RE.search(text, pos)
                     val_end = se.start() if se else n
                     kstr = _geojsonl_decode_json_str(text, k_start, k_end)
-                    if kstr == "id" and kstr in wanted and kstr not in found:
+                    if kstr == "id" and "id" in wanted and "id" not in found and "id_num" not in found:
                         raw_num = text[pos:val_end]
                         if raw_num and raw_num not in ("true", "false", "null"):
-                            found["id"] = f"={raw_num}"
+                            found["id_num"] = raw_num
                     pos = val_end
                     continue
             else:
@@ -437,21 +437,18 @@ def _geojsonl_parse_feature(st: str) -> tuple[str, str] | None:
             return ftype, _geojsonl_safe_utf8(f"{ftype}{geom_part}" if gtype else st[:110])
     wanted = frozenset({"type", "id", "name"})
     top_fields, complete = _geojsonl_scan_depth1_strings(st, wanted)
-    if not complete and "type" not in top_fields and len(st) > 4096:
-        tail_fields = _geojsonl_scan_tail_depth1_strings(st, len(st) - 4096, wanted)
-        for k, v in tail_fields.items():
-            top_fields.setdefault(k, v)
+    if not complete and "type" not in top_fields:
+        trimmed_end = len(st)
+        while trimmed_end > 0 and st[trimmed_end - 1] in " \t\r\n":
+            trimmed_end -= 1
+        if trimmed_end > 0:
+            tail_start = max(0, trimmed_end - 16_384)
+            tail_fields = _geojsonl_scan_tail_depth1_strings(st[:trimmed_end], tail_start, wanted)
+            for k, v in tail_fields.items():
+                top_fields.setdefault(k, v)
     ftype = top_fields.get("type", "")
-    if ftype:
-        if ftype not in _GEOJSONL_TYPES:
-            return None
-    elif complete:
+    if not (ftype and ftype in _GEOJSONL_TYPES):
         return None
-    else:
-        tm = _GEOJSONL_TYPE_FB_RX.search(st[:8192])
-        if not tm:
-            return None
-        ftype = tm.group(1)
     probe = st[:8192]
     geom_m = _GEOJSONL_GEOM_RX.search(probe)
     geom_part = f" ({geom_m.group(1)})" if geom_m else ""
@@ -460,12 +457,12 @@ def _geojsonl_parse_feature(st: str) -> tuple[str, str] | None:
         label = " ".join(_geojsonl_safe_utf8(nm_m.group(1)).strip().split())[:48]
         return ftype, _geojsonl_safe_utf8(f'{ftype} "{label}"{geom_part}')
     raw_top_id = top_fields.get("id", "")
-    if raw_top_id:
-        if raw_top_id.startswith("="):
-            return ftype, _geojsonl_safe_utf8(f"{ftype} id={raw_top_id[1:49]}{geom_part}")
-        if raw_top_id.strip():
-            label = " ".join(_geojsonl_safe_utf8(raw_top_id).strip().split())[:48]
-            return ftype, _geojsonl_safe_utf8(f'{ftype} "{label}"{geom_part}')
+    if raw_top_id.strip():
+        label = " ".join(_geojsonl_safe_utf8(raw_top_id).strip().split())[:48]
+        return ftype, _geojsonl_safe_utf8(f'{ftype} "{label}"{geom_part}')
+    raw_top_id_num = top_fields.get("id_num", "")
+    if raw_top_id_num:
+        return ftype, _geojsonl_safe_utf8(f"{ftype} id={raw_top_id_num[:48]}{geom_part}")
     id_m = _GEOJSONL_ID_RX.search(probe)
     if id_m:
         if id_m.group(1) and id_m.group(1).strip():
