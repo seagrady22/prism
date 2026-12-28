@@ -742,9 +742,9 @@ def apply_split_band_deesser(
         target_addr_cut = max(0, addr_floor_tok - addr_floor_cap)
         target_tok_cut = max(0, noise_tok - noise_ceiling)
         freed_addr = 0
-        freed_tok = 0
+        freed_event_tok = 0
         for idx in noise_candidates:
-            if freed_addr >= target_addr_cut and (rel_sym[idx] > gate_thresh or freed_tok >= target_tok_cut):
+            if freed_addr >= target_addr_cut and (rel_sym[idx] > gate_thresh or freed_event_tok >= target_tok_cut):
                 break
             p = items[idx].event.path
             # Always keep at least 2 entries per file for orientation
@@ -769,7 +769,7 @@ def apply_split_band_deesser(
                 after_h = _file_header_tokens(p_right) if (p_right and p_right != p_left) else 0
                 hdr_freed = max(0, before_h - after_h)
             freed_addr += event_mode_tokens(items[idx].event, "addr", amortize_paths=amortize_paths) + hdr_freed
-            freed_tok += items[idx].tokens_used + hdr_freed
+            freed_event_tok += items[idx].tokens_used
             tokens_saved += items[idx].tokens_used + hdr_freed
             gated_ids.append(items[idx].event.event_id)
 

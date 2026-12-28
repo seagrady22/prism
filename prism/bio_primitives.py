@@ -266,8 +266,12 @@ def apply_stop_brake_pinning(
         if ce.mode == "full":
             survived_brakes += len(brakes)
         else:
-            # Check if any brake appears right on the signature line (survived in stub)
-            sig_hits = sum(1 for b in brakes if b["line"] == 1) if ce.mode == "stub" else 0
+            # Count ONLY brakes whose normalized text actually survives inside `ev.signature`
+            if ce.mode == "stub" and ev.signature:
+                sig_norms = {sb["norm"].lower() for sb in extract_stop_brakes(ev.signature, mode="code")}
+                sig_hits = sum(1 for b in brakes if b["norm"].lower() in sig_norms)
+            else:
+                sig_hits = 0
             survived_brakes += sig_hits
             missing = len(brakes) - sig_hits
             if missing > 0 and ce.reason != "synergy_duck":

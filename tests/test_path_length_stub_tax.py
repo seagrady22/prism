@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -879,3 +880,226 @@ def test_r3_m6_m7_orphan_gap_ledger_and_hard_clip_metadata_refresh(tmp_path: Pat
     assert r7["frame_stats"]["anchors_preserved"] is False
     assert r7["frame_stats"]["full_kept"] == 1
     assert f"omitted={r7['omitted_events']})" in r7["packet"]
+
+
+# ---------------------------------------------------------------------------
+# 8. Round-4 Regressions (H-01, H-02a/b/c, M-01..M-11)
+# ---------------------------------------------------------------------------
+
+def test_r4_h01_m01_cache_footer_rpartition_and_oscillation_fixed_point(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # H-01 + M-01 cache: matching footer literals in source body are NEVER mutated on cache hit
+    literal = "-> packet=100 tok"
+    src_h1 = 'def a():\n    return "' + ("a" * 26) + (literal * 2) + '"\n'
+    (tmp_path / "h1.py").write_text(src_h1, encoding="utf-8")
+    r1000 = srv.tool_prism_packet({
+        "paths": ["h1.py"], "task": "a", "sidechain_key_ids": ["h1.py::a"],
+        "budget_tokens": 1000, "passthrough_below_tokens": 0,
+    })
+    r999 = srv.tool_prism_packet({
+        "paths": ["h1.py"], "task": "a", "sidechain_key_ids": ["h1.py::a"],
+        "budget_tokens": 999, "passthrough_below_tokens": 0,
+    })
+    assert r1000["ok"] is True and r999["ok"] is True
+    body999, sep999, ftr999 = r999["packet"].rpartition("\n# PRISM PACKET FOOTER | ")
+    assert sep999 and src_h1.strip() in body999 and body999.count(literal) == 2
+    assert r999["packet_tokens"] == estimate_tokens(r999["packet"]) <= 999
+    m_ftr = re.search(r"-> packet=([\d,]+) tok", ftr999)
+    assert m_ftr is not None and int(m_ftr.group(1).replace(",", "")) == r999["packet_tokens"]
+    assert r999["compression_ratio"] == round(r999["raw_tokens"] / max(1, r999["packet_tokens"]), 2)
+
+    # M-01: 2-cycle oscillation repro resolves to exact fixed point (footer == packet_tokens == estimate_tokens)
+    (tmp_path / "osc.py").write_text('def a(): return "' + ("a" * 3217) + '"\n', encoding="utf-8")
+    r_osc = srv.tool_prism_packet({
+        "paths": ["osc.py"], "task": "ttt", "budget_tokens": 256, "passthrough_below_tokens": 0,
+    })
+    assert r_osc["ok"] is True and r_osc["packet_tokens"] == estimate_tokens(r_osc["packet"]) <= 256
+    ftr_osc = r_osc["packet"].rpartition("\n# PRISM PACKET FOOTER | ")[2]
+    m_osc = re.search(r"-> packet=([\d,]+) tok", ftr_osc)
+    assert m_osc is not None and int(m_osc.group(1).replace(",", "")) == r_osc["packet_tokens"]
+
+
+def test_r4_h02_blind_mode_scrub_min_budget_alt_skeleton_and_cache_node_delta(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # H-02a: min-budget rejection scrubs files in blind mode
+    b_paths = []
+    for i in range(6):
+        fn = f"secret_mod_{i}.py"
+        (tmp_path / fn).write_text(f"def secret_fn_{i}(alpha, beta):\n    return alpha + beta + {i}\n", encoding="utf-8")
+        b_paths.append(fn)
+    r_min = srv.tool_prism_packet({
+        "paths": b_paths, "task": "audit", "budget_tokens": 128,
+        "passthrough_below_tokens": 0, "blind": True,
+    })
+    assert r_min["ok"] is False
+    assert all("secret_mod_" not in f for f in r_min["files"])
+
+    # H-02b: all 4 alternate modes in tool_prism_skeleton scrub files when blind=True
+    p20 = []
+    for i in range(20):
+        fn = f"private{i}.py"
+        (tmp_path / fn).write_text(f"def priv_fn_{i}(x):\n    return x + {i}\n", encoding="utf-8")
+        p20.append(fn)
+    for mode in ("granular", "mid_side", "ambisonic", "vocoder"):
+        res = srv.tool_prism_skeleton({
+            "paths": p20, "task": "audit", "mode": mode, "max_tokens": 64, "blind": True,
+        })
+        assert all("private" not in f for f in res.get("files", []))
+
+    # H-02c: blind cache hit scrubs node_delta symbol/path names
+    priv_f = tmp_path / "private_nd.py"
+    priv_f.write_text("def privateFunc(x):\n    return x + 1\n", encoding="utf-8")
+    _ = srv.tool_prism_packet({"paths": ["private_nd.py"], "task": "audit", "budget_tokens": 500, "passthrough_below_tokens": 0, "blind": True})
+    priv_f.write_text("def privateOther(x):\n    return x + 2\n", encoding="utf-8")
+    _ = srv.tool_prism_packet({"paths": ["private_nd.py"], "task": "audit", "budget_tokens": 500, "passthrough_below_tokens": 0, "blind": True})
+    priv_f.write_text("def privateFunc(x):\n    return x + 1\n", encoding="utf-8")
+    r_hit = srv.tool_prism_packet({"paths": ["private_nd.py"], "task": "audit", "budget_tokens": 500, "passthrough_below_tokens": 0, "blind": True})
+    assert r_hit.get("packet_cache", {}).get("hit") is True
+    nd_txt = json.dumps(r_hit.get("node_delta", {}))
+    assert "privateFunc" not in nd_txt and "privateOther" not in nd_txt and "private_nd.py" not in nd_txt
+
+
+def test_r4_m02_m03_m04_alt_mode_metadata_u2028_and_amortization_invariants(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # M-02: granular CJK framing overflow refuses cleanly instead of returning stale grains_included=1
+    (tmp_path / "g_a.py").write_text("def target_fn():\n    return 42\n", encoding="utf-8")
+    r_g = srv.tool_prism_packet({
+        "paths": ["g_a.py"], "task": "target " + ("界" * 153), "mode": "granular", "budget_tokens": 128,
+    })
+    assert r_g["ok"] is False or ("## GRAIN " in r_g["packet"] and r_g["grains_included"] >= 1)
+
+    # M-03: U+2028 inside valid Python string literal stays intact when hard-clipped
+    (tmp_path / "u2028.py").write_text(
+        'def a():\n    value = "hello\u2028world"\n' + ("    x = 1\n" * 50),
+        encoding="utf-8",
+    )
+    r_u = srv.tool_prism_packet({
+        "paths": ["u2028.py"], "task": "a", "sidechain_key_ids": ["u2028.py::a"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert r_u["ok"] is True and '"hello\u2028world"' in r_u["packet"]
+
+    # M-04: synthetic full > stub, deep-path synthetic non-collapse, and C path-length invariance
+    s_gt = SkeletonEvent("a.py::a", "a.py", 1, 1, "func", "MODEL", "def a(yy)", 2, 10, 7, 0.5, 0.0, 11)
+    assert amortized_event_tokens(s_gt, "full") > amortized_event_tokens(s_gt, "stub")
+    dp = ("d/" * 24) + "a.py"
+    s_lt_dp = SkeletonEvent(f"{dp}::a", dp, 1, 1, "func", "MODEL", "def a():", 2, 10, 7, 0.5, 0.0, 9)
+    s_gt_dp = SkeletonEvent(f"{dp}::a", dp, 1, 1, "func", "MODEL", "def a():", 2, 10, 7, 0.5, 0.0, 11)
+    assert amortized_event_tokens(s_lt_dp, "full") < amortized_event_tokens(s_lt_dp, "stub")
+    assert amortized_event_tokens(s_gt_dp, "full") > amortized_event_tokens(s_gt_dp, "stub")
+    c_src = "int xxxxxxxx(){return 123456;}\n"
+    assert amortized_event_tokens(extract_skeleton(c_src, "a.c")[0], "full") == amortized_event_tokens(
+        extract_skeleton(c_src, "aa.c")[0], "full"
+    )
+
+
+def test_r4_m05_m06_stop_brake_precision_and_deesser_event_noise_budget(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # M-05a/b: assert x > 1 does NOT substring-match assert x > 100; blind 1 assert != 2 asserts
+    (tmp_path / "m5.py").write_text(
+        "def f(x):\n    assert x > 100\n" + ("    x += 1\n" * 35) + "    assert x > 1\n    return x\n",
+        encoding="utf-8",
+    )
+    r5a = srv.tool_prism_packet({
+        "paths": ["m5.py"], "task": "f", "sidechain_key_ids": ["m5.py::f"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert r5a["stop_brake_gate"]["raw_brakes"] == 2 and r5a["stop_brake_gate"]["survived_brakes"] == 1
+    r5b = srv.tool_prism_packet({
+        "paths": ["m5.py"], "task": "f", "sidechain_key_ids": ["m5.py::f"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0, "blind": True,
+    })
+    assert r5b["stop_brake_gate"]["raw_brakes"] == 2 and r5b["stop_brake_gate"]["survived_brakes"] == 1
+
+    # M-05c: single-line stub whose signature dropped `return x is None` reports 0/1 survived
+    src_5c = "def check(x): return x is None\n"
+    ev_5c = extract_skeleton(src_5c, "c5.py")[0]
+    stub_5c = _rebuild_compressed(
+        compress_skeleton([ev_5c], amortize_paths=True),
+        [CompressedEvent(ev_5c, "stub", amortized_event_tokens(ev_5c, "stub"), "multiband_limit")],
+        amortize_paths=True,
+    )
+    _, sb_5c = apply_stop_brake_pinning(stub_5c, {"c5.py": src_5c}, max_pins=0, headroom_tokens=0, amortize_paths=True)
+    assert sb_5c["raw_brakes"] == 1 and sb_5c["survived_brakes"] == 0
+
+    # M-06: de-esser checks freed_event_tok (without hdr_freed) against event noise_ceiling
+    p6a = ("x" * 75) + "/a.py"
+    p6b = ("y" * 75) + "/b.py"
+    e6a = extract_skeleton("".join(f"def fa_{i}(): return {i}\n" for i in range(6)), p6a)
+    e6b = extract_skeleton("".join(f"def fb_{i}(): return {i}\n" for i in range(6)), p6b)
+    inter6 = [e6a[0], e6b[0], *e6a[1:], *e6b[1:]]
+    c6 = _rebuild_compressed(
+        compress_skeleton(inter6, amortize_paths=True),
+        [CompressedEvent(e, "addr", 28, "multiband_limit") for e in inter6],
+        amortize_paths=True,
+    )
+    reb6, g6, _ = apply_split_band_deesser(c6, budget_tokens=400, addr_floor_cap_min=9999, amortize_paths=True)
+    assert sum(ce.tokens_used for ce in reb6.events) <= 240 and len(g6) >= 4
+
+
+def test_r4_m07_m08_m09_m10_m11_gap_markers_md_clip_cap_and_skeleton_clip(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # M-07: clipped orphan file with identical gap marker is NOT double-charged
+    (tmp_path / "m7a.py").write_text("def a():\n" + "    x = 1\n" * 16 + "    return x\n", encoding="utf-8")
+    same_bc = "".join(f"def f{i}():\n    return {i}\n" for i in range(6))
+    (tmp_path / "m7b.py").write_text(same_bc, encoding="utf-8")
+    (tmp_path / "m7c.py").write_text(same_bc, encoding="utf-8")
+    r7 = srv.tool_prism_packet({
+        "paths": ["m7a.py", "m7b.py", "m7c.py"], "task": "a", "sidechain_key_ids": ["m7a.py::a"],
+        "budget_tokens": 144, "passthrough_below_tokens": 0, "collapse_gaps": True,
+    })
+    hdr7 = next(e for e in r7["token_ledger"]["entries"] if e["account"] == "headers")
+    exp7 = _file_header_tokens("m7a.py")
+    if "## m7b.py" in r7["packet"]:
+        exp7 += _file_header_tokens("m7b.py")
+    if "## m7c.py" in r7["packet"]:
+        exp7 += _file_header_tokens("m7c.py")
+    exp7 += sum(estimate_tokens(ln) for ln in r7["packet"].splitlines() if ln.startswith("# [-"))
+    assert -hdr7["signed_tokens"] == exp7
+
+    # M-08: live-file gap marker is charged in frame_stats & token_ledger
+    (tmp_path / "live8.py").write_text("".join(f"def fn_{i}():\n    return {i}\n" for i in range(20)), encoding="utf-8")
+    r8 = srv.tool_prism_packet({
+        "paths": ["live8.py"], "task": "fn_0", "budget_tokens": 144,
+        "passthrough_below_tokens": 0, "collapse_gaps": True,
+    })
+    assert "elided]" in r8["packet"]
+    hdr8 = next(e for e in r8["token_ledger"]["entries"] if e["account"] == "headers")
+    assert -hdr8["signed_tokens"] > _file_header_tokens("live8.py")
+    assert r8["frame_stats"]["compressed_tokens"] == r8["token_ledger"]["accounted_tokens"]
+
+    # M-09: Markdown ## headings inside a.md do NOT confuse _surviving_events_after_clip
+    (tmp_path / "m9.md").write_text(
+        "## Intro\n" + "Alpha word " * 3 + "\n## Body\n" + "Beta word " * 3 + "\n## End\n" + "Gamma word " * 80 + "\n",
+        encoding="utf-8",
+    )
+    md_evs = extract_skeleton((tmp_path / "m9.md").read_text(encoding="utf-8"), "m9.md")
+    r9 = srv.tool_prism_packet({
+        "paths": ["m9.md"], "task": "intro body end",
+        "sidechain_key_ids": [e.event_id for e in md_evs],
+        "budget_tokens": 160, "passthrough_below_tokens": 0, "include_event_ids": True,
+    })
+    assert r9["ok"] is True and len(r9["event_ids"]) == 3 and r9["omitted_events"] == 0
+
+    # M-10: partially clipped full event caps tokens_used to surviving clipped tokens
+    (tmp_path / "m10.py").write_text('def a():\n    return "' + ("界" * 1000) + '"\n', encoding="utf-8")
+    r10 = srv.tool_prism_packet({
+        "paths": ["m10.py"], "task": "a", "sidechain_key_ids": ["m10.py::a"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert r10["ok"] is True and r10["packet_tokens"] <= 128
+    assert r10["frame_stats"]["compressed_tokens"] <= 128
+    assert r10["token_ledger"]["overflow_tokens"] == 0 and r10["token_ledger"]["balanced"] is True
+
+    # M-11: tool_prism_skeleton hard-clip refreshes event_ids, omitted_events & events_summary
+    (tmp_path / "m11.py").write_text(
+        "def a():\n" + "    x = 1\n" * 40 + "    return x\n\ndef b():\n    return 2\n",
+        encoding="utf-8",
+    )
+    r11 = srv.tool_prism_skeleton({
+        "paths": ["m11.py"], "max_tokens": 64, "passthrough_below_tokens": 0,
+        "sidechain_key_ids": ["m11.py::a", "m11.py::b"], "include_event_ids": True,
+    })
+    assert r11["ok"] is True and r11["skeleton_tokens"] <= 64
+    assert r11["event_ids"] == ["m11.py::a"] and r11["omitted_events"] == 1
+    assert r11["events_summary"] == {"total": 1, "full": 1, "stub": 0, "addr": 0}

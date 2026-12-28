@@ -2354,20 +2354,23 @@ def amortized_event_tokens(ev: SkeletonEvent, mode: str) -> int:
     sf_t, sc_t = estimate_tokens(sf), estimate_tokens(sc)
     fb = len(ff) if ff.isascii() else len(ff.encode("utf-8", "replace"))
     cb = len(fc) if fc.isascii() else len(fc.encode("utf-8", "replace"))
-    if (
-        ev.addr_tokens == af_t
-        and ev.stub_tokens == sf_t
-        and abs(ev.full_tokens - max(1, round((2 + fb) / 4.0) + ev.raw_tokens)) <= 1
-    ):
+    min_bb = 0 if ev.raw_tokens <= 1 else (4 * ev.raw_tokens - (2 if ev.raw_tokens % 2 == 0 else 1))
+    max_bb = 4 * ev.raw_tokens + (2 if ev.raw_tokens % 2 == 0 else 1)
+    min_ft = max(1, round((2 + fb + min_bb) / 4.0))
+    max_ft = max(1, round((2 + fb + max_bb) / 4.0))
+    if ev.addr_tokens == af_t and ev.stub_tokens == sf_t and min_ft <= ev.full_tokens <= max_ft:
         if mode == "addr":
             return ac_t
         if mode == "stub":
             return sc_t
-        est = min(ev.full_tokens, max(1, math.ceil((2 + cb) / 4.0) + ev.raw_tokens))
+        est = max(1, math.ceil((2 + cb) / 4.0) + ev.raw_tokens)
         if ev.full_tokens < ev.stub_tokens:
             return min(est, max(1, sc_t - (ev.stub_tokens - ev.full_tokens)))
         return est
-    return max(1, orig - max(0, af_t - ac_t))
+    pos_vals = [t for t in (ev.addr_tokens, ev.stub_tokens, ev.full_tokens) if t > 0]
+    lo = min(pos_vals) if pos_vals else 1
+    eff_delta = min(max(0, af_t - ac_t), max(0, lo - 1))
+    return max(1, orig - eff_delta)
 
 
 def event_mode_tokens(ev: SkeletonEvent, mode: str, *, amortize_paths: bool = False) -> int:
