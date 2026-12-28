@@ -706,54 +706,55 @@ def _enforce_packet_mode_budget(
         if orig_excited == 0:
             used_structured_span_check = False
     elif mode_name in ("mid_side", "ambisonic") and block_spans is not None:
-        if block_spans:
-            used_structured_span_check = True
-            surv_blks = [
-                sp
-                for sp in block_spans
-                if sp["hdr_idx"] < kept_cnt
-                and (
-                    (sp["is_single_line"] and (not last_mid or sp["hdr_idx"] < kept_cnt - 1))
-                    or (
-                        not sp["is_single_line"]
-                        and any(
-                            ci < kept_cnt and (not last_mid or ci < kept_cnt - 1 or (ci < len(clipped_lines) and bool(clipped_lines[ci].strip())))
-                            for ci in sp["content_idxs"]
-                        )
+        used_structured_span_check = True
+        if not block_spans:
+            return _framing_err(max(budget_tokens + 1, cur_tok))
+        surv_blks = [
+            sp
+            for sp in block_spans
+            if sp["hdr_idx"] < kept_cnt
+            and (
+                (sp["is_single_line"] and (not last_mid or sp["hdr_idx"] < kept_cnt - 1))
+                or (
+                    not sp["is_single_line"]
+                    and any(
+                        ci < kept_cnt and (not last_mid or ci < kept_cnt - 1 or (ci < len(clipped_lines) and bool(clipped_lines[ci].strip())))
+                        for ci in sp["content_idxs"]
                     )
                 )
+            )
+        ]
+        if not surv_blks:
+            return _framing_err(max(budget_tokens + 1, cur_tok))
+        if mode_name == "mid_side":
+            mid_lns = [
+                clipped_lines[i]
+                for sp in surv_blks
+                if sp["channel"] == "mid"
+                for i in range(sp["start_idx"], min(sp["end_idx"], len(clipped_lines)))
             ]
-            if not surv_blks:
-                return _framing_err(max(budget_tokens + 1, cur_tok))
-            if mode_name == "mid_side":
-                mid_lns = [
+            side_lns = [
+                clipped_lines[i]
+                for sp in surv_blks
+                if sp["channel"] == "side"
+                for i in range(sp["start_idx"], min(sp["end_idx"], len(clipped_lines)))
+            ]
+            m_t = estimate_tokens("\n".join(mid_lns)) if mid_lns else 0
+            s_t = estimate_tokens("\n".join(side_lns)) if side_lns else 0
+            out["mid_tokens"] = m_t
+            out["side_tokens"] = s_t
+            out["stereo_width"] = round(s_t / max(1, m_t + s_t), 3)
+        elif mode_name == "ambisonic":
+            ch_toks: dict[str, int] = {"W": 0, "X": 0, "Y": 0, "Z": 0}
+            for ch_k in ("W", "X", "Y", "Z"):
+                ch_lns = [
                     clipped_lines[i]
                     for sp in surv_blks
-                    if sp["channel"] == "mid"
+                    if sp["channel"] == ch_k
                     for i in range(sp["start_idx"], min(sp["end_idx"], len(clipped_lines)))
                 ]
-                side_lns = [
-                    clipped_lines[i]
-                    for sp in surv_blks
-                    if sp["channel"] == "side"
-                    for i in range(sp["start_idx"], min(sp["end_idx"], len(clipped_lines)))
-                ]
-                m_t = estimate_tokens("\n".join(mid_lns)) if mid_lns else 0
-                s_t = estimate_tokens("\n".join(side_lns)) if side_lns else 0
-                out["mid_tokens"] = m_t
-                out["side_tokens"] = s_t
-                out["stereo_width"] = round(s_t / max(1, m_t + s_t), 3)
-            elif mode_name == "ambisonic":
-                ch_toks: dict[str, int] = {"W": 0, "X": 0, "Y": 0, "Z": 0}
-                for ch_k in ("W", "X", "Y", "Z"):
-                    ch_lns = [
-                        clipped_lines[i]
-                        for sp in surv_blks
-                        if sp["channel"] == ch_k
-                        for i in range(sp["start_idx"], min(sp["end_idx"], len(clipped_lines)))
-                    ]
-                    ch_toks[ch_k] = estimate_tokens("\n".join(ch_lns)) if ch_lns else 0
-                out["channel_tokens"] = ch_toks
+                ch_toks[ch_k] = estimate_tokens("\n".join(ch_lns)) if ch_lns else 0
+            out["channel_tokens"] = ch_toks
     if not used_structured_span_check:
         body_kept = [
             ln
@@ -856,6 +857,77 @@ def _scrub_blind_payload(
 _TaggedLine = tuple[str, str, str, int, bool]
 
 
+def _stripped_blind_raw_lines(raw_lines: Sequence[str], path: str) -> set[int]:
+    """Return 1-based line numbers in ``raw_lines`` stripped by blind mode (docstrings & comment-only lines)."""
+    stripped: set[int] = set()
+    ext = Path(path).suffix.lower() if path else ""
+    src = "\n".join(raw_lines)
+    if ext in (".py", ".pyi", ".pyw"):
+        import ast
+        import io
+        import textwrap
+        import tokenize
+
+        dedented = textwrap.dedent(src)
+        try:
+            tree = ast.parse(dedented)
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                body = getattr(node, "body", None)
+                if isinstance(body, list) and body:
+                    first = body[0]
+                    if (
+                        isinstance(first, ast.Expr)
+                        and isinstance(first.value, ast.Constant)
+                        and isinstance(first.value.value, str)
+                    ):
+                        s_l = getattr(first, "lineno", 0)
+                        e_l = getattr(first, "end_lineno", s_l) or s_l
+                        for ln_no in range(s_l, e_l + 1):
+                            stripped.add(ln_no)
+        except SyntaxError:
+            pass
+        try:
+            code_lns: set[int] = set()
+            comment_lns: set[int] = set()
+            for tok in tokenize.generate_tokens(io.StringIO(dedented).readline):
+                tt = tok.type
+                if tt == tokenize.COMMENT:
+                    comment_lns.add(tok.start[0])
+                elif tt not in (
+                    tokenize.NL,
+                    tokenize.NEWLINE,
+                    tokenize.INDENT,
+                    tokenize.DEDENT,
+                    tokenize.ENDMARKER,
+                    tokenize.ENCODING,
+                ):
+                    for ln_no in range(tok.start[0], tok.end[0] + 1):
+                        code_lns.add(ln_no)
+            stripped.update(comment_lns - code_lns)
+        except tokenize.TokenError:
+            for idx_l, rln in enumerate(raw_lines, start=1):
+                if rln.lstrip().startswith("#"):
+                    stripped.add(idx_l)
+        return stripped
+    in_block = False
+    for idx_l, rln in enumerate(raw_lines, start=1):
+        st = rln.strip()
+        if in_block:
+            stripped.add(idx_l)
+            if "*/" in st:
+                in_block = False
+            continue
+        if st.startswith("//"):
+            stripped.add(idx_l)
+        elif st.startswith("/*"):
+            stripped.add(idx_l)
+            if "*/" not in st[2:]:
+                in_block = True
+    return stripped
+
+
 def _map_blind_lines_to_raw(
     raw_lines: Sequence[str],
     blind_lines: Sequence[str],
@@ -867,8 +939,12 @@ def _map_blind_lines_to_raw(
     """Map each alpha-normalized blind line back to its 1-based line number inside ``raw_lines``."""
     if not blind_lines:
         return []
+    stripped_lns = _stripped_blind_raw_lines(raw_lines, path)
     if len(blind_lines) == len(raw_lines):
-        return [i + 1 if (bln.strip() and bln.strip() != '""') else 0 for i, bln in enumerate(blind_lines)]
+        return [
+            i + 1 if (bln.strip() and bln.strip() != '""' and (i + 1) not in stripped_lns) else 0
+            for i, bln in enumerate(blind_lines)
+        ]
     from prism.blind_prime import alpha_normalize_source
 
     unstripped = alpha_normalize_source(
@@ -889,14 +965,19 @@ def _map_blind_lines_to_raw(
             continue
         matched = 0
         for k in range(cursor, n_u):
+            if (k + 1) in stripped_lns:
+                continue
             uk = u_lines[k].rstrip()
             if uk == bln or (uk.startswith(bln) and uk[len(bln) :].lstrip().startswith(("#", "//", "/*"))):
                 matched = k + 1
                 cursor = k + 1
                 break
-        if matched == 0 and cursor < len(raw_lines):
-            matched = cursor + 1
-            cursor += 1
+        if matched == 0:
+            while cursor < len(raw_lines) and (cursor + 1) in stripped_lns:
+                cursor += 1
+            if cursor < len(raw_lines):
+                matched = cursor + 1
+                cursor += 1
         out.append(matched)
     return out
 
@@ -6149,27 +6230,26 @@ class PrismMCPServer:
                                 )
                     elif _ce is not None and _ce.mode == "stub":
                         _hdr_info = surv_hdr_by_eid.get(_ev.event_id) if was_hard_clipped else ("", False)
-                        if was_hard_clipped and _hdr_info is None:
-                            _sig_brakes: list[dict[str, Any]] = []
-                        elif not was_hard_clipped or not _hdr_info[1]:
-                            _sig_brakes = extract_stop_brakes(_ev.signature, mode="code") if _ev.signature else []
-                        else:
-                            _kept_h = _hdr_info[0]
-                            _orig_h = orig_hdr_by_eid.get(_ev.event_id, "")
-                            if not blind_mode and _ev.signature:
-                                _sp = _orig_h.rfind(_ev.signature)
-                                _kept_sig = _kept_h[_sp:] if (_sp >= 0 and len(_kept_h) > _sp) else ""
-                            else:
-                                _, _sep_s, _kept_sig = _kept_h.partition(": ")
+                        if blind_mode:
+                            if was_hard_clipped and _hdr_info is None:
+                                _blind_sig = ""
+                            elif was_hard_clipped:
+                                _, _sep_s, _blind_sig = _hdr_info[0].partition(": ")
                                 if not _sep_s:
-                                    _kept_sig = ""
-                            _sig_brakes = extract_stop_brakes(_kept_sig, mode="code") if _kept_sig else []
-                        if blind_mode and was_hard_clipped and _hdr_info is not None and _hdr_info[1]:
-                            _sig_trigs = Counter(sb["trigger"].lower() for sb in _sig_brakes)
+                                    _blind_sig = ""
+                            elif _ev.signature:
+                                from prism.blind_prime import _symbol_leaf_name, alpha_normalize_signature
+
+                                _blind_sig = alpha_normalize_signature(
+                                    _ev.signature, path=_ev.path, symbol_name=_symbol_leaf_name(_ev.event_id)
+                                )
+                            else:
+                                _blind_sig = ""
+                            _sig_brakes = extract_stop_brakes(_blind_sig, mode="code") if _blind_sig else []
+                            _rem_sig = len(_sig_brakes)
                             for _b in _brakes:
-                                _tk = _b["trigger"].lower()
-                                if _sig_trigs[_tk] > 0:
-                                    _sig_trigs[_tk] -= 1
+                                if _rem_sig > 0:
+                                    _rem_sig -= 1
                                     _sb_surv += 1
                                 else:
                                     _sb_dropped.append(
@@ -6180,6 +6260,19 @@ class PrismMCPServer:
                                         }
                                     )
                         else:
+                            if was_hard_clipped and _hdr_info is None:
+                                _sig_brakes = []
+                            elif not was_hard_clipped or not _hdr_info[1]:
+                                _sig_brakes = extract_stop_brakes(_ev.signature, mode="code") if _ev.signature else []
+                            else:
+                                _kept_h = _hdr_info[0]
+                                _orig_h = orig_hdr_by_eid.get(_ev.event_id, "")
+                                if _ev.signature:
+                                    _sp = _orig_h.rfind(_ev.signature)
+                                    _kept_sig = _kept_h[_sp:] if (_sp >= 0 and len(_kept_h) > _sp) else ""
+                                else:
+                                    _kept_sig = ""
+                                _sig_brakes = extract_stop_brakes(_kept_sig, mode="code") if _kept_sig else []
                             _sig_norms = Counter(sb["norm"].lower() for sb in _sig_brakes)
                             for _b in _brakes:
                                 _nk = _b["norm"].lower()

@@ -179,50 +179,145 @@ def audit_stop_brake_survival(
             "dropped_lines": [],
         }
 
+    def _split_code_slots(line: str) -> list[str]:
+        """Split a code line on `;` outside string literals and comments."""
+        slots: list[str] = []
+        buf: list[str] = []
+        quote: str | None = None
+        escaped = False
+        i_ch = 0
+        n_ch = len(line)
+        while i_ch < n_ch:
+            ch = line[i_ch]
+            if quote is not None:
+                buf.append(ch)
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+                i_ch += 1
+                continue
+            if ch in ("'", '"', "`"):
+                quote = ch
+                buf.append(ch)
+                i_ch += 1
+                continue
+            if ch == "#" or (ch == "/" and i_ch + 1 < n_ch and line[i_ch + 1] == "/"):
+                buf.append(line[i_ch:])
+                break
+            if ch == ";":
+                part = "".join(buf).strip()
+                if part:
+                    slots.append(part)
+                buf = []
+                i_ch += 1
+                continue
+            buf.append(ch)
+            i_ch += 1
+        tail = "".join(buf).strip()
+        if tail:
+            slots.append(tail)
+        return slots or [line.strip()]
+
+    def _max_bipartite_match(adj: list[list[int]], n_right: int) -> list[bool]:
+        """Order-independent maximum cardinality bipartite matching (Kuhn DFS)."""
+        match_r = [-1] * n_right
+
+        def _dfs(u: int, seen: list[bool]) -> bool:
+            for v in adj[u]:
+                if seen[v]:
+                    continue
+                seen[v] = True
+                if match_r[v] < 0 or _dfs(match_r[v], seen):
+                    match_r[v] = u
+                    return True
+            return False
+
+        for u in range(len(adj)):
+            if adj[u]:
+                _dfs(u, [False] * n_right)
+        out_m = [False] * len(adj)
+        for u in match_r:
+            if u >= 0:
+                out_m[u] = True
+        return out_m
+
     n_br = len(raw_brakes)
     matched = [False] * n_br
     if resolved == "code":
-        comp_lines_raw = [ln for ln in split_source_lines(compressed_text) if ln.strip()]
-        comp_norm_lines = [_STOP_NORM_WS_RX.sub(" ", ln).strip().lower() for ln in comp_lines_raw]
-        comp_tok_lines = [_brake_signature_tokens(ln) for ln in comp_lines_raw]
+        comp_slots = [
+            slot
+            for ln in split_source_lines(compressed_text)
+            if ln.strip()
+            for slot in _split_code_slots(ln)
+        ]
+        comp_norm_slots = [_STOP_NORM_WS_RX.sub(" ", s).strip().lower() for s in comp_slots]
+        comp_tok_slots = [_brake_signature_tokens(s) for s in comp_slots]
         used_idx: set[int] = set()
-        # Pass 1a: exact full-line matches (prevents `assert x == 1` eating `assert x == 10`)
+        # Pass 1a: exact full-slot matches (prevents `assert x == 1` eating `assert x == 10`)
         for idx_b, br in enumerate(raw_brakes):
             needle = br["norm"].lower()
-            for i, cnorm in enumerate(comp_norm_lines):
+            for i, cnorm in enumerate(comp_norm_slots):
                 if i not in used_idx and cnorm == needle:
                     used_idx.add(i)
                     matched[idx_b] = True
                     break
-        # Pass 1b: contained exact matches on remaining unconsumed lines (longest needle first)
+        # Pass 1b: contained exact matches on remaining unconsumed slots (longest needle first)
         for idx_b in sorted((k for k in range(n_br) if not matched[k]), key=lambda k: -len(raw_brakes[k]["norm"])):
             needle = raw_brakes[idx_b]["norm"].lower()
-            for i, cnorm in enumerate(comp_norm_lines):
+            for i, cnorm in enumerate(comp_norm_slots):
                 if i not in used_idx and needle in cnorm:
                     used_idx.add(i)
                     matched[idx_b] = True
                     break
-        # Pass 2: fuzzy >=70% token match against remaining unconsumed lines (each line consumed once)
-        for idx_b in range(n_br):
-            if matched[idx_b]:
-                continue
-            sig = _brake_signature_tokens(raw_brakes[idx_b]["text"])
-            if len(sig) < 2:
-                continue
-            for i, cl_toks in enumerate(comp_tok_lines):
-                if i not in used_idx and len(sig & cl_toks) / len(sig) >= 0.70:
-                    used_idx.add(i)
-                    matched[idx_b] = True
-                    break
+        # Pass 2: order-independent maximum bipartite matching for fuzzy >=70% token overlap
+        rem_b = [k for k in range(n_br) if not matched[k]]
+        rem_s = [i for i in range(len(comp_slots)) if i not in used_idx]
+        if rem_b and rem_s:
+            adj_c: list[list[int]] = []
+            for idx_b in rem_b:
+                sig = _brake_signature_tokens(raw_brakes[idx_b]["text"])
+                if len(sig) < 2:
+                    adj_c.append([])
+                else:
+                    adj_c.append(
+                        [
+                            r_pos
+                            for r_pos, s_i in enumerate(rem_s)
+                            if len(sig & comp_tok_slots[s_i]) / len(sig) >= 0.70
+                        ]
+                    )
+            for l_pos, ok_m in enumerate(_max_bipartite_match(adj_c, len(rem_s))):
+                if ok_m:
+                    matched[rem_b[l_pos]] = True
     else:
-        # Prose mode: consume exact wrapped spans on whitespace-collapsed text (longest first),
-        # then fuzzy-match remaining unconsumed sentence/line clauses (each clause consumed once).
-        rem_flat = _STOP_NORM_WS_RX.sub(" ", compressed_text).strip().lower()
+        # Prose mode: preserve blank-line and list-item boundaries while allowing wrapped continuations,
+        # consume exact wrapped spans (longest first), then order-independent bipartite fuzzy match.
+        _list_item_rx = re.compile(r"^\s*(?:[-*•+]|\d+[.)]|#+)\s+")
+        para_parts: list[str] = []
+        cur_para: list[str] = []
+        for raw_ln in split_source_lines(compressed_text):
+            st = raw_ln.strip()
+            if not st:
+                if cur_para:
+                    para_parts.append(" ".join(cur_para))
+                    cur_para = []
+                continue
+            if _list_item_rx.match(raw_ln) and cur_para:
+                para_parts.append(" ".join(cur_para))
+                cur_para = [st]
+            else:
+                cur_para.append(st)
+        if cur_para:
+            para_parts.append(" ".join(cur_para))
+        rem_flat = "\x00".join(_STOP_NORM_WS_RX.sub(" ", p).lower() for p in para_parts)
         for idx_b in sorted(range(n_br), key=lambda k: -len(raw_brakes[k]["norm"])):
             needle = raw_brakes[idx_b]["norm"].lower()
             pos = rem_flat.find(needle)
             if pos >= 0:
-                rem_flat = rem_flat[:pos] + " \x00 " + rem_flat[pos + len(needle) :]
+                rem_flat = rem_flat[:pos] + "\x00" + rem_flat[pos + len(needle) :]
                 matched[idx_b] = True
         rem_clauses: list[set[str]] = []
         for seg in rem_flat.split("\x00"):
@@ -230,18 +325,24 @@ def audit_stop_brake_survival(
                 c_s = clause.strip()
                 if c_s:
                     rem_clauses.append(_brake_signature_tokens(c_s))
-        used_clauses: set[int] = set()
-        for idx_b in range(n_br):
-            if matched[idx_b]:
-                continue
-            sig = _brake_signature_tokens(raw_brakes[idx_b]["text"])
-            if len(sig) < 2:
-                continue
-            for c_i, cl_toks in enumerate(rem_clauses):
-                if c_i not in used_clauses and len(sig & cl_toks) / len(sig) >= 0.70:
-                    used_clauses.add(c_i)
-                    matched[idx_b] = True
-                    break
+        rem_bp = [k for k in range(n_br) if not matched[k]]
+        if rem_bp and rem_clauses:
+            adj_p: list[list[int]] = []
+            for idx_b in rem_bp:
+                sig = _brake_signature_tokens(raw_brakes[idx_b]["text"])
+                if len(sig) < 2:
+                    adj_p.append([])
+                else:
+                    adj_p.append(
+                        [
+                            c_i
+                            for c_i, cl_toks in enumerate(rem_clauses)
+                            if len(sig & cl_toks) / len(sig) >= 0.70
+                        ]
+                    )
+            for l_pos, ok_m in enumerate(_max_bipartite_match(adj_p, len(rem_clauses))):
+                if ok_m:
+                    matched[rem_bp[l_pos]] = True
 
     survived: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []

@@ -1513,3 +1513,80 @@ def test_r7_m3_m5_m6_empty_passthrough_placeholders_and_exact_vocoder_boundary(t
         "paths": ["abc.py"], "task": "needle", "mode": "vocoder", "budget_tokens": 128,
     })
     assert r6["ok"] is True and r6["excited_stub"] == 1 and r6["packet_tokens"] <= 128
+
+
+# ---------------------------------------------------------------------------
+# 12. Round-8 Regressions (#1..#8)
+# ---------------------------------------------------------------------------
+
+def test_r8_audit_slots_bipartite_and_prose_list_boundaries():
+    from prism.bio_primitives import audit_stop_brake_survival
+
+    # #1: independent prose list items do NOT merge across bullets
+    r1 = audit_stop_brake_survival("Never skip tests.\n", "- Never deploy\n- Skip logging\n- Tests passed\n", mode="prose")
+    assert r1["raw_brakes"] == 1 and r1["survived_brakes"] == 0 and r1["watchdog_alert"] is True
+    r1w = audit_stop_brake_survival("Never skip tests.\n", "- Never skip\n  tests.\n- Do other.\n", mode="prose")
+    assert r1w["survived_brakes"] == 1
+
+    # #2: semicolon-separated code statements on one line match independently
+    r2 = audit_stop_brake_survival("assert enabled\nassert ready\n", "assert ready; assert enabled\n", mode="code")
+    assert r2["raw_brakes"] == 2 and r2["survived_brakes"] == 2 and r2["watchdog_alert"] is False
+
+    # #5: order-independent maximum bipartite matching for fuzzy code matches
+    r5 = audit_stop_brake_survival(
+        "assert ready\nassert ready and valid\n",
+        "assert (ready and valid)\nassert (ready)\n",
+        mode="code",
+    )
+    assert r5["raw_brakes"] == 2 and r5["survived_brakes"] == 2 and r5["watchdog_alert"] is False
+
+
+def test_r8_blind_stub_docstring_alignment_and_alt_mode_contracts(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # #3: mid_side blind empty spans clipped under tight budget refused cleanly
+    (tmp_path / "a.py").write_text("import a\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("import b\n", encoding="utf-8")
+    r3 = srv.tool_prism_skeleton({
+        "paths": ["a.py", "b.py"], "task": "compare", "mode": "mid_side", "blind": True, "max_tokens": 80,
+    })
+    assert r3["ok"] is False and r3["min_budget_tokens"] > 80
+
+    # #4: ambisonic const-only (0 eligible channel candidates) succeeds at generous budget
+    (tmp_path / "c.py").write_text("x = 1\n", encoding="utf-8")
+    r4 = srv.tool_prism_skeleton({
+        "paths": ["c.py"], "task": "x", "mode": "ambisonic", "max_tokens": 128000,
+    })
+    assert r4["ok"] is True and r4["channel_tokens"] == {"W": 0, "X": 0, "Y": 0, "Z": 0}
+
+    # #6: blind stub with stripped inline comment invariant reports 0/1 (clipped & unclipped)
+    (tmp_path / "stub_b.py").write_text("check(flag)  # invariant: never skip\n\ndef k():\n    return 1\n", encoding="utf-8")
+    for budget in (128, 500):
+        r6 = srv.tool_prism_packet({
+            "paths": ["stub_b.py"], "task": "k flag", "sidechain_key_ids": ["stub_b.py::k"],
+            "budget_tokens": budget, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r6["ok"] is True
+        assert r6["stop_brake_gate"]["raw_brakes"] == 1 and r6["stop_brake_gate"]["survived_brakes"] == 0
+
+    # #7: docstring `assert False` (L3) dropped while executable `assert False` (L5) survives
+    (tmp_path / "doc_dup.py").write_text(
+        'def needle(x):\n    """\n    assert False\n    """\n    assert False\n'
+        + "    x += 1\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    for budget in (128, 600):
+        r7 = srv.tool_prism_packet({
+            "paths": ["doc_dup.py"], "task": "needle", "sidechain_key_ids": ["doc_dup.py::needle"],
+            "budget_tokens": budget, "passthrough_below_tokens": 0, "blind": True,
+        })
+        gate7 = r7["stop_brake_gate"]
+        assert gate7["raw_brakes"] == 2 and gate7["survived_brakes"] == 1
+        assert [d["line"] for d in gate7["dropped_brake_snippets"]] == [3]
+
+    # #8: complete unclipped 122-tok vocoder packet accepted cleanly at budget=128 without pre-clipping
+    (tmp_path / "abc8.py").write_text("def needle(x='" + ("界" * 25) + ("a" * 134) + "'):\n    return x + 1\n", encoding="utf-8")
+    r8 = srv.tool_prism_packet({
+        "paths": ["abc8.py"], "task": "needle", "mode": "vocoder", "budget_tokens": 128,
+    })
+    assert r8["ok"] is True and r8["excited_stub"] == 1 and r8["packet_tokens"] <= 128 and r8["truncated"] is False

@@ -1778,76 +1778,86 @@ def mid_side_encode(
         return "\n".join(lines_kept) + "\n... [clipped to budget]", True, False, len(lines_kept), False
 
     body = f"{mid_body}\n\n{side_body}"
-    body, was_clipped_ms, ms_placeholder_only, ms_kept_cnt, ms_mid_clip = _clip_body_to_budget(header, body, 42, budget_tokens)
-    if was_clipped_ms:
-        truncated = True
-        if not ms_placeholder_only and ms_spans:
-            kept_pkt_lns = hdr_ms_cnt + ms_kept_cnt
-            surv_ms = [
-                sp
-                for sp in ms_spans
-                if sp["hdr_idx"] < kept_pkt_lns
-                and (
-                    (sp["is_single_line"] and not (ms_mid_clip and sp["hdr_idx"] == kept_pkt_lns - 1))
-                    or (
-                        not sp["is_single_line"]
-                        and any(
-                            ci < kept_pkt_lns and not (ms_mid_clip and ci == kept_pkt_lns - 1)
-                            for ci in sp["content_idxs"]
+    fuzzy_note = f", fuzzy={fuzzy_mid_clusters}" if fuzzy_mid_clusters else ""
+
+    def _settle_ms_packet(b_txt: str, m_t: int, s_t: int, w_v: float) -> tuple[str, int]:
+        pt_m = estimate_tokens(header + "\n" + b_txt) + 40
+        pkt_m = ""
+        for _ in range(5):
+            r_m = round(raw_total / max(1, pt_m), 2) if raw_total else 1.0
+            sv_m = round(100.0 * (1.0 - pt_m / max(1, raw_total)), 1) if raw_total else 0.0
+            ftr_m = (
+                f"\n# PRISM M/S FOOTER | raw={raw_total:,} tok -> ms={pt_m:,} tok ({r_m:.2f}x, {sv_m:.1f}% saved) "
+                f"| mid={m_t:,} tok, side={s_t:,} tok, width={w_v:.3f} "
+                f"| shared_imports={len(shared_imports)}, identical={shared_identical_count}, divergent={shared_divergent_count}{fuzzy_note}"
+            )
+            pkt_m = f"{header}\n{b_txt}\n{ftr_m}\n"
+            c_m = estimate_tokens(pkt_m)
+            if c_m == pt_m:
+                break
+            pt_m = c_m
+        return pkt_m, pt_m
+
+    ms_placeholder_only = False
+    packet, pkt_tok = _settle_ms_packet(body, mid_tokens, side_tokens, stereo_width)
+    if pkt_tok > budget_tokens:
+        body, was_clipped_ms, ms_placeholder_only, ms_kept_cnt, ms_mid_clip = _clip_body_to_budget(header, body, 42, budget_tokens)
+        if was_clipped_ms:
+            truncated = True
+            if not ms_placeholder_only and not ms_spans:
+                ms_placeholder_only = True
+            elif not ms_placeholder_only and ms_spans:
+                kept_pkt_lns = hdr_ms_cnt + ms_kept_cnt
+                surv_ms = [
+                    sp
+                    for sp in ms_spans
+                    if sp["hdr_idx"] < kept_pkt_lns
+                    and (
+                        (sp["is_single_line"] and not (ms_mid_clip and sp["hdr_idx"] == kept_pkt_lns - 1))
+                        or (
+                            not sp["is_single_line"]
+                            and any(
+                                ci < kept_pkt_lns and not (ms_mid_clip and ci == kept_pkt_lns - 1)
+                                for ci in sp["content_idxs"]
+                            )
                         )
                     )
-                )
-            ]
-            if not surv_ms:
-                ms_placeholder_only = True
-                ms_spans = []
-            else:
-                body_lns_k = split_source_lines(body)
-                mid_lns_k = [
-                    body_lns_k[idx - hdr_ms_cnt]
-                    for sp in surv_ms
-                    if sp["channel"] == "mid"
-                    for idx in range(sp["start_idx"], min(sp["end_idx"], kept_pkt_lns))
-                    if 0 <= idx - hdr_ms_cnt < len(body_lns_k)
                 ]
-                side_lns_k = [
-                    body_lns_k[idx - hdr_ms_cnt]
-                    for sp in surv_ms
-                    if sp["channel"] == "side"
-                    for idx in range(sp["start_idx"], min(sp["end_idx"], kept_pkt_lns))
-                    if 0 <= idx - hdr_ms_cnt < len(body_lns_k)
-                ]
-                mid_tokens = estimate_tokens("\n".join(mid_lns_k)) if mid_lns_k else 0
-                side_tokens = estimate_tokens("\n".join(side_lns_k)) if side_lns_k else 0
-                stereo_width = round(side_tokens / max(1, mid_tokens + side_tokens), 3)
-                ms_spans = [
-                    {
-                        **sp,
-                        "content_idxs": [ci for ci in sp["content_idxs"] if ci < kept_pkt_lns],
-                        "end_idx": min(sp["end_idx"], kept_pkt_lns),
-                    }
-                    for sp in surv_ms
-                ]
-    if ms_placeholder_only:
-        mid_tokens = 0
-        side_tokens = 0
-        stereo_width = 0.0
-    pkt_tok = estimate_tokens(header + "\n" + body) + 40
-    packet = ""
-    fuzzy_note = f", fuzzy={fuzzy_mid_clusters}" if fuzzy_mid_clusters else ""
-    for _ in range(5):
-        ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
-        saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
-        footer = (
-            f"\n# PRISM M/S FOOTER | raw={raw_total:,} tok -> ms={pkt_tok:,} tok ({ratio:.2f}x, {saved:.1f}% saved) "
-            f"| mid={mid_tokens:,} tok, side={side_tokens:,} tok, width={stereo_width:.3f} "
-            f"| shared_imports={len(shared_imports)}, identical={shared_identical_count}, divergent={shared_divergent_count}{fuzzy_note}"
-        )
-        packet = f"{header}\n{body}\n{footer}\n"
-        counted = estimate_tokens(packet)
-        if counted == pkt_tok:
-            break
-        pkt_tok = counted
+                if not surv_ms:
+                    ms_placeholder_only = True
+                    ms_spans = []
+                else:
+                    body_lns_k = split_source_lines(body)
+                    mid_lns_k = [
+                        body_lns_k[idx - hdr_ms_cnt]
+                        for sp in surv_ms
+                        if sp["channel"] == "mid"
+                        for idx in range(sp["start_idx"], min(sp["end_idx"], kept_pkt_lns))
+                        if 0 <= idx - hdr_ms_cnt < len(body_lns_k)
+                    ]
+                    side_lns_k = [
+                        body_lns_k[idx - hdr_ms_cnt]
+                        for sp in surv_ms
+                        if sp["channel"] == "side"
+                        for idx in range(sp["start_idx"], min(sp["end_idx"], kept_pkt_lns))
+                        if 0 <= idx - hdr_ms_cnt < len(body_lns_k)
+                    ]
+                    mid_tokens = estimate_tokens("\n".join(mid_lns_k)) if mid_lns_k else 0
+                    side_tokens = estimate_tokens("\n".join(side_lns_k)) if side_lns_k else 0
+                    stereo_width = round(side_tokens / max(1, mid_tokens + side_tokens), 3)
+                    ms_spans = [
+                        {
+                            **sp,
+                            "content_idxs": [ci for ci in sp["content_idxs"] if ci < kept_pkt_lns],
+                            "end_idx": min(sp["end_idx"], kept_pkt_lns),
+                        }
+                        for sp in surv_ms
+                    ]
+        if ms_placeholder_only:
+            mid_tokens = 0
+            side_tokens = 0
+            stereo_width = 0.0
+        packet, pkt_tok = _settle_ms_packet(body, mid_tokens, side_tokens, stereo_width)
 
     ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
     saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
@@ -2337,86 +2347,94 @@ def vocoder_cross_synth(
 
     body_txt = ("\n\n".join(blocks) if blocks else "(No carrier symbols excited by modulator.)") + ring_note
     voc_placeholder_only = False
-    # Hard budget ceiling enforcement on final vocoder body (prevents first-block overrun on tight budgets)
-    avail_voc_body = budget_tokens - estimate_tokens(header) - 44
-    if avail_voc_body > 0 and estimate_tokens(body_txt) > avail_voc_body:
-        max_c = max(32, avail_voc_body * 4 - 28)
-        orig_lns_v = split_source_lines(body_txt)
-        kept_lns: list[str] = []
-        used_c = 0
-        for ln in orig_lns_v:
-            need = len(ln) + (1 if kept_lns else 0)
-            if used_c + need > max_c:
+    mode_note = f" | carrier={effective_mode}" if effective_mode == "prose" else ""
+
+    def _settle_voc_packet(b_txt: str, n_full: int, n_stub: int) -> tuple[str, int]:
+        pt_v = estimate_tokens(header + "\n" + b_txt) + 42
+        pkt_v = ""
+        for _ in range(5):
+            r_v = round(raw_total / max(1, pt_v), 2) if raw_total else 1.0
+            s_v = round(100.0 * (1.0 - pt_v / max(1, raw_total)), 1) if raw_total else 0.0
+            ftr_v = (
+                f"\n# PRISM VOCODER FOOTER | raw={raw_total:,} tok -> vocoded={pt_v:,} tok "
+                f"({r_v:.2f}x, {s_v:.1f}% saved) | full={n_full}, stub={n_stub}, "
+                f"gated={gated_count}, ring_diff_untested={len(ring_diff_untested)}{mode_note}"
+            )
+            pkt_v = f"{header}\n{b_txt}\n{ftr_v}\n"
+            c_v = estimate_tokens(pkt_v)
+            if c_v == pt_v:
                 break
-            kept_lns.append(ln)
-            used_c += need
-        if kept_lns:
-            kept_cnt = len(kept_lns)
-            voc_mid_clipped = False
-            if len(kept_lns) < len(orig_lns_v):
-                body_txt = "\n".join(kept_lns) + "\n... [clipped to budget]"
+            pt_v = c_v
+        return pkt_v, pt_v
+
+    # Check whether the complete unclipped packet already fits budget_tokens before pre-clipping
+    packet, pkt_tok = _settle_voc_packet(body_txt, included_full, included_stub)
+    if pkt_tok > budget_tokens:
+        # Hard budget ceiling enforcement on final vocoder body (prevents first-block overrun on tight budgets)
+        avail_voc_body = budget_tokens - estimate_tokens(header) - 44
+        if avail_voc_body > 0 and estimate_tokens(body_txt) > avail_voc_body:
+            max_c = max(32, avail_voc_body * 4 - 28)
+            orig_lns_v = split_source_lines(body_txt)
+            kept_lns: list[str] = []
+            used_c = 0
+            for ln in orig_lns_v:
+                need = len(ln) + (1 if kept_lns else 0)
+                if used_c + need > max_c:
+                    break
+                kept_lns.append(ln)
+                used_c += need
+            if kept_lns:
+                kept_cnt = len(kept_lns)
+                voc_mid_clipped = False
+                if len(kept_lns) < len(orig_lns_v):
+                    body_txt = "\n".join(kept_lns) + "\n... [clipped to budget]"
+                    truncated = True
+            else:
+                part_v = body_txt[:max_c].rstrip()
+                kept_cnt = 1 if part_v else 0
+                voc_mid_clipped = bool(orig_lns_v and part_v != orig_lns_v[0].rstrip())
+                body_txt = part_v + "\n... [clipped to budget]"
                 truncated = True
-        else:
-            part_v = body_txt[:max_c].rstrip()
-            kept_cnt = 1 if part_v else 0
-            voc_mid_clipped = bool(orig_lns_v and part_v != orig_lns_v[0].rstrip())
-            body_txt = part_v + "\n... [clipped to budget]"
-            truncated = True
-        if blocks and (len(kept_lns) < len(orig_lns_v)):
-            kept_pkt_lns = hdr_ln_cnt + kept_cnt
-            surv_spans = [
-                sp
-                for sp in voc_spans
-                if sp["hdr_idx"] < kept_pkt_lns
-                and (
-                    (sp["tier"] == "stub" and not (voc_mid_clipped and sp["hdr_idx"] == kept_pkt_lns - 1))
-                    or (
-                        sp["tier"] == "full"
-                        and any(
-                            bi < kept_pkt_lns and not (voc_mid_clipped and bi == kept_pkt_lns - 1)
-                            for bi in sp["body_idxs"]
+            if blocks and (len(kept_lns) < len(orig_lns_v)):
+                kept_pkt_lns = hdr_ln_cnt + kept_cnt
+                surv_spans = [
+                    sp
+                    for sp in voc_spans
+                    if sp["hdr_idx"] < kept_pkt_lns
+                    and (
+                        (sp["tier"] == "stub" and not (voc_mid_clipped and sp["hdr_idx"] == kept_pkt_lns - 1))
+                        or (
+                            sp["tier"] == "full"
+                            and any(
+                                bi < kept_pkt_lns and not (voc_mid_clipped and bi == kept_pkt_lns - 1)
+                                for bi in sp["body_idxs"]
+                            )
                         )
                     )
-                )
-            ]
-            included_full = sum(1 for sp in surv_spans if sp["tier"] == "full")
-            included_stub = sum(1 for sp in surv_spans if sp["tier"] == "stub")
-            surv_res_idxs = {sp["res_idx"] for sp in surv_spans if sp["res_idx"] >= 0}
-            top_resonances = [r for i, r in enumerate(top_resonances) if i in surv_res_idxs]
-            voc_spans = [
-                {
-                    **sp,
-                    "res_idx": next((ni for ni, oi in enumerate(sorted(surv_res_idxs)) if oi == sp["res_idx"]), -1),
-                    "body_idxs": [bi for bi in sp["body_idxs"] if bi < kept_pkt_lns],
-                }
-                for sp in surv_spans
-            ]
-            if not surv_spans:
-                voc_placeholder_only = True
-    elif avail_voc_body <= 0:
-        body_txt = "(Budget too tight for body; increase budget_tokens.)"
-        included_full = 0
-        included_stub = 0
-        top_resonances = []
-        voc_spans = []
-        voc_placeholder_only = True
-        truncated = True
-    pkt_tok = estimate_tokens(header + "\n" + body_txt) + 42
-    packet = ""
-    mode_note = f" | carrier={effective_mode}" if effective_mode == "prose" else ""
-    for _ in range(5):
-        ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
-        saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
-        footer = (
-            f"\n# PRISM VOCODER FOOTER | raw={raw_total:,} tok -> vocoded={pkt_tok:,} tok "
-            f"({ratio:.2f}x, {saved:.1f}% saved) | full={included_full}, stub={included_stub}, "
-            f"gated={gated_count}, ring_diff_untested={len(ring_diff_untested)}{mode_note}"
-        )
-        packet = f"{header}\n{body_txt}\n{footer}\n"
-        counted = estimate_tokens(packet)
-        if counted == pkt_tok:
-            break
-        pkt_tok = counted
+                ]
+                included_full = sum(1 for sp in surv_spans if sp["tier"] == "full")
+                included_stub = sum(1 for sp in surv_spans if sp["tier"] == "stub")
+                surv_res_idxs = {sp["res_idx"] for sp in surv_spans if sp["res_idx"] >= 0}
+                top_resonances = [r for i, r in enumerate(top_resonances) if i in surv_res_idxs]
+                voc_spans = [
+                    {
+                        **sp,
+                        "res_idx": next((ni for ni, oi in enumerate(sorted(surv_res_idxs)) if oi == sp["res_idx"]), -1),
+                        "body_idxs": [bi for bi in sp["body_idxs"] if bi < kept_pkt_lns],
+                    }
+                    for sp in surv_spans
+                ]
+                if not surv_spans:
+                    voc_placeholder_only = True
+        elif avail_voc_body <= 0:
+            body_txt = "(Budget too tight for body; increase budget_tokens.)"
+            included_full = 0
+            included_stub = 0
+            top_resonances = []
+            voc_spans = []
+            voc_placeholder_only = True
+            truncated = True
+        packet, pkt_tok = _settle_voc_packet(body_txt, included_full, included_stub)
 
     ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
     saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
@@ -3226,98 +3244,110 @@ def ambisonic_bformat_encode(
     _add_amb_section("Z", "## Z · Vertical Abstraction Lobe (Contracts / Tests / FFI Seams)", z_blocks, "\n")
 
     body_txt = "\n\n".join(sections) if sections else "(No Ambisonic B-format symbols extracted.)"
-    amb_placeholder_only = bool(all_evs and not amb_spans)
-    avail_amb_body = budget_tokens - estimate_tokens(header) - 39
-    if avail_amb_body > 0 and estimate_tokens(body_txt) > avail_amb_body:
-        max_c = max(32, avail_amb_body * 4 - 22)
-        orig_amb_lns = split_source_lines(body_txt)
-        kept_lns = []
-        used_c = 0
-        for ln in orig_amb_lns:
-            ln_b = len(ln.encode("utf-8")) + (1 if kept_lns else 0)
-            if used_c + ln_b > max_c:
+    has_eligible_amb = bool(
+        shared_imports or identical_hashes or div_formant_lines or x_cands or divergent_leaves or y_cands or z_cands
+    )
+    amb_placeholder_only = bool(has_eligible_amb and not amb_spans)
+
+    def _settle_amb_packet(b_txt: str, wu: int, xu: int, yu: int, zu: int) -> tuple[str, int]:
+        pt_a = estimate_tokens(header + "\n" + b_txt) + 40
+        pkt_a = ""
+        for _ in range(5):
+            r_a = round(raw_total / max(1, pt_a), 2) if raw_total else 1.0
+            s_a = round(100.0 * (1.0 - pt_a / max(1, raw_total)), 1) if raw_total else 0.0
+            ftr_a = (
+                f"\n# PRISM AMBISONIC FOOTER | raw={raw_total:,} tok -> packet={pt_a:,} tok "
+                f"({r_a:.2f}x, {s_a:.1f}% saved) | W={wu}t X={xu}t Y={yu}t Z={zu}t "
+                f"| steer=({az_deg:+.0f}deg,{el_deg:+.0f}deg) | diff={diffuseness:.2f} | hydrate via prism_hydrate"
+            )
+            pkt_a = f"{header}\n{b_txt}\n{ftr_a}\n"
+            c_a = estimate_tokens(pkt_a)
+            if c_a == pt_a:
                 break
-            kept_lns.append(ln)
-            used_c += ln_b
-        if kept_lns and len(kept_lns) == len(orig_amb_lns):
-            amb_did_clip = False
-            amb_mid_clipped = False
-            kept_cnt_a = len(kept_lns)
-        else:
-            amb_did_clip = True
-            amb_mid_clipped = not kept_lns
-            if kept_lns:
+            pt_a = c_a
+        return pkt_a, pt_a
+
+    packet, pkt_tok = _settle_amb_packet(body_txt, w_used, x_used, y_used, z_used)
+    if pkt_tok > budget_tokens:
+        avail_amb_body = budget_tokens - estimate_tokens(header) - 39
+        if avail_amb_body > 0 and estimate_tokens(body_txt) > avail_amb_body:
+            max_c = max(32, avail_amb_body * 4 - 22)
+            orig_amb_lns = split_source_lines(body_txt)
+            kept_lns = []
+            used_c = 0
+            for ln in orig_amb_lns:
+                ln_b = len(ln.encode("utf-8")) + (1 if kept_lns else 0)
+                if used_c + ln_b > max_c:
+                    break
+                kept_lns.append(ln)
+                used_c += ln_b
+            if kept_lns and len(kept_lns) == len(orig_amb_lns):
+                amb_did_clip = False
+                amb_mid_clipped = False
                 kept_cnt_a = len(kept_lns)
-                body_txt = "\n".join(kept_lns) + "\n... [clipped to budget]"
             else:
-                part_a = body_txt[:max_c].rstrip()
-                kept_cnt_a = 1 if part_a else 0
-                amb_mid_clipped = bool(orig_amb_lns and part_a != orig_amb_lns[0].rstrip())
-                body_txt = part_a + "\n... [clipped to budget]"
-            truncated = True
-        if amb_did_clip and amb_spans:
-            kept_pkt_lns = hdr_amb_cnt + kept_cnt_a
-            surv_amb = [
-                sp
-                for sp in amb_spans
-                if sp["hdr_idx"] < kept_pkt_lns
-                and (
-                    (sp["is_single_line"] and not (amb_mid_clipped and sp["hdr_idx"] == kept_pkt_lns - 1))
-                    or (
-                        not sp["is_single_line"]
-                        and any(
-                            ci < kept_pkt_lns and not (amb_mid_clipped and ci == kept_pkt_lns - 1)
-                            for ci in sp["content_idxs"]
+                amb_did_clip = True
+                amb_mid_clipped = not kept_lns
+                if kept_lns:
+                    kept_cnt_a = len(kept_lns)
+                    body_txt = "\n".join(kept_lns) + "\n... [clipped to budget]"
+                else:
+                    part_a = body_txt[:max_c].rstrip()
+                    kept_cnt_a = 1 if part_a else 0
+                    amb_mid_clipped = bool(orig_amb_lns and part_a != orig_amb_lns[0].rstrip())
+                    body_txt = part_a + "\n... [clipped to budget]"
+                truncated = True
+            if amb_did_clip and not amb_spans:
+                amb_placeholder_only = True
+            elif amb_did_clip and amb_spans:
+                kept_pkt_lns = hdr_amb_cnt + kept_cnt_a
+                surv_amb = [
+                    sp
+                    for sp in amb_spans
+                    if sp["hdr_idx"] < kept_pkt_lns
+                    and (
+                        (sp["is_single_line"] and not (amb_mid_clipped and sp["hdr_idx"] == kept_pkt_lns - 1))
+                        or (
+                            not sp["is_single_line"]
+                            and any(
+                                ci < kept_pkt_lns and not (amb_mid_clipped and ci == kept_pkt_lns - 1)
+                                for ci in sp["content_idxs"]
+                            )
                         )
                     )
-                )
-            ]
-            if not surv_amb:
-                w_used = x_used = y_used = z_used = 0
-                amb_spans = []
-                amb_placeholder_only = True
-            else:
-                body_lns_a = split_source_lines(body_txt)
-                ch_toks_a: dict[str, int] = {"W": 0, "X": 0, "Y": 0, "Z": 0}
-                for ch_k in ("W", "X", "Y", "Z"):
-                    ch_lns = [
-                        body_lns_a[idx - hdr_amb_cnt]
-                        for sp in surv_amb
-                        if sp["channel"] == ch_k
-                        for idx in range(sp["start_idx"], min(sp["end_idx"], kept_pkt_lns))
-                        if 0 <= idx - hdr_amb_cnt < len(body_lns_a)
-                    ]
-                    ch_toks_a[ch_k] = estimate_tokens("\n".join(ch_lns)) if ch_lns else 0
-                w_used, x_used, y_used, z_used = ch_toks_a["W"], ch_toks_a["X"], ch_toks_a["Y"], ch_toks_a["Z"]
-                amb_spans = [
-                    {
-                        **sp,
-                        "content_idxs": [ci for ci in sp["content_idxs"] if ci < kept_pkt_lns],
-                        "end_idx": min(sp["end_idx"], kept_pkt_lns),
-                    }
-                    for sp in surv_amb
                 ]
-    elif avail_amb_body <= 0:
-        body_txt = "(Budget too tight for body; increase budget_tokens.)"
-        w_used = x_used = y_used = z_used = 0
-        amb_spans = []
-        amb_placeholder_only = True
-        truncated = True
-    pkt_tok = estimate_tokens(header + "\n" + body_txt) + 40
-    packet = ""
-    for _ in range(5):
-        ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
-        saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
-        footer = (
-            f"\n# PRISM AMBISONIC FOOTER | raw={raw_total:,} tok -> packet={pkt_tok:,} tok "
-            f"({ratio:.2f}x, {saved:.1f}% saved) | W={w_used}t X={x_used}t Y={y_used}t Z={z_used}t "
-            f"| steer=({az_deg:+.0f}deg,{el_deg:+.0f}deg) | diff={diffuseness:.2f} | hydrate via prism_hydrate"
-        )
-        packet = f"{header}\n{body_txt}\n{footer}\n"
-        counted = estimate_tokens(packet)
-        if counted == pkt_tok:
-            break
-        pkt_tok = counted
+                if not surv_amb:
+                    w_used = x_used = y_used = z_used = 0
+                    amb_spans = []
+                    amb_placeholder_only = True
+                else:
+                    body_lns_a = split_source_lines(body_txt)
+                    ch_toks_a: dict[str, int] = {"W": 0, "X": 0, "Y": 0, "Z": 0}
+                    for ch_k in ("W", "X", "Y", "Z"):
+                        ch_lns = [
+                            body_lns_a[idx - hdr_amb_cnt]
+                            for sp in surv_amb
+                            if sp["channel"] == ch_k
+                            for idx in range(sp["start_idx"], min(sp["end_idx"], kept_pkt_lns))
+                            if 0 <= idx - hdr_amb_cnt < len(body_lns_a)
+                        ]
+                        ch_toks_a[ch_k] = estimate_tokens("\n".join(ch_lns)) if ch_lns else 0
+                    w_used, x_used, y_used, z_used = ch_toks_a["W"], ch_toks_a["X"], ch_toks_a["Y"], ch_toks_a["Z"]
+                    amb_spans = [
+                        {
+                            **sp,
+                            "content_idxs": [ci for ci in sp["content_idxs"] if ci < kept_pkt_lns],
+                            "end_idx": min(sp["end_idx"], kept_pkt_lns),
+                        }
+                        for sp in surv_amb
+                    ]
+        elif avail_amb_body <= 0:
+            body_txt = "(Budget too tight for body; increase budget_tokens.)"
+            w_used = x_used = y_used = z_used = 0
+            amb_spans = []
+            amb_placeholder_only = True
+            truncated = True
+        packet, pkt_tok = _settle_amb_packet(body_txt, w_used, x_used, y_used, z_used)
 
     ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
     saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
