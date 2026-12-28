@@ -233,7 +233,7 @@ def _infer_se_band_by_path(path: str) -> tuple[str, bool]:
     low = path.replace("\\", "/").lower()
     parts = low.split("/")
     words = set(_BAND_WORD_SPLIT_RX.split(low)) - {""}
-    if low.endswith((".md", ".markdown")):
+    if low.endswith((".md", ".markdown", ".wikitext")):
         if _path_has(words, ("deploy", "infra", "ci", "devops")):
             return ("DEVOPS", True)
         if _path_has(words, ("backlog", "process", "agreement", "agents", "skill")):

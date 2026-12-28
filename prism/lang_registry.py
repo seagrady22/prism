@@ -2677,6 +2677,12 @@ _APEX_CLASS_RX = re.compile(
     r"(?:class|interface|enum)[ \t]+\w",
     re.I | re.M,
 )
+# ISO 19136 OGC Geography Markup Language XML vs GameMaker Language (both use `.gml`)
+_OGC_GML_XML_RX = re.compile(
+    r"^\s*(?:<\?xml\b|<!DOCTYPE\b|<[A-Za-z_][\w.-]*:FeatureCollection\b|<FeatureCollection\b)",
+    re.I,
+)
+_OGC_GML_NS_RX = re.compile(r"(?:opengis\.net/(?:gml|wfs)|<gml:|<wfs:|\bgml:id\s*=)", re.I)
 
 
 def resolve_extractor_name(path: str, source: str) -> str | None:
@@ -2699,6 +2705,10 @@ def resolve_extractor_name(path: str, source: str) -> str | None:
                 suf = ".apex"
     elif suf == ".bas" and _VB6_HEAD_RX.search(body):
         suf = ".frm"
+    elif suf == ".gml":
+        head = body[:4096]
+        if _OGC_GML_XML_RX.match(head) or _OGC_GML_NS_RX.search(head):
+            return "extract_kml_gpx_geojson_skeleton"
 
     # 1. Suffix match
     if suf == ".ac":

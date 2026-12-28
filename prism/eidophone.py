@@ -2397,6 +2397,153 @@ def analyze_modal_mismatch(
 
 
 _SYM_WORD_RX = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{3,63}\b")
+_PROSE_DOC_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".md", ".markdown", ".rst", ".txt", ".adoc", ".asciidoc",
+        ".org", ".tex", ".wiki", ".wikitext", ".pod", ".man", ".rtf",
+    }
+)
+
+
+def _is_dunder_name(name: str) -> bool:
+    return len(name) > 4 and name.startswith("__") and name.endswith("__")
+
+
+def _bound_target_names(target: ast.AST, out: set[str]) -> None:
+    if isinstance(target, ast.Name):
+        out.add(target.id)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            _bound_target_names(elt, out)
+    elif isinstance(target, ast.Starred):
+        _bound_target_names(target.value, out)
+
+
+def _extract_py_ast_free_refs(txt: str) -> set[str] | None:
+    """Return executable Python identifier references from the AST, excluding comments, docstrings,
+    ordinary string literals, and names bound solely as local parameters/variables in their scope.
+
+    Returns ``None`` on syntax/parse failure so callers fall back gracefully.
+    """
+    try:
+        tree = ast.parse(txt)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    non_ascii = not txt.isascii()
+    refs: set[str] = set()
+
+    def _add(name: str) -> None:
+        if not name or _is_dunder_name(name):
+            return
+        if non_ascii and not name.isascii():
+            from unicodedata import normalize
+            name = normalize("NFKC", name)
+        refs.add(name)
+
+    def _scan_annotation(node: ast.AST | None) -> None:
+        if node is None:
+            return
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+                _add(sub.id)
+            elif isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                for m in _SYM_WORD_RX.findall(sub.value):
+                    _add(m)
+
+    def _collect_local_bindings(fn_node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> set[str]:
+        locals_set: set[str] = set()
+        args = fn_node.args
+        for a in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+            locals_set.add(a.arg)
+        if args.vararg:
+            locals_set.add(args.vararg.arg)
+        if args.kwarg:
+            locals_set.add(args.kwarg.arg)
+        if isinstance(fn_node, ast.Lambda):
+            return locals_set
+        globals_or_nonlocals: set[str] = set()
+        stack: list[ast.AST] = list(fn_node.body)
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                locals_set.add(cur.name)
+                continue
+            if isinstance(cur, ast.Lambda):
+                continue
+            if isinstance(cur, (ast.Global, ast.Nonlocal)):
+                globals_or_nonlocals.update(cur.names)
+            elif isinstance(cur, ast.Assign):
+                for t in cur.targets:
+                    _bound_target_names(t, locals_set)
+            elif isinstance(cur, ast.AnnAssign):
+                _bound_target_names(cur.target, locals_set)
+            elif isinstance(cur, ast.AugAssign):
+                _bound_target_names(cur.target, locals_set)
+            elif isinstance(cur, (ast.For, ast.AsyncFor)):
+                _bound_target_names(cur.target, locals_set)
+            elif isinstance(cur, (ast.With, ast.AsyncWith)):
+                for item in cur.items:
+                    if item.optional_vars is not None:
+                        _bound_target_names(item.optional_vars, locals_set)
+            elif isinstance(cur, ast.ExceptHandler) and cur.name:
+                locals_set.add(cur.name)
+            elif isinstance(cur, ast.NamedExpr):
+                _bound_target_names(cur.target, locals_set)
+            stack.extend(ast.iter_child_nodes(cur))
+        return locals_set - globals_or_nonlocals
+
+    def _walk(node: ast.AST, bound: frozenset[str]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                _walk(dec, bound)
+            for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                _scan_annotation(a.annotation)
+            if node.args.vararg:
+                _scan_annotation(node.args.vararg.annotation)
+            if node.args.kwarg:
+                _scan_annotation(node.args.kwarg.annotation)
+            _scan_annotation(node.returns)
+            for d in (*node.args.defaults, *(x for x in node.args.kw_defaults if x is not None)):
+                _walk(d, bound)
+            inner_bound = bound | _collect_local_bindings(node)
+            for stmt in node.body:
+                _walk(stmt, inner_bound)
+            return
+        if isinstance(node, ast.Lambda):
+            for d in (*node.args.defaults, *(x for x in node.args.kw_defaults if x is not None)):
+                _walk(d, bound)
+            _walk(node.body, bound | _collect_local_bindings(node))
+            return
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            comp_bound = set(bound)
+            for gen in node.generators:
+                _walk(gen.iter, frozenset(comp_bound))
+                _bound_target_names(gen.target, comp_bound)
+                for cond in gen.ifs:
+                    _walk(cond, frozenset(comp_bound))
+            fb = frozenset(comp_bound)
+            if isinstance(node, ast.DictComp):
+                _walk(node.key, fb)
+                _walk(node.value, fb)
+            else:
+                _walk(node.elt, fb)
+            return
+        if isinstance(node, ast.AnnAssign):
+            _scan_annotation(node.annotation)
+            if node.value is not None:
+                _walk(node.value, bound)
+            return
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id not in bound:
+                _add(node.id)
+            return
+        for child in ast.iter_child_nodes(node):
+            _walk(child, bound)
+
+    _walk(tree, frozenset())
+    return refs
+
+
 _GENERIC_SYM_STOP: frozenset[str] = frozenset(
     {
         "main", "init", "close", "open", "read", "write", "reset", "clear", "copy", "free",
@@ -2500,16 +2647,23 @@ def build_code_graph_from_sources(
     sym_owners: dict[str, set[int]] = defaultdict(set)
     if events_by_path:
         for i, rel in enumerate(nodes):
+            if pathlib.PurePosixPath(_plain_rel(rel)).suffix.lower() in _PROSE_DOC_SUFFIXES:
+                continue
             for ev in events_by_path.get(rel, ()):
                 kind = getattr(ev, "kind", "")
                 eid = getattr(ev, "event_id", "")
-                if kind in ("doc", "imports", "block") or "::" not in eid:
+                if kind in ("doc", "imports", "block", "heading", "section", "file") or "::" not in eid:
                     continue
                 raw_sym = name_in_code(ev)
                 if raw_sym == "module.exports" and kind != "method":
                     continue
+                # Exclude Python dunder protocol hooks (__add__, __ne__, etc.) from global cross-file symbols.
                 for cand in (raw_sym, raw_sym.rsplit(".", 1)[-1]):
-                    if cand.lower() not in _GENERIC_SYM_STOP and names_in(cand, _SYM_WORD_RX, (cand,)) == [cand]:
+                    if (
+                        not _is_dunder_name(cand)
+                        and cand.lower() not in _GENERIC_SYM_STOP
+                        and names_in(cand, _SYM_WORD_RX, (cand,)) == [cand]
+                    ):
                         sym_owners[cand].add(i)
     # Only keep symbols uniquely (or cleanly) owned by 1-2 source files to avoid noise
     unique_sym_owners: dict[str, tuple[int, ...]] = {
@@ -2559,8 +2713,8 @@ def build_code_graph_from_sources(
                         elif len(txt_m) <= _PY_IMPORT_AST_MAX_CHARS and plain_m not in py_plain_to_rel:
                             py_plain_to_rel[plain_m] = rel
                             py_mem_in.append((plain_m, txt_m))
-                    if want_syms_flag and txt_m.isascii():
-                        graph_mem_in.append((rel, txt_m, GRAPH_LANG_GENERIC, want_syms_flag))
+                elif suf_m in _PROSE_DOC_SUFFIXES:
+                    pass
                 else:
                     lid = _GRAPH_NONPY_EXT_TO_LANG.get(suf_m)
                     if lid is not None and lid != 5:
@@ -2691,22 +2845,31 @@ def build_code_graph_from_sources(
         # Directed cross-file symbol references (covers Go, C/C++, Java, Rust, Swift, TS->Rust/WASM, Py->C, etc.)
         # Strip pure TS `import type` / `export type` clauses and their type-only targets/symbols so type-only
         # barrels stay zero-weight while preserving genuine cross-language runtime symbol calls.
-        if unique_sym_owners:
+        if unique_sym_owners and suf not in _PROSE_DOC_SUFFIXES:
             skip_targets = type_only_js_targets - runtime_js_targets
             rel_with_signs = with_signs if (with_signs and has_signed_names(rel)) else ()
-            if g_entry is not None and not rel_with_signs and txt.isascii():
-                words: set[str] | list[str] = g_entry.get(GRAPH_TOK_SYM_WORD, ())
+            if suf in (".py", ".pyw", ".pyi"):
+                ast_words = _extract_py_ast_free_refs(txt)
+                if ast_words is not None:
+                    words: set[str] | list[str] = ast_words - type_only_js_syms
+                else:
+                    raw_words = names_in(txt, _SYM_WORD_RX, rel_with_signs)
+                    if not txt.isascii():
+                        from unicodedata import normalize
+                        words = {w if w.isascii() else normalize("NFKC", w) for w in raw_words} - type_only_js_syms
+                    else:
+                        words = set(raw_words) - type_only_js_syms
+            elif g_entry is not None and not rel_with_signs and txt.isascii():
+                words = g_entry.get(GRAPH_TOK_SYM_WORD, ())
             else:
                 sym_scan_txt = _strip_js_type_only_imports(txt) if suf in _SCRIPT_SUFFIXES else txt
                 raw_words = names_in(sym_scan_txt, _SYM_WORD_RX, rel_with_signs)
-                if suf in (".py", ".pyi", ".pyw") and not sym_scan_txt.isascii():
-                    from unicodedata import normalize
-                    words = {w if w.isascii() else normalize("NFKC", w) for w in raw_words} - type_only_js_syms
-                else:
-                    words = set(raw_words) - type_only_js_syms
+                words = set(raw_words) - type_only_js_syms
             for w in words:
                 owners = unique_sym_owners.get(w)
                 if not owners:
+                    continue
+                if self_idx is not None and self_idx in owners:
                     continue
                 for j in owners:
                     if j != self_idx and j not in skip_targets:

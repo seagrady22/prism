@@ -5,6 +5,8 @@ monotonically increasing line spans covering >= 85% of source lines.
 """
 from __future__ import annotations
 
+from collections import Counter
+import json
 import re
 from typing import List, Tuple
 
@@ -49,7 +51,7 @@ def _finalize_disjoint(path: str, lines: List[str], events: List[SkeletonEvent],
         e = min(ev.end_line, n)
         if e < s:
             continue
-        clean.append(_make_ev(lines, path, ev.kind, ev.event_id.split("::", 1)[-1], s, e, ev.signature))
+        clean.append(_make_ev(lines, path, ev.kind, ev.event_id.split("::", 1)[-1], s, e, ev.signature, band=band or ev.band))
         last_end = e
     seen: dict[str, int] = {}
     for ev in clean:
@@ -85,30 +87,163 @@ def _anchors_to_events(path: str, lines: List[str], anchors: List[Tuple[int, str
     return _finalize_disjoint(path, lines, events, fallback, band=band)
 
 
-# 1. Geospatial KML / GPX / GeoJSON / TopoJSON (.kml, .gpx, .geojson, .topojson)
-_GEO_XML_RE = re.compile(r"^\s*<(kml|Document|Folder|Placemark|Style|StyleMap|gpx|metadata|wpt|rte|trk|trkseg)\b([^>]*)>")
-_GEO_JSON_RE = re.compile(r'^\s{0,6}"(type|name|crs|bbox|features|objects|arcs|transform|geometry|properties)"\s*:')
+# 1. Geospatial KML / GPX / OGC GML / GeoJSON / TopoJSON (.kml, .gpx, .gml [XML], .geojson, .topojson)
+_GEO_XML_RE = re.compile(
+    r"^\s*<(kml|Document|Folder|Placemark|Style|StyleMap|gpx|metadata|wpt|rte|trk|trkseg)(?=\s|>|/|$)([^>]*)"
+)
+_OGC_GML_RE = re.compile(
+    r"^\s*<(?:([A-Za-z_][\w.-]*):)?(FeatureCollection|featureMember|featureMembers|member|boundedBy|Envelope|Box|Polygon|MultiPolygon|MultiSurface|Point|LineString|Curve|Surface)(?=\s|>|/|$)([^>]*)"
+)
+_OGC_GML_ID_TAG_RE = re.compile(
+    r'^\s*<([A-Za-z_][\w.:-]*)\b[^>]*\bgml:id\s*=\s*"([^"]+)"'
+)
+_GEO_JSON_TOP_RE = re.compile(
+    r'^\s{0,6}"(type|name|crs|bbox|features|objects|arcs|transform)"\s*:\s*(.*)'
+)
+_GEO_JSON_FEAT_RE = re.compile(r'^\s*"type"\s*:\s*"(Feature|Topology)"')
+_GEO_JSON_PROP_NAME_RE = re.compile(r'"(?:name|NAME|Name|title|id|ADMIN|SOVEREIGNT)"\s*:\s*"([^"]{1,36})"')
+_GEO_JSON_GEOM_RE = re.compile(r'"type"\s*:\s*"(Point|MultiPoint|LineString|MultiLineString|Polygon|MultiPolygon|GeometryCollection)"')
+
+
+def _summarize_minified_geojson(source: str, n_lines: int) -> Tuple[str, str]:
+    """Build a concise structural signature for minified GeoJSON/TopoJSON (stdlib json with regex fallback)."""
+    try:
+        obj = json.loads(source)
+    except (ValueError, RecursionError):
+        obj = None
+    if isinstance(obj, dict):
+        gtype = str(obj.get("type") or "GeoJSON")
+        name = obj.get("name")
+        if gtype == "FeatureCollection" and isinstance(obj.get("features"), list):
+            feats = obj["features"]
+            geoms = Counter(
+                (f.get("geometry") or {}).get("type", "null")
+                for f in feats
+                if isinstance(f, dict)
+            )
+            geom_txt = ",".join(f"{k}:{v}" for k, v in geoms.most_common(3))
+            label = f"({name[:18]})" if isinstance(name, str) and name else ""
+            geom_part = f" [{geom_txt}]" if geom_txt else ""
+            return f"geo:{gtype}", f"{gtype}{label}: {len(feats)} feats{geom_part} [minified {n_lines}L]"
+        if gtype == "Topology" and isinstance(obj.get("objects"), dict):
+            objs = ",".join(list(obj["objects"].keys())[:3])
+            arcs = len(obj["arcs"]) if isinstance(obj.get("arcs"), list) else 0
+            return "geo:Topology", f"TopoJSON Topology: objects=[{objs}] arcs={arcs} [minified {n_lines}L]"
+        keys = ",".join(list(obj.keys())[:5])
+        return f"geo:{gtype}", f"GeoJSON {gtype}: keys=[{keys}] [minified {n_lines}L]"
+    m_type = re.search(r'"type"\s*:\s*"([A-Za-z]+)"', source[:256])
+    gtype = m_type.group(1) if m_type else "GeoJSON"
+    feat_cnt = len(re.findall(r'"type"\s*:\s*"Feature"', source))
+    extra = f": ~{feat_cnt} features" if feat_cnt else ""
+    return f"geo:{gtype}", f"GeoJSON {gtype}{extra} [minified {n_lines}L]"
+
+
+def _collect_xml_open_sig(lines: List[str], idx: int) -> str:
+    """Join a multi-line XML opening tag (up to 6 lines) into one compact signature string."""
+    parts = [lines[idx].strip()]
+    if ">" not in parts[0]:
+        for k in range(idx + 1, min(len(lines), idx + 6)):
+            st = lines[k].strip()
+            if not st:
+                continue
+            parts.append(st)
+            if ">" in st:
+                break
+    return " ".join(parts)
 
 
 def extract_kml_gpx_geojson_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     lines = split_source_lines(source)
+    n = len(lines)
     ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
     anchors: List[Tuple[int, str, str, str]] = []
     if ext in (".geojson", ".topojson"):
+        is_minified = n > 0 and n <= 5 and max((len(ln) for ln in lines), default=0) >= 256
+        if is_minified:
+            base, sig = _summarize_minified_geojson(source, n)
+            anchors.append((1, "class", base, sig))
+        else:
+            feat_anchors: List[Tuple[int, str, str, str]] = []
+            for idx, ln in enumerate(lines):
+                m_top = _GEO_JSON_TOP_RE.match(ln)
+                if m_top:
+                    anchors.append((idx + 1, "const", f"geo:{m_top.group(1)}", ln.strip()))
+                    continue
+                m_ft = _GEO_JSON_FEAT_RE.match(ln)
+                if m_ft:
+                    window = " ".join(lines[idx : min(n, idx + 8)])
+                    mn = _GEO_JSON_PROP_NAME_RE.search(window)
+                    mg = _GEO_JSON_GEOM_RE.search(window)
+                    lbl = re.sub(r"[^A-Za-z0-9_]+", "_", mn.group(1)).strip("_")[:20] if mn else f"L{idx + 1}"
+                    gtxt = f" [{mg.group(1)}]" if mg else ""
+                    ntxt = f" {mn.group(1)}" if mn else ""
+                    feat_anchors.append((idx + 1, "section", f"geo:feature_{lbl}", f"Feature{ntxt}{gtxt}"))
+            if len(feat_anchors) > 48:
+                target_windows = 32
+                base_sz, rem = divmod(len(feat_anchors), target_windows)
+                pos = 0
+                for w in range(target_windows):
+                    sz = base_sz + (1 if w < rem else 0)
+                    chunk = feat_anchors[pos : pos + sz]
+                    pos += sz
+                    first_s, _, _, first_sig = chunk[0]
+                    last_sig = chunk[-1][3]
+                    sig = f"{len(chunk)} features: {first_sig} .. {last_sig}" if len(chunk) > 1 else first_sig
+                    anchors.append((first_s, "section", f"geo:features_L{first_s}", sig))
+            else:
+                anchors.extend(feat_anchors)
+            anchors.sort(key=lambda a: a[0])
+            if not anchors and n > 0 and source.lstrip().startswith("{"):
+                base, sig = _summarize_minified_geojson(source, n)
+                anchors.append((1, "class", base, sig))
+    elif ext == ".gml":
         for idx, ln in enumerate(lines):
-            m = _GEO_JSON_RE.match(ln)
+            if (len(ln) - len(ln.lstrip())) > 14:
+                continue
+            m = _OGC_GML_RE.match(ln)
             if m:
-                anchors.append((idx + 1, "const", f"geo:{m.group(1)}", ln.strip()))
+                ns, tag, attrs = m.group(1), m.group(2), m.group(3)
+                full_tag = f"{ns}:{tag}" if ns else tag
+                mid = re.search(r'\b(?:gml:)?id\s*=\s*"([^"]+)"', attrs)
+                msrs = re.search(r'\bsrsName\s*=\s*"([^"]+)"', attrs)
+                mret = re.search(r'\bnumberReturned\s*=\s*"([^"]+)"', attrs)
+                lbl = f"{tag}_{mid.group(1)[:18]}" if mid else tag
+                kind = "class" if tag in ("FeatureCollection", "featureMember", "featureMembers", "member") else "func"
+                bits = [full_tag]
+                if mid:
+                    bits.append(f"id={mid.group(1)[:24]}")
+                if mret:
+                    bits.append(f"returned={mret.group(1)}")
+                if msrs:
+                    bits.append(f"srs={msrs.group(1).rsplit(':', 1)[-1][:16]}")
+                anchors.append((idx + 1, kind, f"gml:{lbl}", " ".join(bits)))
+                continue
+            m_id = _OGC_GML_ID_TAG_RE.match(ln)
+            if m_id:
+                qtag, gid = m_id.group(1), m_id.group(2)
+                short_tag = qtag.rsplit(":", 1)[-1]
+                anchors.append((idx + 1, "section", f"gml:{short_tag}_{gid[:18]}", f"<{qtag} gml:id=\"{gid[:28]}\">"))
     else:
         for idx, ln in enumerate(lines):
             if (len(ln) - len(ln.lstrip())) <= 10:
                 m = _GEO_XML_RE.match(ln)
                 if m:
                     tag = m.group(1)
-                    mid = re.search(r'\bid\s*=\s*"([^"]+)"', m.group(2))
+                    sig_full = _collect_xml_open_sig(lines, idx)
+                    mid = re.search(r'\bid\s*=\s*"([^"]+)"', sig_full)
                     lbl = f"{tag}_{mid.group(1)[:18]}" if mid else tag
                     kind = "class" if tag in ("kml", "Document", "Folder", "gpx", "trk") else "func"
-                    anchors.append((idx + 1, kind, f"geo:{lbl}", ln.strip()))
+                    anchors.append((idx + 1, kind, f"geo:{lbl}", sig_full))
+    # Attach leading XML prolog/comments (e.g. <?xml ...>, <!-- ... -->) to the root XML anchor at L1
+    # so lossless span coverage begins cleanly at line 1 without dropping short headers.
+    if ext in (".kml", ".gpx", ".gml") and anchors and 1 < anchors[0][0] <= 5:
+        first_s = anchors[0][0]
+        if all(
+            not lines[k].strip() or lines[k].lstrip().startswith(("<?xml", "<!--", "<!DOCTYPE"))
+            for k in range(first_s - 1)
+        ):
+            _, akind, abase, asig = anchors[0]
+            anchors[0] = (1, akind, abase, asig)
     return tuple(_anchors_to_events(path, lines, anchors, "geo_data", band=band))
 
 
