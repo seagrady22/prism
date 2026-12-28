@@ -171,27 +171,32 @@ def _jsonx_reserve_id(base: str, used_ids: set[str]) -> str:
     return cand
 
 
-def _strip_jsonx_line_comments(line: str, in_block: bool) -> Tuple[str, bool]:
-    """Strip JSON5/JSONC ``//`` and ``/* ... */`` comments while preserving leading indent."""
+def _strip_jsonx_line_comments(
+    line: str,
+    in_block: bool,
+    in_str: str | None = None,
+) -> Tuple[str, bool, str | None]:
+    """Strip JSON5/JSONC ``//`` and ``/* ... */`` comments while preserving indent & multiline strings."""
     out: List[str] = []
     pos = 0
     n = len(line)
-    in_str: str | None = None
     while pos < n:
         ch = line[pos]
         if in_block:
             end = line.find("*/", pos)
             if end == -1:
-                return "".join(out), True
+                return "".join(out), True, None
             pos = end + 2
             in_block = False
             continue
         if in_str is not None:
             out.append(ch)
-            if ch == "\\" and pos + 1 < n:
-                out.append(line[pos + 1])
-                pos += 2
-                continue
+            if ch == "\\":
+                if pos + 1 < n:
+                    out.append(line[pos + 1])
+                    pos += 2
+                    continue
+                return "".join(out), in_block, in_str
             if ch == in_str:
                 in_str = None
             pos += 1
@@ -211,13 +216,20 @@ def _strip_jsonx_line_comments(line: str, in_block: bool) -> Tuple[str, bool]:
                 continue
         out.append(ch)
         pos += 1
-    return "".join(out), in_block
+    return "".join(out), in_block, None
+
+
+def _is_jsonx_substantive_line(st: str) -> bool:
+    return bool(
+        st
+        and not _JSONX_PUNCT_ONLY_RE.match(st)
+        and (any(ch.isalnum() for ch in st) or '"' in st or "'" in st)
+    )
 
 
 def _has_jsonx_content_line(lines: List[str], s: int, e: int) -> bool:
     for ln_no in range(s, e + 1):
-        st = lines[ln_no - 1].strip()
-        if st and not _JSONX_PUNCT_ONLY_RE.match(st) and any(ch.isalnum() for ch in st):
+        if _is_jsonx_substantive_line(lines[ln_no - 1].strip()):
             return True
     return False
 
@@ -225,11 +237,11 @@ def _has_jsonx_content_line(lines: List[str], s: int, e: int) -> bool:
 def _pick_jsonx_sig(lines: List[str], cs: int, ce: int, base: str, part: int, first_sig: str = "") -> str:
     if part == 1 and first_sig:
         st = first_sig.strip()
-        if st and not _JSONX_PUNCT_ONLY_RE.match(st) and any(ch.isalnum() for ch in st):
+        if _is_jsonx_substantive_line(st):
             return st
     for ln_no in range(cs, ce + 1):
         st = lines[ln_no - 1].strip()
-        if st and not _JSONX_PUNCT_ONLY_RE.match(st) and any(ch.isalnum() for ch in st):
+        if _is_jsonx_substantive_line(st):
             return st
     return f"{base} (part {part})"
 
@@ -273,25 +285,26 @@ def extract_json5_jsonld_skeleton(source: str, path: str, *, band: str | None = 
         return ()
     # Pass 1: collect matching line indices only (tiny memory on huge files), skipping JSON5/JSONC comments
     match_indices: List[int] = []
-    ended_block_lines: set[int] = set()
+    entry_state: dict[int, Tuple[bool, str | None]] = {}
     in_block = False
+    in_str: str | None = None
     for idx, ln in enumerate(lines):
-        started_in_block = in_block
-        if in_block or "/" in ln:
-            eff, in_block = _strip_jsonx_line_comments(ln, in_block)
+        st_blk, st_str = in_block, in_str
+        if st_blk or st_str is not None or "/" in ln or "\\" in ln:
+            eff, in_block, in_str = _strip_jsonx_line_comments(ln, st_blk, st_str)
         else:
             eff = ln
-        if eff and (_JSONK_RE.match(eff) or _JSONLD_DEEP_KEY_RE.match(eff)):
+        if eff and st_str is None and (_JSONK_RE.match(eff) or _JSONLD_DEEP_KEY_RE.match(eff)):
             match_indices.append(idx)
-            if started_in_block:
-                ended_block_lines.add(idx)
+            if st_blk:
+                entry_state[idx] = (st_blk, st_str)
     chosen_indices = _stride_sample_indices(match_indices, _JSONX_ANCHOR_CAP)
     # Pass 2: materialize anchor tuples only for the <= 100 sampled indices
     anchors: List[Tuple[int, str, str, str]] = []
     for idx in chosen_indices:
         ln = lines[idx]
-        st_blk = idx in ended_block_lines
-        eff, _ = _strip_jsonx_line_comments(ln, st_blk) if (st_blk or "/" in ln) else (ln, False)
+        st_blk, st_str = entry_state.get(idx, (False, None))
+        eff, _, _ = _strip_jsonx_line_comments(ln, st_blk, st_str) if (st_blk or st_str is not None or "/" in ln) else (ln, False, None)
         m = _JSONK_RE.match(eff) or _JSONLD_DEEP_KEY_RE.match(eff)
         if m:
             key = m.group(1) or m.group(2) or m.group(3)

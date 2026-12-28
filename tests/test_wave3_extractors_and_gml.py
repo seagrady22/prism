@@ -539,3 +539,60 @@ def test_slice5a_r3_kconfig_doctype_pis_non_geo_fallback_and_soa_priority():
     assert any(e.event_id.split("::", 1)[-1].startswith("dns:SOA:") for e in evs_mo)
 
 
+# ---------------------------------------------------------------------------
+# 9. Slice 5A Round-4 Regressions (all #203 M1-M7 repros)
+# ---------------------------------------------------------------------------
+
+def test_slice5a_r4_depth1_root_types_dns_aliasing_json5_multiline_and_xml_pi():
+    import json
+
+    # [#203 M1] >32KiB GeoJSONL nested properties.type must NOT override depth-1 root type
+    m1_a = json.dumps({"type": "Feature", "geometry": None, "properties": {"type": "FeatureCollection", "pad": "x" * 32_768}}) + "\n"
+    evs_m1a = extract_geojsonl_spatial_skeleton(m1_a, "m1a.geojsonl")
+    assert len(evs_m1a) == 1 and evs_m1a[0].event_id.endswith("::geo:feature_1")
+    m1_b = json.dumps({"features": [{"type": "Feature", "pad": "x" * 32_768}], "type": "FeatureCollection"}) + "\n"
+    evs_m1b = extract_geojsonl_spatial_skeleton(m1_b, "m1b.geojsonl")
+    assert len(evs_m1b) == 1 and evs_m1b[0].event_id.endswith("::geo:featurecollection_1")
+
+    # [#203 M2] >2MB GeoJSON nested properties.type="Topology" must NOT override depth-1 root "Feature",
+    # and tail root type is found even when head has 0 recognized types
+    m2_a = json.dumps({"type": "Feature", "geometry": None, "properties": {"type": "Topology", "pad": "x" * 2_000_050}}) + "\n"
+    evs_m2a = extract_kml_gpx_geojson_skeleton(m2_a, "m2a.geojson")
+    assert len(evs_m2a) == 1 and evs_m2a[0].event_id.endswith("::geo:Feature")
+    m2_b = '{"blob":"' + ("x" * 2_000_050) + '","type":"FeatureCollection","features":[]}\n'
+    evs_m2b = extract_kml_gpx_geojson_skeleton(m2_b, "m2b.geojson")
+    assert len(evs_m2b) == 1 and evs_m2b[0].event_id.endswith("::geo:FeatureCollection")
+
+    # [#203 M3] Sole SOA above 250k lines is never dropped
+    m3_zone = ("; comment\n" * 125_128) + "@ IN SOA ns.ex. admin.ex. 1 2 3 4 5\n" + ("$TTL 60\n" * 124_872)
+    evs_m3 = extract_dns_zone_squid_skeleton(m3_zone, "m3.zone")
+    assert any(e.event_id.split("::", 1)[-1].startswith("dns:SOA:") for e in evs_m3)
+
+    # [#203 M4] Periodic alternating NS/MX transitions (239 transitions / 120 slots) never alias away MX
+    m4_zone = ("@ NS ns.ex.\n@ MX 10 mail.ex.\n" * 119) + "@ NS ns.ex.\n"
+    evs_m4 = extract_dns_zone_squid_skeleton(m4_zone, "m4.zone")
+    m4_ids = [e.event_id.split("::", 1)[-1] for e in evs_m4]
+    assert any(eid.startswith("dns:NS:") for eid in m4_ids)
+    assert any(eid.startswith("dns:MX:") for eid in m4_ids)
+
+    # [#203 M5] JSON5 backslash-continued multiline string with `/*` does not hide following keys
+    m5_src = '{\n  msg: "first\\\n/* still a string",\n  real: 1,\n  next: 2\n}\n'
+    evs_m5 = extract_json5_jsonld_skeleton(m5_src, "m5.json5")
+    m5_ids = [e.event_id.split("::", 1)[-1] for e in evs_m5]
+    assert "json:real" in m5_ids and "json:next" in m5_ids
+
+    # [#203 M6] Non-alphanumeric quoted key `"/"` preserves leading prefix coverage (>=85%)
+    m6_src = '{\n  "/": {\n      "items": []\n  }\n}\n'
+    evs_m6 = extract_json5_jsonld_skeleton(m6_src, "m6.jsonld")
+    covered = sum(e.end_line - e.start_line + 1 for e in evs_m6)
+    assert covered / len(m6_src.splitlines()) >= 0.85
+    assert evs_m6[0].start_line == 1 and '"/"' in evs_m6[0].signature
+
+    # [#203 M7] `<!--` inside XML `<?...?>` PI does not swallow subsequent `<gpx>` / `<trk/>`
+    m7_gpx = "<?export <!--?>\n<gpx>\n<trk/>\n</gpx>\n"
+    evs_m7 = extract_kml_gpx_geojson_skeleton(m7_gpx, "m7.gpx")
+    m7_ids = [e.event_id.split("::", 1)[-1] for e in evs_m7]
+    assert "geo:gpx" in m7_ids and "geo:trk" in m7_ids
+
+
+

@@ -173,6 +173,134 @@ def _geojsonl_safe_utf8(text: str) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
+def _geojsonl_scan_depth1_strings(text: str, wanted: frozenset[str]) -> dict[str, str]:
+    """Read top-level (brace depth 1) string fields from a JSON object prefix in O(N)."""
+    found: dict[str, str] = {}
+    n = len(text)
+    pos = 0
+    while pos < n and text[pos] in " \t\r\n":
+        pos += 1
+    if pos >= n or text[pos] != "{":
+        return found
+    pos += 1
+    depth_obj = 1
+    depth_arr = 0
+    expect_key = True
+    while pos < n:
+        ch = text[pos]
+        if ch in " \t\r\n":
+            pos += 1
+            continue
+        if ch == '"':
+            start = pos + 1
+            pos += 1
+            while pos < n:
+                c = text[pos]
+                if c == "\\":
+                    pos += 2
+                    continue
+                if c == '"':
+                    break
+                pos += 1
+            if pos >= n:
+                break
+            sval = text[start:pos]
+            pos += 1
+            if depth_obj == 1 and depth_arr == 0 and expect_key:
+                expect_key = False
+                kpos = pos
+                while kpos < n and text[kpos] in " \t\r\n":
+                    kpos += 1
+                if kpos < n and text[kpos] == ":":
+                    vpos = kpos + 1
+                    while vpos < n and text[vpos] in " \t\r\n":
+                        vpos += 1
+                    if vpos < n and text[vpos] == '"':
+                        vstart = vpos + 1
+                        vpos += 1
+                        while vpos < n:
+                            vc = text[vpos]
+                            if vc == "\\":
+                                vpos += 2
+                                continue
+                            if vc == '"':
+                                break
+                            vpos += 1
+                        if vpos < n:
+                            if sval in wanted and sval not in found:
+                                found[sval] = text[vstart:vpos]
+                            pos = vpos + 1
+                            if len(found) == len(wanted):
+                                return found
+                            continue
+                    pos = vpos
+                    continue
+            continue
+        if ch == "{":
+            depth_obj += 1
+            expect_key = False
+        elif ch == "}":
+            depth_obj -= 1
+            if depth_obj <= 0:
+                break
+        elif ch == "[":
+            depth_arr += 1
+            expect_key = False
+        elif ch == "]" and depth_arr > 0:
+            depth_arr -= 1
+        elif ch == "," and depth_obj == 1 and depth_arr == 0:
+            expect_key = True
+        pos += 1
+    return found
+
+
+def _geojsonl_scan_tail_depth1_strings(tail: str, wanted: frozenset[str]) -> dict[str, str]:
+    """Read top-level string fields from the trailing suffix of a large JSON object in O(N)."""
+    end = len(tail) - 1
+    while end >= 0 and tail[end] in " \t\r\n":
+        end -= 1
+    if end < 0 or tail[end] != "}":
+        return {}
+    pos = end - 1
+    depth = 0
+    in_str = False
+    last_comma = -1
+    root_open = -1
+    while pos >= 0:
+        ch = tail[pos]
+        if in_str:
+            if ch == '"':
+                bs = 0
+                j = pos - 1
+                while j >= 0 and tail[j] == "\\":
+                    bs += 1
+                    j -= 1
+                if bs % 2 == 0:
+                    in_str = False
+            pos -= 1
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "}]":
+            depth += 1
+        elif ch in "{[":
+            if depth == 0:
+                if ch == "{":
+                    root_open = pos
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            last_comma = pos
+        pos -= 1
+    if root_open != -1 and not in_str and depth == 0:
+        frag = tail[root_open : end + 1]
+    elif last_comma != -1:
+        frag = "{" + tail[last_comma + 1 : end + 1]
+    else:
+        return {}
+    return _geojsonl_scan_depth1_strings(frag, wanted)
+
+
 def _geojsonl_parse_feature(st: str) -> tuple[str, str] | None:
     if not st.startswith("{"):
         return None
@@ -218,33 +346,28 @@ def _geojsonl_parse_feature(st: str) -> tuple[str, str] | None:
                     return ftype, _geojsonl_safe_utf8(f"{ftype} id={id_str}{geom_part}")
             return ftype, _geojsonl_safe_utf8(f"{ftype}{geom_part}" if gtype else st[:110])
     probe = st[:8192]
-    first_t = ""
-    preferred_t = ""
-    for tm in _GEOJSONL_TYPE_FB_RX.finditer(probe):
-        t = tm.group(1)
-        if not first_t:
-            first_t = t
-        if t == "FeatureCollection":
-            preferred_t = t
-            break
-        if t == "Feature" and not preferred_t:
-            preferred_t = t
-    if not preferred_t and len(st) > 8192:
-        for tm in _GEOJSONL_TYPE_FB_RX.finditer(st[-4096:]):
-            t = tm.group(1)
-            if t == "FeatureCollection":
-                preferred_t = t
-                break
-            if t == "Feature" and not preferred_t:
-                preferred_t = t
-    ftype = preferred_t or first_t
-    if not ftype:
-        return None
+    top_fields = _geojsonl_scan_depth1_strings(probe, frozenset({"type", "id", "name"}))
+    if "type" not in top_fields and len(st) > 8192:
+        tail_fields = _geojsonl_scan_tail_depth1_strings(st[-4096:], frozenset({"type", "id", "name"}))
+        for k, v in tail_fields.items():
+            top_fields.setdefault(k, v)
+    ftype = top_fields.get("type", "")
+    if ftype:
+        if ftype not in _GEOJSONL_TYPES:
+            return None
+    else:
+        tm = _GEOJSONL_TYPE_FB_RX.search(probe)
+        if not tm:
+            return None
+        ftype = tm.group(1)
     geom_m = _GEOJSONL_GEOM_RX.search(probe)
     geom_part = f" ({geom_m.group(1)})" if geom_m else ""
     nm_m = _GEOJSONL_NAME_RX.search(probe)
     if nm_m and nm_m.group(1).strip():
         label = " ".join(_geojsonl_safe_utf8(nm_m.group(1)).strip().split())[:48]
+        return ftype, _geojsonl_safe_utf8(f'{ftype} "{label}"{geom_part}')
+    if top_fields.get("id", "").strip():
+        label = " ".join(_geojsonl_safe_utf8(top_fields["id"]).strip().split())[:48]
         return ftype, _geojsonl_safe_utf8(f'{ftype} "{label}"{geom_part}')
     id_m = _GEOJSONL_ID_RX.search(probe)
     if id_m:

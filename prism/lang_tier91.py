@@ -158,43 +158,68 @@ def _geo_reserve_id(base: str, used_ids: set[str]) -> str:
     return cand
 
 
-def _geo_strip_xml_comments_cdata(line: str, in_comment: bool, in_cdata: bool) -> Tuple[str, bool, bool]:
+def _geo_strip_xml_comments_cdata(
+    line: str,
+    in_comment: bool,
+    in_cdata: bool,
+    in_pi: bool = False,
+) -> Tuple[str, bool, bool, bool]:
     out: List[str] = []
     pos = 0
     n = len(line)
     nxt_c = -2
     nxt_d = -2
+    nxt_p = -2
     while pos < n:
         if in_comment:
             end = line.find("-->", pos)
             if end == -1:
-                return "".join(out), True, False
+                return "".join(out), True, False, False
             pos = end + 3
             in_comment = False
             continue
         if in_cdata:
             end = line.find("]]>", pos)
             if end == -1:
-                return "".join(out), False, True
+                return "".join(out), False, True, False
             pos = end + 3
             in_cdata = False
+            continue
+        if in_pi:
+            end = line.find("?>", pos)
+            if end == -1:
+                return "".join(out), False, False, True
+            pos = end + 2
+            in_pi = False
             continue
         if nxt_c != -1 and nxt_c < pos:
             nxt_c = line.find("<!--", pos)
         if nxt_d != -1 and nxt_d < pos:
             nxt_d = line.find("<![CDATA[", pos)
-        if nxt_c == -1 and nxt_d == -1:
+        if nxt_p != -1 and nxt_p < pos:
+            nxt_p = line.find("<?", pos)
+        best = -1
+        kind = 0
+        if nxt_c != -1:
+            best, kind = nxt_c, 1
+        if nxt_d != -1 and (best == -1 or nxt_d < best):
+            best, kind = nxt_d, 2
+        if nxt_p != -1 and (best == -1 or nxt_p < best):
+            best, kind = nxt_p, 3
+        if best == -1:
             out.append(line[pos:])
             break
-        if nxt_c != -1 and (nxt_d == -1 or nxt_c < nxt_d):
-            out.append(line[pos:nxt_c])
-            pos = nxt_c + 4
+        out.append(line[pos:best])
+        if kind == 1:
+            pos = best + 4
             in_comment = True
-        else:
-            out.append(line[pos:nxt_d])
-            pos = nxt_d + 9
+        elif kind == 2:
+            pos = best + 9
             in_cdata = True
-    return "".join(out), in_comment, in_cdata
+        else:
+            pos = best + 2
+            in_pi = True
+    return "".join(out), in_comment, in_cdata, in_pi
 
 
 def _geo_emit_chunks(
@@ -239,6 +264,134 @@ def _geo_emit_chunks(
             part += 1
         cur = end + 1
     return out
+
+
+def _geo_scan_depth1_strings(text: str, wanted: frozenset[str]) -> dict[str, str]:
+    """Read top-level (brace depth 1) string fields from a JSON object prefix in O(N)."""
+    found: dict[str, str] = {}
+    n = len(text)
+    pos = 0
+    while pos < n and text[pos] in " \t\r\n":
+        pos += 1
+    if pos >= n or text[pos] != "{":
+        return found
+    pos += 1
+    depth_obj = 1
+    depth_arr = 0
+    expect_key = True
+    while pos < n:
+        ch = text[pos]
+        if ch in " \t\r\n":
+            pos += 1
+            continue
+        if ch == '"':
+            start = pos + 1
+            pos += 1
+            while pos < n:
+                c = text[pos]
+                if c == "\\":
+                    pos += 2
+                    continue
+                if c == '"':
+                    break
+                pos += 1
+            if pos >= n:
+                break
+            sval = text[start:pos]
+            pos += 1
+            if depth_obj == 1 and depth_arr == 0 and expect_key:
+                expect_key = False
+                kpos = pos
+                while kpos < n and text[kpos] in " \t\r\n":
+                    kpos += 1
+                if kpos < n and text[kpos] == ":":
+                    vpos = kpos + 1
+                    while vpos < n and text[vpos] in " \t\r\n":
+                        vpos += 1
+                    if vpos < n and text[vpos] == '"':
+                        vstart = vpos + 1
+                        vpos += 1
+                        while vpos < n:
+                            vc = text[vpos]
+                            if vc == "\\":
+                                vpos += 2
+                                continue
+                            if vc == '"':
+                                break
+                            vpos += 1
+                        if vpos < n:
+                            if sval in wanted and sval not in found:
+                                found[sval] = text[vstart:vpos]
+                            pos = vpos + 1
+                            if len(found) == len(wanted):
+                                return found
+                            continue
+                    pos = vpos
+                    continue
+            continue
+        if ch == "{":
+            depth_obj += 1
+            expect_key = False
+        elif ch == "}":
+            depth_obj -= 1
+            if depth_obj <= 0:
+                break
+        elif ch == "[":
+            depth_arr += 1
+            expect_key = False
+        elif ch == "]" and depth_arr > 0:
+            depth_arr -= 1
+        elif ch == "," and depth_obj == 1 and depth_arr == 0:
+            expect_key = True
+        pos += 1
+    return found
+
+
+def _geo_scan_tail_depth1_strings(tail: str, wanted: frozenset[str]) -> dict[str, str]:
+    """Read top-level string fields from the trailing suffix of a large JSON object in O(N)."""
+    end = len(tail) - 1
+    while end >= 0 and tail[end] in " \t\r\n":
+        end -= 1
+    if end < 0 or tail[end] != "}":
+        return {}
+    pos = end - 1
+    depth = 0
+    in_str = False
+    last_comma = -1
+    root_open = -1
+    while pos >= 0:
+        ch = tail[pos]
+        if in_str:
+            if ch == '"':
+                bs = 0
+                j = pos - 1
+                while j >= 0 and tail[j] == "\\":
+                    bs += 1
+                    j -= 1
+                if bs % 2 == 0:
+                    in_str = False
+            pos -= 1
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "}]":
+            depth += 1
+        elif ch in "{[":
+            if depth == 0:
+                if ch == "{":
+                    root_open = pos
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            last_comma = pos
+        pos -= 1
+    if root_open != -1 and not in_str and depth == 0:
+        frag = tail[root_open : end + 1]
+    elif last_comma != -1:
+        frag = "{" + tail[last_comma + 1 : end + 1]
+    else:
+        return {}
+    return _geo_scan_depth1_strings(frag, wanted)
 
 
 def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str] | None:
@@ -287,6 +440,12 @@ def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str]
     head_bytes = head_str.encode("utf-8", "replace")
     truncated = (len(source) > _GEO_SCAN_BYTES) or (len(head_bytes) > _GEO_SCAN_BYTES)
     head = head_bytes[:_GEO_SCAN_BYTES].decode("utf-8", errors="ignore")
+    top_fields = _geo_scan_depth1_strings(head[:16_384], frozenset({"type", "name"}))
+    tail_probe = source[-4096:] if truncated else ""
+    if ("type" not in top_fields or "name" not in top_fields) and tail_probe:
+        tail_fields = _geo_scan_tail_depth1_strings(tail_probe, frozenset({"type", "name"}))
+        for k, v in tail_fields.items():
+            top_fields.setdefault(k, v)
     counts: dict[str, int] = {}
     first_type = ""
     for m in _GEO_INLINE_TYPE_RE.finditer(head):
@@ -294,18 +453,20 @@ def _geo_json_summary_anchor(source: str, ext: str) -> Tuple[int, str, str, str]
         if not first_type:
             first_type = t
         counts[t] = counts.get(t, 0) + 1
-    if not first_type:
+    top_type = top_fields.get("type", "")
+    if top_type:
+        if top_type not in _GEO_JSON_ROOT_TYPES:
+            return None
+        root_type = top_type
+    elif first_type:
+        root_type = first_type
+    else:
         return None
-    tail_probe = source[-4096:] if truncated else ""
-    root_m = _GEO_ROOT_TYPE_RE.search(head[:4096]) or (_GEO_ROOT_TYPE_RE.search(tail_probe) if tail_probe else None)
-    root_type = root_m.group(1) if root_m else first_type
     meta_head = head[:4096]
-    cut_positions = [p for k in ('"features"', '"objects"', '"crs"') if (p := meta_head.find(k)) != -1]
-    pre_body = meta_head[: min(cut_positions)] if cut_positions else meta_head
-    name_m = _GEO_NAME_RE.search(pre_body)
     meta_bits = []
-    if name_m and name_m.group(1).strip():
-        meta_bits.append(f'name="{" ".join(_geo_safe_utf8(name_m.group(1)).strip().split())[:36]}"')
+    top_name = top_fields.get("name", "")
+    if top_name.strip():
+        meta_bits.append(f'name="{" ".join(_geo_safe_utf8(top_name).strip().split())[:36]}"')
     for mk_key in ("bbox", "features", "objects"):
         if f'"{mk_key}"' in meta_head:
             meta_bits.append(mk_key)
@@ -367,8 +528,9 @@ def extract_kml_gpx_geojson_skeleton(source: str, path: str, *, band: str | None
     else:
         in_comment = False
         in_cdata = False
+        in_pi = False
         for idx, ln in enumerate(lines):
-            eff, in_comment, in_cdata = _geo_strip_xml_comments_cdata(ln, in_comment, in_cdata)
+            eff, in_comment, in_cdata, in_pi = _geo_strip_xml_comments_cdata(ln, in_comment, in_cdata, in_pi)
             if not eff.strip():
                 continue
             if (len(eff) - len(eff.lstrip())) <= 10:

@@ -249,23 +249,13 @@ def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None 
             if m and len(anchors) < 120:
                 anchors.append((idx + 1, "const", f"squid:{m.group(1)}:{m.group(2)[:20]}", ln.strip()))
     elif ext in (".zone", ".rpz"):
-        if n_lines <= _DNS_SEQ_SCAN_LIMIT:
-            scan_indices = range(n_lines)
-        else:
-            pre_end = min(n_lines, _DNS_PREAMBLE_LINES)
-            tail_budget = _DNS_SEQ_SCAN_LIMIT - pre_end
-            tail_span = n_lines - pre_end
-            scan_indices = list(range(pre_end)) + [
-                pre_end + round(i * (tail_span - 1) / max(1, tail_budget - 1))
-                for i in range(tail_budget)
-            ]
         pinned_soa: List[int] = []
         pinned_org_ttl: List[int] = []
         pinned_extra: List[int] = []
         transitions: List[int] = []
+        first_by_rr: dict[str, int] = {}
         last_rr = ""
-        for idx in scan_indices:
-            ln = lines[idx]
+        for idx, ln in enumerate(lines):
             if not ln:
                 continue
             ch0 = ln[0]
@@ -288,6 +278,7 @@ def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None 
                     last_rr = rr
                 elif rr != last_rr:
                     transitions.append(idx)
+                    first_by_rr.setdefault(rr, idx)
                     last_rr = rr
         total_pinned = len(pinned_soa) + len(pinned_org_ttl) + len(pinned_extra)
         if total_pinned + len(transitions) <= _DNS_ANCHOR_CAP:
@@ -298,10 +289,21 @@ def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None 
             rem_pinned = max(0, pinned_budget - len(soa_kept))
             org_kept = _dns_stride_indices(pinned_org_ttl, min(len(pinned_org_ttl), rem_pinned))
             extra_kept = _dns_stride_indices(pinned_extra, max(0, rem_pinned - len(org_kept)))
-            trans_kept = _dns_stride_indices(
-                transitions,
-                max(0, _DNS_ANCHOR_CAP - len(soa_kept) - len(org_kept) - len(extra_kept)),
-            )
+            trans_budget = max(0, _DNS_ANCHOR_CAP - len(soa_kept) - len(org_kept) - len(extra_kept))
+            if len(transitions) <= trans_budget:
+                trans_kept = transitions
+            elif trans_budget == 0:
+                trans_kept = []
+            else:
+                must_list: List[int] = []
+                must_set: set[int] = set()
+                for cand_i in [transitions[0], transitions[-1], *sorted(first_by_rr.values())]:
+                    if cand_i not in must_set and len(must_list) < trans_budget:
+                        must_set.add(cand_i)
+                        must_list.append(cand_i)
+                rem_pool = [t for t in transitions if t not in must_set]
+                fill_kept = _dns_stride_indices(rem_pool, max(0, trans_budget - len(must_list)))
+                trans_kept = sorted(must_list + fill_kept)
             chosen_indices = sorted(soa_kept + org_kept + extra_kept + trans_kept)
         for idx in chosen_indices:
             built = _dns_build_anchor(idx, lines[idx])
