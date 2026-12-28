@@ -1736,7 +1736,7 @@ def mid_side_encode(
                     }
                 )
                 pos_s = end_p
-            else:
+            elif ln_s.strip() != "(identical to Mid — zero unique Side delta)":
                 ms_spans.append(
                     {
                         "channel": "side",
@@ -1748,6 +1748,8 @@ def mid_side_encode(
                     }
                 )
                 pos_s += 1
+            else:
+                pos_s += 1
         ms_cur += len(sec_lns)
 
     def _clip_body_to_budget(hdr: str, b_txt: str, ftr_est_tok: int, budget_tok: int) -> tuple[str, bool, bool, int, bool]:
@@ -1758,17 +1760,21 @@ def mid_side_encode(
         if estimate_tokens(b_txt) <= avail_body_tok:
             return b_txt, False, False, len(split_source_lines(b_txt)), False
         max_chars = max(32, avail_body_tok * 4 - 28)
+        orig_ms_lns = split_source_lines(b_txt)
         lines_kept: list[str] = []
         used_c = 0
-        for ln in split_source_lines(b_txt):
-            ln_c = len(ln) + 1
+        for ln in orig_ms_lns:
+            ln_c = len(ln) + (1 if lines_kept else 0)
             if used_c + ln_c > max_chars:
                 break
             lines_kept.append(ln)
             used_c += ln_c
         if not lines_kept:
             part = b_txt[:max_chars].rstrip()
-            return part + "\n... [clipped to budget]", True, False, (1 if part else 0), True
+            mid_c = bool(orig_ms_lns and part != orig_ms_lns[0].rstrip())
+            return part + "\n... [clipped to budget]", True, False, (1 if part else 0), mid_c
+        if len(lines_kept) == len(orig_ms_lns):
+            return b_txt, False, False, len(lines_kept), False
         return "\n".join(lines_kept) + "\n... [clipped to budget]", True, False, len(lines_kept), False
 
     body = f"{mid_body}\n\n{side_body}"
@@ -2335,18 +2341,28 @@ def vocoder_cross_synth(
     avail_voc_body = budget_tokens - estimate_tokens(header) - 44
     if avail_voc_body > 0 and estimate_tokens(body_txt) > avail_voc_body:
         max_c = max(32, avail_voc_body * 4 - 28)
+        orig_lns_v = split_source_lines(body_txt)
         kept_lns: list[str] = []
         used_c = 0
-        for ln in split_source_lines(body_txt):
-            if used_c + len(ln) + 1 > max_c:
+        for ln in orig_lns_v:
+            need = len(ln) + (1 if kept_lns else 0)
+            if used_c + need > max_c:
                 break
             kept_lns.append(ln)
-            used_c += len(ln) + 1
-        kept_cnt = len(kept_lns) if kept_lns else (1 if body_txt[:max_c].rstrip() else 0)
-        voc_mid_clipped = not kept_lns
-        body_txt = ("\n".join(kept_lns) if kept_lns else body_txt[:max_c].rstrip()) + "\n... [clipped to budget]"
-        truncated = True
-        if blocks:
+            used_c += need
+        if kept_lns:
+            kept_cnt = len(kept_lns)
+            voc_mid_clipped = False
+            if len(kept_lns) < len(orig_lns_v):
+                body_txt = "\n".join(kept_lns) + "\n... [clipped to budget]"
+                truncated = True
+        else:
+            part_v = body_txt[:max_c].rstrip()
+            kept_cnt = 1 if part_v else 0
+            voc_mid_clipped = bool(orig_lns_v and part_v != orig_lns_v[0].rstrip())
+            body_txt = part_v + "\n... [clipped to budget]"
+            truncated = True
+        if blocks and (len(kept_lns) < len(orig_lns_v)):
             kept_pkt_lns = hdr_ln_cnt + kept_cnt
             surv_spans = [
                 sp
@@ -3210,23 +3226,36 @@ def ambisonic_bformat_encode(
     _add_amb_section("Z", "## Z · Vertical Abstraction Lobe (Contracts / Tests / FFI Seams)", z_blocks, "\n")
 
     body_txt = "\n\n".join(sections) if sections else "(No Ambisonic B-format symbols extracted.)"
-    amb_placeholder_only = False
+    amb_placeholder_only = bool(all_evs and not amb_spans)
     avail_amb_body = budget_tokens - estimate_tokens(header) - 39
     if avail_amb_body > 0 and estimate_tokens(body_txt) > avail_amb_body:
         max_c = max(32, avail_amb_body * 4 - 22)
+        orig_amb_lns = split_source_lines(body_txt)
         kept_lns = []
         used_c = 0
-        for ln in split_source_lines(body_txt):
+        for ln in orig_amb_lns:
             ln_b = len(ln.encode("utf-8")) + (1 if kept_lns else 0)
             if used_c + ln_b > max_c:
                 break
             kept_lns.append(ln)
             used_c += ln_b
-        amb_mid_clipped = not kept_lns
-        kept_cnt_a = len(kept_lns) if kept_lns else (1 if body_txt[:max_c].rstrip() else 0)
-        body_txt = ("\n".join(kept_lns) if kept_lns else body_txt[:max_c].rstrip()) + "\n... [clipped to budget]"
-        truncated = True
-        if amb_spans:
+        if kept_lns and len(kept_lns) == len(orig_amb_lns):
+            amb_did_clip = False
+            amb_mid_clipped = False
+            kept_cnt_a = len(kept_lns)
+        else:
+            amb_did_clip = True
+            amb_mid_clipped = not kept_lns
+            if kept_lns:
+                kept_cnt_a = len(kept_lns)
+                body_txt = "\n".join(kept_lns) + "\n... [clipped to budget]"
+            else:
+                part_a = body_txt[:max_c].rstrip()
+                kept_cnt_a = 1 if part_a else 0
+                amb_mid_clipped = bool(orig_amb_lns and part_a != orig_amb_lns[0].rstrip())
+                body_txt = part_a + "\n... [clipped to budget]"
+            truncated = True
+        if amb_did_clip and amb_spans:
             kept_pkt_lns = hdr_amb_cnt + kept_cnt_a
             surv_amb = [
                 sp

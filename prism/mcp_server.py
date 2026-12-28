@@ -3709,7 +3709,7 @@ class PrismMCPServer:
         else:
             rendered = rendered_skel
         skel_tokens = estimate_tokens(rendered)
-        pt_has_surviving_body = bool(pt_text)
+        pt_has_surviving_body = any(sources_by_canonical[lbl].strip() for lbl in passthrough_files)
         if skel_tokens > max_tokens:
             orig_skel_tokens = skel_tokens
             truncated = True
@@ -6102,8 +6102,23 @@ class PrismMCPServer:
                     if _ce is not None and _ce.mode == "full":
                         if not was_hard_clipped:
                             if blind_mode:
+                                from prism.blind_prime import _symbol_leaf_name, alpha_normalize_source
+
+                                _raw_ev_lns = _slines[max(0, _ev.start_line - 1) : min(len(_slines), _ev.end_line)]
+                                _leaf_b = _symbol_leaf_name(_ev.event_id)
+                                _norm_b = alpha_normalize_source(
+                                    "\n".join(_raw_ev_lns), path=_ev.path, defined_names=(_leaf_b,)
+                                )
+                                _bl_lns = split_source_lines(_norm_b.blind_source) if _norm_b.blind_source else ()
+                                _bl_map = _map_blind_lines_to_raw(
+                                    _raw_ev_lns, _bl_lns, path=_ev.path, leaf=_leaf_b, fn_idx=0
+                                )
+                                _bl_by_ln = {oln: bln for bln, oln in zip(_bl_lns, _bl_map) if oln > 0}
                                 for _b in _brakes:
-                                    if _b["text"].lstrip().startswith(("#", "//", "/*", "*")):
+                                    _bl_txt = _bl_by_ln.get(_b["line"], "")
+                                    if _bl_txt.strip() and bool(extract_stop_brakes(_bl_txt, mode="code")):
+                                        _sb_surv += 1
+                                    else:
                                         _sb_dropped.append(
                                             {
                                                 "event_id": _ev.event_id,
@@ -6111,8 +6126,6 @@ class PrismMCPServer:
                                                 "text": _b["text"][:100],
                                             }
                                         )
-                                    else:
-                                        _sb_surv += 1
                             else:
                                 _sb_surv += len(_brakes)
                         else:
@@ -6121,7 +6134,10 @@ class PrismMCPServer:
                                 _ln_info = _ev_surv_body.get(_b["line"])
                                 if _ln_info is not None:
                                     _ln_txt, _mid_c = _ln_info
-                                    if _ln_txt.strip() and (not _mid_c or bool(extract_stop_brakes(_ln_txt, mode="code"))):
+                                    if _ln_txt.strip() and (
+                                        (not blind_mode and not _mid_c)
+                                        or bool(extract_stop_brakes(_ln_txt, mode="code"))
+                                    ):
                                         _sb_surv += 1
                                         continue
                                 _sb_dropped.append(

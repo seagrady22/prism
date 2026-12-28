@@ -1431,3 +1431,85 @@ def test_r6_m5_m6_m7_alt_mode_block_spans_vocoder_stubs_and_blind_empty_grain(tm
         "paths": ["first.py"], "task": "needle", "mode": "granular", "budget_tokens": 5000, "blind": True,
     })
     assert r_solo["ok"] is True and r_solo["grains_included"] == 0 and r_solo["files_hit"] == []
+
+
+# ---------------------------------------------------------------------------
+# 11. Round-7 Regressions (M1..M6 Edge Cases)
+# ---------------------------------------------------------------------------
+
+def test_r7_m1_m2_audit_code_prose_consumption_and_blind_inline_doc_brakes(tmp_path: Path):
+    from prism.bio_primitives import audit_stop_brake_survival
+
+    # M1a: hex fuzzy duplicates consume compressed lines once
+    r1a = audit_stop_brake_survival("assert x in (0x10, 0x20)\n" * 5, "assert x in (0x10,0x20)\n", mode="code")
+    assert r1a["raw_brakes"] == 5 and r1a["survived_brakes"] == 1 and r1a["watchdog_alert"] is True
+    # M1b: exact full-line priority prevents `assert x == 1` eating `assert x == 10`
+    r1b = audit_stop_brake_survival("assert x == 1\nassert x == 10\n", "assert x == 10\nassert x == 1\n", mode="code")
+    assert r1b["raw_brakes"] == 2 and r1b["survived_brakes"] == 2 and r1b["watchdog_alert"] is False
+    # M1c: wrapped prose exact consumption & no cross-sentence false duplicate credit
+    r1c1 = audit_stop_brake_survival(
+        "Never skip tests.\n" * 2,
+        "Never deploy.\nSkip logging.\nTests passed.\nNever skip\ntests.",
+        mode="prose",
+    )
+    assert r1c1["raw_brakes"] == 2 and r1c1["survived_brakes"] == 1 and r1c1["watchdog_alert"] is True
+    r1c2 = audit_stop_brake_survival("Never skip tests.\n", "Never skip\n    tests.", mode="prose")
+    assert r1c2["raw_brakes"] == 1 and r1c2["survived_brakes"] == 1 and r1c2["watchdog_alert"] is False
+
+    # M2: blind inline comments & docstring invariants report 0/2 (clipped & unclipped); real code guards survive 1/1
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    (tmp_path / "m2_in.py").write_text(
+        'def needle(x):\n    """invariant: never skip"""\n    x += 1  # invariant: never skip\n'
+        + "    x += 2\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    for budget in (128, 600):
+        r2 = srv.tool_prism_packet({
+            "paths": ["m2_in.py"], "task": "needle", "sidechain_key_ids": ["m2_in.py::needle"],
+            "budget_tokens": budget, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r2["ok"] is True
+        assert r2["stop_brake_gate"]["raw_brakes"] == 2 and r2["stop_brake_gate"]["survived_brakes"] == 0
+    (tmp_path / "m2_ok.py").write_text(
+        "def guard(x):\n    if x == 0: return 0\n" + "    x += 1\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    for budget in (128, 600):
+        r2o = srv.tool_prism_packet({
+            "paths": ["m2_ok.py"], "task": "guard", "sidechain_key_ids": ["m2_ok.py::guard"],
+            "budget_tokens": budget, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r2o["stop_brake_gate"]["raw_brakes"] == 1 and r2o["stop_brake_gate"]["survived_brakes"] == 1
+
+
+def test_r7_m3_m5_m6_empty_passthrough_placeholders_and_exact_vocoder_boundary(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    # M3: empty passthrough file in mixed skeleton does NOT mask zero surviving skeleton events
+    deep_p = ("abc/" * 120) + "a.py"
+    (tmp_path / deep_p).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / deep_p).write_text("def alpha():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "empty.py").write_text("", encoding="utf-8")
+    r3 = srv.tool_prism_skeleton({"paths": [deep_p, "empty.py"], "max_tokens": 150, "passthrough_below_tokens": 2})
+    assert r3["ok"] is False and r3["min_budget_tokens"] > 150
+
+    # M5a: mid_side zero-delta placeholder does NOT count as substantive surviving block
+    (tmp_path / "ms_empty.py").write_text("", encoding="utf-8")
+    (tmp_path / "ms_real.py").write_text("def needle():\n    return True\n", encoding="utf-8")
+    r5a = srv.tool_prism_skeleton({
+        "paths": ["ms_empty.py", "ms_real.py"], "task": "needle", "mode": "mid_side", "max_tokens": 102,
+    })
+    assert r5a["ok"] is False and r5a["min_budget_tokens"] > 102
+
+    # M5b: ambisonic empty-span placeholder when input had events refuses cleanly
+    (tmp_path / "amb_big.py").write_text(f"def needle{'x' * 135}(n):\n    return n\n", encoding="utf-8")
+    r5b = srv.tool_prism_skeleton({
+        "paths": ["amb_big.py"], "task": "needle", "mode": "ambisonic", "max_tokens": 94,
+    })
+    assert r5b["ok"] is False and r5b["min_budget_tokens"] > 94
+
+    # M6: exact-boundary complete vocoder stub (len == max_c) accepted cleanly without false mid-clip
+    (tmp_path / "abc.py").write_text("def needle(x='" + ("界" * 25) + ("a" * 133) + "'):\n    return x + 1\n", encoding="utf-8")
+    r6 = srv.tool_prism_packet({
+        "paths": ["abc.py"], "task": "needle", "mode": "vocoder", "budget_tokens": 128,
+    })
+    assert r6["ok"] is True and r6["excited_stub"] == 1 and r6["packet_tokens"] <= 128

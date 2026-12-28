@@ -179,58 +179,74 @@ def audit_stop_brake_survival(
             "dropped_lines": [],
         }
 
-    rem_lines = [
-        _STOP_NORM_WS_RX.sub(" ", ln).lower() for ln in split_source_lines(compressed_text) if ln.strip()
-    ]
-
-    def _consume_tokens(line_txt: str, toks: set[str]) -> str:
-        out_ln = line_txt
-        for tok in sorted(toks, key=len, reverse=True):
-            if tok and tok[0].isalnum():
-                out_ln = re.sub(rf"(?<!\w){re.escape(tok)}(?!\w)", " ", out_ln, count=1)
-            elif tok:
-                out_ln = out_ln.replace(tok, " ", 1)
-        return out_ln
+    n_br = len(raw_brakes)
+    matched = [False] * n_br
+    if resolved == "code":
+        comp_lines_raw = [ln for ln in split_source_lines(compressed_text) if ln.strip()]
+        comp_norm_lines = [_STOP_NORM_WS_RX.sub(" ", ln).strip().lower() for ln in comp_lines_raw]
+        comp_tok_lines = [_brake_signature_tokens(ln) for ln in comp_lines_raw]
+        used_idx: set[int] = set()
+        # Pass 1a: exact full-line matches (prevents `assert x == 1` eating `assert x == 10`)
+        for idx_b, br in enumerate(raw_brakes):
+            needle = br["norm"].lower()
+            for i, cnorm in enumerate(comp_norm_lines):
+                if i not in used_idx and cnorm == needle:
+                    used_idx.add(i)
+                    matched[idx_b] = True
+                    break
+        # Pass 1b: contained exact matches on remaining unconsumed lines (longest needle first)
+        for idx_b in sorted((k for k in range(n_br) if not matched[k]), key=lambda k: -len(raw_brakes[k]["norm"])):
+            needle = raw_brakes[idx_b]["norm"].lower()
+            for i, cnorm in enumerate(comp_norm_lines):
+                if i not in used_idx and needle in cnorm:
+                    used_idx.add(i)
+                    matched[idx_b] = True
+                    break
+        # Pass 2: fuzzy >=70% token match against remaining unconsumed lines (each line consumed once)
+        for idx_b in range(n_br):
+            if matched[idx_b]:
+                continue
+            sig = _brake_signature_tokens(raw_brakes[idx_b]["text"])
+            if len(sig) < 2:
+                continue
+            for i, cl_toks in enumerate(comp_tok_lines):
+                if i not in used_idx and len(sig & cl_toks) / len(sig) >= 0.70:
+                    used_idx.add(i)
+                    matched[idx_b] = True
+                    break
+    else:
+        # Prose mode: consume exact wrapped spans on whitespace-collapsed text (longest first),
+        # then fuzzy-match remaining unconsumed sentence/line clauses (each clause consumed once).
+        rem_flat = _STOP_NORM_WS_RX.sub(" ", compressed_text).strip().lower()
+        for idx_b in sorted(range(n_br), key=lambda k: -len(raw_brakes[k]["norm"])):
+            needle = raw_brakes[idx_b]["norm"].lower()
+            pos = rem_flat.find(needle)
+            if pos >= 0:
+                rem_flat = rem_flat[:pos] + " \x00 " + rem_flat[pos + len(needle) :]
+                matched[idx_b] = True
+        rem_clauses: list[set[str]] = []
+        for seg in rem_flat.split("\x00"):
+            for clause in re.split(r"(?<=[.!?;])\s+", seg.strip()):
+                c_s = clause.strip()
+                if c_s:
+                    rem_clauses.append(_brake_signature_tokens(c_s))
+        used_clauses: set[int] = set()
+        for idx_b in range(n_br):
+            if matched[idx_b]:
+                continue
+            sig = _brake_signature_tokens(raw_brakes[idx_b]["text"])
+            if len(sig) < 2:
+                continue
+            for c_i, cl_toks in enumerate(rem_clauses):
+                if c_i not in used_clauses and len(sig & cl_toks) / len(sig) >= 0.70:
+                    used_clauses.add(c_i)
+                    matched[idx_b] = True
+                    break
 
     survived: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
-    for br in raw_brakes:
-        needle = br["norm"].lower()
-        exact_hit = False
-        for i, rln in enumerate(rem_lines):
-            pos = rln.find(needle)
-            if pos >= 0:
-                rem_lines[i] = rln[:pos] + " \x00 " + rln[pos + len(needle) :]
-                exact_hit = True
-                break
-        if not exact_hit and len(rem_lines) > 1:
-            joined_rem = " ".join(rem_lines)
-            if needle in joined_rem:
-                # Cross-line wrapped prose match: consume matching signature tokens once across lines
-                need_toks = set(_brake_signature_tokens(br["text"]))
-                for i in range(len(rem_lines)):
-                    if not need_toks:
-                        break
-                    present = need_toks & _brake_signature_tokens(rem_lines[i])
-                    if present:
-                        rem_lines[i] = _consume_tokens(rem_lines[i], present)
-                        need_toks -= present
-                exact_hit = True
-        if exact_hit:
-            survived.append(br)
-            continue
-        # Fuzzy line-level match: >= 70% of signature tokens appear together on a surviving unconsumed line
-        sig = _brake_signature_tokens(br["text"])
-        hit = False
-        if len(sig) >= 2:
-            for i, rln in enumerate(rem_lines):
-                cl_toks = _brake_signature_tokens(rln)
-                overlap = sig & cl_toks
-                if len(overlap) / len(sig) >= 0.70:
-                    rem_lines[i] = _consume_tokens(rln, overlap)
-                    hit = True
-                    break
-        if hit:
+    for idx_b, br in enumerate(raw_brakes):
+        if matched[idx_b]:
             survived.append(br)
         else:
             dropped.append({"line": br["line"], "trigger": br["trigger"], "text": br["text"]})
