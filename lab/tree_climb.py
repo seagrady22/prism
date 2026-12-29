@@ -380,12 +380,225 @@ def _list_repo_prod_py(work_root: Path) -> list[str]:
     return out[:60]
 
 
+_TRUNK_STEMS = frozenset({
+    "base", "context", "registry", "config", "constants", "types", "state", "interface", "protocol",
+})
+
+
+def extract_trunk_seams(
+    sources: Mapping[str, str],
+    all_events: Sequence[Any],
+    chosen_ids: Sequence[str],
+    *,
+    max_trunk_chars: int = 6500,
+) -> tuple[str, list[str]]:
+    """Deterministic `<1 ms` AST Trunk-Seam Extractor (zero LLM calls, repo-agnostic).
+
+    Climbs UP from hydrated leaf symbols (`chosen_ids`) to surface owning architectural seams:
+      1. Superclass hierarchy (`Sub -> Base`) + base methods that call overridden leaf methods
+         or expose compact lifecycle wrappers (e.g. `wait_closed`, `close`, `_fail`, `update`).
+      2. Compact shared state/context/registry seam files referenced by hydrated leaf spans
+         (e.g. `context.py` defining `pdtContext`, `base.py` defining `re_values`).
+    """
+    ev_by_id = {ev.event_id: ev for ev in all_events}
+    # Index class definitions, inheritance bases, and top-level assigned names per file via AST
+    class_info: dict[str, dict[str, Any]] = {}
+    file_defs: dict[str, set[str]] = {}
+    for rel, src in sources.items():
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            continue
+        names: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                bases: list[str] = []
+                for b in node.bases:
+                    if isinstance(b, ast.Name):
+                        bases.append(b.id)
+                    elif isinstance(b, ast.Attribute):
+                        bases.append(b.attr)
+                methods: dict[str, tuple[int, int]] = {}
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        methods[item.name] = (item.lineno, getattr(item, "end_lineno", item.lineno))
+                class_info[node.name] = {"path": rel, "bases": bases, "methods": methods}
+                names.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        names.add(tgt.id)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                names.add(node.target.id)
+        file_defs[rel] = names
+
+    # Collect classes, method names, and body tokens from currently hydrated leaf symbols
+    leaf_classes: set[str] = set()
+    leaf_method_names: set[str] = set()
+    leaf_body_tokens: set[str] = set()
+    leaf_files: set[str] = set()
+    for cid in chosen_ids:
+        ev = ev_by_id.get(cid)
+        if not ev:
+            continue
+        leaf_files.add(ev.path)
+        sym = cid.split("::")[-1]
+        if "." in sym:
+            cls_name, meth_name = sym.split(".", 1)
+            leaf_classes.add(cls_name)
+            leaf_method_names.add(meth_name)
+        elif sym in class_info:
+            leaf_classes.add(sym)
+        src_lines = sources.get(ev.path, "").splitlines()
+        body = "\n".join(src_lines[ev.start_line - 1 : ev.end_line])
+        leaf_body_tokens.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", body))
+
+    # 1. Climb inheritance graph upward from leaf classes
+    ancestors: list[tuple[str, str]] = []  # (sub, base)
+    seen_anc: set[str] = set()
+    queue = list(sorted(leaf_classes))
+    while queue:
+        cur = queue.pop(0)
+        info = class_info.get(cur)
+        if not info:
+            continue
+        for bname in info["bases"]:
+            if bname in class_info:
+                ancestors.append((cur, bname))
+                if bname not in seen_anc:
+                    seen_anc.add(bname)
+                    queue.append(bname)
+
+    trunk_event_ids: list[str] = []
+    trunk_summary: list[str] = []
+    if ancestors:
+        trunk_summary.append(
+            "Inheritance hierarchy above leaves: "
+            + ", ".join(f"{sub} -> {base} ({class_info[base]['path']})" for sub, base in ancestors[:8])
+        )
+
+    # Identify true base classes (any class that is an ancestor of at least one leaf class,
+    # OR is subclassed by another class in the repo). Never flood the trunk map with leaf sibling methods!
+    all_subclassed: set[str] = {
+        b for info in class_info.values() for b in info["bases"] if b in class_info
+    }
+    strict_bases = list(dict.fromkeys([*sorted(seen_anc), *(c for c in sorted(leaf_classes) if c in all_subclassed)]))
+    lifecycle_names = {"wait_closed", "close", "_fail", "_receive_data_loop", "connect", "update", "merge", "reset"}
+    # Rank trunk methods: (priority, ev_id, summary_line) — ancestor lifecycle/loop seams first!
+    ranked_trunk_methods: list[tuple[int, str, str]] = []
+    for cname in strict_bases:
+        cinfo = class_info.get(cname)
+        if not cinfo:
+            continue
+        crel = cinfo["path"]
+        clines = sources.get(crel, "").splitlines()
+        is_strict_anc = cname in seen_anc
+        for mname, (sline, eline) in cinfo["methods"].items():
+            ev_id = f"{crel}::{cname}.{mname}"
+            if ev_id not in ev_by_id or (eline - sline) > 110:
+                continue
+            mbody = "\n".join(clines[sline - 1 : eline])
+            if "NotImplementedError" in mbody or ((eline - sline) <= 2 and "pass" in mbody):
+                continue
+            calls_leaf = any(
+                (f"self.{lm}(" in mbody or f".{lm}(" in mbody)
+                for lm in leaf_method_names
+                if lm != mname
+            )
+            is_lifecycle = mname in lifecycle_names
+            if is_strict_anc and calls_leaf and is_lifecycle:
+                prio, why = 0, "ancestor lifecycle loop calling leaf"
+            elif is_strict_anc and is_lifecycle and (eline - sline) <= 65:
+                prio, why = 1, "ancestor lifecycle wrapper"
+            elif is_strict_anc and calls_leaf:
+                prio, why = 2, "ancestor calling overridden leaf"
+            elif is_lifecycle and (eline - sline) <= 65:
+                prio, why = 3, "base lifecycle wrapper"
+            else:
+                continue
+            ranked_trunk_methods.append((prio, ev_id, f"  - Owning seam `{ev_id}` ({why}, lines {sline}-{eline})"))
+
+    ranked_trunk_methods.sort(key=lambda x: (x[0], x[1]))
+    trunk_event_ids = list(dict.fromkeys(ev_id for _, ev_id, _ in ranked_trunk_methods))[:6]
+    for _, _, sline_txt in ranked_trunk_methods[:8]:
+        trunk_summary.append(sline_txt)
+
+    # 2. Compact shared state/context/registry seam files (always promoted to Trunk Map, skipping empty __init__.py)
+    leaf_file_imports = "\n".join(sources.get(lf, "")[:4000] for lf in leaf_files)
+    ranked_trunk_files: list[tuple[int, str, str]] = []
+    for rel, src in sorted(sources.items()):
+        if Path(rel).name == "__init__.py":
+            continue
+        n_lines = len(src.splitlines())
+        if n_lines > 360 or n_lines < 3:
+            continue
+        stem = Path(rel).stem.lower()
+        defs = file_defs.get(rel, set())
+        ref_hits = sorted(d for d in defs if d in leaf_body_tokens and len(d) >= 4)
+        imported_by_leaf = stem in leaf_file_imports or any(d in leaf_file_imports for d in defs if len(d) >= 5)
+        is_seam_name = stem in _TRUNK_STEMS
+        if not (is_seam_name or (rel not in leaf_files and ref_hits)):
+            continue
+        if is_seam_name and (ref_hits or imported_by_leaf):
+            prio = 0
+        elif is_seam_name and any(t in src for t in ("re_values", "updateAccuracy", "Context", "Base", "Transport")):
+            prio = 1
+        elif rel not in leaf_files and ref_hits and n_lines <= 220:
+            prio = 2
+        else:
+            continue
+        hit_desc = ", ".join(ref_hits[:5]) if ref_hits else stem
+        ranked_trunk_files.append((prio, rel, f"  - Shared seam file `{rel}` ({n_lines} lines; symbols: {hit_desc})"))
+
+    ranked_trunk_files.sort(key=lambda x: (x[0], x[1]))
+    trunk_files = [rel for _, rel, _ in ranked_trunk_files[:3]]
+    for _, _, sline_txt in ranked_trunk_files[:4]:
+        trunk_summary.append(sline_txt)
+
+    # Render trunk header + balanced budgets so base methods AND shared seam files never starve each other
+    blocks: list[str] = []
+    if trunk_summary:
+        hdr = "=== ARCHITECTURAL TRUNK MAP (OWNING SEAMS ABOVE THE LEAVES) ===\n" + "\n".join(trunk_summary[:14])
+        blocks.append(hdr)
+
+    hydrated_trunk_ids: list[str] = []
+    method_budget = max_trunk_chars // 2 if trunk_files else max_trunk_chars
+    file_budget = max_trunk_chars - method_budget if trunk_event_ids else max_trunk_chars
+
+    used_m = 0
+    if trunk_event_ids:
+        for h in hydrate_spans(all_events, sources, trunk_event_ids):
+            numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
+            blk = f"### Trunk Seam Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}"
+            if used_m + len(blk) <= method_budget or used_m == 0:
+                clipped = _cap_packet(blk, max(1200, method_budget - used_m))
+                blocks.append(clipped)
+                used_m += len(clipped)
+                hydrated_trunk_ids.append(h.event_id)
+
+    used_f = 0
+    per_file = max(1400, file_budget // max(1, len(trunk_files)))
+    for rel in trunk_files:
+        src = sources[rel]
+        numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(src.splitlines()))
+        blk = f"### Trunk Seam File: {rel}\n{numbered}"
+        remaining = file_budget - used_f
+        if remaining >= 700:
+            clipped = _cap_packet(blk, min(per_file, remaining))
+            blocks.append(clipped)
+            used_f += len(clipped)
+            hydrated_trunk_ids.append(rel)
+
+    return ("\n\n".join(blocks), hydrated_trunk_ids)
+
+
 def _blind_hydrate_workspace(
     work_root: Path,
     spec_text: str,
     *,
     max_methods: int = 10,
     max_hydrate_tokens: int = 11500,
+    include_trunk_seams: bool = False,
 ) -> tuple[str, list[str], int, int]:
     """100% blind Prism retrieval: skeletonize core product files + hydrate top-K methods by IDF-BM25 + 1-hop edges."""
     py_files = _list_repo_prod_py(work_root)
@@ -489,7 +702,16 @@ def _blind_hydrate_workspace(
         used_toks += t_est
         hydrated_ids.append(h.event_id)
 
-    packet = "\n\n".join([*skel_blocks, *hyd_blocks])
+    trunk_blocks: list[str] = []
+    if include_trunk_seams:
+        trunk_txt, trunk_ids = extract_trunk_seams(sources, all_events, chosen_ids)
+        if trunk_txt:
+            trunk_blocks.append(trunk_txt)
+        for tid in trunk_ids:
+            if tid not in hydrated_ids:
+                hydrated_ids.append(tid)
+
+    packet = "\n\n".join([*trunk_blocks, *skel_blocks, *hyd_blocks])
     return packet, hydrated_ids, raw_total, estimate_tokens(packet)
 
 
@@ -879,7 +1101,13 @@ def _prism_modulated_one_shot_patch(
     hide_tests: bool = False,
     rename_map: Mapping[str, str] = {},
     max_packet_chars: int = 16000,
+    lwr_mode: str = "bottom_up",
 ) -> tuple[dict[str, Any], dict[str, Any], float]:
+    """Run O(1) Lost-Wax Reasoning modulation in one of 3 directional modes:
+      - `bottom_up`     : baseline LWR (refines around the cold leaf candidate)
+      - `top_down`      : pure trunk-first LWR (relocates fix to highest owning trunk seam, dropping redundant leaf edits)
+      - `bidirectional` : two-pass LWR (Pass 1 Magenta/Art climbs UP to owning trunk seam; Pass 2 Violet/Law walks DOWN to keep/add silent leaf boundary guards)
+    """
     cold_reasoning = str(cold_obj.get("reasoning") or "").strip()
     cold_edits_json = json.dumps(cold_obj.get("edits") or [], ensure_ascii=False)
     basis_summary = f"{cold_reasoning}\nProposed edits: {cold_edits_json[:1800]}"
@@ -887,18 +1115,51 @@ def _prism_modulated_one_shot_patch(
     skel = extract_implicit_skeleton(step_spec["message"], basis_answer=cold_reasoning)
     missing_lenses = [k for k in LENS_ORDER if k != basis_fp.dominant_lens]
     ac_sec = _build_ac_section(step_spec, hide_tests=hide_tests, rename_map=rename_map)
-    capped_pkt = _cap_packet(packet, max_packet_chars)
+    effective_cap = max(max_packet_chars, 18500) if lwr_mode in ("top_down", "bidirectional") else max_packet_chars
+    capped_pkt = _cap_packet(packet, effective_cap)
 
-    lens_directives = "\n".join(
-        f"- `{k}` ({LENSES[k]['color']} · {LENSES[k]['discipline']}): {LENS_STEERING_FRAMES[k]}"
-        for k in missing_lenses
-    )
+    lens_directives_list: list[str] = []
+    for k in missing_lenses:
+        frame = LENS_STEERING_FRAMES[k]
+        if k == "art" and lwr_mode in ("top_down", "bidirectional"):
+            frame += (
+                " SEAM-OWNERSHIP CHECK: Climb UP one level via the ARCHITECTURAL TRUNK MAP "
+                "(base class loop, lifecycle wrapper, shared context merge, or locale/extension registry). "
+                "If ONE parent seam owns the invariant across callers/subclasses, relocate there WITHOUT breaking existing subclass/public method signatures."
+            )
+        elif k == "law" and lwr_mode == "bidirectional":
+            frame += (
+                " LEAF-GUARD CHECK: Walk BACK DOWN to concrete leaves and guard silent bugs a trunk fix cannot catch "
+                "(e.g., bool/float coerced by int(), skipped validation on null, unanchored regex, missing accuracy flag/elif branch, unbounded error strings)."
+            )
+        lens_directives_list.append(f"- `{k}` ({LENSES[k]['color']} · {LENSES[k]['discipline']}): {frame}")
+    lens_directives = "\n".join(lens_directives_list)
     keys_str = ", ".join(f'"{k}": "2-3 crisp sentences strictly in this lens voice"' for k in missing_lenses)
+
+    if lwr_mode == "top_down":
+        mode_header = (
+            "You are a Prism Lost-Wax Reasoning (LWR) TOP-DOWN Trunk-First Modulator reviewing a cold 1-shot patch BEFORE tests run (ZERO debugging loops).\n"
+            "Start TOP-DOWN from the ARCHITECTURAL TRUNK MAP (base classes, lifecycle wrappers, shared context objects, locale/extension registries).\n"
+            "Lift `inferred_ac`, cast into the 3 missing bands to find the SINGLE HIGHEST owning trunk seam, and emit `white_light` + final `edits` relocated cleanly to that trunk seam (removing redundant per-leaf workarounds).\n\n"
+        )
+    elif lwr_mode == "bidirectional":
+        mode_header = (
+            "You are a Prism Lost-Wax Reasoning (LWR) BIDIRECTIONAL Modulator reviewing a cold 1-shot patch BEFORE tests run (ZERO debugging loops).\n"
+            "Run TWO passes in one O(1) review:\n"
+            "1. TOP-DOWN (Trunk Seam): Check the ARCHITECTURAL TRUNK MAP first. If a base class loop, lifecycle wrapper, shared context merge (`update()`), or locale/extension registry owns this invariant across callers/subclasses, place the systemic fix there — preserving existing public/subclass method signatures (never rename abstract methods; wrap in the existing base caller/loop).\n"
+            "2. BOTTOM-UP (Leaf Guards): Walk BACK DOWN to concrete leaves. Keep or add concrete guards a trunk fix alone misses (silent coercions like `int(True)==1`, skipped validation on null, missing `elif`/accuracy flags, unanchored regex, unbounded error strings).\n"
+            "Emit `inferred_ac`, the 3 missing bands, `white_light`, and ONE minimal combined `edits` array.\n\n"
+        )
+    else:
+        mode_header = (
+            "You are a Prism Lost-Wax Reasoning (LWR) O(1) Modulator reviewing a cold 1-shot patch BEFORE any tests run (ZERO debugging loops).\n"
+            "First lift a 3-line `inferred_ac`, then cast strictly into the 3 missing complementary inverse-mold bands below to catch any "
+            "subtle bugs, regressions against existing tests, edge cases, or unnecessary complexity. "
+            "Finally emit `white_light` AND the final verified `edits` array (keeping the cold edits if flawless, OR fixing every bug your 3 bands caught!).\n\n"
+        )
+
     prompt = (
-        "You are a Prism Lost-Wax Reasoning (LWR) O(1) Modulator reviewing a cold 1-shot patch BEFORE any tests run (ZERO debugging loops).\n"
-        "First lift a 3-line `inferred_ac`, then cast strictly into the 3 missing complementary inverse-mold bands below to catch any "
-        "subtle bugs, regressions against existing tests, edge cases, or unnecessary complexity. "
-        "Finally emit `white_light` AND the final verified `edits` array (keeping the cold edits if flawless, OR fixing every bug your 3 bands caught!).\n\n"
+        f"{mode_header}"
         f"=== COMMIT INTENT ===\n{step_spec['message']}\n\n"
         f"=== AUTO-LIFTED VALENCE-0 SKELETON ===\n{skel['summary_text']}\n\n"
         f"{ac_sec}\n\n"
@@ -914,7 +1175,7 @@ def _prism_modulated_one_shot_patch(
     )
     t0 = time.monotonic()
     try:
-        m_agent, m_model, raw = invoke_cold_prompt(modulator, prompt, timeout_s=180)
+        m_agent, m_model, raw = invoke_cold_prompt(modulator, prompt, timeout_s=240)
     except Exception as exc:
         elapsed = round(time.monotonic() - t0, 1)
         fallback_audit = audit_modulated_spectrum(

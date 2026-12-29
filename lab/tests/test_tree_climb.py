@@ -17,6 +17,7 @@ from lab.tree_climb import (
     classify_climb_failure,
     compute_oss_lwr_drift,
     discover_climb_chain,
+    extract_trunk_seams,
     reprobe_canary_ledger,
     run_canary_check,
 )
@@ -242,3 +243,42 @@ def test_parse_pytest_failed_nodeids_and_drift_scoring(tmp_path: Path) -> None:
     assert any(r.startswith("LWR_RESCUED") for r in drift["reasons"])
     assert any(r.startswith("DIFFERENT_FILES") for r in drift["reasons"])
     assert any(r.startswith("STRUCTURAL_DIVERGENCE") for r in drift["reasons"])
+
+
+def test_extract_trunk_seams_climbs_inheritance_and_shared_context() -> None:
+    from prism.skeleton import extract_file_skeleton
+
+    sources = {
+        "pkg/base.py": (
+            "class BaseTransport:\n"
+            "    def wait_closed(self):\n"
+            "        return True\n"
+            "    def _receive_loop(self, msg):\n"
+            "        return self._parse_answer(msg)\n"
+        ),
+        "pkg/context.py": (
+            "class ParseContext:\n"
+            "    def __init__(self):\n"
+            "        self.end_of_day = False\n"
+            "    def update(self, other):\n"
+            "        self.end_of_day = self.end_of_day or other.end_of_day\n"
+        ),
+        "pkg/leaf.py": (
+            "from pkg.base import BaseTransport\n"
+            "from pkg.context import ParseContext\n"
+            "class LeafTransport(BaseTransport):\n"
+            "    def _parse_answer(self, msg):\n"
+            "        ctx = ParseContext()\n"
+            "        return msg, ctx\n"
+        ),
+    }
+    all_events = []
+    for rel, src in sources.items():
+        all_events.extend(extract_file_skeleton(src, rel))
+
+    trunk_txt, trunk_ids = extract_trunk_seams(sources, all_events, ["pkg/leaf.py::LeafTransport._parse_answer"])
+    assert "ARCHITECTURAL TRUNK MAP" in trunk_txt
+    assert "LeafTransport -> BaseTransport" in trunk_txt
+    assert "pkg/base.py::BaseTransport._receive_loop" in trunk_ids
+    assert "pkg/base.py::BaseTransport.wait_closed" in trunk_ids
+    assert "pkg/context.py" in trunk_ids
