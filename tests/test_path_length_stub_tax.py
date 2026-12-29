@@ -3092,3 +3092,57 @@ def test_r29_m1_to_m4_py_multiline_str_cmt_non_ast_stub_slice_long_ws_and_u2028_
             {"paths": ["m4_u2028.py"], "task": "flag foo", "sidechain_key_ids": ["m4_u2028.py::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
         )
         assert r4["ok"] is True and r4["stop_brake_gate"]["raw_brakes"] == 3 and r4["stop_brake_gate"]["survived_brakes"] == 2
+
+
+def test_r30_m1_m2_cpp_ws_template_and_mid_ident_stub_clip(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: whitespace-insensitive prefix alignment handles C++ `f( bool` -> `f(bool` and templated C++ line 2
+    (tmp_path / "t90.cpp").write_text(
+        "void f( bool flag = fail_closed()) {\n" + ("    flag = !flag;\n" * 90) + "}\n\nvoid foo() { return; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "ttpl.cpp").write_text(
+        "template<class T>\nvoid f( bool flag = fail_closed()) {\n" + ("    flag = !flag;\n" * 90) + "}\n\nvoid foo() { return; }\n",
+        encoding="utf-8",
+    )
+    for fn in ("t90.cpp", "ttpl.cpp"):
+        for bl in (False, True):
+            r1 = srv.tool_prism_packet(
+                {"paths": [fn], "task": "flag foo", "sidechain_key_ids": [f"{fn}::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+            )
+            assert r1["ok"] is True
+            g1 = r1["stop_brake_gate"]
+            assert g1["raw_brakes"] == 1 and g1["survived_brakes"] == 1 and g1["pinned_events"] == []
+
+    cpp7 = "void f( bool flag = fail_closed()) {\n" + ("    flag = !flag;\n" * 7) + "}\n"
+    for nm in ("bar", "baz", "qux"):
+        cpp7 += f"\nvoid {nm}(int x) {{\n    assert(x);\n" + ("    x++;\n" * 15) + "}\n"
+    cpp7 += "\nvoid foo() { return; }\n"
+    (tmp_path / "t7.cpp").write_text(cpp7, encoding="utf-8")
+    for bl in (False, True):
+        r1b = srv.tool_prism_packet(
+            {"paths": ["t7.cpp"], "task": "flag foo", "sidechain_key_ids": ["t7.cpp::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+        )
+        assert r1b["ok"] is True
+        g1b = r1b["stop_brake_gate"]
+        assert g1b["raw_brakes"] == 4 and g1b["survived_brakes"] == 4 and len(g1b["pinned_events"]) == 3
+
+    # M2: mid-identifier truncation (`fail_closed_count` -> `fail_closed...`) never fabricates a word boundary
+    hdr_js = 'function f(flag) {\u2028log("' + ("x" * 50) + '"); let n = fail_closed_count; if (!flag) fail_closed();'
+    for n, exp_s in ((150, 0), (20, 1)):
+        fn = f"m2_{n}.js"
+        (tmp_path / fn).write_text(hdr_js + "\n" + ("  flag++;\n" * n) + "}\n\nfunction foo() { return 1; }\n", encoding="utf-8")
+        for bl in (False, True):
+            r2 = srv.tool_prism_packet(
+                {"paths": [fn], "task": "flag foo", "sidechain_key_ids": [f"{fn}::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+            )
+            assert r2["ok"] is True and r2["stop_brake_gate"]["raw_brakes"] == 1 and r2["stop_brake_gate"]["survived_brakes"] == exp_s
+
+    hdr_py = 'if flag and ("' + ("x" * 65) + '") and fail_closed_count and fail_closed():'
+    (tmp_path / "m2_blk.py").write_text(hdr_py + "\n" + ("    print(1)\n" * 90) + "\ndef foo():\n    return 1\n", encoding="utf-8")
+    for bl in (False, True):
+        r2p = srv.tool_prism_packet(
+            {"paths": ["m2_blk.py"], "task": "flag foo", "sidechain_key_ids": ["m2_blk.py::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+        )
+        assert r2p["ok"] is True and r2p["stop_brake_gate"]["raw_brakes"] == 1 and r2p["stop_brake_gate"]["survived_brakes"] == 0

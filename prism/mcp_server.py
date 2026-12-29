@@ -7028,6 +7028,18 @@ class PrismMCPServer:
                                     )
                     elif _ce is not None and _ce.mode == "stub":
                         _hdr_info = surv_hdr_by_eid.get(_ev.event_id) if was_hard_clipped else ("", False)
+
+                        def _trim_mid_word_clip(sig_s: str, kept_h: str, orig_h: str) -> str:
+                            if (
+                                sig_s
+                                and kept_h
+                                and len(kept_h) < len(orig_h)
+                                and (kept_h[-1].isalnum() or kept_h[-1] == "_")
+                                and (orig_h[len(kept_h)].isalnum() or orig_h[len(kept_h)] == "_")
+                            ):
+                                return re.sub(r"\w+$", "", sig_s)
+                            return sig_s
+
                         if blind_mode:
                             if was_hard_clipped and _hdr_info is None:
                                 _blind_sig = ""
@@ -7035,6 +7047,10 @@ class PrismMCPServer:
                                 _, _sep_s, _blind_sig = _hdr_info[0].partition(": ")
                                 if not _sep_s:
                                     _blind_sig = ""
+                                elif _hdr_info[1]:
+                                    _blind_sig = _trim_mid_word_clip(
+                                        _blind_sig, _hdr_info[0], orig_hdr_by_eid.get(_ev.event_id, "")
+                                    )
                             elif _ev.signature:
                                 from prism.blind_prime import _symbol_leaf_name, alpha_normalize_signature
 
@@ -7075,6 +7091,7 @@ class PrismMCPServer:
                                     _stub_sig_for_match = _kept_h[_sp:] if (_sp >= 0 and len(_kept_h) > _sp) else ""
                                 else:
                                     _stub_sig_for_match = ""
+                                _stub_sig_for_match = _trim_mid_word_clip(_stub_sig_for_match, _kept_h, _orig_h)
                             _stub_hits = _match_stub_header_brakes(
                                 _ev, _brakes, _raw_ev_lns, _stub_sig_for_match, is_blind=False
                             )
