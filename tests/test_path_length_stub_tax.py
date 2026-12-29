@@ -2750,3 +2750,95 @@ def test_r24_m1_to_m6_js_regex_u2028_double_ellipsis_blind_stub_frag_list_multil
     assert srv.tool_prism_packet(
         {"paths": ["a\nb.py"], "task": "界" * 100, "passthrough_below_tokens": 1000, "include_event_ids": True, "budget_tokens": mb6 - 1}
     )["ok"] is False
+
+
+def test_r25_m1_to_m3_u2028_in_block_cmt_ff_subline_clip_and_ast_colon_stub(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: U+2028 inside removed block comment never shifts rendered fragment alignment
+    (tmp_path / "m1a.js").write_text(
+        "function foo(x) {\n  x++; /* a\u2028b */ fail_closed(x);\n" + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m1b.js").write_text(
+        "function foo(x) {\n  fail_closed(x); /* a\u2028b */ fail_closed(x);\n" + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m1c.js").write_text(
+        "function foo(x) {\n  x++; /* a\u2028fail_closed(x); */\n" + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m1d.js").write_text(
+        "function foo(x) {\n  /* a */ \u2028 let y = x; /* b */ fail_closed(y);\n" + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    for fn, bud, exp_r, exp_s in (
+        ("m1a.js", 500, 1, 1),
+        ("m1a.js", 128, 1, 1),
+        ("m1b.js", 500, 2, 2),
+        ("m1b.js", 128, 2, 2),
+        ("m1c.js", 500, 1, 0),
+        ("m1d.js", 500, 1, 1),
+    ):
+        r1 = srv.tool_prism_packet(
+            {
+                "paths": [fn],
+                "task": "audit",
+                "sidechain_key_ids": [f"{fn}::foo"],
+                "blind": True,
+                "passthrough_below_tokens": 0,
+                "budget_tokens": bud,
+            }
+        )
+        assert r1["ok"] is True
+        g1 = r1["stop_brake_gate"]
+        assert g1["raw_brakes"] == exp_r and g1["survived_brakes"] == exp_s
+
+    # M2: clipping unrelated trailing \f sub-line preserves surviving earlier brake (and drops clipped later brake)
+    (tmp_path / "m2_before.js").write_text(
+        'function foo(x) {\n  fail_closed(x);\f  const a="' + ("a" * 180) + '";\n' + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m2_after.js").write_text(
+        'function foo(x) {\n  const a="' + ("a" * 180) + '";\f  fail_closed(x);\n' + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    for fn, bud, exp_s in (
+        ("m2_before.js", 128, 1),
+        ("m2_before.js", 500, 1),
+        ("m2_after.js", 128, 0),
+        ("m2_after.js", 500, 1),
+    ):
+        r2 = srv.tool_prism_packet(
+            {
+                "paths": [fn],
+                "task": "audit",
+                "sidechain_key_ids": [f"{fn}::foo"],
+                "blind": True,
+                "passthrough_below_tokens": 0,
+                "budget_tokens": bud,
+            }
+        )
+        assert r2["ok"] is True
+        g2 = r2["stop_brake_gate"]
+        assert g2["raw_brakes"] == 1 and g2["survived_brakes"] == exp_s
+
+    # M3: Python AST function stub signature omitting trailing ":" matches raw line-1 brake (blind & non-blind)
+    (tmp_path / "m3_ast.py").write_text(
+        "def f(flag=fail_closed()):\n" + ("    print(1)\n" * 90) + "\ndef foo():\n    return 1\n",
+        encoding="utf-8",
+    )
+    for bl in (False, True):
+        r3 = srv.tool_prism_packet(
+            {
+                "paths": ["m3_ast.py"],
+                "task": "flag foo",
+                "sidechain_key_ids": ["m3_ast.py::foo"],
+                "blind": bl,
+                "passthrough_below_tokens": 0,
+                "budget_tokens": 500,
+            }
+        )
+        assert r3["ok"] is True
+        g3 = r3["stop_brake_gate"]
+        assert g3["raw_brakes"] == 1 and g3["survived_brakes"] == 1 and g3["survival_pct"] == 100.0

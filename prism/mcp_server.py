@@ -1188,6 +1188,45 @@ def _generic_blind_comment_edits(src_text: str, path: str) -> list[tuple[int, in
     return gen_edits
 
 
+def _select_blind_strip_edits(
+    raw_lines: Sequence[str],
+    path: str,
+    *,
+    full_source: str | None = None,
+    start_line: int = 1,
+) -> tuple[str, list[tuple[int, int, str]], int, int]:
+    """Return ``(src_text, edits, slice_start, slice_len)`` mirroring ``prism.blind_prime`` stripping."""
+    src = "\n".join(raw_lines)
+    ext = Path(path).suffix.lower() if path else ""
+    n_raw = len(raw_lines)
+    if ext in (".py", ".pyi", ".pyw"):
+        import textwrap
+
+        ed = _py_blind_comment_doc_edits(src)
+        if ed is not None:
+            return src, ed, 0, n_raw
+        ded = textwrap.dedent(src)
+        ed_d = _py_blind_comment_doc_edits(ded)
+        if ed_d is not None:
+            return ded, ed_d, 0, n_raw
+        if full_source is not None:
+            ed_f = _py_blind_comment_doc_edits(full_source)
+            if ed_f is not None:
+                base_o = max(0, start_line - 1)
+                if base_o + n_raw <= len(full_source.split("\n")):
+                    return full_source, ed_f, base_o, n_raw
+        from prism.blind_prime import _PY_FALLBACK_LEX_RX
+
+        fb_edits = [
+            (m.start(), m.end(), "")
+            for m in _PY_FALLBACK_LEX_RX.finditer(src)
+            if m.lastgroup in ("line_comment", "docstring")
+        ]
+        return src, fb_edits, 0, n_raw
+
+    return src, _generic_blind_comment_edits(src, path), 0, n_raw
+
+
 def _strip_blind_comments_and_docstrings(
     raw_lines: Sequence[str],
     path: str,
@@ -1198,53 +1237,106 @@ def _strip_blind_comments_and_docstrings(
     """Strip blind-mode comments & docstrings across an entire event/file while keeping 1-to-1 line count."""
     if not raw_lines:
         return []
-    src = "\n".join(raw_lines)
-    ext = Path(path).suffix.lower() if path else ""
-
-    def _apply_preserve(src_text: str, edits: Sequence[tuple[int, int, str]]) -> list[str]:
-        if not edits:
-            return src_text.split("\n")
+    src_text, edits, base_o, n_raw = _select_blind_strip_edits(
+        raw_lines, path, full_source=full_source, start_line=start_line
+    )
+    if not edits:
+        lns = src_text.split("\n")
+    else:
         chunks: list[str] = []
         cursor = 0
         for s_off, e_off, _ in sorted(edits, key=lambda e: e[0]):
             if s_off < cursor:
                 continue
             chunks.append(src_text[cursor:s_off])
-            span = src_text[s_off:e_off]
-            kept_seps = "".join(ch for ch in span if ch in "\n\u2028\u2029")
-            chunks.append(f" {kept_seps} " if kept_seps else " ")
+            n_nl = src_text[s_off:e_off].count("\n")
+            chunks.append("\n" * n_nl if n_nl else " ")
             cursor = e_off
         chunks.append(src_text[cursor:])
-        return "".join(chunks).split("\n")
+        lns = "".join(chunks).split("\n")
+    return lns[base_o : base_o + n_raw]
 
-    if ext in (".py", ".pyi", ".pyw"):
-        import textwrap
 
-        ed = _py_blind_comment_doc_edits(src)
-        if ed is not None:
-            return _apply_preserve(src, ed)
-        ded = textwrap.dedent(src)
-        ed_d = _py_blind_comment_doc_edits(ded)
-        if ed_d is not None:
-            return _apply_preserve(ded, ed_d)
-        if full_source is not None:
-            ed_f = _py_blind_comment_doc_edits(full_source)
-            if ed_f is not None:
-                f_lns = _apply_preserve(full_source, ed_f)
-                base_o = max(0, start_line - 1)
-                sliced = f_lns[base_o : base_o + len(raw_lines)]
-                if len(sliced) == len(raw_lines):
-                    return sliced
-        from prism.blind_prime import _PY_FALLBACK_LEX_RX
+def _blind_line_seg_sub_map(
+    raw_lines: Sequence[str],
+    path: str,
+    *,
+    full_source: str | None = None,
+    start_line: int = 1,
+) -> list[dict[int, list[tuple[int, str]]]]:
+    """Map each 1-based physical line and U+2028/U+2029 segment to exact ``(rendered_frag_idx, kept_code)`` pairs."""
+    if not raw_lines:
+        return []
+    src_text, edits, base_o, n_raw = _select_blind_strip_edits(
+        raw_lines, path, full_source=full_source, start_line=start_line
+    )
+    split_other = frozenset("\r\x0b\x0c\x1c\x1d\x1e\x85")
+    split_ls = frozenset("\u2028\u2029")
+    out_lines: list[dict[int, list[tuple[int, str]]]] = []
+    cur_line_map: dict[int, list[tuple[int, str]]] = {}
+    r_idx = 0
+    seg_idx = 0
+    cur_has_non_ws = False
+    cur_seg_chunks: dict[int, list[str]] = {}
 
-        fb_edits = [
-            (m.start(), m.end(), "")
-            for m in _PY_FALLBACK_LEX_RX.finditer(src)
-            if m.lastgroup in ("line_comment", "docstring")
-        ]
-        return _apply_preserve(src, fb_edits)
+    def _flush_sub() -> None:
+        nonlocal r_idx, cur_has_non_ws, cur_seg_chunks
+        if cur_has_non_ws:
+            for s_k, chs in cur_seg_chunks.items():
+                txt_s = "".join(chs)
+                if txt_s.strip():
+                    cur_line_map.setdefault(s_k, []).append((r_idx, txt_s))
+            r_idx += 1
+        cur_has_non_ws = False
+        cur_seg_chunks = {}
 
-    return _apply_preserve(src, _generic_blind_comment_edits(src, path))
+    def _finish_line() -> None:
+        nonlocal cur_line_map, r_idx, seg_idx
+        _flush_sub()
+        out_lines.append(cur_line_map)
+        cur_line_map = {}
+        r_idx = 0
+        seg_idx = 0
+
+    def _feed_kept(chunk: str) -> None:
+        nonlocal seg_idx, cur_has_non_ws
+        for ch in chunk:
+            if ch == "\n":
+                _finish_line()
+            elif ch in split_ls:
+                _flush_sub()
+                seg_idx += 1
+            elif ch in split_other:
+                _flush_sub()
+            else:
+                if not ch.isspace():
+                    cur_has_non_ws = True
+                cur_seg_chunks.setdefault(seg_idx, []).append(ch)
+
+    cursor = 0
+    for s_off, e_off, _ in sorted(edits, key=lambda e: e[0]):
+        if s_off < cursor:
+            continue
+        if s_off > cursor:
+            _feed_kept(src_text[cursor:s_off])
+        span = src_text[s_off:e_off]
+        if "\n" in span:
+            for ch in span:
+                if ch == "\n":
+                    _finish_line()
+                elif ch in split_ls:
+                    seg_idx += 1
+        else:
+            for ch in span:
+                if ch in split_ls:
+                    seg_idx += 1
+            if cur_has_non_ws:
+                cur_seg_chunks.setdefault(seg_idx, []).append(" ")
+        cursor = e_off
+    if cursor < len(src_text):
+        _feed_kept(src_text[cursor:])
+    _finish_line()
+    return out_lines[base_o : base_o + n_raw]
 
 
 def _simulate_blind_line_map(
@@ -6772,43 +6864,48 @@ class PrismMCPServer:
                 _sb_raw = 0
                 _sb_surv = 0
                 _sb_dropped: list[dict[str, Any]] = []
-                _u_ls_rx = re.compile(r"[\u2028\u2029]")
+
+                def _stub_brake_key(norm_s: str) -> str:
+                    return norm_s.rstrip().rstrip(":").rstrip().lower()
 
                 def _blind_brake_survives(
                     raw_b: Mapping[str, Any],
-                    stripped_lns: Sequence[str],
+                    seg_sub_map: Sequence[Mapping[int, Sequence[tuple[int, str]]]],
                     frags_by_ln: Mapping[int, Sequence[tuple[str, bool]]],
-                    brakes_on_ln: int,
                 ) -> bool:
                     ln_no = int(raw_b.get("line", 0))
                     seg_idx = int(raw_b.get("seg", 0))
                     frags = frags_by_ln.get(ln_no)
-                    if not frags or ln_no <= 0 or ln_no > len(stripped_lns):
+                    if not frags or ln_no <= 0 or ln_no > len(seg_sub_map):
                         return False
-                    s_segs = _u_ls_rx.split(stripped_lns[ln_no - 1])
-                    if seg_idx >= len(s_segs):
+                    entries = seg_sub_map[ln_no - 1].get(seg_idx)
+                    if not entries:
                         return False
-                    seg_stripped = s_segs[seg_idx]
-                    f_start = sum(sum(1 for sub in prev.splitlines() if sub.rstrip()) for prev in s_segs[:seg_idx])
-                    f_exp = sum(1 for sub in seg_stripped.splitlines() if sub.rstrip())
-                    if f_exp == 0:
-                        return False
-                    seg_frags = frags[f_start : f_start + f_exp]
-                    if not seg_frags:
-                        return False
-                    if brakes_on_ln == 1 and len(frags) > f_exp and f_start == 0 and f_exp == 1 and len(s_segs) == 1:
-                        seg_frags = frags
-                    seg_txt = " ".join(t for t, _ in seg_frags)
-                    if not seg_txt.strip():
-                        return False
-                    seg_mid = any(mc for _, mc in seg_frags) or (len(seg_frags) < f_exp)
-                    if extract_stop_brakes(seg_txt, mode="code", dedup=False):
-                        return True
-                    if not seg_mid and bool(seg_txt.strip(" \t\r\n\"'(),;\\")):
-                        if extract_stop_brakes(seg_stripped, mode="code", dedup=False):
+                    surv_txts: list[str] = []
+                    surv_clean_subs: list[str] = []
+                    for r_i, sub_code in entries:
+                        if r_i >= len(frags):
+                            continue
+                        f_txt, f_mid = frags[r_i]
+                        if not f_txt.strip():
+                            continue
+                        surv_txts.append(f_txt)
+                        if extract_stop_brakes(f_txt, mode="code", dedup=False):
                             return True
-                    if re.match(r"^if\b", str(raw_b.get("norm", "")), re.IGNORECASE):
-                        return bool(re.search(r"\bif\b.+\b(?:return|raise|throw|continue|break)\b", seg_txt, re.IGNORECASE))
+                        if not f_mid and bool(f_txt.strip(" \t\r\n\"'(),;\\")):
+                            surv_clean_subs.append(sub_code)
+                            if extract_stop_brakes(sub_code, mode="code", dedup=False):
+                                return True
+                    if len(surv_clean_subs) > 1 and extract_stop_brakes(" ".join(surv_clean_subs), mode="code", dedup=False):
+                        return True
+                    if surv_txts and re.match(r"^if\b", str(raw_b.get("norm", "")), re.IGNORECASE):
+                        return bool(
+                            re.search(
+                                r"\bif\b.+\b(?:return|raise|throw|continue|break)\b",
+                                " ".join(surv_txts),
+                                re.IGNORECASE,
+                            )
+                        )
                     return False
 
                 for _ev in skel_events:
@@ -6823,7 +6920,6 @@ class PrismMCPServer:
                     if not _brakes:
                         continue
                     _sb_raw += len(_brakes)
-                    _brakes_per_ln = Counter(int(b["line"]) for b in _brakes)
                     _ce = _sb_comp_map.get(_ev.event_id)
                     if _ce is not None and _ce.mode == "full":
                         if not was_hard_clipped:
@@ -6846,11 +6942,11 @@ class PrismMCPServer:
                                 for bln, oln in zip(_bl_lns, _bl_map):
                                     if oln > 0:
                                         _bl_by_ln.setdefault(oln, []).append((bln, False))
-                                _stripped_ev_lns = _strip_blind_comments_and_docstrings(
+                                _seg_map_b = _blind_line_seg_sub_map(
                                     _raw_ev_lns, _ev.path, full_source=skel_sources.get(_ev.path), start_line=_ev.start_line
                                 )
                                 for _b in _brakes:
-                                    if _blind_brake_survives(_b, _stripped_ev_lns, _bl_by_ln, _brakes_per_ln[int(_b["line"])]):
+                                    if _blind_brake_survives(_b, _seg_map_b, _bl_by_ln):
                                         _sb_surv += 1
                                     else:
                                         _sb_dropped.append(
@@ -6865,11 +6961,11 @@ class PrismMCPServer:
                         else:
                             _ev_surv_body = surv_body_by_eid.get(_ev.event_id, {})
                             if blind_mode:
-                                _stripped_ev_lns_c = _strip_blind_comments_and_docstrings(
+                                _seg_map_c = _blind_line_seg_sub_map(
                                     _raw_ev_lns, _ev.path, full_source=skel_sources.get(_ev.path), start_line=_ev.start_line
                                 )
                                 for _b in _brakes:
-                                    if _blind_brake_survives(_b, _stripped_ev_lns_c, _ev_surv_body, _brakes_per_ln[int(_b["line"])]):
+                                    if _blind_brake_survives(_b, _seg_map_c, _ev_surv_body):
                                         _sb_surv += 1
                                     else:
                                         _sb_dropped.append(
@@ -6938,7 +7034,7 @@ class PrismMCPServer:
                                 _raw_sig_stripped = _strip_blind_comments_and_docstrings([_raw_sig_clean], _ev.path)[0]
                                 if _raw_sig_stripped:
                                     _raw_sig_exec_norms = Counter(
-                                        sb["norm"].lower()
+                                        _stub_brake_key(sb["norm"])
                                         for sb in extract_stop_brakes(_raw_sig_stripped, mode="code", dedup=False)
                                     )
                             for _b in _brakes:
@@ -6946,7 +7042,7 @@ class PrismMCPServer:
                                 if int(_b["line"]) == 1 and _raw_sig_exec_norms:
                                     _b_stripped = _strip_blind_comments_and_docstrings([str(_b["norm"])], _ev.path)[0]
                                     for _sb_ex in extract_stop_brakes(_b_stripped, mode="code", dedup=False):
-                                        _nk_ex = _sb_ex["norm"].lower()
+                                        _nk_ex = _stub_brake_key(_sb_ex["norm"])
                                         if _raw_sig_exec_norms[_nk_ex] > 0:
                                             _raw_sig_exec_norms[_nk_ex] -= 1
                                             if _rem_sig > 0:
@@ -6981,9 +7077,9 @@ class PrismMCPServer:
                                 else:
                                     _kept_sig = ""
                                 _sig_brakes = extract_stop_brakes(_kept_sig, mode="code", dedup=False) if _kept_sig else []
-                            _sig_norms = Counter(sb["norm"].lower() for sb in _sig_brakes)
+                            _sig_norms = Counter(_stub_brake_key(sb["norm"]) for sb in _sig_brakes)
                             for _b in _brakes:
-                                _nk = _b["norm"].lower()
+                                _nk = _stub_brake_key(_b["norm"])
                                 if _sig_norms[_nk] > 0:
                                     _sig_norms[_nk] -= 1
                                     _sb_surv += 1

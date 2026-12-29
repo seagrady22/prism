@@ -281,10 +281,13 @@ def apply_stop_brake_pinning(
                     if (ev.end_line > ev.start_line and ev.signature.endswith(" ..."))
                     else ev.signature
                 )
-                sig_counts = Counter(sb["norm"].lower() for sb in extract_stop_brakes(sig_for_brakes, mode="code", dedup=False))
+                sig_counts = Counter(
+                    sb["norm"].rstrip().rstrip(":").rstrip().lower()
+                    for sb in extract_stop_brakes(sig_for_brakes, mode="code", dedup=False)
+                )
                 sig_hits = 0
                 for b in brakes:
-                    nk = b["norm"].lower()
+                    nk = b["norm"].rstrip().rstrip(":").rstrip().lower()
                     if sig_counts[nk] > 0:
                         sig_counts[nk] -= 1
                         sig_hits += 1
