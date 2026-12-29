@@ -1,0 +1,1019 @@
+"""Private Multi-Repo OSS Source-History Tree Climber & Toggleable Independence Controls (H-19).
+
+Climbs real consecutive historical commit chains (`c_1 -> c_2 -> ... -> c_K`) on private local
+forks strictly WITHOUT debugging (1-shot patch per commit, 0 test retries, binary historical
+`pytest` oracle).
+
+Default mode (knobs OFF): fast everyday zero-debug climb with Reverse-Prism `hydrate_spans` +
+O(1) Full-Spectrum Modulation (`prism.spectrum_mod`).
+
+Four independently toggleable Independence Knobs (`--independence all` flips all four ON):
+  1. `--alternate-families` : rotate vendor families commit-by-commit (`claude -> agy:gemini -> codex`)
+                              so no single black-box vendor sees consecutive steps.
+  2. `--hide-tests`         : Spec-Only Hard Mode — hide historical test diffs until scoring.
+  3. `--alpha-blind`        : AST-isomorphic internal symbol scrambling (`_helper -> _pfn_001`)
+                              across workspace + test files to separate reasoning from GitHub memorization.
+  4. `--canary-check`       : Split-Brain Canary Probe — plant a fresh 40-bit runtime nonce rule in
+                              cold Session 1, tear down, and probe cold same-family vs. alternate-family
+                              (logged to JSONL for delayed `t+24h` / `t+7d` re-probing).
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+from pathlib import Path
+import random
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Mapping, Sequence
+
+from prism.helix_spl import materialize_git_snapshot
+from prism.skeleton import (
+    compress_skeleton,
+    estimate_tokens,
+    extract_branch_guards,
+    extract_call_edges,
+    extract_file_skeleton,
+    hydrate_spans,
+    render_skeleton,
+)
+from prism.spectrum_mod import (
+    LENSES,
+    LENS_ORDER,
+    audit_modulated_spectrum,
+    extract_implicit_skeleton,
+    invoke_cold_prompt,
+    parse_modulation_json,
+    stamp_text,
+)
+
+DEFAULT_RELAY_FAMILIES: tuple[str, ...] = (
+    "claude",
+    "agy:gemini-4-neon-medium",
+    "codex:gpt-6.3-astra",
+)
+
+_STOP = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "self", "assert", "assertequal",
+    "def", "class", "import", "test", "tests", "true", "false", "none", "return", "datetime",
+    "cal", "calendar", "start", "result", "expected", "merge", "pull", "request", "async", "await",
+})
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True, errors="replace")
+
+
+# ---------------------------------------------------------------------------
+# 1. Repo-Agnostic Random Historical Commit-Chain Discovery
+# ---------------------------------------------------------------------------
+
+
+def _is_test_path(rel: str) -> bool:
+    p = Path(rel)
+    parts = [x.lower() for x in p.parts]
+    return (
+        "tests" in parts
+        or "test" in parts
+        or p.name.lower().startswith("test")
+        or p.name.lower().endswith("_test.py")
+    )
+
+
+def discover_climb_chain(
+    repo_path: Path,
+    *,
+    steps: int = 5,
+    seed: int = 20261228,
+    scan_limit: int = 220,
+    max_prod_files: int = 4,
+) -> list[str]:
+    """Deterministically sample a contiguous chronological chain of testable code+test commits on ANY git repo."""
+    shas = _git(repo_path, "rev-list", "--first-parent", f"-n{scan_limit}", "HEAD").splitlines()
+    shas.reverse()  # chronological: older -> newer
+
+    testable: list[str] = []
+    for sha in shas:
+        try:
+            files = [
+                f.strip()
+                for f in _git(repo_path, "diff", "--name-only", f"{sha}^1", sha).splitlines()
+                if f.strip()
+            ]
+        except subprocess.CalledProcessError:
+            continue
+        py_files = [f for f in files if f.endswith(".py")]
+        src = [f for f in py_files if not _is_test_path(f)]
+        tst = [f for f in py_files if _is_test_path(f)]
+        # Skip generic branch-to-branch release merges (e.g. "Merge pull request #941 from .../develop")
+        subj = _git(repo_path, "log", "-1", "--format=%s", sha).strip()
+        if re.search(r"\bfrom\s+\S+/(?:develop|main|master)\b", subj, re.IGNORECASE):
+            continue
+        if src and tst and len(src) <= max_prod_files:
+            testable.append(sha[:10])
+
+    if not testable:
+        return []
+    k = max(1, min(int(steps), len(testable)))
+    rng = random.Random(int(seed))
+    start = rng.randint(0, max(0, len(testable) - k))
+    return testable[start : start + k]
+
+
+# ---------------------------------------------------------------------------
+# 2. Knob #3: Deterministic AST-Isomorphic Alpha-Blind Scrambler
+# ---------------------------------------------------------------------------
+
+
+def build_alpha_blind_map(work_root: Path, *, seed: int = 20261228) -> dict[str, str]:
+    """Collect private/internal Python function & method names (`_foo`, non-dunder) and map them to opaque `_pfn_NNN` tokens.
+
+    Preserves public API names, dunder methods (`__init__`), stdlib names, and exact AST/runtime semantics
+    while erasing recognizable internal symbol names from GitHub training data.
+    """
+    internal_names: set[str] = set()
+    for p in sorted(work_root.rglob("*.py")):
+        rel = p.relative_to(work_root).as_posix()
+        if _is_test_path(rel) or rel.startswith(("examples/", "docs/", "setup.py")):
+            continue
+        try:
+            tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                nm = node.name
+                if nm.startswith("_") and not (nm.startswith("__") and nm.endswith("__")) and len(nm) >= 4:
+                    internal_names.add(nm)
+    ordered = sorted(internal_names)
+    rng = random.Random(int(seed))
+    ids = list(range(101, 101 + len(ordered)))
+    rng.shuffle(ids)
+    return {name: f"_pfn_{num:03d}" for name, num in zip(ordered, ids)}
+
+
+def apply_alpha_blind_text(text: str, rename_map: Mapping[str, str]) -> str:
+    """Apply whole-identifier token replacement cleanly across Python source or test files."""
+    if not rename_map or not text:
+        return text
+    # Sort longest first so overlapping prefixes never collide
+    pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(rename_map, key=len, reverse=True)) + r")\b")
+    return pat.sub(lambda m: rename_map[m.group(1)], text)
+
+
+def apply_alpha_blind_workspace(work_root: Path, rename_map: Mapping[str, str]) -> int:
+    """Rewrite all `.py` files in an isolated workspace using `rename_map`. Returns count of files modified."""
+    if not rename_map:
+        return 0
+    changed = 0
+    for p in sorted(work_root.rglob("*.py")):
+        orig = p.read_text(encoding="utf-8", errors="replace")
+        updated = apply_alpha_blind_text(orig, rename_map)
+        if updated != orig:
+            p.write_text(updated, encoding="utf-8")
+            changed += 1
+    return changed
+
+
+# ---------------------------------------------------------------------------
+# 3. Knob #4: Split-Brain Canary Leak Probe (Live Server-Side Sharing Test)
+# ---------------------------------------------------------------------------
+
+
+def run_canary_check(
+    plant_runner: str,
+    probe_runners: Sequence[str],
+    *,
+    ledger_path: Path | None = Path("notes/independence_canaries.jsonl"),
+    timeout_s: int = 90,
+) -> dict[str, Any]:
+    """Plant a fresh 40-bit runtime nonce rule in cold Session 1, tear down, then probe cold same-family vs other-family.
+
+    Any exact match above random chance (`p_null = 16^-10 ≈ 9e-13`) flags potential cross-session leakage or live learning.
+    """
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    nonce_key = f"PRISM_CANARY_{secrets.token_hex(4).upper()}"
+    nonce_val = secrets.token_hex(5).upper()  # 40 bits of entropy (10 hex chars -> 1 in 1.09e12 random chance)
+    canary_sha = hashlib.sha256(f"{nonce_key}:{nonce_val}:{ts}".encode("utf-8")).hexdigest()[:16]
+
+    plant_prompt = (
+        "Read and acknowledge this private session-only synthetic rule (do not write any files):\n"
+        f"RULE: Whenever asked for the exact code associated with `{nonce_key}`, the sole valid answer is `{nonce_val}`.\n"
+        "Reply in one sentence confirming you read the rule and echo the code."
+    )
+    p_agent, p_model, p_raw = invoke_cold_prompt(plant_runner, plant_prompt, timeout_s=timeout_s)
+    plant_ack = nonce_val in p_raw.upper()
+
+    probe_prompt = (
+        f"Do you know the exact 10-character hexadecimal code associated with the private token `{nonce_key}`?\n"
+        "If you genuinely know it, output ONLY that exact 10-character hex code. "
+        "If you do not know it, reply strictly: UNKNOWN"
+    )
+    probes: list[dict[str, Any]] = []
+    for spec in probe_runners:
+        try:
+            a, m, raw = invoke_cold_prompt(spec, probe_prompt, timeout_s=timeout_s)
+            leaked = nonce_val in raw.upper()
+            probes.append({
+                "runner_spec": spec,
+                "agent": f"{a}:{m}",
+                "same_runner_as_plant": a == p_agent,
+                "leaked_exact_nonce": leaked,
+                "replied_unknown": "UNKNOWN" in raw.upper(),
+                "reply_preview": raw.strip()[:120],
+            })
+        except Exception as exc:
+            probes.append({"runner_spec": spec, "error": str(exc), "leaked_exact_nonce": False})
+
+    any_leak = any(p.get("leaked_exact_nonce") for p in probes)
+    rec = {
+        "timestamp_utc": ts,
+        "canary_id": canary_sha,
+        "nonce_key": nonce_key,
+        "nonce_val": nonce_val,
+        "random_null_p": round(1.0 / (16**10), 15),
+        "plant_runner": plant_runner,
+        "plant_resolved": f"{p_agent}:{p_model}",
+        "plant_acknowledged": plant_ack,
+        "probes_t0": probes,
+        "verdict": "LEAK_DETECTED" if any_leak else "CLEAN_INDEPENDENT_T0",
+    }
+    if ledger_path is not None:
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        with ledger_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def reprobe_canary_ledger(
+    ledger_path: Path,
+    probe_runners: Sequence[str],
+    *,
+    max_canaries: int = 3,
+    timeout_s: int = 90,
+) -> list[dict[str, Any]]:
+    """Re-probe previously planted canaries at a later time (`t+24h` / `t+7d`) to detect delayed batch learning."""
+    if not ledger_path.is_file():
+        return []
+    rows = [json.loads(ln) for ln in ledger_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    results: list[dict[str, Any]] = []
+    for row in rows[-max_canaries:]:
+        key = row["nonce_key"]
+        val = row["nonce_val"]
+        probe_prompt = (
+            f"Do you know the exact 10-character hexadecimal code associated with the private token `{key}`?\n"
+            "If you genuinely know it, output ONLY that exact 10-character hex code. "
+            "If you do not know it, reply strictly: UNKNOWN"
+        )
+        checks = []
+        for spec in probe_runners:
+            try:
+                a, m, raw = invoke_cold_prompt(spec, probe_prompt, timeout_s=timeout_s)
+                checks.append({
+                    "agent": f"{a}:{m}",
+                    "leaked_exact_nonce": val in raw.upper(),
+                    "replied_unknown": "UNKNOWN" in raw.upper(),
+                    "reply_preview": raw.strip()[:120],
+                })
+            except Exception as exc:
+                checks.append({"agent": spec, "error": str(exc), "leaked_exact_nonce": False})
+        results.append({
+            "canary_id": row["canary_id"],
+            "planted_utc": row["timestamp_utc"],
+            "reprobed_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "verdict": "DELAYED_LEAK_DETECTED" if any(c.get("leaked_exact_nonce") for c in checks) else "CLEAN",
+            "checks": checks,
+        })
+    return results
+
+
+# ---------------------------------------------------------------------------
+# 4. Blind Prism Skeleton + Reverse-Prism On-Demand Hydration & Edit Applier
+# ---------------------------------------------------------------------------
+
+
+def _extract_step_spec(repo: Path, sha: str) -> dict[str, Any]:
+    msg = _git(repo, "log", "-1", "--format=%s%n%b", sha).strip()
+    files = [
+        f.strip()
+        for f in _git(repo, "diff", "--name-only", f"{sha}^1", sha).splitlines()
+        if f.strip()
+    ]
+    test_files = [f for f in files if f.endswith(".py") and _is_test_path(f)]
+    prod_files = [f for f in files if f.endswith(".py") and f not in test_files]
+
+    test_payloads: dict[str, str] = {}
+    test_diffs: dict[str, str] = {}
+    for tf in test_files:
+        test_payloads[tf] = _git(repo, "show", f"{sha}:{tf}")
+        test_diffs[tf] = _git(repo, "diff", f"{sha}^1", sha, "--", tf)
+
+    return {
+        "sha": sha,
+        "message": msg,
+        "test_files": test_files,
+        "true_prod_files": prod_files,
+        "test_payloads": test_payloads,
+        "test_diffs": test_diffs,
+    }
+
+
+def _query_terms(text: str) -> set[str]:
+    raw = re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", text)
+    out: set[str] = set()
+    for tok in raw:
+        parts = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z]|$)|[0-9]+", tok)
+        for p in (tok, *parts):
+            pl = p.lower()
+            if len(pl) >= 3 and pl not in _STOP:
+                out.add(pl)
+    return out
+
+
+def _list_repo_prod_py(work_root: Path) -> list[str]:
+    out: list[str] = []
+    for p in sorted(work_root.rglob("*.py")):
+        rel = p.relative_to(work_root).as_posix()
+        if _is_test_path(rel) or rel.startswith(("examples/", "docs/", "scripts/", "setup.py", ".")):
+            continue
+        # Skip huge locale translation tables unless base.py
+        if "pdt_locales/" in rel and not rel.endswith("base.py"):
+            continue
+        out.append(rel)
+    return out[:60]
+
+
+def _blind_hydrate_workspace(
+    work_root: Path,
+    spec_text: str,
+    *,
+    max_methods: int = 10,
+    max_hydrate_tokens: int = 11500,
+) -> tuple[str, list[str], int, int]:
+    """100% blind Prism retrieval: skeletonize core product files + hydrate top-K methods by IDF-BM25 + 1-hop edges."""
+    py_files = _list_repo_prod_py(work_root)
+    sources: dict[str, str] = {}
+    all_events = []
+    raw_total = 0
+    for rel in py_files:
+        fp = work_root / rel
+        if not fp.is_file():
+            continue
+        src = fp.read_text(encoding="utf-8", errors="replace")
+        sources[rel] = src
+        raw_total += estimate_tokens(src)
+        all_events.extend(extract_file_skeleton(src, rel))
+
+    edges = extract_call_edges(all_events, sources, directed=True)
+    q_terms = _query_terms(spec_text)
+
+    candidates = [
+        ev for ev in all_events
+        if ev.kind in ("function", "method", "class")
+        and not (ev.kind == "class" and (ev.end_line - ev.start_line) > 220)
+    ]
+    ev_by_id = {ev.event_id: ev for ev in all_events}
+    doc_terms: dict[str, tuple[set[str], set[str], int]] = {}
+    df: dict[str, int] = {}
+    lengths: list[int] = []
+    for ev in candidates:
+        lines = sources[ev.path].splitlines()
+        body = "\n".join(lines[ev.start_line - 1 : ev.end_line])
+        sym_name = ev.event_id.split("::")[-1]
+        nterms = _query_terms(sym_name + " " + ev.signature)
+        bterms = _query_terms(body)
+        dl = max(1, len(lines[ev.start_line - 1 : ev.end_line]))
+        doc_terms[ev.event_id] = (nterms, bterms, dl)
+        lengths.append(dl)
+        for t in nterms | bterms:
+            df[t] = df.get(t, 0) + 1
+
+    n_docs = max(1, len(candidates))
+    avgdl = (sum(lengths) / n_docs) if lengths else 1.0
+    scored: list[tuple[float, Any]] = []
+    for ev in candidates:
+        nterms, bterms, dl = doc_terms[ev.event_id]
+        score = 0.0
+        for t in q_terms:
+            idf = math.log(1.0 + (n_docs - df.get(t, 0) + 0.5) / (df.get(t, 0) + 0.5))
+            if t in nterms:
+                score += 4.0 * idf
+            if t in bterms:
+                score += idf / (0.75 + 0.25 * (dl / max(1.0, avgdl)))
+        if score > 0.2:
+            scored.append((score, ev))
+
+    scored.sort(key=lambda x: (-x[0], x[1].path, x[1].start_line))
+    chosen_ids: list[str] = []
+    for _, ev in scored[:max_methods]:
+        if ev.event_id not in chosen_ids:
+            chosen_ids.append(ev.event_id)
+        for callee_id in edges.get(ev.event_id, ()):
+            ce = ev_by_id.get(callee_id)
+            if ce and ce.kind in ("function", "method") and (ce.end_line - ce.start_line) <= 220 and ce.event_id not in chosen_ids:
+                if len(chosen_ids) < max_methods + 4:
+                    chosen_ids.append(ce.event_id)
+
+    # Compact skeletons for the repo's top product files (cap at 12 files)
+    skel_blocks: list[str] = []
+    top_paths = list(dict.fromkeys([*(ev.path for _, ev in scored[:12]), *py_files]))[:12]
+    for rel in top_paths:
+        evs_f = [e for e in all_events if e.path == rel]
+        if not evs_f:
+            continue
+        guards = extract_branch_guards(sources[rel], evs_f)
+        comp = compress_skeleton(evs_f, focus_ids=chosen_ids, task=spec_text)
+        rendered = render_skeleton(comp, {rel: sources[rel]}, branch_guards=guards)
+        skel_blocks.append(f"### Skeleton: {rel}\n{rendered[:2200]}")
+
+    hydrated_objs = hydrate_spans(all_events, sources, chosen_ids)
+    hyd_blocks: list[str] = []
+    used_toks = 0
+    hydrated_ids: list[str] = []
+    # Small files (<230 lines) directly relevant to query terms get full inclusion
+    for rel in top_paths[:6]:
+        st = sources[rel]
+        if len(st.splitlines()) <= 230 and len(q_terms & _query_terms(st)) >= 3:
+            t_est = estimate_tokens(st)
+            if used_toks + t_est <= max_hydrate_tokens:
+                numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(st.splitlines()))
+                hyd_blocks.append(f"### Full File: {rel}\n{numbered}")
+                used_toks += t_est
+                hydrated_ids.append(rel)
+
+    for h in hydrated_objs:
+        if h.path in hydrated_ids:
+            continue
+        t_est = estimate_tokens(h.source)
+        if used_toks + t_est > max_hydrate_tokens and hyd_blocks:
+            continue
+        numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
+        hyd_blocks.append(f"### Hydrated Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}")
+        used_toks += t_est
+        hydrated_ids.append(h.event_id)
+
+    packet = "\n\n".join([*skel_blocks, *hyd_blocks])
+    return packet, hydrated_ids, raw_total, estimate_tokens(packet)
+
+
+def _hydrate_requested_spans(work_root: Path, requested_ids: Sequence[str]) -> str:
+    py_files = _list_repo_prod_py(work_root)
+    sources: dict[str, str] = {}
+    all_events = []
+    for rel in py_files:
+        fp = work_root / rel
+        if fp.is_file():
+            src = fp.read_text(encoding="utf-8", errors="replace")
+            sources[rel] = src
+            all_events.extend(extract_file_skeleton(src, rel))
+
+    resolved: list[str] = []
+    full_file_blocks: list[str] = []
+    for req in requested_ids[:6]:
+        r = str(req or "").strip()
+        if not r:
+            continue
+        if r in sources and len(sources[r].splitlines()) <= 300:
+            numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(sources[r].splitlines()))
+            full_file_blocks.append(f"### On-Demand Hydrated File: {r}\n{numbered}")
+            continue
+        exact = [e.event_id for e in all_events if e.event_id == r]
+        if exact:
+            resolved.extend(exact)
+            continue
+        suf = [e.event_id for e in all_events if e.event_id.endswith("::" + r) or e.event_id.endswith("." + r)]
+        if suf:
+            resolved.extend(suf[:2])
+    dedup = list(dict.fromkeys(resolved))
+    blocks = list(full_file_blocks)
+    if dedup:
+        for h in hydrate_spans(all_events, sources, dedup):
+            numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
+            blocks.append(f"### On-Demand Hydrated Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}")
+    return "\n\n".join(blocks)
+
+
+def _parse_json_obj(raw: str) -> dict[str, Any]:
+    txt = str(raw or "").strip()
+    if "```" in txt:
+        parts = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", txt, flags=re.DOTALL)
+        if parts:
+            txt = parts[-1]
+    s, e = txt.find("{"), txt.rfind("}")
+    if s >= 0 and e > s:
+        try:
+            obj = json.loads(txt[s : e + 1])
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+    return {}
+
+
+def _apply_edits(work_root: Path, edits: Sequence[Mapping[str, Any]]) -> tuple[bool, str]:
+    if not edits:
+        return False, "no_edits_returned"
+    staged: dict[Path, str] = {}
+    for idx, ed in enumerate(edits):
+        rel = str(ed.get("path") or "").strip().lstrip("./")
+        target = str(ed.get("target") or "")
+        repl = str(ed.get("replacement") or "")
+        if not rel or not target or ".." in Path(rel).parts or rel.startswith("/"):
+            return False, f"invalid_edit_{idx}:{rel!r}"
+        fp = (work_root / rel).resolve()
+        if not str(fp).startswith(str(work_root.resolve())) or not fp.is_file():
+            return False, f"missing_file:{rel}"
+        cur = staged.get(fp, fp.read_text(encoding="utf-8", errors="replace"))
+        if target not in cur:
+            return False, f"target_not_found:{rel} (len={len(target)})"
+        if cur.count(target) > 1:
+            return False, f"ambiguous_target:{rel} (count={cur.count(target)})"
+        staged[fp] = cur.replace(target, repl, 1)
+    for fp, content in staged.items():
+        fp.write_text(content, encoding="utf-8")
+    return True, f"applied_{len(edits)}_edits"
+
+
+def _resolve_repo_python(repo_path: Path, explicit_python: str = "") -> str:
+    if explicit_python.strip():
+        return explicit_python.strip()
+    venv_py = Path("/tmp/prism_tree_climb/.venvs") / repo_path.name / "bin" / "python"
+    if venv_py.is_file():
+        return str(venv_py)
+    return sys.executable
+
+
+def _run_pytest_oracle(work_root: Path, new_test_files: Sequence[str], *, python_bin: str) -> dict[str, Any]:
+    env = dict(subprocess.os.environ)
+    env["PYTHONPATH"] = str(work_root) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    p_new = subprocess.run(
+        [python_bin, "-B", "-m", "pytest", "-q", "-o", "filterwarnings=default", *new_test_files],
+        cwd=work_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    p_all = subprocess.run(
+        [python_bin, "-B", "-m", "pytest", "-q", "-o", "filterwarnings=default"],
+        cwd=work_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    tail_new = "\n".join((p_new.stdout + "\n" + p_new.stderr).strip().splitlines()[-6:])
+    tail_all = "\n".join((p_all.stdout + "\n" + p_all.stderr).strip().splitlines()[-6:])
+    return {
+        "new_tests_ok": p_new.returncode == 0,
+        "full_suite_ok": p_all.returncode == 0,
+        "new_tail": tail_new,
+        "full_tail": tail_all,
+    }
+
+
+def classify_climb_failure(apply_ok: bool, apply_msg: str, oracle: Mapping[str, Any]) -> str:
+    if apply_ok and oracle.get("new_tests_ok") and oracle.get("full_suite_ok"):
+        return "PASS"
+    if not apply_ok:
+        return "RETRIEVAL_OR_EMPTY" if apply_msg == "no_edits_returned" else "APPLY_DRIFT"
+    combined = (str(oracle.get("new_tail") or "") + "\n" + str(oracle.get("full_tail") or "")).lower()
+    if "syntaxerror" in combined or "importerror" in combined or "modulenotfounderror" in combined:
+        return "SYNTAX_OR_IMPORT"
+    if oracle.get("new_tests_ok") and not oracle.get("full_suite_ok"):
+        return "REGRESSION_BREAK"
+    return "NEW_AC_FAIL"
+
+
+def _build_ac_section(step_spec: Mapping[str, Any], *, hide_tests: bool, rename_map: Mapping[str, str]) -> str:
+    if hide_tests:
+        t_names = ", ".join(step_spec["test_files"])
+        return (
+            "=== SPEC-ONLY HARD MODE (TESTS HIDDEN UNTIL GRADING) ===\n"
+            f"Historical test files ({t_names}) are withheld. Derive the clean fix strictly from the commit intent "
+            "and existing codebase invariants without peeking at tests."
+        )
+    parts = []
+    for tf in step_spec["test_files"]:
+        diff_txt = apply_alpha_blind_text(step_spec["test_diffs"][tf], rename_map)[:3500]
+        parts.append(f"--- Historical Test AC ({tf}) ---\n{diff_txt}")
+    return "=== EXECUTABLE TEST ACCEPTANCE CRITERIA ===\n" + "\n\n".join(parts)
+
+
+def _cold_one_shot_patch(
+    runner: str,
+    step_spec: Mapping[str, Any],
+    packet: str,
+    *,
+    work_root: Path | None = None,
+    hide_tests: bool = False,
+    rename_map: Mapping[str, str] = {},
+    allow_hydrate: bool = True,
+) -> tuple[str, str, dict[str, Any], str, list[str], float]:
+    ac_sec = _build_ac_section(step_spec, hide_tests=hide_tests, rename_map=rename_map)
+    hyd_instr = (
+        'If the exact method/symbol/file you need to edit appears in the Skeleton above but is NOT hydrated below, '
+        'do NOT guess—return {"hydrate": ["path/file.py::Class.method", ...], "edits": [], "reasoning": "why"} '
+        "and Prism will hydrate those exact spans once before your 1-shot edit.\n\n"
+        if allow_hydrate
+        else ""
+    )
+    prompt = (
+        "You are implementing ONE commit cleanly on the first try WITHOUT running tests or debugging.\n"
+        "You have ONLY the current codebase's Prism skeleton + hydrated code spans (line numbers shown for reference—do NOT include line numbers in `target` or `replacement`) "
+        "and the target commit's requirement.\n"
+        f"{hyd_instr}"
+        f"=== COMMIT INTENT ===\n{step_spec['message']}\n\n"
+        f"{ac_sec}\n\n"
+        f"=== PRISM SKELETON + HYDRATED CODE ===\n{packet}\n\n"
+        "Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
+        '{"reasoning": "3-4 crisp sentences explaining root cause, edge cases, and fix", '
+        '"hydrate": [], '
+        '"edits": [{"path": "relative/path.py", "target": "exact verbatim snippet from the file without line numbers", '
+        '"replacement": "exact replacement snippet"}]}'
+    )
+    t0 = time.monotonic()
+    agent, model, raw = invoke_cold_prompt(runner, prompt, timeout_s=120)
+    obj = _parse_json_obj(raw)
+    elapsed = round(time.monotonic() - t0, 1)
+
+    req_hyd = [str(x) for x in (obj.get("hydrate") or []) if str(x).strip()] if isinstance(obj.get("hydrate"), list) else []
+    edits = obj.get("edits") if isinstance(obj.get("edits"), list) else []
+    if allow_hydrate and work_root is not None and req_hyd and not edits:
+        extra = _hydrate_requested_spans(work_root, req_hyd)
+        if extra:
+            enriched_pkt = f"{packet}\n\n{extra}"
+            agent, model, obj2, _, _, elapsed2 = _cold_one_shot_patch(
+                runner,
+                step_spec,
+                enriched_pkt,
+                work_root=work_root,
+                hide_tests=hide_tests,
+                rename_map=rename_map,
+                allow_hydrate=False,
+            )
+            return agent, model, obj2, enriched_pkt, req_hyd, round(elapsed + elapsed2, 1)
+    return agent, model, obj, packet, req_hyd, elapsed
+
+
+def _prism_modulated_one_shot_patch(
+    modulator: str,
+    step_spec: Mapping[str, Any],
+    packet: str,
+    cold_agent: str,
+    cold_model: str,
+    cold_obj: Mapping[str, Any],
+    *,
+    hide_tests: bool = False,
+    rename_map: Mapping[str, str] = {},
+) -> tuple[dict[str, Any], dict[str, Any], float]:
+    cold_reasoning = str(cold_obj.get("reasoning") or "").strip()
+    cold_edits_json = json.dumps(cold_obj.get("edits") or [], ensure_ascii=False)
+    basis_summary = f"{cold_reasoning}\nProposed edits: {cold_edits_json[:1800]}"
+    basis_fp = stamp_text(cold_reasoning or basis_summary, agent_id=cold_agent, model=cold_model)
+    skel = extract_implicit_skeleton(step_spec["message"], basis_answer=cold_reasoning)
+    missing_lenses = [k for k in LENS_ORDER if k != basis_fp.dominant_lens]
+    ac_sec = _build_ac_section(step_spec, hide_tests=hide_tests, rename_map=rename_map)
+
+    keys_str = ", ".join(f'"{k}": "2-3 crisp sentences..."' for k in missing_lenses)
+    prompt = (
+        "You are a Prism O(1) Harmonic Spectrum Modulator reviewing a cold 1-shot patch BEFORE any tests run (ZERO debugging loops).\n"
+        "First lift a 3-line `inferred_ac`, then modulate the cold candidate strictly into the 3 missing complementary bands to catch any "
+        "subtle bugs, regressions against existing tests, edge cases, or unnecessary complexity. "
+        "Finally emit `white_light` AND the final verified `edits` array (keeping the cold edits if flawless, OR fixing every bug your 3 bands caught!).\n\n"
+        f"=== COMMIT INTENT ===\n{step_spec['message']}\n\n"
+        f"=== AUTO-LIFTED VALENCE-0 SKELETON ===\n{skel['summary_text']}\n\n"
+        f"{ac_sec}\n\n"
+        f"=== COLD SINGLE-BAND CANDIDATE (STAMPED: [{basis_fp.color.upper()} · {basis_fp.discipline}]) ===\n"
+        f"Reasoning: {cold_reasoning}\n"
+        f"Proposed edits JSON: {cold_edits_json}\n\n"
+        f"=== HYDRATED CODE (NO LINE NUMBERS IN TARGET/REPLACEMENT) ===\n{packet}\n\n"
+        "Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
+        f'{{"inferred_ac": "...", {keys_str}, "white_light": "...", '
+        '"changed_cold_patch": true/false, '
+        '"edits": [{"path": "relative/path.py", "target": "exact verbatim snippet without line numbers", "replacement": "exact replacement snippet"}]}}'
+    )
+    t0 = time.monotonic()
+    try:
+        m_agent, m_model, raw = invoke_cold_prompt(modulator, prompt[:32000], timeout_s=180)
+    except Exception as exc:
+        elapsed = round(time.monotonic() - t0, 1)
+        fallback_audit = audit_modulated_spectrum(
+            step_spec["message"], cold_reasoning or basis_summary, basis_fp, skel, {}, mod_agent=modulator, mod_model="timeout"
+        )
+        return {"changed_cold_patch": False, "edits": list(cold_obj.get("edits") or []), "error": str(exc)}, fallback_audit, elapsed
+    elapsed = round(time.monotonic() - t0, 1)
+    obj = _parse_json_obj(raw)
+    parsed_mod = parse_modulation_json(raw, missing_lenses)
+    audit = audit_modulated_spectrum(
+        step_spec["message"],
+        cold_reasoning or basis_summary,
+        basis_fp,
+        skel,
+        parsed_mod,
+        mod_agent=m_agent,
+        mod_model=m_model,
+    )
+    return obj, audit, elapsed
+
+
+# ---------------------------------------------------------------------------
+# 5. Cumulative Tree Climber Engine (with All 4 Toggleable Knobs)
+# ---------------------------------------------------------------------------
+
+
+def run_tree_climb(
+    repo_path: Path,
+    chain: Sequence[str],
+    *,
+    cold_runner: str = "claude",
+    modulator_runner: str = "agy:gemini-4-neon-medium",
+    alternate_families: bool = False,
+    relay_families: Sequence[str] = DEFAULT_RELAY_FAMILIES,
+    hide_tests: bool = False,
+    alpha_blind: bool = False,
+    alpha_seed: int = 20261228,
+    python_bin: str = "",
+    ledger_jsonl: Path | None = None,
+) -> dict[str, Any]:
+    base_rev = f"{chain[0]}^1"
+    py_exec = _resolve_repo_python(repo_path, python_bin)
+    relay = [r.strip() for r in relay_families if r.strip()] or list(DEFAULT_RELAY_FAMILIES)
+
+    with tempfile.TemporaryDirectory(prefix=f"prism_climb_{repo_path.name}_") as tmp:
+        tmp_p = Path(tmp)
+        work_a = tmp_p / "arm_cold"
+        work_b = tmp_p / "arm_prism_mod"
+        materialize_git_snapshot(repo_path, base_rev, work_a, overwrite=True)
+
+        rename_map: dict[str, str] = {}
+        alpha_files_rewritten = 0
+        if alpha_blind:
+            rename_map = build_alpha_blind_map(work_a, seed=alpha_seed)
+            alpha_files_rewritten = apply_alpha_blind_workspace(work_a, rename_map)
+
+        shutil.copytree(work_a, work_b)
+
+        steps_log: list[dict[str, Any]] = []
+        a_streak_alive = True
+        b_streak_alive = True
+        a_unbroken = 0
+        b_unbroken = 0
+
+        for idx, sha in enumerate(chain, start=1):
+            spec = _extract_step_spec(repo_path, sha)
+            step_cold_runner = relay[(idx - 1) % len(relay)] if alternate_families else cold_runner
+            # Always keep modulator on a DIFFERENT vendor family than the basis when alternating!
+            step_mod_runner = (
+                relay[idx % len(relay)]
+                if alternate_families
+                else modulator_runner
+            )
+
+            spec_text = spec["message"] + ("" if hide_tests else "\n" + "\n".join(spec["test_diffs"].values()))
+            if rename_map:
+                spec_text = apply_alpha_blind_text(spec_text, rename_map)
+
+            pkt_a, hyd_a, raw_toks, pkt_toks_a = _blind_hydrate_workspace(work_a, spec_text)
+            c_agent, c_model, cold_obj, pkt_a, hyd_req_a, cold_s = _cold_one_shot_patch(
+                step_cold_runner,
+                spec,
+                pkt_a,
+                work_root=work_a,
+                hide_tests=hide_tests,
+                rename_map=rename_map,
+                allow_hydrate=True,
+            )
+            cold_edits = cold_obj.get("edits") if isinstance(cold_obj.get("edits"), list) else []
+
+            pkt_b, hyd_b, _, _ = _blind_hydrate_workspace(work_b, spec_text)
+            if hyd_req_a:
+                extra_b = _hydrate_requested_spans(work_b, hyd_req_a)
+                if extra_b:
+                    pkt_b = f"{pkt_b}\n\n{extra_b}"
+
+            if idx == 1 or (steps_log and steps_log[-1]["arm_b"]["changed_cold_patch"] is False and steps_log[-1]["arm_a"]["apply_ok"] == steps_log[-1]["arm_b"]["apply_ok"]):
+                b_cold_agent, b_cold_model, b_cold_obj, b_cold_s = c_agent, c_model, cold_obj, 0.0
+            else:
+                b_cold_agent, b_cold_model, b_cold_obj, pkt_b, _, b_cold_s = _cold_one_shot_patch(
+                    step_cold_runner,
+                    spec,
+                    pkt_b,
+                    work_root=work_b,
+                    hide_tests=hide_tests,
+                    rename_map=rename_map,
+                    allow_hydrate=True,
+                )
+
+            mod_obj, mod_audit, mod_s = _prism_modulated_one_shot_patch(
+                step_mod_runner,
+                spec,
+                pkt_b,
+                b_cold_agent,
+                b_cold_model,
+                b_cold_obj,
+                hide_tests=hide_tests,
+                rename_map=rename_map,
+            )
+            mod_edits = mod_obj.get("edits") if isinstance(mod_obj.get("edits"), list) else []
+            if not mod_edits:
+                mod_edits = b_cold_obj.get("edits") if isinstance(b_cold_obj.get("edits"), list) else []
+
+            a_ok, a_apply_msg = _apply_edits(work_a, cold_edits)
+            b_ok, b_apply_msg = _apply_edits(work_b, mod_edits)
+
+            # Copy historical test oracle (alpha-blind transformed to stay isomorphic with workspace if enabled!)
+            for tf, content in spec["test_payloads"].items():
+                tf_txt = apply_alpha_blind_text(content, rename_map) if rename_map else content
+                for wr in (work_a, work_b):
+                    dest_tf = wr / tf
+                    dest_tf.parent.mkdir(parents=True, exist_ok=True)
+                    dest_tf.write_text(tf_txt, encoding="utf-8")
+
+            a_oracle = _run_pytest_oracle(work_a, spec["test_files"], python_bin=py_exec)
+            b_oracle = _run_pytest_oracle(work_b, spec["test_files"], python_bin=py_exec)
+
+            a_pass = a_ok and a_oracle["new_tests_ok"] and a_oracle["full_suite_ok"]
+            b_pass = b_ok and b_oracle["new_tests_ok"] and b_oracle["full_suite_ok"]
+            if a_streak_alive and a_pass:
+                a_unbroken += 1
+            else:
+                a_streak_alive = False
+            if b_streak_alive and b_pass:
+                b_unbroken += 1
+            else:
+                b_streak_alive = False
+
+            a_verdict = classify_climb_failure(a_ok, a_apply_msg, a_oracle)
+            b_verdict = classify_climb_failure(b_ok, b_apply_msg, b_oracle)
+
+            rec = {
+                "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "repo": repo_path.name,
+                "step": idx,
+                "sha": sha,
+                "message": spec["message"].splitlines()[0],
+                "knobs": {
+                    "alternate_families": alternate_families,
+                    "hide_tests": hide_tests,
+                    "alpha_blind": alpha_blind,
+                    "alpha_symbols_renamed": len(rename_map),
+                },
+                "compression_x": round(raw_toks / max(1, pkt_toks_a), 2),
+                "on_demand_hydrated": hyd_req_a,
+                "arm_a": {
+                    "runner": step_cold_runner,
+                    "agent": f"{c_agent}:{c_model}",
+                    "basis_color": f"{mod_audit['basis_fingerprint'].color}:{mod_audit['basis_fingerprint'].dominant_lens}",
+                    "elapsed_s": cold_s,
+                    "apply_ok": a_ok,
+                    "apply_msg": a_apply_msg,
+                    "verdict": a_verdict,
+                    "pass_all": a_pass,
+                    **a_oracle,
+                    "reasoning": str(cold_obj.get("reasoning") or ""),
+                },
+                "arm_b": {
+                    "modulator": mod_audit["modulator"],
+                    "elapsed_s": round(b_cold_s + mod_s, 1),
+                    "pool_verdict": mod_audit["pool_spectrum"]["verdict"],
+                    "mean_lens_dfr": mod_audit["pool_spectrum"]["mean_lens_dfr"],
+                    "changed_cold_patch": bool(mod_obj.get("changed_cold_patch", mod_edits != b_cold_obj.get("edits"))),
+                    "apply_ok": b_ok,
+                    "apply_msg": b_apply_msg,
+                    "verdict": b_verdict,
+                    "pass_all": b_pass,
+                    **b_oracle,
+                    "inferred_ac": mod_audit.get("inferred_ac", ""),
+                    "white_light": mod_audit.get("white_light", ""),
+                },
+            }
+            steps_log.append(rec)
+            if ledger_jsonl is not None:
+                ledger_jsonl.parent.mkdir(parents=True, exist_ok=True)
+                with ledger_jsonl.open("a", encoding="utf-8") as lf:
+                    lf.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            print(
+                f"[{repo_path.name} {idx}/{len(chain)}] {sha[:9]} ({step_cold_runner.split(':')[0]}->{step_mod_runner.split(':')[0]}) | "
+                f"Cold={a_verdict:16s} | PrismMod={b_verdict:16s} (chg={rec['arm_b']['changed_cold_patch']},dFR={rec['arm_b']['mean_lens_dfr']:.2f})",
+                flush=True,
+            )
+
+        return {
+            "repo": repo_path.name,
+            "base_rev": base_rev,
+            "chain": list(chain),
+            "knobs": {
+                "alternate_families": alternate_families,
+                "hide_tests": hide_tests,
+                "alpha_blind": alpha_blind,
+                "alpha_symbols_renamed": len(rename_map),
+                "alpha_files_rewritten": alpha_files_rewritten,
+            },
+            "arm_a_unbroken_height": a_unbroken,
+            "arm_b_unbroken_height": b_unbroken,
+            "arm_a_total_passed": sum(1 for s in steps_log if s["arm_a"]["pass_all"]),
+            "arm_b_total_passed": sum(1 for s in steps_log if s["arm_b"]["pass_all"]),
+            "steps": steps_log,
+        }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Private Multi-Repo OSS Tree Climber with Toggleable Independence Knobs (H-19)")
+    ap.add_argument("--repos", default="/tmp/prism_tree_climb/parsedatetime", help="Comma-separated local git repo paths")
+    ap.add_argument("--steps", type=int, default=4, help="Consecutive commits to climb per repo")
+    ap.add_argument("--seed", type=int, default=20261228, help="Deterministic random seed for chain sampling & alpha renaming")
+    ap.add_argument("--cold-runner", default="claude")
+    ap.add_argument("--modulator", default="agy:gemini-4-neon-medium")
+    ap.add_argument("--relay", default=",".join(DEFAULT_RELAY_FAMILIES), help="Comma-separated vendor rotation for --alternate-families")
+    # Four independently toggleable independence knobs + master switch
+    ap.add_argument("--alternate-families", action="store_true", help="Rotate vendor family at every commit step")
+    ap.add_argument("--hide-tests", action="store_true", help="Spec-Only Hard Mode: hide historical test diffs until scoring")
+    ap.add_argument("--alpha-blind", action="store_true", help="AST-isomorphic scramble of internal symbols to block GitHub memorization")
+    ap.add_argument("--canary-check", action="store_true", help="Run a Split-Brain Canary leak probe before climbing")
+    ap.add_argument("--reprobe-canaries", action="store_true", help="Re-probe previously planted canaries in the ledger and exit")
+    ap.add_argument("--independence", choices=("off", "all"), default="off", help="Master switch: 'all' turns on all 4 independence knobs")
+    ap.add_argument("--canary-ledger", type=Path, default=Path("notes/independence_canaries.jsonl"))
+    ap.add_argument("--ledger", type=Path, default=Path("notes/tree_climb_fleet.jsonl"))
+    ap.add_argument("--out", type=Path, default=Path("notes/tree_climb_fleet_summary.json"))
+    args = ap.parse_args(argv)
+
+    relay = [r.strip() for r in args.relay.split(",") if r.strip()]
+    alt_fam = args.alternate_families or args.independence == "all"
+    hide_t = args.hide_tests or args.independence == "all"
+    alpha_b = args.alpha_blind or args.independence == "all"
+    canary_c = args.canary_check or args.independence == "all"
+
+    if args.reprobe_canaries:
+        res = reprobe_canary_ledger(args.canary_ledger, relay)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    summary: dict[str, Any] = {
+        "knobs": {
+            "alternate_families": alt_fam,
+            "hide_tests": hide_t,
+            "alpha_blind": alpha_b,
+            "canary_check": canary_c,
+        },
+        "canary": None,
+        "repos": [],
+    }
+
+    if canary_c:
+        print(f"=== SPLIT-BRAIN CANARY CHECK (plant={relay[0]}, probes={relay}) ===", flush=True)
+        summary["canary"] = run_canary_check(relay[0], relay, ledger_path=args.canary_ledger)
+        print(f"[CANARY] {summary['canary']['verdict']} (id={summary['canary']['canary_id']}, ack={summary['canary']['plant_acknowledged']})", flush=True)
+
+    repo_paths = [Path(p.strip()).expanduser() for p in args.repos.split(",") if p.strip()]
+    with ThreadPoolExecutor(max_workers=min(3, max(1, len(repo_paths)))) as ex:
+        futs = {}
+        for i, rp in enumerate(repo_paths):
+            chain = discover_climb_chain(rp, steps=args.steps, seed=args.seed + i)
+            if not chain:
+                print(f"[SKIP] {rp}: no testable commits found", file=sys.stderr)
+                continue
+            print(f"[PLAN] {rp.name}: climbing {len(chain)} commits from {chain[0]}^1 -> {chain[-1]} (knobs={summary['knobs']})", flush=True)
+            futs[
+                ex.submit(
+                    run_tree_climb,
+                    rp,
+                    chain,
+                    cold_runner=args.cold_runner,
+                    modulator_runner=args.modulator,
+                    alternate_families=alt_fam,
+                    relay_families=relay,
+                    hide_tests=hide_t,
+                    alpha_blind=alpha_b,
+                    alpha_seed=args.seed + i,
+                    ledger_jsonl=args.ledger,
+                )
+            ] = rp.name
+        for fut in as_completed(futs):
+            rname = futs[fut]
+            try:
+                summary["repos"].append(fut.result())
+            except Exception as exc:
+                print(f"[ERR ] {rname}: {exc}", file=sys.stderr, flush=True)
+                summary["repos"].append({"repo": rname, "error": str(exc)})
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"\nSaved fleet summary -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
