@@ -124,7 +124,13 @@ def _detect_brake_mode(text: str) -> str:
     return "code" if code_hits >= 2 else "prose"
 
 
-_UNICODE_LS_SPLIT_RX = re.compile(r"[\u2028\u2029]")
+_UNICODE_LS_SPLIT_RX = re.compile(r"[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+_STUB_PUNCT_WS_RX = re.compile(r"\s*(->|[=:,()\[\]{}|])\s*")
+
+
+def _norm_stub_brake_key(norm_s: str) -> str:
+    """Normalize stub-vs-raw stop-brake key (ignore trailing `:` and AST spacing around punctuation)."""
+    return _STUB_PUNCT_WS_RX.sub(r"\1", norm_s.rstrip().rstrip(":").rstrip()).lower()
 
 
 def extract_stop_brakes(text: str, *, mode: str = "auto", dedup: bool = True) -> list[dict[str, Any]]:
@@ -282,12 +288,12 @@ def apply_stop_brake_pinning(
                     else ev.signature
                 )
                 sig_counts = Counter(
-                    sb["norm"].rstrip().rstrip(":").rstrip().lower()
+                    _norm_stub_brake_key(sb["norm"])
                     for sb in extract_stop_brakes(sig_for_brakes, mode="code", dedup=False)
                 )
                 sig_hits = 0
                 for b in brakes:
-                    nk = b["norm"].rstrip().rstrip(":").rstrip().lower()
+                    nk = _norm_stub_brake_key(b["norm"])
                     if sig_counts[nk] > 0:
                         sig_counts[nk] -= 1
                         sig_hits += 1

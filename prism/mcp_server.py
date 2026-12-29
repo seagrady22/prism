@@ -1270,8 +1270,8 @@ def _blind_line_seg_sub_map(
     src_text, edits, base_o, n_raw = _select_blind_strip_edits(
         raw_lines, path, full_source=full_source, start_line=start_line
     )
-    split_other = frozenset("\r\x0b\x0c\x1c\x1d\x1e\x85")
-    split_ls = frozenset("\u2028\u2029")
+    split_other = frozenset("\r")
+    split_ls = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
     out_lines: list[dict[int, list[tuple[int, str]]]] = []
     cur_line_map: dict[int, list[tuple[int, str]]] = {}
     r_idx = 0
@@ -6857,7 +6857,7 @@ class PrismMCPServer:
 
             # Recompute stop-brake survival honestly from exact line & segment provenance (immune to blind alpha-renaming & multiline comments!)
             if "stop_brake_info" in locals() and stop_brake_info is not None:
-                from prism.bio_primitives import extract_stop_brakes
+                from prism.bio_primitives import _norm_stub_brake_key, extract_stop_brakes
 
                 _sb_lines_c = {p: split_source_lines(src) for p, src in skel_sources.items()}
                 _sb_comp_map = {ce.event.event_id: ce for ce in comp.events}
@@ -6865,13 +6865,11 @@ class PrismMCPServer:
                 _sb_surv = 0
                 _sb_dropped: list[dict[str, Any]] = []
 
-                def _stub_brake_key(norm_s: str) -> str:
-                    return norm_s.rstrip().rstrip(":").rstrip().lower()
-
                 def _blind_brake_survives(
                     raw_b: Mapping[str, Any],
                     seg_sub_map: Sequence[Mapping[int, Sequence[tuple[int, str]]]],
                     frags_by_ln: Mapping[int, Sequence[tuple[str, bool]]],
+                    mid_lex_rem: dict[tuple[int, int], int],
                 ) -> bool:
                     ln_no = int(raw_b.get("line", 0))
                     seg_idx = int(raw_b.get("seg", 0))
@@ -6881,6 +6879,9 @@ class PrismMCPServer:
                     entries = seg_sub_map[ln_no - 1].get(seg_idx)
                     if not entries:
                         return False
+                    seg_kept_all = " ".join(sc for _, sc in entries)
+                    if not extract_stop_brakes(seg_kept_all, mode="code", dedup=False):
+                        return False
                     surv_txts: list[str] = []
                     surv_clean_subs: list[str] = []
                     for r_i, sub_code in entries:
@@ -6889,12 +6890,20 @@ class PrismMCPServer:
                         f_txt, f_mid = frags[r_i]
                         if not f_txt.strip():
                             continue
-                        surv_txts.append(f_txt)
-                        if extract_stop_brakes(f_txt, mode="code", dedup=False):
-                            return True
-                        if not f_mid and bool(f_txt.strip(" \t\r\n\"'(),;\\")):
-                            surv_clean_subs.append(sub_code)
-                            if extract_stop_brakes(sub_code, mode="code", dedup=False):
+                        if not f_mid:
+                            surv_txts.append(f_txt)
+                            if bool(f_txt.strip(" \t\r\n\"'(),;\\")):
+                                surv_clean_subs.append(sub_code)
+                                if extract_stop_brakes(sub_code, mode="code", dedup=False):
+                                    return True
+                            if extract_stop_brakes(f_txt, mode="code", dedup=False):
+                                return True
+                        else:
+                            k_mid = (ln_no, r_i)
+                            if k_mid not in mid_lex_rem:
+                                mid_lex_rem[k_mid] = len(extract_stop_brakes(f_txt, mode="code", dedup=False))
+                            if mid_lex_rem[k_mid] > 0:
+                                mid_lex_rem[k_mid] -= 1
                                 return True
                     if len(surv_clean_subs) > 1 and extract_stop_brakes(" ".join(surv_clean_subs), mode="code", dedup=False):
                         return True
@@ -6945,8 +6954,9 @@ class PrismMCPServer:
                                 _seg_map_b = _blind_line_seg_sub_map(
                                     _raw_ev_lns, _ev.path, full_source=skel_sources.get(_ev.path), start_line=_ev.start_line
                                 )
+                                _mid_rem_b: dict[tuple[int, int], int] = {}
                                 for _b in _brakes:
-                                    if _blind_brake_survives(_b, _seg_map_b, _bl_by_ln):
+                                    if _blind_brake_survives(_b, _seg_map_b, _bl_by_ln, _mid_rem_b):
                                         _sb_surv += 1
                                     else:
                                         _sb_dropped.append(
@@ -6964,8 +6974,9 @@ class PrismMCPServer:
                                 _seg_map_c = _blind_line_seg_sub_map(
                                     _raw_ev_lns, _ev.path, full_source=skel_sources.get(_ev.path), start_line=_ev.start_line
                                 )
+                                _mid_rem_c: dict[tuple[int, int], int] = {}
                                 for _b in _brakes:
-                                    if _blind_brake_survives(_b, _seg_map_c, _ev_surv_body):
+                                    if _blind_brake_survives(_b, _seg_map_c, _ev_surv_body, _mid_rem_c):
                                         _sb_surv += 1
                                     else:
                                         _sb_dropped.append(
@@ -7034,7 +7045,7 @@ class PrismMCPServer:
                                 _raw_sig_stripped = _strip_blind_comments_and_docstrings([_raw_sig_clean], _ev.path)[0]
                                 if _raw_sig_stripped:
                                     _raw_sig_exec_norms = Counter(
-                                        _stub_brake_key(sb["norm"])
+                                        _norm_stub_brake_key(sb["norm"])
                                         for sb in extract_stop_brakes(_raw_sig_stripped, mode="code", dedup=False)
                                     )
                             for _b in _brakes:
@@ -7042,7 +7053,7 @@ class PrismMCPServer:
                                 if int(_b["line"]) == 1 and _raw_sig_exec_norms:
                                     _b_stripped = _strip_blind_comments_and_docstrings([str(_b["norm"])], _ev.path)[0]
                                     for _sb_ex in extract_stop_brakes(_b_stripped, mode="code", dedup=False):
-                                        _nk_ex = _stub_brake_key(_sb_ex["norm"])
+                                        _nk_ex = _norm_stub_brake_key(_sb_ex["norm"])
                                         if _raw_sig_exec_norms[_nk_ex] > 0:
                                             _raw_sig_exec_norms[_nk_ex] -= 1
                                             if _rem_sig > 0:
@@ -7077,9 +7088,9 @@ class PrismMCPServer:
                                 else:
                                     _kept_sig = ""
                                 _sig_brakes = extract_stop_brakes(_kept_sig, mode="code", dedup=False) if _kept_sig else []
-                            _sig_norms = Counter(_stub_brake_key(sb["norm"]) for sb in _sig_brakes)
+                            _sig_norms = Counter(_norm_stub_brake_key(sb["norm"]) for sb in _sig_brakes)
                             for _b in _brakes:
-                                _nk = _stub_brake_key(_b["norm"])
+                                _nk = _norm_stub_brake_key(_b["norm"])
                                 if _sig_norms[_nk] > 0:
                                     _sig_norms[_nk] -= 1
                                     _sb_surv += 1

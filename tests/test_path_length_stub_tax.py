@@ -2842,3 +2842,56 @@ def test_r25_m1_to_m3_u2028_in_block_cmt_ff_subline_clip_and_ast_colon_stub(tmp_
         assert r3["ok"] is True
         g3 = r3["stop_brake_gate"]
         assert g3["raw_brakes"] == 1 and g3["survived_brakes"] == 1 and g3["survival_pct"] == 100.0
+
+
+def test_r26_m1_to_m3_shared_frag_comment_brake_all_splitlines_and_ast_punct_ws(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: removed comment brake sharing rendered fragment 0 with earlier live guard is never credited
+    (tmp_path / "m1a.js").write_text(
+        "function foo(x) {\n  if (x == 0) return; /* a\u2028y ==\f0 */ x++;\n" + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m1b.js").write_text(
+        "function foo(x) {\n  if (x == 0) return; /* a\u2028y == 0 */ x++;\n" + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    r1a = srv.tool_prism_packet(
+        {"paths": ["m1a.js"], "task": "audit", "sidechain_key_ids": ["m1a.js::foo"], "blind": True, "passthrough_below_tokens": 0, "budget_tokens": 500}
+    )
+    assert r1a["ok"] is True and r1a["stop_brake_gate"]["survived_brakes"] == 1 and r1a["stop_brake_gate"]["raw_brakes"] == 1
+    r1b = srv.tool_prism_packet(
+        {"paths": ["m1b.js"], "task": "audit", "sidechain_key_ids": ["m1b.js::foo"], "blind": True, "passthrough_below_tokens": 0, "budget_tokens": 500}
+    )
+    assert r1b["ok"] is True and r1b["stop_brake_gate"]["raw_brakes"] == 2 and r1b["stop_brake_gate"]["survived_brakes"] == 1
+
+    # M2: all non-CR/LF Python splitlines() Unicode separators (\x0b, \x0c/\f, \x1c-\x1e, \x85) extract & pin stop brakes
+    (tmp_path / "case.js").write_text(
+        "function bar(x) {\n  x++;\f  if (!x) throw new Error();\n" + ("  x++;\n" * 45) + "  return x;\n}\n\n"
+        "function foo(x) {\n  return x;\n}\n",
+        encoding="utf-8",
+    )
+    for bl in (False, True):
+        r2 = srv.tool_prism_packet(
+            {"paths": ["case.js"], "task": "foo", "sidechain_key_ids": ["case.js::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+        )
+        assert r2["ok"] is True and r2["stop_brake_gate"]["raw_brakes"] == 1 and r2["stop_brake_gate"]["survived_brakes"] == 1
+        assert len(r2["stop_brake_gate"]["pinned_events"]) == 1
+    for idx, sep in enumerate(("\x0b", "\x1c", "\x1d", "\x1e", "\x85")):
+        fn = f"m2_sep_{idx}.js"
+        (tmp_path / fn).write_text(f"function bar(x) {{\n  x++;{sep}  if (!x) throw new Error();\n  return x;\n}}\n", encoding="utf-8")
+        rs = srv.tool_prism_packet({"paths": [fn], "task": "audit", "passthrough_below_tokens": 0, "budget_tokens": 500})
+        assert rs["ok"] is True and rs["stop_brake_gate"]["raw_brakes"] == 1 and rs["stop_brake_gate"]["survived_brakes"] == 1
+
+    # M3: Python AST stub signature punctuation whitespace (`int = fail_closed()` vs `int=fail_closed()`) matches 1/1 without pinning
+    (tmp_path / "m3_ws.py").write_text(
+        "def f(flag: int = fail_closed()) -> bool:\n" + ("    print(1)\n" * 90) + "\ndef foo():\n    return 1\n",
+        encoding="utf-8",
+    )
+    for bl in (False, True):
+        r3 = srv.tool_prism_packet(
+            {"paths": ["m3_ws.py"], "task": "flag foo", "sidechain_key_ids": ["m3_ws.py::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+        )
+        assert r3["ok"] is True
+        g3 = r3["stop_brake_gate"]
+        assert g3["raw_brakes"] == 1 and g3["survived_brakes"] == 1 and g3["pinned_events"] == []
