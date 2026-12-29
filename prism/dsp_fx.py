@@ -1770,9 +1770,16 @@ def mid_side_encode(
             else:
                 pos_s += 1
         ms_cur += len(sec_lns)
-    has_non_addr_ms = any(
-        not sp.get("_is_addr_only") and (sp["is_single_line"] or sp["content_idxs"])
-        for sp in ms_spans
+    has_non_addr_ms = bool(
+        (shared_imports and not blind)
+        or shared_identical_count > 0
+        or shared_divergent_count > 0
+        or fuzzy_mid_clusters > 0
+        or any(
+            not (blk.startswith("# ") and "[SIDE addr]" in blk)
+            for blks in side_blocks_by_file.values()
+            for _, blk in blks
+        )
     )
     for sp in ms_spans:
         is_ao = bool(sp.pop("_is_addr_only", False))
@@ -2283,6 +2290,7 @@ def vocoder_cross_synth(
         if ev.path in path_to_alias:
             ev_alias_map[ev.event_id] = f"{path_to_alias[ev.path]}:L{ev.start_line}-L{ev.end_line}"
 
+    has_substantive_voc_cand = False
     for row in scored:
         ev = row["event"]
         exc = row["excitation"]
@@ -2307,6 +2315,8 @@ def vocoder_cross_synth(
         if promote_full:
             raw_body = _slice_event_body(ev, src)
             body = alpha_normalize_source(raw_body, path=ev.path, defined_names=(leaf_nm,)).blind_source if blind else raw_body
+            if body.strip():
+                has_substantive_voc_cand = True
             body_tok = estimate_tokens(body)
             if body_tok <= max_single_full_tok and (used + body_tok + 16 <= full_budget_cap or not blocks):
                 if blind:
@@ -2337,8 +2347,12 @@ def vocoder_cross_synth(
         if exc >= 0.30:
             if blind:
                 bsig = alpha_normalize_signature(ev.signature, path=ev.path, symbol_name=leaf_nm)
+                if bsig.strip():
+                    has_substantive_voc_cand = True
                 blk = f"# VOCODER [stub · exc={exc:.2f}] {b_addr} :: {bsig}" if bsig else f"# VOCODER [addr · exc={exc:.2f}] {b_addr}"
             else:
+                if ev.signature.strip():
+                    has_substantive_voc_cand = True
                 blk = f"# VOCODER [stub · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}) :: {ev.signature}"
             t = estimate_tokens(blk) + 2
             if used + t <= avail or not blocks:
@@ -2400,10 +2414,23 @@ def vocoder_cross_synth(
         hdr_i = b_cur
         body_is = [b_cur + j for j in range(1, len(blk_lns)) if blk_lns[j].strip()]
         b_cur += len(blk_lns)
-        voc_spans.append({"tier": tier_s, "res_idx": r_idx, "hdr_idx": hdr_i, "body_idxs": body_is})
+        is_addr_v = tier_s == "stub" and blk_lns[0].startswith("# VOCODER [addr ")
+        voc_spans.append({
+            "tier": tier_s,
+            "res_idx": r_idx,
+            "hdr_idx": hdr_i,
+            "body_idxs": body_is,
+            "is_addr_only": is_addr_v and has_substantive_voc_cand,
+        })
 
     body_txt = ("\n\n".join(blocks) if blocks else "(No carrier symbols excited by modulator.)") + ring_note
-    voc_placeholder_only = False
+    valid_voc_initial = [
+        sp
+        for sp in voc_spans
+        if (sp["tier"] == "full" and sp["body_idxs"])
+        or (sp["tier"] == "stub" and (not sp.get("is_addr_only") or not has_substantive_voc_cand))
+    ]
+    voc_placeholder_only = bool(blocks and has_substantive_voc_cand and not valid_voc_initial)
     mode_note = f" | carrier={effective_mode}" if effective_mode == "prose" else ""
 
     def _settle_voc_packet(b_txt: str, n_full: int, n_stub: int) -> tuple[str, int]:
@@ -2431,8 +2458,13 @@ def vocoder_cross_synth(
     packet, pkt_tok = _settle_voc_packet(body_txt, included_full, included_stub)
     unclipped_voc_tok = pkt_tok
     min_req_voc = 0
-    if _include_internal and pkt_tok > budget_tokens:
-        valid_voc_spans = [sp for sp in orig_voc_spans if sp["tier"] == "stub" or sp["body_idxs"]]
+    if _include_internal and (pkt_tok > budget_tokens or voc_placeholder_only):
+        valid_voc_spans = [
+            sp
+            for sp in orig_voc_spans
+            if (sp["tier"] == "full" and sp["body_idxs"])
+            or (sp["tier"] == "stub" and (not sp.get("is_addr_only") or not has_substantive_voc_cand))
+        ]
         if not valid_voc_spans:
             min_req_voc = unclipped_voc_tok
         else:
@@ -2479,7 +2511,11 @@ def vocoder_cross_synth(
                     for sp in voc_spans
                     if sp["hdr_idx"] < kept_pkt_lns
                     and (
-                        (sp["tier"] == "stub" and not (voc_mid_clipped and sp["hdr_idx"] == kept_pkt_lns - 1))
+                        (
+                            sp["tier"] == "stub"
+                            and not sp.get("is_addr_only")
+                            and not (voc_mid_clipped and sp["hdr_idx"] == kept_pkt_lns - 1)
+                        )
                         or (
                             sp["tier"] == "full"
                             and any(

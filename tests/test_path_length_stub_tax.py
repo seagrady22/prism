@@ -1738,14 +1738,19 @@ def test_r10_6_to_8_parenthesized_docstrings_empty_blind_ms_and_granular_fixed_p
 def test_r11_m6_m8_m9_m10_m11_js_block_comment_header_only_full_and_exact_retries(tmp_path: Path):
     srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
 
-    # M6: granular shallow + deep file selection-order exact retry #1
+    # M6: granular shallow + deep file skips overflowing deep path to fit shallow grain at 64,
+    # and two overflowing deep paths refuse at 64 & succeed on exact retry #1
     dp6 = ("deep/" * 44) + "b.py"
+    dp6_2 = ("deep/" * 44) + "c.py"
     (tmp_path / "a6.py").write_text("needle=1\n", encoding="utf-8")
     (tmp_path / dp6).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / dp6).write_text("needle=2\n", encoding="utf-8")
-    r6_1 = srv.tool_prism_skeleton({"paths": ["a6.py", dp6], "task": "needle", "mode": "granular", "max_tokens": 64})
+    (tmp_path / dp6_2).write_text("needle=3\n", encoding="utf-8")
+    r6_fit = srv.tool_prism_skeleton({"paths": ["a6.py", dp6], "task": "needle", "mode": "granular", "max_tokens": 64})
+    assert r6_fit["ok"] is True and r6_fit["packet_tokens"] <= 64 and r6_fit["files_hit"] == ["a6.py"]
+    r6_1 = srv.tool_prism_skeleton({"paths": [dp6, dp6_2], "task": "needle", "mode": "granular", "max_tokens": 64})
     assert r6_1["ok"] is False and r6_1["min_budget_tokens"] > 64
-    r6_2 = srv.tool_prism_skeleton({"paths": ["a6.py", dp6], "task": "needle", "mode": "granular", "max_tokens": r6_1["min_budget_tokens"]})
+    r6_2 = srv.tool_prism_skeleton({"paths": [dp6, dp6_2], "task": "needle", "mode": "granular", "max_tokens": r6_1["min_budget_tokens"]})
     assert r6_2["ok"] is True and r6_2["packet_tokens"] <= r6_1["min_budget_tokens"]
 
     # M8: granular leading-spaces body exact retry #1
@@ -2227,3 +2232,58 @@ def test_r17_m1_to_m4_exact_block_lines_side_addr_granular_overflow_retry_and_li
     for b4 in (128, MAX_BUDGET_TOKENS):
         r4 = srv.tool_prism_packet({"paths": ["log.txt"], "mode": "granular", "task": "clipped", "window": 0, "budget_tokens": b4})
         assert r4["ok"] is True and r4["grains_included"] == 1 and "... [clipped to budget]" in r4["packet"]
+
+
+def test_r18_m1_to_m4_candidate_mid_cap_granular_repack_empty_notice_and_blind_vocoder_empty_full(tmp_path: Path):
+    from prism.synth import granular_cloud
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: has_non_addr_ms accounts for shared Mid code even when mid_cap drops it at small budget
+    src1 = "import os\ndef other(x='" + ("x" * 110) + "'):\n    return x\n"
+    (tmp_path / "a.py").write_text("# comment\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text(src1, encoding="utf-8")
+    (tmp_path / "c.py").write_text(src1, encoding="utf-8")
+    r1 = srv.tool_prism_skeleton({"paths": ["a.py", "b.py", "c.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": 64})
+    assert r1["ok"] is False and r1["min_budget_tokens"] > 64
+    mb1 = r1["min_budget_tokens"]
+    r1_ok = srv.tool_prism_skeleton({"paths": ["a.py", "b.py", "c.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb1})
+    assert r1_ok["ok"] is True and "def " in r1_ok["packet"] and estimate_tokens(r1_ok["packet"]) <= mb1
+    assert srv.tool_prism_skeleton({"paths": ["a.py", "b.py", "c.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb1 - 1})["ok"] is False
+
+    # M2: direct granular_cloud skips overflowing replacement grain to pick fitting third grain <= budget_tokens
+    gc2 = granular_cloud(
+        {
+            "aaaa/" * 26 + "a.txt": (" " * 148) + "\nneedle=1\n" + ("x" * 5000),
+            "bbbb/" * 80 + "b.txt": "needle=2\n",
+            "c.txt": "# needle=3\n",
+        },
+        "needle",
+        budget_tokens=128,
+    )
+    assert gc2["cloud_tokens"] <= 128 and gc2["files_hit"] == ["c.txt"] and "needle=3" in gc2["cloud"]
+
+    # M3: granular no-match notice never accepted clipped to heading-only; retry preserves full notice
+    (tmp_path / "m3.py").write_text("def foo(): pass\n", encoding="utf-8")
+    r3 = srv.tool_prism_packet({"paths": ["m3.py"], "mode": "granular", "task": "界" * 150, "budget_tokens": 128})
+    assert r3["ok"] is False and r3["min_budget_tokens"] > 128
+    mb3 = r3["min_budget_tokens"]
+    r3_ok = srv.tool_prism_packet({"paths": ["m3.py"], "mode": "granular", "task": "界" * 150, "budget_tokens": mb3})
+    assert r3_ok["ok"] is True and "(No matching granular micro-spans found.)" in r3_ok["packet"] and estimate_tokens(r3_ok["packet"]) <= mb3
+    assert srv.tool_prism_packet({"paths": ["m3.py"], "mode": "granular", "task": "界" * 150, "budget_tokens": mb3 - 1})["ok"] is False
+
+    # M4: blind vocoder rejects unclipped all-empty [full] comment blocks when substantive carrier exists
+    v_paths = []
+    for i in range(8):
+        (tmp_path / f"v{i}.py").write_text("# needle_fn alpha_beta\n", encoding="utf-8")
+        v_paths.append(f"v{i}.py")
+    (tmp_path / "vb.py").write_text("alpha_beta = '" + ("q" * 1500) + "'\n", encoding="utf-8")
+    v_paths.append("vb.py")
+    r4 = srv.tool_prism_packet({"paths": v_paths, "mode": "vocoder", "task": "audit", "blind": True, "budget_tokens": 128})
+    assert r4["ok"] is False and r4["min_budget_tokens"] > 128
+    mb4 = r4["min_budget_tokens"]
+    r4_ok = srv.tool_prism_packet({"paths": v_paths, "mode": "vocoder", "task": "audit", "blind": True, "budget_tokens": mb4})
+    assert r4_ok["ok"] is True and "@F8:L1-L1" in r4_ok["packet"] and estimate_tokens(r4_ok["packet"]) <= mb4
+    assert srv.tool_prism_packet({"paths": v_paths, "mode": "vocoder", "task": "audit", "blind": True, "budget_tokens": mb4 - 1})["ok"] is False
+    # All-comment blind vocoder (no substantive carrier anywhere) still succeeds cleanly at large budget
+    assert srv.tool_prism_packet({"paths": v_paths[:4], "mode": "vocoder", "task": "audit", "blind": True, "budget_tokens": 4000})["ok"] is True

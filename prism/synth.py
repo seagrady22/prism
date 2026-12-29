@@ -317,6 +317,7 @@ def granular_cloud(
         clip_sfx = "\n... [clipped to budget]"
         skipped_idxs: set[int] = set()
         empty_first_fallback: dict[str, Any] | None = None
+        best_overflow: tuple[list[dict[str, Any]], int, bool, str, int, list[str], list[dict[str, Any]]] | None = None
         while True:
             sel_b: list[dict[str, Any]] = []
             sel_src_idxs: list[int] = []
@@ -360,11 +361,14 @@ def granular_cloud(
                 sel_b.append(g)
                 sel_src_idxs.append(u_idx)
                 used_t += g["tokens"]
-            if not sel_b and empty_first_fallback is not None:
-                sel_b.append(empty_first_fallback)
-                omit_b = max(0, omit_b - 1)
-                c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
-                return sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans
+            if not sel_b:
+                if best_overflow is not None:
+                    return best_overflow
+                if empty_first_fallback is not None:
+                    sel_b.append(empty_first_fallback)
+                    omit_b = max(0, omit_b - 1)
+                    c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
+                    return sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans
             # Pass 4: Phaser Causal Sort — group by file's peak score, then ascending line order inside each file
             f_peak: dict[str, float] = {}
             for g in sel_b:
@@ -410,6 +414,11 @@ def granular_cloud(
                     sel_b = [g0]
                     clip_f = True
                     c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
+                if c_tok > cand_b and sel_src_idxs and sel_src_idxs[0] not in skipped_idxs:
+                    if best_overflow is None:
+                        best_overflow = (sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans)
+                    skipped_idxs.add(sel_src_idxs[0])
+                    continue
             return sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans
 
     selected, omitted, clipped_first, cloud, cloud_tok, files_hit, grain_spans = _pack_for_budget(budget_tokens)

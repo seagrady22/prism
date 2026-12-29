@@ -717,6 +717,13 @@ def _enforce_packet_mode_budget(
     used_structured_span_check = False
     if mode_name == "granular" and grain_spans is not None:
         used_structured_span_check = True
+        if int(out.get("grains_included") or 0) == 0:
+            notice_idx = next(
+                (i for i, ln in enumerate(orig_lines) if ln == "(No matching granular micro-spans found.)"),
+                -1,
+            )
+            if notice_idx < 0 or notice_idx >= kept_cnt or (last_mid and notice_idx == kept_cnt - 1):
+                return _framing_err(max(budget_tokens + 1, cur_tok))
         surv_grains = [
             sp
             for sp in grain_spans
@@ -733,12 +740,19 @@ def _enforce_packet_mode_budget(
     elif mode_name == "vocoder" and voc_spans is not None:
         used_structured_span_check = True
         orig_excited = int(out.get("excited_full") or 0) + int(out.get("excited_stub") or 0)
+        if orig_excited == 0:
+            notice_idx = next(
+                (i for i, ln in enumerate(orig_lines) if ln == "(No carrier symbols excited by modulator.)"),
+                -1,
+            )
+            if notice_idx < 0 or notice_idx >= kept_cnt or (last_mid and notice_idx == kept_cnt - 1):
+                return _framing_err(max(budget_tokens + 1, cur_tok))
         surv_voc = [
             sp
             for sp in voc_spans
             if sp["hdr_idx"] < kept_cnt
             and (
-                (sp["tier"] == "stub" and (not last_mid or sp["hdr_idx"] < kept_cnt - 1))
+                (sp["tier"] == "stub" and not sp.get("is_addr_only") and (not last_mid or sp["hdr_idx"] < kept_cnt - 1))
                 or (
                     sp["tier"] == "full"
                     and any(
@@ -755,8 +769,6 @@ def _enforce_packet_mode_budget(
         if isinstance(out.get("top_resonances"), list):
             surv_r = {sp["res_idx"] for sp in surv_voc if sp["res_idx"] >= 0}
             out["top_resonances"] = [r for i, r in enumerate(out["top_resonances"]) if i in surv_r]
-        if orig_excited == 0:
-            used_structured_span_check = False
     elif mode_name in ("mid_side", "ambisonic") and block_spans is not None:
         used_structured_span_check = True
         if not block_spans:
