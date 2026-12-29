@@ -50,6 +50,7 @@ from prism.skeleton import (
 from prism.spectrum_mod import (
     LENSES,
     LENS_ORDER,
+    LENS_STEERING_FRAMES,
     audit_modulated_spectrum,
     extract_implicit_skeleton,
     invoke_cold_prompt,
@@ -95,7 +96,7 @@ def discover_climb_chain(
     *,
     steps: int = 5,
     seed: int = 20261228,
-    scan_limit: int = 220,
+    scan_limit: int = 60,
     max_prod_files: int = 4,
 ) -> list[str]:
     """Deterministically sample a contiguous chronological chain of testable code+test commits on ANY git repo."""
@@ -107,13 +108,18 @@ def discover_climb_chain(
         try:
             files = [
                 f.strip()
-                for f in _git(repo_path, "diff", "--name-only", f"{sha}^1", sha).splitlines()
+                for f in _git(repo_path, "diff", "--diff-filter=AM", "--name-only", f"{sha}^1", sha).splitlines()
                 if f.strip()
             ]
         except subprocess.CalledProcessError:
             continue
         py_files = [f for f in files if f.endswith(".py")]
-        src = [f for f in py_files if not _is_test_path(f)]
+        src = [
+            f for f in py_files
+            if not _is_test_path(f)
+            and not f.startswith(("examples/", "docs/", "scripts/", "setup.py", "."))
+            and Path(f).name != "conftest.py"
+        ]
         tst = [f for f in py_files if _is_test_path(f)]
         # Skip generic branch-to-branch release merges (e.g. "Merge pull request #941 from .../develop")
         subj = _git(repo_path, "log", "-1", "--format=%s", sha).strip()
@@ -304,13 +310,33 @@ def reprobe_canary_ledger(
 
 def _extract_step_spec(repo: Path, sha: str) -> dict[str, Any]:
     msg = _git(repo, "log", "-1", "--format=%s%n%b", sha).strip()
-    files = [
-        f.strip()
-        for f in _git(repo, "diff", "--name-only", f"{sha}^1", sha).splitlines()
-        if f.strip()
-    ]
-    test_files = [f for f in files if f.endswith(".py") and _is_test_path(f)]
-    prod_files = [f for f in files if f.endswith(".py") and f not in test_files]
+    test_files: list[str] = []
+    deleted_test_files: list[str] = []
+    prod_files: list[str] = []
+    for line in _git(repo, "diff", "--name-status", f"{sha}^1", sha).splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        status = parts[0].strip()
+        # Renames (R100 old new) carry two paths; track old as deleted if test and new as active.
+        if status.startswith("R") and len(parts) >= 3:
+            old_p, new_p = parts[1].strip(), parts[2].strip()
+            if old_p.endswith(".py") and _is_test_path(old_p):
+                deleted_test_files.append(old_p)
+            rel = new_p
+            is_deleted = False
+        else:
+            rel = parts[-1].strip()
+            is_deleted = status.startswith("D")
+        if not rel.endswith(".py"):
+            continue
+        if _is_test_path(rel):
+            if is_deleted:
+                deleted_test_files.append(rel)
+            else:
+                test_files.append(rel)
+        elif not is_deleted:
+            prod_files.append(rel)
 
     test_payloads: dict[str, str] = {}
     test_diffs: dict[str, str] = {}
@@ -322,6 +348,7 @@ def _extract_step_spec(repo: Path, sha: str) -> dict[str, Any]:
         "sha": sha,
         "message": msg,
         "test_files": test_files,
+        "deleted_test_files": deleted_test_files,
         "true_prod_files": prod_files,
         "test_payloads": test_payloads,
         "test_diffs": test_diffs,
@@ -553,20 +580,58 @@ def _resolve_repo_python(repo_path: Path, explicit_python: str = "") -> str:
     return sys.executable
 
 
-def _run_pytest_oracle(work_root: Path, new_test_files: Sequence[str], *, python_bin: str) -> dict[str, Any]:
+def _cap_packet(packet: str, max_chars: int) -> str:
+    """Truncate a hydrated code packet cleanly at a newline boundary BEFORE embedding into a prompt.
+
+    Crucial invariant: NEVER slice `prompt[:N]` after assembling instructions, which amputates
+    the trailing JSON schema and lens directives.
+    """
+    text = str(packet or "")
+    if len(text) <= max_chars:
+        return text
+    cut = text.rfind("\n", 0, max_chars)
+    if cut < max_chars // 2:
+        cut = max_chars
+    return text[:cut] + "\n... [packet truncated cleanly to preserve prompt contract]"
+
+
+def _parse_pytest_failed_nodeids(output: str) -> set[str]:
+    """Extract unique failing/errored pytest nodeids from short summary output."""
+    failed: set[str] = set()
+    for line in str(output or "").splitlines():
+        m = re.match(r"^(?:FAILED|ERROR)\s+(\S+)", line.strip())
+        if m:
+            failed.add(m.group(1).strip())
+    return failed
+
+
+def _run_pytest_oracle(
+    work_root: Path,
+    new_test_files: Sequence[str],
+    *,
+    python_bin: str,
+    baseline_failed_ids: frozenset[str] = frozenset(),
+    prev_full_failed_ids: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     env = dict(subprocess.os.environ)
     env["PYTHONPATH"] = str(work_root) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    p_new = subprocess.run(
-        [python_bin, "-B", "-m", "pytest", "-q", "-o", "filterwarnings=default", *new_test_files],
-        cwd=work_root,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=90,
-        check=False,
-    )
+    new_out = ""
+    new_rc = 0
+    if new_test_files:
+        p_new = subprocess.run(
+            [python_bin, "-B", "-m", "pytest", "-q", "--tb=no", "-o", "filterwarnings=default", *new_test_files],
+            cwd=work_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        new_rc = p_new.returncode
+        new_out = (p_new.stdout + "\n" + p_new.stderr).strip()
+
     p_all = subprocess.run(
-        [python_bin, "-B", "-m", "pytest", "-q", "-o", "filterwarnings=default"],
+        [python_bin, "-B", "-m", "pytest", "-q", "--tb=no", "-o", "filterwarnings=default"],
         cwd=work_root,
         env=env,
         capture_output=True,
@@ -574,17 +639,144 @@ def _run_pytest_oracle(work_root: Path, new_test_files: Sequence[str], *, python
         timeout=180,
         check=False,
     )
-    tail_new = "\n".join((p_new.stdout + "\n" + p_new.stderr).strip().splitlines()[-6:])
-    tail_all = "\n".join((p_all.stdout + "\n" + p_all.stderr).strip().splitlines()[-6:])
+    all_out = (p_all.stdout + "\n" + p_all.stderr).strip()
+
+    raw_new_failed = _parse_pytest_failed_nodeids(new_out)
+    raw_all_failed = _parse_pytest_failed_nodeids(all_out)
+
+    # Subtract pre-existing environment/cert baseline failures from new-test failures,
+    # unless pytest crashed at collection/syntax level without individual nodeids (rc != 0 and empty nodeids).
+    adj_new_failed = raw_new_failed - baseline_failed_ids
+    new_syntax_or_collect_err = (new_rc != 0) and not raw_new_failed
+    new_tests_ok = (new_rc == 0) or (not new_syntax_or_collect_err and len(adj_new_failed) == 0)
+
+    known_prior = baseline_failed_ids | prev_full_failed_ids | raw_new_failed
+    new_regressions = sorted(raw_all_failed - known_prior)
+    all_collect_err = (p_all.returncode != 0) and not raw_all_failed
+    full_suite_no_regressions = (p_all.returncode == 0) or (not all_collect_err and len(new_regressions) == 0)
+
+    tail_new = "\n".join(new_out.splitlines()[-6:])
+    tail_all = "\n".join(all_out.splitlines()[-6:])
     return {
-        "new_tests_ok": p_new.returncode == 0,
-        "full_suite_ok": p_all.returncode == 0,
+        "new_tests_ok": new_tests_ok,
+        "full_suite_ok": full_suite_no_regressions,
+        "raw_full_suite_ok": p_all.returncode == 0,
+        "new_failed_ids": sorted(adj_new_failed),
+        "new_regressions": new_regressions,
+        "all_failed_ids": sorted(raw_all_failed),
+        "baseline_failed_count": len(baseline_failed_ids),
         "new_tail": tail_new,
         "full_tail": tail_all,
     }
 
 
-def classify_climb_failure(apply_ok: bool, apply_msg: str, oracle: Mapping[str, Any]) -> str:
+def _capture_baseline_failures(work_root: Path, *, python_bin: str) -> frozenset[str]:
+    """Run pytest once at base_rev before Step 1 to record pre-existing env/cert failures."""
+    env = dict(subprocess.os.environ)
+    env["PYTHONPATH"] = str(work_root) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    p = subprocess.run(
+        [python_bin, "-B", "-m", "pytest", "-q", "--tb=no", "-o", "filterwarnings=default"],
+        cwd=work_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    if p.returncode == 0:
+        return frozenset()
+    return frozenset(_parse_pytest_failed_nodeids((p.stdout + "\n" + p.stderr).strip()))
+
+
+_CODE_KEYWORDS = frozenset({
+    "def", "return", "class", "import", "from", "self", "cls", "none", "true", "false",
+    "else", "elif", "for", "not", "and", "try", "except", "raise", "pass", "with",
+    "async", "await", "yield", "lambda", "while", "break", "continue", "assert",
+})
+
+
+def _code_tokens(diff_text: str) -> set[str]:
+    """Extract added/modified code tokens (ignoring diff headers/comments/keywords) for structural OSS-vs-LWR drift scoring."""
+    toks: set[str] = set()
+    for ln in str(diff_text or "").splitlines():
+        if ln.startswith(("+++", "---", "@@")):
+            continue
+        if ln.startswith("+") and not ln.lstrip("+").strip().startswith("#"):
+            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", ln[1:]):
+                if tok.lower() not in _CODE_KEYWORDS:
+                    toks.add(tok)
+    return toks
+
+
+def compute_oss_lwr_drift(
+    repo_path: Path,
+    sha: str,
+    lwr_edits: Sequence[Mapping[str, Any]],
+    *,
+    cold_pass: bool,
+    lwr_pass: bool,
+    lwr_changed_cold: bool,
+    rename_map: Mapping[str, str] = {},
+) -> dict[str, Any]:
+    """Compare LWR's 1-shot patch against the real historical OSS commit to flag significant structural drift."""
+    oss_files = sorted(
+        f.strip()
+        for f in _git(repo_path, "diff", "--name-only", f"{sha}^1", sha).splitlines()
+        if f.strip().endswith(".py") and not _is_test_path(f.strip())
+    )
+    oss_diff = _git(repo_path, "diff", f"{sha}^1", sha, "--", *oss_files) if oss_files else ""
+    if rename_map and oss_diff:
+        oss_diff = apply_alpha_blind_text(oss_diff, rename_map)
+
+    lwr_files = sorted({str(ed.get("path") or "").strip().lstrip("./") for ed in lwr_edits if ed.get("path")})
+    lwr_added_text = "\n".join(
+        "+" + ln
+        for ed in lwr_edits
+        for ln in str(ed.get("replacement") or "").splitlines()
+    )
+    oss_toks = _code_tokens(oss_diff)
+    lwr_toks = _code_tokens(lwr_added_text)
+    union = oss_toks | lwr_toks
+    jaccard = round(len(oss_toks & lwr_toks) / len(union), 3) if union else 1.0
+
+    reasons: list[str] = []
+    if lwr_pass and not cold_pass:
+        reasons.append("LWR_RESCUED_COLD_FAILURE")
+    if cold_pass and not lwr_pass:
+        reasons.append("LWR_REGRESSED_COLD_PASS")
+    if lwr_pass and lwr_files != oss_files:
+        reasons.append(f"DIFFERENT_FILES(lwr={lwr_files} vs oss={oss_files})")
+    if lwr_pass and jaccard < 0.45:
+        reasons.append(f"STRUCTURAL_DIVERGENCE(jaccard={jaccard:.2f})")
+    if lwr_changed_cold and lwr_pass:
+        reasons.append("LWR_REFINED_COLD_PATCH")
+
+    significant = any(
+        r.startswith(("LWR_RESCUED", "LWR_REGRESSED", "DIFFERENT_FILES", "STRUCTURAL_DIVERGENCE"))
+        for r in reasons
+    )
+    return {
+        "significant_drift": significant,
+        "reasons": reasons,
+        "jaccard_code_overlap": jaccard,
+        "oss_files": oss_files,
+        "lwr_files": lwr_files,
+        "oss_diff_lines": len(oss_diff.splitlines()),
+        "oss_diff_excerpt": oss_diff[:1600],
+        "lwr_edits_excerpt": [
+            {
+                "path": str(ed.get("path") or ""),
+                "target": str(ed.get("target") or "")[:300],
+                "replacement": str(ed.get("replacement") or "")[:500],
+            }
+            for ed in lwr_edits[:6]
+        ],
+    }
+
+
+def classify_climb_failure(apply_ok: bool, apply_msg: str, oracle: Mapping[str, Any], *, cli_error: str = "") -> str:
+    if cli_error and not apply_ok:
+        return "TIMEOUT" if "timed out" in cli_error.lower() or "timeout" in cli_error.lower() else "CLI_ERROR"
     if apply_ok and oracle.get("new_tests_ok") and oracle.get("full_suite_ok"):
         return "PASS"
     if not apply_ok:
@@ -621,8 +813,10 @@ def _cold_one_shot_patch(
     hide_tests: bool = False,
     rename_map: Mapping[str, str] = {},
     allow_hydrate: bool = True,
+    max_packet_chars: int = 22000,
 ) -> tuple[str, str, dict[str, Any], str, list[str], float]:
     ac_sec = _build_ac_section(step_spec, hide_tests=hide_tests, rename_map=rename_map)
+    capped_pkt = _cap_packet(packet, max_packet_chars)
     hyd_instr = (
         'If the exact method/symbol/file you need to edit appears in the Skeleton above but is NOT hydrated below, '
         'do NOT guess—return {"hydrate": ["path/file.py::Class.method", ...], "edits": [], "reasoning": "why"} '
@@ -637,7 +831,7 @@ def _cold_one_shot_patch(
         f"{hyd_instr}"
         f"=== COMMIT INTENT ===\n{step_spec['message']}\n\n"
         f"{ac_sec}\n\n"
-        f"=== PRISM SKELETON + HYDRATED CODE ===\n{packet}\n\n"
+        f"=== PRISM SKELETON + HYDRATED CODE ===\n{capped_pkt}\n\n"
         "Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
         '{"reasoning": "3-4 crisp sentences explaining root cause, edge cases, and fix", '
         '"hydrate": [], '
@@ -645,7 +839,11 @@ def _cold_one_shot_patch(
         '"replacement": "exact replacement snippet"}]}'
     )
     t0 = time.monotonic()
-    agent, model, raw = invoke_cold_prompt(runner, prompt, timeout_s=120)
+    try:
+        agent, model, raw = invoke_cold_prompt(runner, prompt, timeout_s=180)
+    except Exception as exc:
+        elapsed = round(time.monotonic() - t0, 1)
+        return runner.split(":")[0], "timeout", {"reasoning": "", "hydrate": [], "edits": [], "error": str(exc)}, capped_pkt, [], elapsed
     obj = _parse_json_obj(raw)
     elapsed = round(time.monotonic() - t0, 1)
 
@@ -654,7 +852,8 @@ def _cold_one_shot_patch(
     if allow_hydrate and work_root is not None and req_hyd and not edits:
         extra = _hydrate_requested_spans(work_root, req_hyd)
         if extra:
-            enriched_pkt = f"{packet}\n\n{extra}"
+            # Put newly requested spans FIRST so capping never evicts what the agent explicitly asked for!
+            enriched_pkt = _cap_packet(f"{extra}\n\n{packet}", max_packet_chars + 4000)
             agent, model, obj2, _, _, elapsed2 = _cold_one_shot_patch(
                 runner,
                 step_spec,
@@ -663,9 +862,10 @@ def _cold_one_shot_patch(
                 hide_tests=hide_tests,
                 rename_map=rename_map,
                 allow_hydrate=False,
+                max_packet_chars=max_packet_chars + 4000,
             )
             return agent, model, obj2, enriched_pkt, req_hyd, round(elapsed + elapsed2, 1)
-    return agent, model, obj, packet, req_hyd, elapsed
+    return agent, model, obj, capped_pkt, req_hyd, elapsed
 
 
 def _prism_modulated_one_shot_patch(
@@ -678,6 +878,7 @@ def _prism_modulated_one_shot_patch(
     *,
     hide_tests: bool = False,
     rename_map: Mapping[str, str] = {},
+    max_packet_chars: int = 16000,
 ) -> tuple[dict[str, Any], dict[str, Any], float]:
     cold_reasoning = str(cold_obj.get("reasoning") or "").strip()
     cold_edits_json = json.dumps(cold_obj.get("edits") or [], ensure_ascii=False)
@@ -686,11 +887,16 @@ def _prism_modulated_one_shot_patch(
     skel = extract_implicit_skeleton(step_spec["message"], basis_answer=cold_reasoning)
     missing_lenses = [k for k in LENS_ORDER if k != basis_fp.dominant_lens]
     ac_sec = _build_ac_section(step_spec, hide_tests=hide_tests, rename_map=rename_map)
+    capped_pkt = _cap_packet(packet, max_packet_chars)
 
-    keys_str = ", ".join(f'"{k}": "2-3 crisp sentences..."' for k in missing_lenses)
+    lens_directives = "\n".join(
+        f"- `{k}` ({LENSES[k]['color']} · {LENSES[k]['discipline']}): {LENS_STEERING_FRAMES[k]}"
+        for k in missing_lenses
+    )
+    keys_str = ", ".join(f'"{k}": "2-3 crisp sentences strictly in this lens voice"' for k in missing_lenses)
     prompt = (
-        "You are a Prism O(1) Harmonic Spectrum Modulator reviewing a cold 1-shot patch BEFORE any tests run (ZERO debugging loops).\n"
-        "First lift a 3-line `inferred_ac`, then modulate the cold candidate strictly into the 3 missing complementary bands to catch any "
+        "You are a Prism Lost-Wax Reasoning (LWR) O(1) Modulator reviewing a cold 1-shot patch BEFORE any tests run (ZERO debugging loops).\n"
+        "First lift a 3-line `inferred_ac`, then cast strictly into the 3 missing complementary inverse-mold bands below to catch any "
         "subtle bugs, regressions against existing tests, edge cases, or unnecessary complexity. "
         "Finally emit `white_light` AND the final verified `edits` array (keeping the cold edits if flawless, OR fixing every bug your 3 bands caught!).\n\n"
         f"=== COMMIT INTENT ===\n{step_spec['message']}\n\n"
@@ -698,16 +904,17 @@ def _prism_modulated_one_shot_patch(
         f"{ac_sec}\n\n"
         f"=== COLD SINGLE-BAND CANDIDATE (STAMPED: [{basis_fp.color.upper()} · {basis_fp.discipline}]) ===\n"
         f"Reasoning: {cold_reasoning}\n"
-        f"Proposed edits JSON: {cold_edits_json}\n\n"
-        f"=== HYDRATED CODE (NO LINE NUMBERS IN TARGET/REPLACEMENT) ===\n{packet}\n\n"
+        f"Proposed edits JSON: {cold_edits_json[:4000]}\n\n"
+        f"=== HYDRATED CODE (NO LINE NUMBERS IN TARGET/REPLACEMENT) ===\n{capped_pkt}\n\n"
+        f"=== REQUIRED 3 COMPLEMENTARY INVERSE-MOLD BANDS ===\n{lens_directives}\n\n"
         "Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
         f'{{"inferred_ac": "...", {keys_str}, "white_light": "...", '
         '"changed_cold_patch": true/false, '
-        '"edits": [{"path": "relative/path.py", "target": "exact verbatim snippet without line numbers", "replacement": "exact replacement snippet"}]}}'
+        '"edits": [{"path": "relative/path.py", "target": "exact verbatim snippet without line numbers", "replacement": "exact replacement snippet"}]}'
     )
     t0 = time.monotonic()
     try:
-        m_agent, m_model, raw = invoke_cold_prompt(modulator, prompt[:32000], timeout_s=180)
+        m_agent, m_model, raw = invoke_cold_prompt(modulator, prompt, timeout_s=180)
     except Exception as exc:
         elapsed = round(time.monotonic() - t0, 1)
         fallback_audit = audit_modulated_spectrum(
@@ -766,6 +973,11 @@ def run_tree_climb(
 
         shutil.copytree(work_a, work_b)
 
+        # Capture Step-0 baseline pre-existing env/cert failures (e.g., stripped .pem fixtures)
+        baseline_failed = _capture_baseline_failures(work_a, python_bin=py_exec)
+        prev_failed_a: frozenset[str] = baseline_failed
+        prev_failed_b: frozenset[str] = baseline_failed
+
         steps_log: list[dict[str, Any]] = []
         a_streak_alive = True
         b_streak_alive = True
@@ -802,7 +1014,7 @@ def run_tree_climb(
             if hyd_req_a:
                 extra_b = _hydrate_requested_spans(work_b, hyd_req_a)
                 if extra_b:
-                    pkt_b = f"{pkt_b}\n\n{extra_b}"
+                    pkt_b = f"{extra_b}\n\n{pkt_b}"
 
             if idx == 1 or (steps_log and steps_log[-1]["arm_b"]["changed_cold_patch"] is False and steps_log[-1]["arm_a"]["apply_ok"] == steps_log[-1]["arm_b"]["apply_ok"]):
                 b_cold_agent, b_cold_model, b_cold_obj, b_cold_s = c_agent, c_model, cold_obj, 0.0
@@ -835,6 +1047,12 @@ def run_tree_climb(
             b_ok, b_apply_msg = _apply_edits(work_b, mod_edits)
 
             # Copy historical test oracle (alpha-blind transformed to stay isomorphic with workspace if enabled!)
+            # and unlink any test files deleted in this commit.
+            for dtf in spec.get("deleted_test_files") or ():
+                for wr in (work_a, work_b):
+                    target_del = wr / dtf
+                    if target_del.is_file():
+                        target_del.unlink()
             for tf, content in spec["test_payloads"].items():
                 tf_txt = apply_alpha_blind_text(content, rename_map) if rename_map else content
                 for wr in (work_a, work_b):
@@ -842,8 +1060,22 @@ def run_tree_climb(
                     dest_tf.parent.mkdir(parents=True, exist_ok=True)
                     dest_tf.write_text(tf_txt, encoding="utf-8")
 
-            a_oracle = _run_pytest_oracle(work_a, spec["test_files"], python_bin=py_exec)
-            b_oracle = _run_pytest_oracle(work_b, spec["test_files"], python_bin=py_exec)
+            a_oracle = _run_pytest_oracle(
+                work_a,
+                spec["test_files"],
+                python_bin=py_exec,
+                baseline_failed_ids=baseline_failed,
+                prev_full_failed_ids=prev_failed_a,
+            )
+            b_oracle = _run_pytest_oracle(
+                work_b,
+                spec["test_files"],
+                python_bin=py_exec,
+                baseline_failed_ids=baseline_failed,
+                prev_full_failed_ids=prev_failed_b,
+            )
+            prev_failed_a = frozenset(a_oracle.get("all_failed_ids") or ())
+            prev_failed_b = frozenset(b_oracle.get("all_failed_ids") or ())
 
             a_pass = a_ok and a_oracle["new_tests_ok"] and a_oracle["full_suite_ok"]
             b_pass = b_ok and b_oracle["new_tests_ok"] and b_oracle["full_suite_ok"]
@@ -856,8 +1088,18 @@ def run_tree_climb(
             else:
                 b_streak_alive = False
 
-            a_verdict = classify_climb_failure(a_ok, a_apply_msg, a_oracle)
-            b_verdict = classify_climb_failure(b_ok, b_apply_msg, b_oracle)
+            a_verdict = classify_climb_failure(a_ok, a_apply_msg, a_oracle, cli_error=str(cold_obj.get("error") or ""))
+            b_verdict = classify_climb_failure(b_ok, b_apply_msg, b_oracle, cli_error=str(mod_obj.get("error") or ""))
+            lwr_changed = bool(mod_obj.get("changed_cold_patch", mod_edits != b_cold_obj.get("edits")))
+            drift = compute_oss_lwr_drift(
+                repo_path,
+                sha,
+                mod_edits,
+                cold_pass=a_pass,
+                lwr_pass=b_pass,
+                lwr_changed_cold=lwr_changed,
+                rename_map=rename_map,
+            )
 
             rec = {
                 "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -873,6 +1115,8 @@ def run_tree_climb(
                 },
                 "compression_x": round(raw_toks / max(1, pkt_toks_a), 2),
                 "on_demand_hydrated": hyd_req_a,
+                "baseline_failed_count": len(baseline_failed),
+                "oss_vs_lwr_drift": drift,
                 "arm_a": {
                     "runner": step_cold_runner,
                     "agent": f"{c_agent}:{c_model}",
@@ -884,13 +1128,15 @@ def run_tree_climb(
                     "pass_all": a_pass,
                     **a_oracle,
                     "reasoning": str(cold_obj.get("reasoning") or ""),
+                    "error": str(cold_obj.get("error") or ""),
                 },
                 "arm_b": {
                     "modulator": mod_audit["modulator"],
                     "elapsed_s": round(b_cold_s + mod_s, 1),
                     "pool_verdict": mod_audit["pool_spectrum"]["verdict"],
                     "mean_lens_dfr": mod_audit["pool_spectrum"]["mean_lens_dfr"],
-                    "changed_cold_patch": bool(mod_obj.get("changed_cold_patch", mod_edits != b_cold_obj.get("edits"))),
+                    "modulated_bands_count": max(0, mod_audit["pool_spectrum"]["count"] - 1),
+                    "changed_cold_patch": lwr_changed,
                     "apply_ok": b_ok,
                     "apply_msg": b_apply_msg,
                     "verdict": b_verdict,
@@ -898,6 +1144,7 @@ def run_tree_climb(
                     **b_oracle,
                     "inferred_ac": mod_audit.get("inferred_ac", ""),
                     "white_light": mod_audit.get("white_light", ""),
+                    "error": str(mod_obj.get("error") or ""),
                 },
             }
             steps_log.append(rec)
@@ -905,9 +1152,10 @@ def run_tree_climb(
                 ledger_jsonl.parent.mkdir(parents=True, exist_ok=True)
                 with ledger_jsonl.open("a", encoding="utf-8") as lf:
                     lf.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            drift_tag = f"  DRIFT!({','.join(drift['reasons'][:2])})" if drift["significant_drift"] else f"  jaccard={drift['jaccard_code_overlap']:.2f}"
             print(
                 f"[{repo_path.name} {idx}/{len(chain)}] {sha[:9]} ({step_cold_runner.split(':')[0]}->{step_mod_runner.split(':')[0]}) | "
-                f"Cold={a_verdict:16s} | PrismMod={b_verdict:16s} (chg={rec['arm_b']['changed_cold_patch']},dFR={rec['arm_b']['mean_lens_dfr']:.2f})",
+                f"Cold={a_verdict:14s} | LWR={b_verdict:14s} (chg={lwr_changed},dFR={rec['arm_b']['mean_lens_dfr']:.2f}){drift_tag}",
                 flush=True,
             )
 
@@ -935,6 +1183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--repos", default="/tmp/prism_tree_climb/parsedatetime", help="Comma-separated local git repo paths")
     ap.add_argument("--steps", type=int, default=4, help="Consecutive commits to climb per repo")
     ap.add_argument("--seed", type=int, default=20261228, help="Deterministic random seed for chain sampling & alpha renaming")
+    ap.add_argument("--scan-limit", type=int, default=60, help="Max recent first-parent commits to scan per repo")
     ap.add_argument("--cold-runner", default="claude")
     ap.add_argument("--modulator", default="agy:gemini-4-neon-medium")
     ap.add_argument("--relay", default=",".join(DEFAULT_RELAY_FAMILIES), help="Comma-separated vendor rotation for --alternate-families")
@@ -981,7 +1230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     with ThreadPoolExecutor(max_workers=min(3, max(1, len(repo_paths)))) as ex:
         futs = {}
         for i, rp in enumerate(repo_paths):
-            chain = discover_climb_chain(rp, steps=args.steps, seed=args.seed + i)
+            chain = discover_climb_chain(rp, steps=args.steps, seed=args.seed + i, scan_limit=args.scan_limit)
             if not chain:
                 print(f"[SKIP] {rp}: no testable commits found", file=sys.stderr)
                 continue
