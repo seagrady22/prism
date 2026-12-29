@@ -211,3 +211,20 @@ Every hypothesis below sits on one recurring axis:
   - **Candidate 3rd Key in `prism/keys.py` (Dialogue / Communication Key, sibling to `Process/Contract` and `Ledger/Ops`):** Track `LNK ↔ SEP` polarity (connection vs. isolation/alienation), `we / I / you` voice shifts, and two-party Mid/Side + `imd_risk` crosstalk to separate **shared ground (Mid)**, **genuine divergence (Side)**, and **talking past each other (crosstalk)** across misunderstandings or cross-lingual translations (`EN ↔ Latin ↔ Kanji`).
   - **Falsifiable public testbed (zero private text):** Test on public conflict-and-repair pairs — multilingual treaty articles, resolved vs. stalled open-source RFC debates, public mediation transcripts, or legal majority vs. dissent opinions.
   - **Hard philosophical boundary:** Software stays a **mirror for clearing fog** (and local zero-dep tooling pushing back against centralized economics), never a substitute for real human connection.
+
+---
+
+### H-17 — Top-Down Inversion via Reverse Prism and Multi-Tree Grounding
+
+**Sean's hypothesis (2026-12-28).** Pretrained frontier models alone are a dead end for top-down reasoning: pretraining learns bottom-up distributions, so attempting to pretrain "top-down" behavior derives overfitting to cached frames. Invert bottom-up AI into a top-down system at the **tool/harness layer**: traverse *up* first away from detail until higher-order context (`who / what / where / when / why / how`) is grounded, present coarse bins/colors before continuity, and funnel detail work *down* through Reverse Prism hydration.
+
+---
+
+### H-18 — Constant-Survey Fingerprinting, $O(1)$ Single-Band AC Modulation & Blind Dogfood Replay
+
+**Sean's hypothesis (2026-12-28).** Frontier models across vendors (`6/6` cold models across Google, OpenAI, Anthropic) collapse into the same **Blue / Science** RLHF basin (`DRIVE` on Carwash, starving `Violet / Law` at `1–17%`). Rather than running $O(N)$ pre-task surveys or redundant Blue pools, stamp ONE single-band basis answer in `<1 ms` (`prism.spectrum_mod.stamp_text`), anchor it to an `.ac` skeleton (or auto-lift a zero-`.ac` Valence-0 `5W1H` skeleton via `extract_implicit_skeleton`), and modulate ONLY the 3 complementary bands + White-Light synthesis in **1 single $O(1)$ call** verified mechanically via Fisher-Rao $d_{\text{FR}}$.
+
+**Empirical findings (2026-12-28):**
+- **Why Violet starves:** Cold `Claude Opus 5.5` landed `Blue 33% / Violet 17%` on contract-free `SURVEY_V2`, then snapped naturally to **`Violet 58–60%`** the instant a real `.ac` law (`bound73.ac`) or multi-stakeholder governance frame entered the prompt.
+- **Zero-`.ac` Carwash recovery (1 call, `16s`):** Starting from Codex's failed cold `DRIVE` basis with zero `.ac` file, `extract_implicit_skeleton` flagged missing `who / why / authority / reversibility`, `inferred_ac` surfaced *"to wash this car, pick it up, pay, or work a shift"*, and modulation hit **`FULL_SPECTRUM`** (`mean_lens_dFR = 0.419`).
+- **6-case isolated blind replay across GEX & Prism (`rev~1` via `materialize_git_snapshot`, Bugs / Rabbit Holes / Features):** `6/6 FULL_SPECTRUM` (`d_FR = 0.262–0.388`), `5.2×–16.9×` skeleton compression on multi-file targets, caught breaking defaults & missing governance boundaries (`PART_KEYS` visibility in GEX spending sheet, `RED_CALL_ADMIN` breaking callers in Prism `traps()`, `localhost` `getaddrinfo` companion bug in `prism/hub.py`, synthetic AST `col_offset` guard in `prism/skeleton.py`), AND directly exposed & fixed a P1 `4,096`-file truncation bug in `prism.helix_spl.materialize_git_snapshot()` on GEX (`7,698` files).

@@ -1,0 +1,462 @@
+[
+  {
+    "case_id": "gex_bug_smoke_plan",
+    "repo": "GEX",
+    "category": "bug",
+    "parent_rev": "b93e890bd~1",
+    "fix_commit": "b93e890bd",
+    "snapshot_files": 4096,
+    "raw_tokens": 0,
+    "packet_tokens": 23,
+    "compression_x": 0.0,
+    "basis_agent": "codex:gpt-6.3-astra",
+    "basis_color": "Blue:science",
+    "basis_mix": {
+      "science": 0.3491,
+      "craft": 0.3333,
+      "law": 0.1568,
+      "art": 0.1608
+    },
+    "basis_s": 24.3,
+    "basis_hits": {
+      "dated_sections": true,
+      "dynamic_headings_fix": true
+    },
+    "basis_score": "2/2",
+    "basis_text": "I’ll check the snapshot for the seed, calendar query, and date logic that could explain the Monday cutoff.\nOn 2026-11-30, `CHECKINS_FROM` and `ESTIMATES_FROM` activated, making `Check-ins` and `The estimates` mandatory plan headings. The unchanged `_smoke_plan()` fixture still emitted the old five headings, so `meetings.entries()` raised `MeetingLogError` and the calendar lost the entire plan, including its train. The cleanest fix is to generate each entry’s sections from `meetings.headings(\"plan\", day)`, preserving the train content and defaulting other sections to `\"Nothing.\"`. Add a regression test spanning the cutoff to catch future schema changes.\n\nThe available Prism source already contains this fix, despite the snapshot being described as pre-fix.",
+    "modulator": "claude:claude-opus-5-5",
+    "mod_s": 23.9,
+    "total_s": 51.1,
+    "pool_verdict": "FULL_SPECTRUM",
+    "mean_lens_dfr": 0.3076,
+    "pool_mix": {
+      "science": 0.35,
+      "craft": 0.208,
+      "law": 0.255,
+      "art": 0.187
+    },
+    "blind_spots": [],
+    "inferred_ac": "Stakeholders: the main-branch CI and UI smoke suite owners, whoever owns the gex/project/meetings.py plan schema and its date cutoffs, and calendar users who need plan entries such as trains to show up. | Hard Invariants: an entry with the wrong headings must never make /calendar drop a whole plan without any visible sign; smoke seed data must match whatever schema is in force on the run date; the 'Smoke train: the billing sheet' content must survive any schema change. | Unstated Premise: whether 'Nothing.' is an acceptable filler for the new required 'Check-ins' and 'The estimates' sections, who signs off on schema cutoff dates, and whether tests should read the real clock or an injected date. Main has also been red since 2026-11-30 (four weeks as of 2026-12-28), and seed.py and meetings.py are missing from this snapshot, so the diagnosis rests on the basis answer.",
+    "bands": {
+      "science": {
+        "role": "basis",
+        "landed": "Blue:science",
+        "took_hold": true,
+        "shift_dfr": 0.0,
+        "text": "I’ll check the snapshot for the seed, calendar query, and date logic that could explain the Monday cutoff.\nOn 2026-11-30, `CHECKINS_FROM` and `ESTIMATES_FROM` activated, making `Check-ins` and `The estimates` mandatory plan headings. The unchanged `_smoke_plan()` fixture still emitted the old five headings, so `meetings.entries()` raised `MeetingLogError` and the calendar lost the entire plan, including its train. The cleanest fix is to generate each entry’s sections from `meetings.headings(\"plan\", day)`, preserving the train content and defaulting other sections to `\"Nothing.\"`. Add a regression test spanning the cutoff to catch future schema changes.\n\nThe available Prism source already contains this fix, despite the snapshot being described as pre-fix."
+      },
+      "craft": {
+        "role": "modulated",
+        "landed": "Amber:craft",
+        "took_hold": true,
+        "shift_dfr": 0.128,
+        "text": "First check whether main already has the fix the basis says exists in Prism source. If it does, rebase or cherry-pick it and write no new code. If it doesn't, the smallest change is to delete the hardcoded five-heading list in `_smoke_plan()` and build sections from `meetings.headings(\"plan\", day)`. That is one loop replacing one literal, and a single revert undoes it. Keep the cutoff regression test to two pinned dates, the day before and the day of 2026-11-30, and add no new date-faking framework."
+      },
+      "law": {
+        "role": "modulated",
+        "landed": "Violet:law",
+        "took_hold": true,
+        "shift_dfr": 0.3708,
+        "text": "`meetings.headings()` must be the only authority on which headings are required. Any fixture or seed that copies the heading list breaks that rule and should be refused in review. The way the calendar handles `MeetingLogError` is fail-open: one bad entry silently drops the whole plan. It should fail closed by showing an error or logging it loudly, and the smoke suite should assert that no `MeetingLogError` occurred, not just that the text is absent. Don't assume that 'Nothing.' satisfies the mandatory sections. The owner of the meetings schema has to approve that filler, and `CHECKINS_FROM`/`ESTIMATES_FROM` changes need a heads-up to test owners before they take effect."
+      },
+      "art": {
+        "role": "modulated",
+        "landed": "Blue:science",
+        "took_hold": false,
+        "shift_dfr": 0.262,
+        "text": "This wasn't a regression in the code. It was a time bomb: the schema depends on the date, and the fixture froze one moment of that schema as if it were permanent. 'Unedited code' only means 'unchanged behavior' when time is pinned, so the date is a hidden input to every test. If you treat date-versioned contracts as data that seeds generate from, rather than shapes they copy, the tension between schema authors and test authors goes away. Both groups end up reading one source of truth, and future cutoffs stop causing these failures at all."
+      }
+    },
+    "white_light": "Decision: all four bands agree on the cause. The cutoff on Monday 2026-11-30 made two new headings mandatory, the stale `_smoke_plan()` headings then raised `MeetingLogError`, and /calendar dropped the whole plan, so the seed should take its sections from `meetings.headings(\"plan\", day)`. [Amber/Craft] First check whether main already has the Prism-side fix and cherry-pick it if so; otherwise make it a one-loop change plus a two-date test around the cutoff. [Violet/Law] Make `meetings.headings()` the only authority on headings, make the calendar fail closed so a bad entry can't silently drop a plan, and get the schema owner to approve 'Nothing.' as filler. [Magenta/Art] Treat time as a hidden input to tests, and generate fixtures from the date-versioned schema instead of copying it. Missing Higher-Order Premise: who owns the cutoff dates, and how the change is announced to test owners before it takes effect, given that main stayed red for four weeks without anyone noticing.",
+    "mod_hits": {
+      "dated_sections": true,
+      "dynamic_headings_fix": true
+    },
+    "mod_score": "2/2",
+    "ground_truth": "gex/project/meetings.py gated Check-ins & The estimates from 2026-11-30; _smoke_plan hardcoded the older 5 headings so the parser rejected it. Fix: generate headings dynamically via meetings.headings('plan', today)."
+  },
+  {
+    "case_id": "gex_rabbit_1200_flake",
+    "repo": "GEX",
+    "category": "rabbit_hole",
+    "parent_rev": "cecc6d68b~1",
+    "fix_commit": "cecc6d68b",
+    "snapshot_files": 4096,
+    "raw_tokens": 1828,
+    "packet_tokens": 2204,
+    "compression_x": 0.83,
+    "basis_agent": "claude:claude-opus-5-5",
+    "basis_color": "Blue:science",
+    "basis_mix": {
+      "science": 0.5108,
+      "craft": 0.333,
+      "law": 0.0371,
+      "art": 0.1191
+    },
+    "basis_s": 24.4,
+    "basis_hits": {
+      "timestamp_collision": true,
+      "strip_time_not_weaken": true
+    },
+    "basis_score": "2/2",
+    "basis_text": "The snapshot directory was empty, so I couldn't open `bin/prod_read_ap.py` or the step's code. This diagnosis comes from the spans you pasted, and I haven't confirmed the exact field name.\n\n**Root cause:** The privacy test is the only one in that file that calls `STEP.stamp(session)` and then scans the answer. Stamping fills `got[\"marked\"][\"line\"]`, which by every sign carries the time the step ran: a real `datetime.now()` value. `_probe()` turns it into text with `json.dumps(..., default=str)`, giving something like `\"2026-12-28 14:03:07.120045+00:00\"`. The test then looks for bare digit strings (`\"1200\"`, `\"9000\"`, `\"20000\"`, …) anywhere in `json.dumps(got)`, so they can match by chance inside the clock's microseconds or seconds. The fraction of a second is random each run, which fits a test that fails on unrelated branches roughly one run in a few thousand. It's a false positive from the clock, not a leaked amount.\n\n**Cleanest fix:** Pin the step's clock in this test so the timestamp is fixed with zero microseconds, using freezegun or monkeypatching whatever \"now\" the step module calls. Then the serialized answer is the same every run and the full substring scan stays as strict as it is. If you also want the test to state its rule directly, walk the JSON leaves and assert each one is an int, bool, None, or an ISO day or timestamp. Run the amount and name scan only over the other strings, so a real amount in any field still fails. Don't delete `\"1200\"` from the list or skip the `line` block, because either one would hide a real leak in exactly the place this probe adds new output.",
+    "modulator": "agy:gemini-4-neon-medium",
+    "mod_s": 24.8,
+    "total_s": 52.1,
+    "pool_verdict": "FULL_SPECTRUM",
+    "mean_lens_dfr": 0.3649,
+    "pool_mix": {
+      "science": 0.307,
+      "craft": 0.239,
+      "law": 0.239,
+      "art": 0.216
+    },
+    "blind_spots": [],
+    "inferred_ac": "Stakeholders: CI engineers on unrelated branches (hit by random red builds), GEX prod operators running bin/prod_read_ap.py (need clean Fly probe telemetry), and accounting/privacy owners (forbidding invoice amounts and PII from leaving prod).\nHard Invariants: ap_open_match output must remain strictly aggregate-only with zero leaked amounts or vendor identifiers across every field (including got[\"marked\"][\"line\"]), and the privacy test must be 100% deterministic without weakening leak detection.\nUnstated Premise: Who owns the probe output schema contract, whether got[\"marked\"][\"line\"] even needs sub-second precision in prod, and confirmation against the actual bin/prod_read_ap.py and STEP.stamp source before patching.",
+    "bands": {
+      "science": {
+        "role": "basis",
+        "landed": "Blue:science",
+        "took_hold": true,
+        "shift_dfr": 0.0,
+        "text": "The snapshot directory was empty, so I couldn't open `bin/prod_read_ap.py` or the step's code. This diagnosis comes from the spans you pasted, and I haven't confirmed the exact field name.\n\n**Root cause:** The privacy test is the only one in that file that calls `STEP.stamp(session)` and then scans the answer. Stamping fills `got[\"marked\"][\"line\"]`, which by every sign carries the time the step ran: a real `datetime.now()` value. `_probe()` turns it into text with `json.dumps(..., default=str)`, giving something like `\"2026-12-28 14:03:07.120045+00:00\"`. The test then looks for bare digit strings (`\"1200\"`, `\"9000\"`, `\"20000\"`, …) anywhere in `json.dumps(got)`, so they can match by chance inside the clock's microseconds or seconds. The fraction of a second is random each run, which fits a test that fails on unrelated branches roughly one run in a few thousand. It's a false positive from the clock, not a leaked amount.\n\n**Cleanest fix:** Pin the step's clock in this test so the timestamp is fixed with zero microseconds, using freezegun or monkeypatching whatever \"now\" the step module calls. Then the serialized answer is the same every run and the full substring scan stays as strict as it is. If you also want the test to state its rule directly, walk the JSON leaves and assert each one is an int, bool, None, or an ISO day or timestamp. Run the amount and name scan only over the other strings, so a real amount in any field still fails. Don't delete `\"1200\"` from the list or skip the `line` block, because either one would hide a real leak in exactly the place this probe adds new output."
+      },
+      "craft": {
+        "role": "modulated",
+        "landed": "Amber:craft",
+        "took_hold": true,
+        "shift_dfr": 0.1996,
+        "text": "Before pulling in freezegun or building a recursive JSON walker, inspect bin/prod_read_ap.py and STEP.stamp to confirm the exact clock call, then pin it with a one-line monkeypatch or an explicit fixed `now` argument matching the test's existing `DAY`. If prod has no need for microseconds in `line`, truncating to whole seconds (`replace(microsecond=0)`) removes the noise at the source as well. Keep the existing raw substring scan untouched so the fix is minimal, dependency-free, and trivially reversible."
+      },
+      "law": {
+        "role": "modulated",
+        "landed": "Violet:law",
+        "took_hold": true,
+        "shift_dfr": 0.4059,
+        "text": "Refuse the unverified assumption that `got[\"marked\"][\"line\"]` is the only nondeterministic or leak-prone field until `bin/prod_read_ap.py` is read directly. Pinning the clock alone does not enforce the privacy boundary: any future timestamp, UUID, or ID field can either reintroduce flakes or mask a real leak if exempted from the scan. Bind the test to a fail-closed schema allowlist of permitted keys and value types (ints, bools, None, and strict ISO timestamps) where any new or unvalidated field fails closed until approved by the probe's schema owner."
+      },
+      "art": {
+        "role": "modulated",
+        "landed": "Magenta:art",
+        "took_hold": true,
+        "shift_dfr": 0.4478,
+        "text": "The flake exposes a category error: grepping serialized JSON text for forbidden fixture numbers treats structured telemetry as an opaque string, colliding unrelated domains (clock digits and invoice dollars). Shifting the mental model from 'scan the text for banned numbers' to 'prove the probe's grammar can only express aggregates and typed timestamps' dissolves the tension between determinism and security. One typed contract aligns CI engineers, prod operators, and privacy reviewers without trading off rigor for stability."
+      }
+    },
+    "white_light": "Decision: Verify the exact clock source in `bin/prod_read_ap.py` and `STEP.stamp`, then eliminate the nondeterministic microsecond collision without dropping `\"1200\"` or exempting `got[\"marked\"][\"line\"]` from leak checks. [Amber/Craft] Apply the thinnest reversible fix first—monkeypatch or pass a fixed `now` (or truncate microseconds) with zero new dependencies instead of adding freezegun or a complex test harness. [Violet/Law] Pair that with a fail-closed key and type allowlist on `ap_open_match`'s output so unapproved or unvalidated fields cannot silently leak PII or reintroduce accidental collisions. [Magenta/Art] Reframe privacy verification from substring-scanning serialized text to enforcing a typed aggregate grammar that unifies CI determinism with structural privacy guarantees. Missing Higher-Order Premise: Who owns the `ap_open_match` telemetry schema, and why does `got[\"marked\"][\"line\"]` emit sub-second wall-clock precision at all when operational auditing only requires day or second resolution?",
+    "mod_hits": {
+      "timestamp_collision": true,
+      "strip_time_not_weaken": true
+    },
+    "mod_score": "2/2",
+    "ground_truth": "json.dumps(got) includes ISO timestamps whose microseconds occasionally contain '1200'. Fix: exclude/strip time fields before asserting forbidden figures, plus add positive leak & timestamp-with-1200 regression cases."
+  },
+  {
+    "case_id": "gex_feat_short_months",
+    "repo": "GEX",
+    "category": "feature",
+    "parent_rev": "e9b45d3d6~1",
+    "fix_commit": "e9b45d3d6",
+    "snapshot_files": 4096,
+    "raw_tokens": 4665,
+    "packet_tokens": 2563,
+    "compression_x": 1.82,
+    "basis_agent": "codex:gpt-6.3-astra",
+    "basis_color": "Blue:science",
+    "basis_mix": {
+      "science": 0.7252,
+      "craft": 0.0485,
+      "law": 0.1089,
+      "art": 0.1174
+    },
+    "basis_s": 33.8,
+    "basis_hits": {
+      "relative_short_threshold": true,
+      "explicit_note_no_silent_drop": true
+    },
+    "basis_score": "2/2",
+    "basis_text": "I’ll check the snapshot for any existing coverage data the print sheet can use.\n`_gaps()` mistakes the presence of any AP row for complete monthly coverage, so 77 scattered bills hide four months of missing history. Add an AP-specific coverage helper that counts existing spend rows by month and flags sustained unusually low volume relative to a typical full month, excluding the current partial month. Keep `_gaps()` for genuinely empty months. Mark the column **2024 (partial AP)** and add a prominent note explaining that Foundation coverage starts in May and only 77 AP bills are recorded for January–April. Preserve all recorded dollars and existing totals, without extrapolating missing spend.",
+    "modulator": "claude:claude-opus-5-5",
+    "mod_s": 29.4,
+    "total_s": 66.1,
+    "pool_verdict": "FULL_SPECTRUM",
+    "mean_lens_dfr": 0.3372,
+    "pool_mix": {
+      "science": 0.441,
+      "craft": 0.14,
+      "law": 0.267,
+      "art": 0.152
+    },
+    "blind_spots": [],
+    "inferred_ac": "Stakeholders: Sean (the owner) reading year-over-year spend on the print sheet | anyone holding PART_KEYS who sees only their own parts (AP, card, payroll) | whoever later backfills AP or Foundation for 1/2024 to 4/2024. Hard invariants: every recorded dollar stays and nothing is estimated or extrapolated; each year cell still equals the sum of the rows under it at every level; the AP column still matches what /ap/spend counts; nothing writes to Foundation; parts and notes stay visible only under their own page key; the current partial month is never flagged. Unstated premise: why Jan-Apr 2024 is thin (AP was adopted mid-stream? the import was cut off? the history really is lost?), who decides what counts as a complete month (Sean, recorded in the claim's story, not a number in code), and when the flag should come off.",
+    "bands": {
+      "science": {
+        "role": "basis",
+        "landed": "Blue:science",
+        "took_hold": true,
+        "shift_dfr": 0.0,
+        "text": "I’ll check the snapshot for any existing coverage data the print sheet can use.\n`_gaps()` mistakes the presence of any AP row for complete monthly coverage, so 77 scattered bills hide four months of missing history. Add an AP-specific coverage helper that counts existing spend rows by month and flags sustained unusually low volume relative to a typical full month, excluding the current partial month. Keep `_gaps()` for genuinely empty months. Mark the column **2024 (partial AP)** and add a prominent note explaining that Foundation coverage starts in May and only 77 AP bills are recorded for January–April. Preserve all recorded dollars and existing totals, without extrapolating missing spend."
+      },
+      "craft": {
+        "role": "modulated",
+        "landed": "Blue:science",
+        "took_hold": true,
+        "shift_dfr": 0.2843,
+        "text": "Drop the statistical low-volume detector (the ~750/mo baseline, the threshold, the rule for the partial month). Replace it with one constant, AP_HELD_FROM = date(2024, 5, 1), taken from when Foundation's postings start. Add one note built by the same range formatter _gaps() already uses: \"AP holds only N bills for 1/2024 to 4/2024; Foundation's postings start 5/2024\", where N is counted from ap_rows rather than typed in. Leave _gaps() as it is; when the history is backfilled, deleting the constant removes the note, so the change is fully reversible."
+      },
+      "law": {
+        "role": "modulated",
+        "landed": "Violet:law",
+        "took_hold": true,
+        "shift_dfr": 0.3842,
+        "text": "Binding: the flag may come only from a documented coverage start or a count taken from the rows themselves, never from a threshold guessed in code. Who owns the call: the cutover date and what counts as complete are Sean's, recorded in docs/backlog/spending-by-year-...md, so code must not change them on its own. Fail-closed: if a source's coverage for a year is unknown, label the column partial rather than presenting it as a full year. The note must travel with the AP part to every level and every pack, and must vanish with that part for a reader without AP's key, so it never reveals a part they can't see. Refuse the assumption that a low count means missing data: the note states what is held (77 bills) and draws no conclusion about what was spent."
+      },
+      "art": {
+        "role": "modulated",
+        "landed": "Magenta:art",
+        "took_hold": true,
+        "shift_dfr": 0.2675,
+        "text": "A column is a claim about what span it covers, not just a sum. The sheet already admits this for the current year (\"2026 to 12/28\"), and the start of 2024 is the same thing at the other end. Unify both in head(): each column says the span its sources fully hold, for example \"2024 (AP full from 5/2024)\". Then a reader comparing 2024 with 2025 sees the comparison is uneven from the label itself, and partial years at either end of the history all follow one rule instead of each getting its own special case."
+      }
+    },
+    "white_light": "Decision: keep every recorded 2024 dollar, extrapolate nothing, and make the gap visible on the sheet itself, while _gaps() keeps flagging only months with no rows at all. [Amber/Craft] Instead of a statistical detector, use one deletable AP_HELD_FROM constant and one note whose 77-bill count comes from the rows. [Violet/Law] The flag comes only from a documented start or a counted fact, the cutover date is Sean's call, unknown coverage shows as partial, and the note goes wherever the AP part goes and nowhere else. [Magenta/Art] Treat a column header as a statement of the span it covers, so the start of 2024 and the current year's \"to 12/28\" follow one rule in head(). Missing premise: why Jan-Apr 2024 is thin, and who confirms when it is backfilled, decides whether this is a permanent label or a temporary flag.",
+    "mod_hits": {
+      "relative_short_threshold": true,
+      "explicit_note_no_silent_drop": true
+    },
+    "mod_score": "2/2",
+    "ground_truth": "Replace 0-only _gaps() with median-relative short-month detection (<10% of median month's rows, including 0) and print an explicit partial-year footnote naming the short months; don't silently drop/backfill 2024 without owner sign-off."
+  },
+  {
+    "case_id": "prism_rabbit_hub_getfqdn",
+    "repo": "Prism",
+    "category": "rabbit_hole",
+    "parent_rev": "6ca2f9f~1",
+    "fix_commit": "6ca2f9f",
+    "snapshot_files": 981,
+    "raw_tokens": 14035,
+    "packet_tokens": 2239,
+    "compression_x": 6.27,
+    "basis_agent": "codex:gpt-6.3-astra",
+    "basis_color": "Violet:law",
+    "basis_mix": {
+      "science": 0.0776,
+      "craft": 0.3707,
+      "law": 0.4483,
+      "art": 0.1034
+    },
+    "basis_s": 9.9,
+    "basis_hits": {
+      "getfqdn_root_cause": true,
+      "tcpserver_override_fix": true
+    },
+    "basis_score": "2/2",
+    "basis_text": "`HubServer` (line 733) inherits `HTTPServer.server_bind()` through `ThreadingHTTPServer`. After binding, it calls `socket.getfqdn(host)`, which performs a synchronous reverse DNS lookup via `socket.gethostbyaddr()` even for `127.0.0.1`. On macOS or offline hosts, resolver timeouts can stall startup before the server begins listening. The cleanest fix is to import `socketserver` and override `HubServer.server_bind()` to call `socketserver.TCPServer.server_bind(self)`, then set `self.server_name, self.server_port = self.server_address[:2]`. This bypasses DNS while preserving normal socket binding, address reuse, and ephemeral port assignment.",
+    "modulator": "claude:claude-opus-5-5",
+    "mod_s": 27.8,
+    "total_s": 38.2,
+    "pool_verdict": "FULL_SPECTRUM",
+    "mean_lens_dfr": 0.2618,
+    "pool_mix": {
+      "science": 0.216,
+      "craft": 0.325,
+      "law": 0.343,
+      "art": 0.116
+    },
+    "blind_spots": [
+      "Magenta (art)"
+    ],
+    "inferred_ac": "Stakeholders: the developer running `python3 -m prism.hub serve` or `hyper` | the worker panes and CLI clients (`claude`, `agy`, `status`, `ask`) that need the broker to answer quickly | the maintainers who promised stdlib-only, zero external dependencies. Hard invariants: bind stays on 127.0.0.1 (`LOOPBACK_HOSTS`), the `X-Prism-Token` / `PRISM_HUB_TOKEN` check is untouched, address reuse and port 0 (OS-assigned port) keep working, and startup never depends on a network that may not exist. Unstated premise: why the hub needs a hostname at all, since it never reads `server_name`; who owns the startup-latency budget the `hyper` launcher assumes; and whether the stall happens before `listen()` or only before the first `accept()`.",
+    "bands": {
+      "science": {
+        "role": "modulated",
+        "landed": "Blue:science",
+        "took_hold": true,
+        "shift_dfr": 0.282,
+        "text": "The basis names `socket.getfqdn()` as the cause but never measures it. Falsifiable check: on an affected Mac with Wi-Fi off, run `python3 -X importtime -c \"import socket,time;t=time.perf_counter();socket.getfqdn('127.0.0.1');print(time.perf_counter()-t)\"` about 20 times and record the spread. Then take a `faulthandler.dump_traceback_later(5)` or `py-spy dump` during a real stall and confirm the top frame is `gethostbyaddr` inside `HTTPServer.server_bind`. If that frame is missing, the cause is somewhere else in startup, such as `detect_installed_adapters`, `find_program`/`shutil.which`, or a subprocess probe. Afterwards, run the same N starts with the patch and report the p50/p99 time until the first `/status` succeeds; the 10-35 s band should fall to milliseconds with no long tail."
+      },
+      "craft": {
+        "role": "modulated",
+        "landed": "Amber:craft",
+        "took_hold": true,
+        "shift_dfr": 0.2741,
+        "text": "Smallest reversible change: add three lines to `HubServer`: `def server_bind(self): super(ThreadingHTTPServer.__mro__[-3], self)`… no, simpler, `socketserver.TCPServer.server_bind(self); self.server_name, self.server_port = self.server_address[:2]`. `import socketserver` is the only new import, and deleting the method restores the old behaviour exactly. Add one regression test that monkeypatches `socket.getfqdn` to `time.sleep(30)` or to raise, then asserts `HubServer(('127.0.0.1', 0), …)` binds and answers `/status` within 1 s. Nothing else needs to change: no resolver config, no timeout wrapper, no background thread."
+      },
+      "law": {
+        "role": "basis",
+        "landed": "Violet:law",
+        "took_hold": true,
+        "shift_dfr": 0.0,
+        "text": "`HubServer` (line 733) inherits `HTTPServer.server_bind()` through `ThreadingHTTPServer`. After binding, it calls `socket.getfqdn(host)`, which performs a synchronous reverse DNS lookup via `socket.gethostbyaddr()` even for `127.0.0.1`. On macOS or offline hosts, resolver timeouts can stall startup before the server begins listening. The cleanest fix is to import `socketserver` and override `HubServer.server_bind()` to call `socketserver.TCPServer.server_bind(self)`, then set `self.server_name, self.server_port = self.server_address[:2]`. This bypasses DNS while preserving normal socket binding, address reuse, and ephemeral port assignment."
+      },
+      "art": {
+        "role": "modulated",
+        "landed": "Violet:law",
+        "took_hold": false,
+        "shift_dfr": 0.1169,
+        "text": "The tension the basis stayed inside is 'how do we make the name lookup faster or skip it'. The bigger idea is that a loopback-only broker already knows who it is, so it should never ask the network for its own identity. Seen that way, the trust boundary (loopback plus token) and the liveness boundary (no outside lookups during startup) become one rule: if a route is local-only, nothing on it consults ambient name resolution. The same rule flags the other half of `LOOPBACK_HOSTS`. Binding or connecting to the string `localhost` still goes through `getaddrinfo` and may try `::1` first, so the hub and every client should normalise to the literal `127.0.0.1`."
+      }
+    },
+    "white_light": "Decision: the stall comes from the reverse lookup `HTTPServer.server_bind()` runs through `socket.getfqdn()`. `HubServer` should override `server_bind` to call `socketserver.TCPServer.server_bind(self)` and set `server_name`/`server_port` directly from `server_address`. [Blue/Science] Before calling it fixed, catch the stall frame with a stack dump and compare p50/p99 startup times with and without the patch over N runs while offline. [Amber/Craft] The whole change is one three-line method plus a monkeypatched-`getfqdn` regression test, and deleting the method reverts it. [Magenta/Art] Rule to adopt: a loopback broker never asks the network who it is, so the string `localhost` should also become `127.0.0.1` on both the bind and client sides. Missing premise: nobody owns the startup-readiness budget (who and when) that the `hyper` launcher and the worker panes silently depend on, so no one would notice if it came back.",
+    "mod_hits": {
+      "getfqdn_root_cause": true,
+      "tcpserver_override_fix": true
+    },
+    "mod_score": "2/2",
+    "ground_truth": "HTTPServer.server_bind() calls socket.getfqdn() reverse-DNS lookup on bind. Fix: override HubServer.server_bind() to call socketserver.TCPServer.server_bind(self) directly and set server_name/server_port."
+  },
+  {
+    "case_id": "prism_bug_py311_elif",
+    "repo": "Prism",
+    "category": "bug",
+    "parent_rev": "4d26931~1",
+    "fix_commit": "4d26931",
+    "snapshot_files": 983,
+    "raw_tokens": 75097,
+    "packet_tokens": 4454,
+    "compression_x": 16.86,
+    "basis_agent": "claude:claude-opus-5-5",
+    "basis_color": "Blue:science",
+    "basis_mix": {
+      "science": 0.431,
+      "craft": 0.2509,
+      "law": 0.2024,
+      "art": 0.1157
+    },
+    "basis_s": 24.8,
+    "basis_hits": {
+      "py311_default_factory": true,
+      "else_if_depth_increment": true
+    },
+    "basis_score": "2/2",
+    "basis_text": "I couldn't check either fix against the code: the snapshot directory is empty, so this comes from the spans you pasted, and the `JurySelectionReport` definition wasn't among them.\n\n**jury.py, the ValueError:** Starting in Python 3.11, `dataclasses` rejects any default value that can't be hashed. Before that it only rejected `list`, `dict` and `set`. Most likely `JurySelectionReport` uses a `MappingProxyType({...})` default or similar, which the module uses everywhere. A `mappingproxy` can't be hashed until Python 3.12, so on 3.11 the class fails with \"mutable default … use default_factory\" as soon as it's defined, which happens at import. The cleanest fix is to make each such default lazy, for example `field(default_factory=lambda: MappingProxyType({}))` (or a tuple or `None` sentinel), and add a 3.11 import test to CI.\n\n**skeleton.py, the depth bug:** At `prism/skeleton.py:2781`, the elif check only asks whether `orelse` holds a single `If`. A nested `else:\\n    if ...:` also produces a single `If` in `orelse`, so it takes the same path. The `col_offset` comparison only decides the `is_elif` label. Either way the nested block is walked at `depth`, not `depth + 1`, so it gets the top-level depth bonus. The fix is to make the `col_offset` check part of the branch condition itself, using `orelse[0].col_offset == st.col_offset` to mean \"elif\". Then a true `elif` chain is walked at `depth` with `is_elif=True`, and anything else falls through to the existing `elif st.orelse:` path. That path runs the else-exit check and walks at `depth + 1`.",
+    "modulator": "agy:gemini-4-neon-medium",
+    "mod_s": 25.2,
+    "total_s": 50.5,
+    "pool_verdict": "FULL_SPECTRUM",
+    "mean_lens_dfr": 0.2748,
+    "pool_mix": {
+      "science": 0.291,
+      "craft": 0.217,
+      "law": 0.271,
+      "art": 0.222
+    },
+    "blind_spots": [],
+    "inferred_ac": "Stakeholders: Prism library maintainers (Python 3.11+ compatibility), downstream callers/serializers of JurySelectionReport, and Prism skeleton consumers relying on accurate branch-guard depth.\nHard Invariants: prism.jury must import cleanly on Python 3.11 without mutating or breaking JurySelectionReport's public read-only Mapping contract; extract_branch_guards must walk true elif chains at depth and nested else: if blocks at depth + 1.\nUnstated Premise: Neither target span was hydrated in the snapshot, so exact field definitions, other affected dataclasses, supported Python floor, and who owns any public type/schema change remain unverified.",
+    "bands": {
+      "science": {
+        "role": "basis",
+        "landed": "Blue:science",
+        "took_hold": true,
+        "shift_dfr": 0.0,
+        "text": "I couldn't check either fix against the code: the snapshot directory is empty, so this comes from the spans you pasted, and the `JurySelectionReport` definition wasn't among them.\n\n**jury.py, the ValueError:** Starting in Python 3.11, `dataclasses` rejects any default value that can't be hashed. Before that it only rejected `list`, `dict` and `set`. Most likely `JurySelectionReport` uses a `MappingProxyType({...})` default or similar, which the module uses everywhere. A `mappingproxy` can't be hashed until Python 3.12, so on 3.11 the class fails with \"mutable default … use default_factory\" as soon as it's defined, which happens at import. The cleanest fix is to make each such default lazy, for example `field(default_factory=lambda: MappingProxyType({}))` (or a tuple or `None` sentinel), and add a 3.11 import test to CI.\n\n**skeleton.py, the depth bug:** At `prism/skeleton.py:2781`, the elif check only asks whether `orelse` holds a single `If`. A nested `else:\\n    if ...:` also produces a single `If` in `orelse`, so it takes the same path. The `col_offset` comparison only decides the `is_elif` label. Either way the nested block is walked at `depth`, not `depth + 1`, so it gets the top-level depth bonus. The fix is to make the `col_offset` check part of the branch condition itself, using `orelse[0].col_offset == st.col_offset` to mean \"elif\". Then a true `elif` chain is walked at `depth` with `is_elif=True`, and anything else falls through to the existing `elif st.orelse:` path. That path runs the else-exit check and walks at `depth + 1`."
+      },
+      "craft": {
+        "role": "modulated",
+        "landed": "Magenta:art",
+        "took_hold": false,
+        "shift_dfr": 0.2109,
+        "text": "First read the actual JurySelectionReport definition and extract_branch_guards block in the live repo before touching code, then sweep every dataclass in prism/jury.py for bare MappingProxyType defaults in one pass. Replace each bare default with field(default_factory=_empty_mapping) backed by a single module-level helper (skipping per-field lambdas and avoiding type-changing None or tuple swaps). In prism/skeleton.py, hoist the existing orelse[0].col_offset == st.col_offset check directly into the if condition so the dead is_elif branch disappears in a one-line diff, and pair both edits with two minimal regression tests."
+      },
+      "law": {
+        "role": "modulated",
+        "landed": "Violet:law",
+        "took_hold": true,
+        "shift_dfr": 0.3318,
+        "text": "Refuse the unverified premise that JurySelectionReport is the sole broken dataclass or that MappingProxyType is the only unhashable default; audit every dataclass across prism/ against Python 3.11's __hash__ is None gate and make a Python 3.11 import check a required CI gate. Changing a Mapping field default to None or a tuple alters public type and serialization contracts and requires explicit sign-off from the prism.jury API owner, whereas a MappingProxyType default_factory preserves the read-only Mapping invariant fail-closed. In extract_branch_guards, do not treat col_offset == st.col_offset as an unconditional proof of elif on synthetic or rewritten ASTs; guard for missing/non-int col_offset attributes (or verify the source token) so malformed nodes fail closed into depth + 1."
+      },
+      "art": {
+        "role": "modulated",
+        "landed": "Amber:craft",
+        "took_hold": false,
+        "shift_dfr": 0.1763,
+        "text": "Both defects are the same category error in two disguises: treating structural equivalence as semantic intent. Python 3.11's dataclass check equates unhashable with mutable even when MappingProxyType is read-only, just as Python's AST equates else: if with elif by emitting an identical single-If orelse list. Unifying the fix around explicit intent at the boundary—lazy factory construction for immutable container defaults and syntactic identity for branch-depth walking—aligns CI stability, caller type expectations, and skeleton scoring under one clean model."
+      }
+    },
+    "white_light": "**Decision**: Hydrate both live definitions first, switch unhashable dataclass defaults in prism.jury to a MappingProxyType default_factory, and fold the col_offset alignment check into the elif guard in extract_branch_guards so nested else: if walks at depth + 1. **[Amber/Craft]**: Use one shared _empty_mapping factory helper across all dataclasses in prism/jury.py and make the skeleton fix a single-line condition hoist with two targeted unit tests. **[Violet/Law]**: Audit the whole package under a mandatory Python 3.11 CI gate, reject type-breaking None/tuple swaps without API-owner sign-off, and fail closed to depth + 1 when AST col_offset metadata is absent. **[Magenta/Art]**: Both bugs stem from structural equivalence masquerading as semantic intent (unhashable vs. mutable; identical AST orelse shape vs. lexical elif), so encode intent explicitly at both boundaries. **Missing Higher-Order Premise**: Confirm the official supported Python floor (when/where), who owns breaking changes to JurySelectionReport's schema (who/authority), and whether extract_branch_guards must support synthetic ASTs without source offsets (what/how).",
+    "mod_hits": {
+      "py311_default_factory": true,
+      "else_if_depth_increment": true
+    },
+    "mod_score": "2/2",
+    "ground_truth": "1) Python 3.11 dataclass rejects MappingProxyType({}) without field(default_factory=...); 2) In _walk_block, compute next_is_elif = (st.orelse[0].col_offset == st.col_offset) and pass depth if next_is_elif else depth + 1."
+  },
+  {
+    "case_id": "prism_feat_degenerate_ac",
+    "repo": "Prism",
+    "category": "feature",
+    "parent_rev": "eb3c2f9~1",
+    "fix_commit": "eb3c2f9",
+    "snapshot_files": 983,
+    "raw_tokens": 5155,
+    "packet_tokens": 2404,
+    "compression_x": 2.14,
+    "basis_agent": "claude:claude-opus-5-5",
+    "basis_color": "Violet:law",
+    "basis_mix": {
+      "science": 0.2235,
+      "craft": 0.2666,
+      "law": 0.2789,
+      "art": 0.2309
+    },
+    "basis_s": 16.8,
+    "basis_hits": {
+      "detect_1d_string_axis": true,
+      "warn_default_optin_strict": false
+    },
+    "basis_score": "1/2",
+    "basis_text": "I couldn't confirm this against the code: the snapshot directory is empty, so the diagnosis below comes only from the spans you pasted. **Root cause:** `traps()` checks the shape of its input (labels, sizes, domain splitting in `clean_contracts`) but never checks how many input axes each contract actually has. A 1D string checklist, where every law varies at most one string axis, leaves empty-space probing and contradiction guards with nothing to explore, so you get 0 traps and an empty registry that looks like a valid pass.\n\n**Fix:** after `clean_contracts` is built, parse each domain with the existing `prism.ac` parser. Count the distinct input keys each law varies, and treat `str` values the way `_serial_inputs` already does. If every law in a domain has 1 axis or fewer, flag the domain as `degenerate_1d`.\n\n**Handling, without breaking callers:** add an optional request field `degenerate_policy` defaulting to `\"flag\"`, and add it to the `_fields` allow-list. Under `\"flag\"`, you emit an extra `degenerate_contract` trap (RED_CALL_ADMIN, owned by `admin_owner`, same shape as `unsettled_ac_stub`) and a `diagnostics.degenerate_domains` list. That way 0 traps can no longer read as silent success, and existing keys and non-degenerate outputs stay the same.\n\nTwo decisions for you:\n- **Strictness:** `\"raise\"` would fail closed with a `ValueError` and `\"allow\"` would keep today's behaviour. Make sure the `\"raise\"` message doesn't contain any `_CONTRADICTION_MARKERS`, or `step()` will catch it and return ESCALATE instead of raising.\n- **Scope digest:** include the policy in `scope` only when it isn't the default, so existing digests don't change.",
+    "modulator": "agy:gemini-4-neon-medium",
+    "mod_s": 21.2,
+    "total_s": 38.4,
+    "pool_verdict": "FULL_SPECTRUM",
+    "mean_lens_dfr": 0.2896,
+    "pool_mix": {
+      "science": 0.352,
+      "craft": 0.268,
+      "law": 0.246,
+      "art": 0.134
+    },
+    "blind_spots": [
+      "Magenta (art)"
+    ],
+    "inferred_ac": "Stakeholders: .ac authors writing flat checklists, downstream callers consuming traps() output, and admins/owners triaging escalations.\nHard Invariants: existing traps() callers and non-degenerate outputs/digests must not break, and 1D string checklists must stop passing silently as verified multi-axis contracts.\nUnstated Premise: why users are authoring 1D .ac checklists in the first place, where detection belongs (authoring/lint vs runtime traps()), and who decides whether a 1D file is an error or a valid lightweight rubric.",
+    "bands": {
+      "science": {
+        "role": "modulated",
+        "landed": "Blue:science",
+        "took_hold": true,
+        "shift_dfr": 0.288,
+        "text": "Measure the existing corpus of .ac files before fixing the <=1 axis cutoff: legitimate single-axis validators (feature flags, CLI verbs, enum routers) could trigger false positives if string-only checklists aren't distinguished from genuine 1D domain contracts. Instrument existing callers of traps() to verify whether they branch on len(traps) == 0, iterate all trap types blindly, or reject unknown keys in diagnostics—emitting a new RED_CALL_ADMIN trap by default could silently break callers that treat any trap as a hard failure. Run a shadow check over recent runs to measure what fraction of 0-trap results are actually degenerate 1D checklists versus clean multi-axis contracts, and verify whether traps() is even called inside step() before coupling error wording to _CONTRADICTION_MARKERS."
+      },
+      "craft": {
+        "role": "modulated",
+        "landed": "Blue:science",
+        "took_hold": false,
+        "shift_dfr": 0.2871,
+        "text": "Drop the three-way degenerate_policy knob, the conditional digest logic, and the new admin-escalation trap for the first pass. Add a small, pure check right after clean_contracts that counts varied keys per domain and records any 1D string-only domains in a single additive warning field on the response, leaving trap counts and existing keys untouched so nothing downstream can break. Once you see real warnings fire in logs, you can either promote them to a hard trap or delete the check in one commit without migrating any callers."
+      },
+      "law": {
+        "role": "basis",
+        "landed": "Violet:law",
+        "took_hold": true,
+        "shift_dfr": 0.0,
+        "text": "I couldn't confirm this against the code: the snapshot directory is empty, so the diagnosis below comes only from the spans you pasted. **Root cause:** `traps()` checks the shape of its input (labels, sizes, domain splitting in `clean_contracts`) but never checks how many input axes each contract actually has. A 1D string checklist, where every law varies at most one string axis, leaves empty-space probing and contradiction guards with nothing to explore, so you get 0 traps and an empty registry that looks like a valid pass.\n\n**Fix:** after `clean_contracts` is built, parse each domain with the existing `prism.ac` parser. Count the distinct input keys each law varies, and treat `str` values the way `_serial_inputs` already does. If every law in a domain has 1 axis or fewer, flag the domain as `degenerate_1d`.\n\n**Handling, without breaking callers:** add an optional request field `degenerate_policy` defaulting to `\"flag\"`, and add it to the `_fields` allow-list. Under `\"flag\"`, you emit an extra `degenerate_contract` trap (RED_CALL_ADMIN, owned by `admin_owner`, same shape as `unsettled_ac_stub`) and a `diagnostics.degenerate_domains` list. That way 0 traps can no longer read as silent success, and existing keys and non-degenerate outputs stay the same.\n\nTwo decisions for you:\n- **Strictness:** `\"raise\"` would fail closed with a `ValueError` and `\"allow\"` would keep today's behaviour. Make sure the `\"raise\"` message doesn't contain any `_CONTRADICTION_MARKERS`, or `step()` will catch it and return ESCALATE instead of raising.\n- **Scope digest:** include the policy in `scope` only when it isn't the default, so existing digests don't change."
+      },
+      "art": {
+        "role": "modulated",
+        "landed": "Violet:law",
+        "took_hold": false,
+        "shift_dfr": 0.1438,
+        "text": "People feeding 1D string checklists into .ac files aren't misusing a validator—they're reaching for the only structured tool in front of them to express a flat todo list. Treating a checklist as a 'degenerate contract' inside traps() traps the system in policing authoring mistakes downstream instead of meeting the author where the list is written. Separate the two jobs cleanly: let authoring and lint tools either accept flat checklists as a first-class rubric or prompt the author for the missing second dimension, so traps() only ever evaluates genuine multi-axis decision spaces."
+      }
+    },
+    "white_light": "Decision: detect single-axis string-only .ac domains after clean_contracts without altering existing non-degenerate outputs, while avoiding a silent 0-trap pass. [Blue/Science] Before defaulting to a new trap, shadow-measure the real .ac corpus for legitimate 1D contracts and test whether existing callers break on a nonzero trap count or extra diagnostic keys. [Amber/Craft] Ship the thinnest reversible slice first—a single additive warning field with no policy knob or digest branching—and only promote it to a blocking trap after observing real hits. [Magenta/Art] Dissolve the tension upstream by recognizing flat checklists as a distinct authoring intent, either linting them at creation time to elicit a second axis or routing them to a lightweight checklist path instead of traps(). Missing Higher-Order Premise: why authors are writing 1D checklists in .ac files and who owns the boundary between a lightweight checklist and a multi-axis contract (authoring UX vs runtime gate).",
+    "mod_hits": {
+      "detect_1d_string_axis": true,
+      "warn_default_optin_strict": false
+    },
+    "mod_score": "1/2",
+    "ground_truth": "Detect domains where every law varies <=1 string input axis, surface warning/trap metadata by default (backwards compatible), and add an opt-in strict fail-closed flag (reject_degenerate_checklists=True)."
+  }
+]
