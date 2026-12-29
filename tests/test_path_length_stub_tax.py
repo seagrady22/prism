@@ -2948,3 +2948,74 @@ def test_r27_m1_m2_short_live_segment_and_ast_stub_trigger_matching(tmp_path: Pa
             {"paths": ["m2_fakedoc.py"], "task": "foo", "sidechain_key_ids": ["m2_fakedoc.py::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
         )
         assert rf["ok"] is True and rf["stop_brake_gate"]["raw_brakes"] == 1 and rf["stop_brake_gate"]["survived_brakes"] == 0
+
+
+def test_r28_m1_to_m3_single_use_stub_trigger_multiset_ast_unparse_and_ws(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    def make_py(hdr: str, n: int, names: list[str]) -> str:
+        parts = [hdr + "\n" + ("    print(1)\n" * n)]
+        for nm in names:
+            parts.append(f"\ndef {nm}(x):\n    assert x\n" + ("    print(1)\n" * 15) + "    return x\n")
+        parts.append("\ndef foo():\n    return 1\n")
+        return "".join(parts)
+
+    # M1: single stub signature never awards 2 credits or credits dropped leading `# invariant:` header comment
+    hdr1 = "# invariant: never accept missing flags\ndef f(flag=invariant() is None):"
+    (tmp_path / "m1_90.py").write_text(make_py(hdr1, 90, ["bar"]), encoding="utf-8")
+    (tmp_path / "m1_20.py").write_text(make_py(hdr1, 20, ["bar"]), encoding="utf-8")
+    for fn, bl, exp_s, exp_pins in (
+        ("m1_90.py", False, 2, 1),
+        ("m1_90.py", True, 2, 1),
+        ("m1_20.py", False, 3, 2),
+        ("m1_20.py", True, 2, 2),
+    ):
+        r1 = srv.tool_prism_packet(
+            {"paths": [fn], "task": "flag foo", "sidechain_key_ids": [f"{fn}::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+        )
+        assert r1["ok"] is True
+        g1 = r1["stop_brake_gate"]
+        assert g1["raw_brakes"] == 3 and g1["survived_brakes"] == exp_s and len(g1["pinned_events"]) == exp_pins
+
+    # M2: all triggers in stub signature enter multiset (AST unparse `== (0)` -> `== 0` before `fail_closed()`, plus multiline 2-guard def)
+    hdr2 = "def f(flag=x == (0), state=fail_closed()):"
+    (tmp_path / "m2_10.py").write_text(make_py(hdr2, 10, ["bar", "baz", "qux"]), encoding="utf-8")
+    (tmp_path / "m2_90.py").write_text(make_py(hdr2, 90, ["bar"]), encoding="utf-8")
+    for fn, exp_tot in (("m2_10.py", 4), ("m2_90.py", 2)):
+        for bl in (False, True):
+            r2 = srv.tool_prism_packet(
+                {"paths": [fn], "task": "flag foo", "sidechain_key_ids": [f"{fn}::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+            )
+            assert r2["ok"] is True
+            g2 = r2["stop_brake_gate"]
+            assert g2["raw_brakes"] == exp_tot and g2["survived_brakes"] == exp_tot and len(g2["pinned_events"]) == exp_tot - 1
+
+    hdr2b = "def f(\n    flag_a=fail_closed(),\n    flag_b=check() is None,\n):"
+    (tmp_path / "m2_ml.py").write_text(make_py(hdr2b, 90, ["bar"]), encoding="utf-8")
+    for bl in (False, True):
+        r2b = srv.tool_prism_packet(
+            {"paths": ["m2_ml.py"], "task": "flag_a flag_b foo", "sidechain_key_ids": ["m2_ml.py::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+        )
+        assert r2b["ok"] is True and r2b["stop_brake_gate"]["raw_brakes"] == 3 and r2b["stop_brake_gate"]["survived_brakes"] == 3
+
+    # M3: internal whitespace (`is  None` vs `is None`) + quote rewriting matches cleanly without displacing real guards
+    hdr3 = 'def f(flag=check("foo") is  None):'
+    (tmp_path / "m3_10.py").write_text(make_py(hdr3, 10, ["bar", "baz", "qux"]), encoding="utf-8")
+    (tmp_path / "m3_90.py").write_text(make_py(hdr3, 90, ["bar"]), encoding="utf-8")
+    for fn, exp_tot in (("m3_10.py", 4), ("m3_90.py", 2)):
+        for bl in (False, True):
+            r3 = srv.tool_prism_packet(
+                {"paths": [fn], "task": "flag foo", "sidechain_key_ids": [f"{fn}::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+            )
+            assert r3["ok"] is True
+            g3 = r3["stop_brake_gate"]
+            assert g3["raw_brakes"] == exp_tot and g3["survived_brakes"] == exp_tot and len(g3["pinned_events"]) == exp_tot - 1
+
+    # Inline comment brake on multiline def is honestly dropped while surviving default-arg guard is credited
+    hdr4 = "def f(\n    flag_a=1,  # invariant: positive\n    flag_b=fail_closed(),\n):"
+    (tmp_path / "m4_cmt.py").write_text(make_py(hdr4, 90, ["bar"]), encoding="utf-8")
+    for bl in (False, True):
+        r4 = srv.tool_prism_packet(
+            {"paths": ["m4_cmt.py"], "task": "flag_a flag_b foo", "sidechain_key_ids": ["m4_cmt.py::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+        )
+        assert r4["ok"] is True and r4["stop_brake_gate"]["raw_brakes"] == 3 and r4["stop_brake_gate"]["survived_brakes"] == 2

@@ -126,11 +126,130 @@ def _detect_brake_mode(text: str) -> str:
 
 _UNICODE_LS_SPLIT_RX = re.compile(r"[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _STUB_PUNCT_WS_RX = re.compile(r"\s*(->|[=:,()\[\]{}|])\s*")
+_STUB_IF_GUARD_RX = re.compile(r"^if\b.+\b(return|raise|throw|continue|break)\b", re.IGNORECASE)
 
 
 def _norm_stub_brake_key(norm_s: str) -> str:
-    """Normalize stub-vs-raw stop-brake key (ignore trailing `:` and AST spacing around punctuation)."""
-    return _STUB_PUNCT_WS_RX.sub(r"\1", norm_s.rstrip().rstrip(":").rstrip()).lower()
+    """Normalize stub-vs-raw stop-brake key (collapse internal whitespace, trailing `:`, AST punct spaces, & if-guard kw)."""
+    collapsed = _STOP_NORM_WS_RX.sub(" ", norm_s.strip()).rstrip(":").rstrip()
+    m_if = _STUB_IF_GUARD_RX.match(collapsed)
+    if m_if:
+        return f"if:{m_if.group(1).lower()}"
+    return _STUB_PUNCT_WS_RX.sub(r"\1", collapsed).lower()
+
+
+def _strip_python_line_comment(line: str) -> str:
+    """Remove trailing `# ...` comment from a Python line outside string literals using stdlib `tokenize`."""
+    if "#" not in line:
+        return line
+    s = line.lstrip()
+    if s.startswith("#"):
+        return ""
+    try:
+        for tk in tokenize.generate_tokens(io.StringIO(s).readline):
+            if tk.type == tokenize.COMMENT:
+                return s[: tk.start[1]].rstrip()
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return s
+
+
+def _extract_code_triggers(text: str, *, allow_comment_lines: bool = False) -> list[str]:
+    """Return ALL normalized `_CODE_BRAKE_RX` triggers across segments of `text` (not only first match)."""
+    if not text:
+        return []
+    trigs: list[str] = []
+    for raw_ln in split_source_lines(text):
+        for seg in _UNICODE_LS_SPLIT_RX.split(raw_ln):
+            st = seg.strip()
+            if not st:
+                continue
+            if st.startswith(("#", "//", "/*", "*")):
+                if not allow_comment_lines or not _PROSE_BRAKE_RX.search(st):
+                    continue
+            for m in _CODE_BRAKE_RX.finditer(st):
+                trigs.append(_norm_stub_brake_key(m.group(0).strip()[:40]))
+    return trigs
+
+
+def _match_stub_header_brakes(
+    ev: SkeletonEvent,
+    brakes: Sequence[Mapping[str, Any]],
+    raw_ev_lns: Sequence[str],
+    sig_text: str,
+    *,
+    is_blind: bool = False,
+    strip_blind_fn: Any = None,
+) -> list[bool]:
+    """Return per-brake survival booleans for a rendered stub using ONE single-use trigger multiset."""
+    if not brakes or not sig_text:
+        return [False] * len(brakes)
+    is_py_ast = (
+        ev.kind in ("func", "async_func", "method", "class")
+        and Path(ev.path).suffix.lower() in (".py", ".pyi", ".pyw")
+    )
+    comment_free = is_blind or is_py_ast
+    sig_trigs = Counter(_extract_code_triggers(sig_text, allow_comment_lines=not comment_free))
+    if not sig_trigs:
+        return [False] * len(brakes)
+
+    raw_sig_clean = _clean_stub_signature(ev, ev.signature or "").strip()
+    eligible_lns: set[int] = set()
+    if is_py_ast and raw_sig_clean.startswith(("def ", "async def ", "class ", "@")):
+        eligible_lns = set(range(1, _stub_hdr_max_line(ev, raw_ev_lns) + 1))
+    else:
+        sig_prefix = raw_sig_clean.rstrip(".").strip()
+        for ln_i, raw_ln in enumerate(raw_ev_lns, start=1):
+            rst = raw_ln.strip()
+            if rst and (rst == raw_sig_clean or (sig_prefix and rst.startswith(sig_prefix))):
+                eligible_lns.add(ln_i)
+                break
+        if not eligible_lns and not is_py_ast:
+            eligible_lns = {1}
+
+    stripped_lns: Sequence[str] | None = None
+    if comment_free:
+        if is_blind and strip_blind_fn is not None:
+            stripped_lns = strip_blind_fn(raw_ev_lns, ev.path)
+        elif is_py_ast:
+            stripped_lns = [_strip_python_line_comment(ln) for ln in raw_ev_lns]
+
+    out: list[bool] = []
+    for b in brakes:
+        ln_no = int(b.get("line", 0))
+        if ln_no not in eligible_lns:
+            out.append(False)
+            continue
+        if stripped_lns is not None and 1 <= ln_no <= len(stripped_lns):
+            s_ln = stripped_lns[ln_no - 1]
+            s_segs = _UNICODE_LS_SPLIT_RX.split(s_ln)
+            seg_i = int(b.get("seg", 0))
+            if seg_i >= len(s_segs):
+                out.append(False)
+                continue
+            cand_trigs = _extract_code_triggers(s_segs[seg_i], allow_comment_lines=False)
+        else:
+            cand_trigs = _extract_code_triggers(str(b.get("norm", "")), allow_comment_lines=not comment_free)
+            raw_tk = _norm_stub_brake_key(str(b.get("trigger", "")))
+            if raw_tk and raw_tk not in cand_trigs:
+                cand_trigs.insert(0, raw_tk)
+        if not cand_trigs:
+            out.append(False)
+            continue
+        primary_tk = _norm_stub_brake_key(str(b.get("trigger", "")))
+        ordered_cands = (
+            [primary_tk, *(t for t in cand_trigs if t != primary_tk)]
+            if primary_tk in cand_trigs
+            else cand_trigs
+        )
+        matched = False
+        for tk in ordered_cands:
+            if sig_trigs[tk] > 0:
+                sig_trigs[tk] -= 1
+                matched = True
+                break
+        out.append(matched)
+    return out
 
 
 def _clean_stub_signature(ev: SkeletonEvent, sig: str) -> str:
@@ -329,28 +448,11 @@ def apply_stop_brake_pinning(
         if ce.mode == "full":
             survived_brakes += len(brakes)
         else:
-            # Count ONLY brakes whose trigger/text survives inside `ev.signature` (multiset-exact)
+            # Count ONLY brakes whose trigger survives inside `ev.signature` (single-use trigger multiset)
             if ce.mode == "stub" and ev.signature:
                 raw_ev_lns = src_lines[max(0, ev.start_line - 1) : min(len(src_lines), ev.end_line)]
-                hdr_max_ln = _stub_hdr_max_line(ev, raw_ev_lns)
                 sig_for_brakes = _clean_stub_signature(ev, ev.signature)
-                sig_brakes = extract_stop_brakes(sig_for_brakes, mode="code", dedup=False) if sig_for_brakes else []
-                sig_trig_counts = Counter(_norm_stub_brake_key(sb["trigger"]) for sb in sig_brakes)
-                sig_norm_counts = Counter(_norm_stub_brake_key(sb["norm"]) for sb in sig_brakes)
-                sig_hits = 0
-                for b in brakes:
-                    tk = _norm_stub_brake_key(b["trigger"])
-                    nk = _norm_stub_brake_key(b["norm"])
-                    if int(b["line"]) <= hdr_max_ln and sig_trig_counts[tk] > 0:
-                        sig_trig_counts[tk] -= 1
-                        if sig_norm_counts[nk] > 0:
-                            sig_norm_counts[nk] -= 1
-                        sig_hits += 1
-                    elif sig_norm_counts[nk] > 0:
-                        sig_norm_counts[nk] -= 1
-                        if sig_trig_counts[tk] > 0:
-                            sig_trig_counts[tk] -= 1
-                        sig_hits += 1
+                sig_hits = sum(_match_stub_header_brakes(ev, brakes, raw_ev_lns, sig_for_brakes, is_blind=False))
             else:
                 sig_hits = 0
             survived_brakes += sig_hits

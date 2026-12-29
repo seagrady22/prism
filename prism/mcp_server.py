@@ -1249,8 +1249,8 @@ def _strip_blind_comments_and_docstrings(
             if s_off < cursor:
                 continue
             chunks.append(src_text[cursor:s_off])
-            n_nl = src_text[s_off:e_off].count("\n")
-            chunks.append("\n" * n_nl if n_nl else " ")
+            kept_seps = "".join(ch for ch in src_text[s_off:e_off] if ch in "\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+            chunks.append(f" {kept_seps} " if kept_seps else " ")
             cursor = e_off
         chunks.append(src_text[cursor:])
         lns = "".join(chunks).split("\n")
@@ -6860,8 +6860,7 @@ class PrismMCPServer:
                 from prism.bio_primitives import (
                     _CODE_BRAKE_RX,
                     _clean_stub_signature,
-                    _norm_stub_brake_key,
-                    _stub_hdr_max_line,
+                    _match_stub_header_brakes,
                     extract_stop_brakes,
                 )
 
@@ -7029,7 +7028,6 @@ class PrismMCPServer:
                                     )
                     elif _ce is not None and _ce.mode == "stub":
                         _hdr_info = surv_hdr_by_eid.get(_ev.event_id) if was_hard_clipped else ("", False)
-                        _hdr_max_ln = _stub_hdr_max_line(_ev, _raw_ev_lns)
                         if blind_mode:
                             if was_hard_clipped and _hdr_info is None:
                                 _blind_sig = ""
@@ -7046,83 +7044,51 @@ class PrismMCPServer:
                             else:
                                 _blind_sig = ""
                             _stub_unclipped = (not was_hard_clipped) or (_hdr_info is not None and not _hdr_info[1])
-                            _blind_sig_for_b = (
+                            _blind_sig_clean = (
                                 _clean_stub_signature(_ev, _blind_sig) if (_blind_sig and _stub_unclipped) else _blind_sig
                             )
-                            _sig_brakes = extract_stop_brakes(_blind_sig_for_b, mode="code", dedup=False) if _blind_sig_for_b else []
-                            _rem_sig = len(_sig_brakes)
-                            _raw_sig_exec_trigs: Counter[str] = Counter()
-                            if _stub_unclipped and _ev.signature and bool(_blind_sig_for_b.strip(" \t\r\n\"'(),;\\")):
-                                _raw_sig_clean = _clean_stub_signature(_ev, _ev.signature)
-                                _raw_sig_stripped = _strip_blind_comments_and_docstrings([_raw_sig_clean], _ev.path)[0]
-                                if _raw_sig_stripped:
-                                    _raw_sig_exec_trigs = Counter(
-                                        _norm_stub_brake_key(sb["trigger"])
-                                        for sb in extract_stop_brakes(_raw_sig_stripped, mode="code", dedup=False)
-                                    )
-                            for _b in _brakes:
-                                _matched_b = False
-                                if int(_b["line"]) <= _hdr_max_ln and _raw_sig_exec_trigs:
-                                    _b_stripped = _strip_blind_comments_and_docstrings([str(_b["norm"])], _ev.path)[0]
-                                    for _sb_ex in extract_stop_brakes(_b_stripped, mode="code", dedup=False):
-                                        _tk_ex = _norm_stub_brake_key(_sb_ex["trigger"])
-                                        if _raw_sig_exec_trigs[_tk_ex] > 0:
-                                            _raw_sig_exec_trigs[_tk_ex] -= 1
-                                            if _rem_sig > 0:
-                                                _rem_sig -= 1
-                                            _matched_b = True
-                                            break
-                                if not _matched_b and int(_b["line"]) <= _hdr_max_ln and _rem_sig > 0:
-                                    _rem_sig -= 1
-                                    _matched_b = True
-                                if _matched_b:
-                                    _sb_surv += 1
-                                else:
-                                    _sb_dropped.append(
-                                        {
-                                            "event_id": _ev.event_id,
-                                            "line": _ev.start_line + _b["line"] - 1,
-                                            "text": _b["text"][:100],
-                                        }
-                                    )
+                            if _stub_unclipped and _ev.signature and bool(_blind_sig_clean.strip(" \t\r\n\"'(),;\\")):
+                                _raw_sig_c = _clean_stub_signature(_ev, _ev.signature)
+                                _stub_sig_for_match = _strip_blind_comments_and_docstrings([_raw_sig_c], _ev.path)[0]
+                            else:
+                                _stub_sig_for_match = _blind_sig_clean
+                            _stub_hits = _match_stub_header_brakes(
+                                _ev,
+                                _brakes,
+                                _raw_ev_lns,
+                                _stub_sig_for_match,
+                                is_blind=True,
+                                strip_blind_fn=lambda lns, p: _strip_blind_comments_and_docstrings(
+                                    lns, p, full_source=skel_sources.get(p), start_line=_ev.start_line
+                                ),
+                            )
                         else:
                             if was_hard_clipped and _hdr_info is None:
-                                _sig_brakes = []
+                                _stub_sig_for_match = ""
                             elif not was_hard_clipped or not _hdr_info[1]:
-                                _sig_for_b = _clean_stub_signature(_ev, _ev.signature) if _ev.signature else ""
-                                _sig_brakes = extract_stop_brakes(_sig_for_b, mode="code", dedup=False) if _sig_for_b else []
+                                _stub_sig_for_match = _clean_stub_signature(_ev, _ev.signature) if _ev.signature else ""
                             else:
                                 _kept_h = _hdr_info[0]
                                 _orig_h = orig_hdr_by_eid.get(_ev.event_id, "")
                                 if _ev.signature:
                                     _sp = _orig_h.rfind(_ev.signature)
-                                    _kept_sig = _kept_h[_sp:] if (_sp >= 0 and len(_kept_h) > _sp) else ""
+                                    _stub_sig_for_match = _kept_h[_sp:] if (_sp >= 0 and len(_kept_h) > _sp) else ""
                                 else:
-                                    _kept_sig = ""
-                                _sig_brakes = extract_stop_brakes(_kept_sig, mode="code", dedup=False) if _kept_sig else []
-                            _sig_trigs = Counter(_norm_stub_brake_key(sb["trigger"]) for sb in _sig_brakes)
-                            _sig_norms = Counter(_norm_stub_brake_key(sb["norm"]) for sb in _sig_brakes)
-                            for _b in _brakes:
-                                _tk = _norm_stub_brake_key(_b["trigger"])
-                                _nk = _norm_stub_brake_key(_b["norm"])
-                                if int(_b["line"]) <= _hdr_max_ln and _sig_trigs[_tk] > 0:
-                                    _sig_trigs[_tk] -= 1
-                                    if _sig_norms[_nk] > 0:
-                                        _sig_norms[_nk] -= 1
-                                    _sb_surv += 1
-                                elif _sig_norms[_nk] > 0:
-                                    _sig_norms[_nk] -= 1
-                                    if _sig_trigs[_tk] > 0:
-                                        _sig_trigs[_tk] -= 1
-                                    _sb_surv += 1
-                                else:
-                                    _sb_dropped.append(
-                                        {
-                                            "event_id": _ev.event_id,
-                                            "line": _ev.start_line + _b["line"] - 1,
-                                            "text": _b["text"][:100],
-                                        }
-                                    )
+                                    _stub_sig_for_match = ""
+                            _stub_hits = _match_stub_header_brakes(
+                                _ev, _brakes, _raw_ev_lns, _stub_sig_for_match, is_blind=False
+                            )
+                        for _b, _hit in zip(_brakes, _stub_hits):
+                            if _hit:
+                                _sb_surv += 1
+                            else:
+                                _sb_dropped.append(
+                                    {
+                                        "event_id": _ev.event_id,
+                                        "line": _ev.start_line + _b["line"] - 1,
+                                        "text": _b["text"][:100],
+                                    }
+                                )
                     else:
                         for _b in _brakes[:2]:
                             _sb_dropped.append(
