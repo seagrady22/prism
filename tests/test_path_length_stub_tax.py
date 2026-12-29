@@ -1951,3 +1951,63 @@ def test_r13_2_to_5_phaser_early_retry_decimal_footer_cap_and_if_paren(tmp_path:
         })
         assert r5["ok"] is True
         assert r5["stop_brake_gate"]["raw_brakes"] == 1 and r5["stop_brake_gate"]["survived_brakes"] == 1
+
+
+def test_r14_m1_to_m4_auto_fm_cjk_512k_granular_cap_and_if_boundary(tmp_path: Path):
+    from prism.mcp_server import MAX_BUDGET_TOKENS
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: auto-FM `needle()` demotion + pinned `z` predicts exact retry #1 budget via real pipeline
+    dp1 = ("deep/" * 44) + "a.py"
+    (tmp_path / dp1).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / dp1).write_text(
+        "def z():\n    return 0\n\ndef needle(x='" + ("x" * 500) + "'):\n    assert x\n    return z()\n",
+        encoding="utf-8",
+    )
+    r1_1 = srv.tool_prism_packet({
+        "paths": [dp1], "task": "needle()", "sidechain_key_ids": [f"{dp1}::z"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert r1_1["ok"] is False and r1_1["min_budget_tokens"] > 128
+    r1_2 = srv.tool_prism_packet({
+        "paths": [dp1], "task": "needle()", "sidechain_key_ids": [f"{dp1}::z"],
+        "budget_tokens": r1_1["min_budget_tokens"], "passthrough_below_tokens": 0,
+    })
+    assert r1_2["ok"] is True and r1_2["packet_tokens"] <= r1_1["min_budget_tokens"]
+
+    # M2: vocoder/mid_side/ambisonic return exact uninflated min_budget_tokens (even near 128k CJK boundary!)
+    (tmp_path / "a.py").write_text("def needle(x='" + ("界" * 170580) + "'):\n    return x\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("def other():\n    return 1\n", encoding="utf-8")
+    rv1 = srv.tool_prism_packet({"paths": ["a.py"], "task": "needle", "mode": "vocoder", "budget_tokens": 128})
+    assert rv1["ok"] is False and rv1["min_budget_tokens"] <= MAX_BUDGET_TOKENS
+    rv2 = srv.tool_prism_packet({"paths": ["a.py"], "task": "needle", "mode": "vocoder", "budget_tokens": rv1["min_budget_tokens"]})
+    assert rv2["ok"] is True and rv2["packet_tokens"] <= rv1["min_budget_tokens"]
+
+    rm1 = srv.tool_prism_packet({"paths": ["a.py", "b.py"], "task": "needle", "mode": "mid_side", "budget_tokens": 128})
+    assert rm1["ok"] is False and rm1["min_budget_tokens"] <= MAX_BUDGET_TOKENS
+    rm2 = srv.tool_prism_packet({"paths": ["a.py", "b.py"], "task": "needle", "mode": "mid_side", "budget_tokens": rm1["min_budget_tokens"]})
+    assert rm2["ok"] is True and rm2["packet_tokens"] <= rm1["min_budget_tokens"]
+
+    (tmp_path / "c125.py").write_text("def needle(x='" + ("界" * 125) + "'):\n    return x\n", encoding="utf-8")
+    rc1 = srv.tool_prism_packet({"paths": ["c125.py"], "task": "needle", "mode": "vocoder", "budget_tokens": 128})
+    rc2 = srv.tool_prism_packet({"paths": ["c125.py"], "task": "needle", "mode": "vocoder", "budget_tokens": rc1["min_budget_tokens"]})
+    assert rc1["ok"] is False and rc1["min_budget_tokens"] <= 145 and rc2["ok"] is True
+
+    # M3: granular infeasible >128k spaces omits min_budget_tokens at budget=128 immediately
+    (tmp_path / "sp520k.py").write_text(" " * 520000 + "\nneedle=1\n", encoding="utf-8")
+    rg = srv.tool_prism_packet({"paths": ["sp520k.py"], "task": "needle", "mode": "granular", "budget_tokens": 128})
+    assert rg["ok"] is False and "min_budget_tokens" not in rg and "MAX_BUDGET_TOKENS" in rg["error"]
+
+    # M4: `if'x' in x and ...` (>120 chars in blind mode) reports 1/1 at 145 & 600
+    (tmp_path / "ifq.py").write_text(
+        "def needle(x):\n    if'x' in x and " + " and ".join(["x"] * 17) + ": return 0\n"
+        + "    x += 1\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    for b in (145, 600):
+        r4 = srv.tool_prism_packet({
+            "paths": ["ifq.py"], "task": "needle", "sidechain_key_ids": ["ifq.py::needle"],
+            "budget_tokens": b, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r4["ok"] is True and r4["stop_brake_gate"]["raw_brakes"] == 1 and r4["stop_brake_gate"]["survived_brakes"] == 1

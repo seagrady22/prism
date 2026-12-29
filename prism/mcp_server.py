@@ -5119,6 +5119,11 @@ class PrismMCPServer:
 
     @_says_what_it_left_out
     def tool_prism_packet(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
+        return self._tool_prism_packet_impl(arguments, left_out, _allow_min_search=True)
+
+    def _tool_prism_packet_impl(
+        self, arguments: dict[str, Any], left_out: _LeftOut, *, _allow_min_search: bool = True
+    ) -> dict[str, Any]:
         arguments = _strip_none_args(arguments)
         raw_paths = _coerce_paths_arg(arguments)
         task = arguments.get("task")
@@ -5383,90 +5388,29 @@ class PrismMCPServer:
         skel_events: list[SkeletonEvent] = [ev for lbl in skeleton_files for ev in events_by_canonical[lbl]]
         skel_sources: dict[str, str] = {event_labels[lbl]: sources_by_canonical[lbl] for lbl in skeleton_files}
 
-        def _pkt_clip_passes(
-            cand_b: int,
-            tg_lines: Sequence[_TaggedLine],
-            pre_comp: CompressedSkeleton | None,
-            pre_body: str,
-            pre_trunc: bool,
-            pre_omitted: int,
-            has_pt: bool,
-            all_unp: bool,
-        ) -> bool:
-            """Exact mirror of the post-settle hard UTF-8 clip loop for candidate ``cand_b``."""
-            _, cand_pre_tok, _, _ = _settle_packet_footer(
-                f"{header}\n{pre_body}",
-                raw_total=raw_total,
-                budget_tokens=cand_b,
-                is_trunc=pre_trunc,
-                omitted_count=pre_omitted,
-                all_unparsed=all_unp,
-            )
-            if cand_pre_tok <= cand_b:
-                if skel_events and pre_comp is not None:
-                    return bool(pre_comp.events) or (has_pt and any(t[1] == "passthrough_body" and t[0].strip() for t in tg_lines))
-                if has_pt:
-                    return any(t[1] == "passthrough_body" and t[0].strip() for t in tg_lines)
-                return True
-            max_b = cand_b * 4 + (2 if (cand_b % 2 == 0) else 1)
-            epkt, etok, _, _ = _settle_packet_footer(
-                f"{header}\n",
-                raw_total=raw_total,
-                budget_tokens=cand_b,
-                is_trunc=True,
-                omitted_count=pre_omitted,
-                all_unparsed=all_unp,
-            )
-            if etok > cand_b:
-                return False
-            av_b = max(0, max_b - len(epkt.encode("utf-8")))
-            while True:
-                b_txt, k_tg = _clip_tagged_lines(tg_lines, av_b, "\n... [clipped to budget]")
-                if skel_events and pre_comp is not None:
-                    sv, _, _, _ = _surviving_events_from_tagged(pre_comp.events, k_tg)
-                    om_c = pre_omitted + (len(pre_comp.events) - len(sv))
-                    has_content = bool(sv) or any(t[1] == "passthrough_body" and t[0].strip() for t in k_tg)
-                elif has_pt:
-                    kept_pb = [t for t in k_tg if t[1] == "passthrough_body"]
-                    surv_pl: dict[str, set[int]] = {}
-                    for _, _, own_p, oln_p, _ in kept_pb:
-                        if oln_p > 0:
-                            surv_pl.setdefault(own_p, set()).add(oln_p)
-                    inc_n = sum(1 for ev in all_events if ev.start_line in surv_pl.get(ev.path, ()))
-                    om_c = max(0, len(all_events) - inc_n)
-                    has_content = any(t[0].strip() for t in kept_pb)
-                else:
-                    om_c = pre_omitted
-                    has_content = bool(b_txt.strip())
-                _, pt_c, _, _ = _settle_packet_footer(
-                    f"{header}\n{b_txt}",
-                    raw_total=raw_total,
-                    budget_tokens=cand_b,
-                    is_trunc=True,
-                    omitted_count=om_c,
-                    all_unparsed=all_unp,
-                )
-                if pt_c <= cand_b:
-                    return has_content
-                if av_b <= 0:
-                    return False
-                av_b = max(0, av_b - 4)
-
-        def _search_min_pkt_budget(pass_fn: Any, floor_b: int, hi_hint: int) -> int | None:
-            """Find minimum passing budget in ``[floor_b, MAX_BUDGET_TOKENS]``, or ``None`` if infeasible."""
-            if floor_b > MAX_BUDGET_TOKENS:
+        def _search_min_pkt_budget(floor_b: int, hi_hint: int) -> int | None:
+            """Find minimum passing budget in ``[floor_b, MAX_BUDGET_TOKENS]`` against the real pipeline, or ``None``."""
+            if not _allow_min_search or floor_b > MAX_BUDGET_TOKENS:
                 return None
+
+            def _pass(cb: int) -> bool:
+                return bool(
+                    self._tool_prism_packet_impl(
+                        {**arguments, "budget_tokens": cb}, _LeftOut(), _allow_min_search=False
+                    ).get("ok")
+                )
+
             lo_b = max(budget_tokens, floor_b - 1)
             hi_b = min(MAX_BUDGET_TOKENS, max(floor_b, hi_hint))
-            if pass_fn(floor_b):
+            if _pass(floor_b):
                 return floor_b
-            while hi_b < MAX_BUDGET_TOKENS and not pass_fn(hi_b):
+            while hi_b < MAX_BUDGET_TOKENS and not _pass(hi_b):
                 lo_b = hi_b
                 hi_b = min(MAX_BUDGET_TOKENS, hi_b * 2)
-            if pass_fn(hi_b):
+            if _pass(hi_b):
                 while lo_b + 1 < hi_b:
                     mid_b = (lo_b + hi_b) // 2
-                    if pass_fn(mid_b):
+                    if _pass(mid_b):
                         hi_b = mid_b
                     else:
                         lo_b = mid_b
@@ -5474,6 +5418,8 @@ class PrismMCPServer:
             return None
 
         def _pkt_budget_refusal(what: str, min_need: int | None, tail_hint: str) -> dict[str, Any]:
+            if not _allow_min_search:
+                return {"ok": False}
             if min_need is not None:
                 msg = f"budget_tokens ({budget_tokens:,}) is too small to fit {what} (need >= {min_need:,} tokens). {tail_hint}"
             else:
@@ -5547,85 +5493,7 @@ class PrismMCPServer:
             min_budget_needed = estimate_tokens(header) + 40 + pt_reserve + min_skel_tok
             if min_budget_needed > budget_tokens:
                 early_floor = max(budget_tokens + 1, min_budget_needed)
-                rk_e, _, _ = _resolve_event_ids(raw_keys, skel_events) if raw_keys and skel_events else ([], [], {})
-                fm_e, _ = extract_fm_modulator(task, skel_events) if skel_events else ([], [])
-                eff_keys_e = list(dict.fromkeys([*rk_e, *fm_e]))
-                multi_bus_e = (len(skeleton_files) > 1) and (len({ev.path for ev in skel_events}) > 1)
-                comp_base_e = _compress_with_shared_bus(
-                    skel_events,
-                    skel_sources,
-                    explicit_keys=eff_keys_e,
-                    task=task,
-                    enable_bus_task_ducking=multi_bus_e,
-                    amortize_paths=not blind_mode,
-                )
-                syn_e: dict[str, Any] | None = None
-                if multi_bus_e:
-                    comp_base_e, syn_e = _apply_synergy_bus(
-                        comp_base_e,
-                        skel_events,
-                        skel_sources,
-                        task=task,
-                        explicit_keys=eff_keys_e,
-                        amortize_paths=not blind_mode,
-                    )
-                ev_by_lbl_e = {event_labels[lbl]: events_by_canonical[lbl] for lbl in skeleton_files}
-                dir_edges_e = _extract_directed_call_edges(skel_events, skel_sources)
-                early_call_edges = None if blind_mode else dir_edges_e
-                pt_txt_e = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
-                pt_tok_e = estimate_tokens(pt_txt_e) + 4 if pt_txt_e else 0
-
-                def _early_cand_passes(cand_b: int) -> bool:
-                    skel_bud_e = max(64, cand_b - estimate_tokens(header) - 44 - pt_tok_e)
-                    c_e, om_e, _ = _demote_compressed_to_budget(
-                        comp_base_e,
-                        skel_sources,
-                        skel_bud_e,
-                        task=task,
-                        blind=blind_mode,
-                        blind_path_order=display_files if blind_mode else None,
-                        call_edges=early_call_edges,
-                        all_events_by_path=ev_by_lbl_e,
-                        position_independent=position_independent,
-                        amortize_paths=not blind_mode,
-                    )
-                    c_e = phaser_order_events(
-                        c_e,
-                        anchor_path=(syn_e or {}).get("anchor_file"),
-                        fused_files=(syn_e or {}).get("fused_files", ()),
-                        call_edges=dir_edges_e,
-                        amortize_paths=not blind_mode,
-                    )
-                    has_vis_e = any(ce.mode != "addr" for ce in c_e.events)
-                    use_gc_e = bool(arguments.get("collapse_gaps", bool(om_e) and has_vis_e)) and (not blind_mode)
-                    sk_e = render_skeleton(
-                        c_e,
-                        skel_sources,
-                        collapse_gaps=use_gc_e,
-                        all_events_by_path=ev_by_lbl_e,
-                        position_independent=position_independent,
-                        blind=blind_mode,
-                        blind_path_order=display_files if blind_mode else None,
-                        call_edges=early_call_edges,
-                    )
-                    body_e = f"{sk_e}\n\n{pt_txt_e}" if pt_txt_e else sk_e
-                    tg_e = _build_tagged_skeleton_lines(
-                        c_e,
-                        skel_sources,
-                        sk_e,
-                        collapse_gaps=use_gc_e,
-                        all_events_by_path=ev_by_lbl_e,
-                        position_independent=position_independent,
-                        blind=blind_mode,
-                        blind_path_order=display_files if blind_mode else None,
-                        call_edges=early_call_edges,
-                    )
-                    if pt_txt_e:
-                        tg_e.append(("", "sep", "", 0, False))
-                        tg_e.extend(_build_tagged_passthrough_lines(passthrough_files, passthrough_blocks, event_labels))
-                    return _pkt_clip_passes(cand_b, tg_e, c_e, body_e, bool(om_e), len(om_e), bool(pt_txt_e), False)
-
-                min_budget_found = _search_min_pkt_budget(_early_cand_passes, early_floor, early_floor * 2)
+                min_budget_found = _search_min_pkt_budget(early_floor, early_floor * 2)
                 return _pkt_budget_refusal(
                     f"even 1 signature per file across {len(files_with_events)} files",
                     min_budget_found,
@@ -5690,7 +5558,9 @@ class PrismMCPServer:
             lambdaphone_meta["scanned_files"] if lambdaphone_meta is not None else 0,
         )
         # OpenCV ocl.cpp bounded-slack best-fit packet reuse — strictly gated on hard budget_tokens ceiling
-        cache_hit, cached_res, cache_meta = self._packet_cache.get(pkt_cache_key, budget_tokens)
+        cache_hit, cached_res, cache_meta = (
+            self._packet_cache.get(pkt_cache_key, budget_tokens) if _allow_min_search else (False, None, {})
+        )
         if cache_hit and isinstance(cached_res, dict):
             out_cached = {**cached_res, "packet_cache": cache_meta}
             old_budget = cached_res.get("budget_tokens")
@@ -6399,17 +6269,18 @@ class PrismMCPServer:
             # Tracktion `nodeID` delta against previous packet reads in this server (file-scoped so removals appear!)
             curr_nids, _ = compute_node_ids(skel_events, skel_sources)
             skel_path_prefixes = tuple(f"{p}::" for p in skel_sources)
-            with self._lock:
-                prev_sub = {
-                    k: v
-                    for k, v in self._last_node_ids.items()
-                    if k.startswith(skel_path_prefixes) or k in curr_nids
-                }
-                node_delta_info = diff_node_states(prev_sub, curr_nids).to_dict() if prev_sub else None
-                for k in list(prev_sub):
-                    if k not in curr_nids:
-                        self._last_node_ids.pop(k, None)
-                self._last_node_ids.update(curr_nids)
+            if _allow_min_search:
+                with self._lock:
+                    prev_sub = {
+                        k: v
+                        for k, v in self._last_node_ids.items()
+                        if k.startswith(skel_path_prefixes) or k in curr_nids
+                    }
+                    node_delta_info = diff_node_states(prev_sub, curr_nids).to_dict() if prev_sub else None
+                    for k in list(prev_sub):
+                        if k not in curr_nids:
+                            self._last_node_ids.pop(k, None)
+                    self._last_node_ids.update(curr_nids)
 
             # Render with libembroidery / Audacity `-N` jump-run gap collapse when truncated or M/L corpus
             # AND at least 1 stub/full event survives (never collapse an entire packet into gap markers).
@@ -6559,21 +6430,8 @@ class PrismMCPServer:
             else:
                 tagged_body = [(ln, "unparsed", "", 0, False) for ln in split_source_lines(body)]
 
-            orig_body_pre_clip = body
-            orig_trunc_pre_clip = truncated
-
             def _post_clip_min_budget(floor_b: int) -> int | None:
                 return _search_min_pkt_budget(
-                    lambda cb: _pkt_clip_passes(
-                        cb,
-                        tagged_body,
-                        orig_comp_pre_clip,
-                        orig_body_pre_clip,
-                        orig_trunc_pre_clip,
-                        len(orig_omitted_pre_clip),
-                        bool(pt_text),
-                        all_unparsed,
-                    ),
                     floor_b,
                     min(MAX_BUDGET_TOKENS, max(floor_b, budget_tokens * 2)),
                 )
@@ -6777,9 +6635,9 @@ class PrismMCPServer:
                                         return False
                                     if extract_stop_brakes(bln_s, mode="code", dedup=False):
                                         return True
-                                    if re.match(r"^if(?:\s|\()", str(raw_b.get("norm", "")), re.IGNORECASE):
+                                    if re.match(r"^if\b", str(raw_b.get("norm", "")), re.IGNORECASE):
                                         return bool(
-                                            re.search(r"\bif(?:\s|\().+\b(?:return|raise|throw|continue|break)\b", bln_s, re.IGNORECASE)
+                                            re.search(r"\bif\b.+\b(?:return|raise|throw|continue|break)\b", bln_s, re.IGNORECASE)
                                         )
                                     return False
 
@@ -6808,10 +6666,10 @@ class PrismMCPServer:
                                         or bool(extract_stop_brakes(_ln_txt, mode="code", dedup=False))
                                         or (
                                             blind_mode
-                                            and bool(re.match(r"^if(?:\s|\()", str(_b.get("norm", "")), re.IGNORECASE))
+                                            and bool(re.match(r"^if\b", str(_b.get("norm", "")), re.IGNORECASE))
                                             and bool(
                                                 re.search(
-                                                    r"\bif(?:\s|\().+\b(?:return|raise|throw|continue|break)\b",
+                                                    r"\bif\b.+\b(?:return|raise|throw|continue|break)\b",
                                                     _ln_txt,
                                                     re.IGNORECASE,
                                                 )
@@ -7139,7 +6997,8 @@ class PrismMCPServer:
             )
             if safeguard:
                 result["note"] = safeguard
-        self._packet_cache.put(pkt_cache_key, budget_tokens, pkt_tokens, dict(result))
+        if _allow_min_search:
+            self._packet_cache.put(pkt_cache_key, budget_tokens, pkt_tokens, dict(result))
         return result
 
     # -----------------------------------------------------------------------

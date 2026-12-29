@@ -403,7 +403,7 @@ def granular_cloud(
                         lo_g = mid_g
                 min_req_gc = hi_g
             else:
-                min_req_gc = max(budget_tokens + 1, hi_g)
+                min_req_gc = hi_g + 1
 
     ratio = round(raw_total_tokens / max(1, cloud_tok), 2) if raw_total_tokens else 1.0
     saved = round(100.0 * (1.0 - cloud_tok / max(1, raw_total_tokens)), 1) if raw_total_tokens else 0.0
