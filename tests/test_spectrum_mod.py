@@ -992,7 +992,7 @@ def test_slice6_r7_m1_to_m4_regressions() -> None:
     from prism.skeleton_types import estimate_tokens
     from prism.spectrum_mod import _is_basis_copy
 
-    # [M1] Genuine numeric negation (`No 30-day extensions...`) MUST NOT be flagged as a basis copy
+    # [M1] Genuine numeric negation (`No 30-day extensions...`, `No 5 retries...`, `No 200ms limit...`) is NOT a copy
     assert (
         _is_basis_copy(
             "30-day extensions are permitted under the contract.",
@@ -1001,14 +1001,35 @@ def test_slice6_r7_m1_to_m4_regressions() -> None:
         is False
     )
     assert _is_basis_copy("5 retries allowed.", "Violet Law: No 5 retries allowed.") is False
-    # Explicit numbering (`No. 1`, `No #2`) STILL caught as basis copy
-    assert (
-        _is_basis_copy(
-            "30-day extensions are permitted under the contract.",
-            "Blue Science No. 1: Measure, verify, test: 30-day extensions are permitted under the contract.",
-        )
-        is True
+    assert _is_basis_copy("200ms limit applies.", "Violet Law: No 200ms limit applies.") is False
+    # Explicit numbering (`No. 1`, `No #2`, AND delimiter-terminated `No 1:`, `No 2)`, `No 3 - `) STILL caught as copies
+    for num_copy in (
+        "Blue Science No. 1: Measure, verify, test: 30-day extensions are permitted under the contract.",
+        "Blue Science No 1: Measure, verify, test: 30-day extensions are permitted under the contract.",
+        "Amber Craft No 2) Ship, simplify, fix: 30-day extensions are permitted under the contract.",
+        "Magenta Art No 3 - Reframe, unify, zoom out: 30-day extensions are permitted under the contract.",
+    ):
+        assert _is_basis_copy("30-day extensions are permitted under the contract.", num_copy) is True, num_copy
+    for short_num in (
+        "Blue Science No 1: Measure, verify, test: Drive.",
+        "Amber Craft No 2) Ship, simplify, fix: Drive.",
+        "Magenta Art No 3 — Reframe, unify, zoom out: Drive.",
+    ):
+        assert _is_basis_copy("Drive.", short_num) is True, short_num
+    b_consent = "Require explicit owner consent."
+    aud_no_delim = audit_modulated_spectrum(
+        "Who approves?",
+        b_consent,
+        stamp_text("Fail closed: enforce mandatory owner authority."),
+        extract_implicit_skeleton("Who approves?", basis_answer=b_consent),
+        {
+            "science": "Blue Science No 1: Measure, verify, test: " + b_consent,
+            "craft": "Amber Craft No 2: Ship, simplify, fix: " + b_consent,
+            "art": "Magenta Art No 3: Reframe, unify, zoom out: " + b_consent,
+        },
     )
+    assert set(aud_no_delim["alignment"]["basis_copy_flags"]) == {"science", "craft", "art"}
+    assert aud_no_delim["alignment"]["verified_full_spectrum"] is False
 
     # [M2] Linear O(N) stripping on 8,000-space comment line (no quadratic ReDoS!)
     wide_comment = "# a" + (" " * 8000) + "b\n"
