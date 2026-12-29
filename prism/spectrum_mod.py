@@ -224,7 +224,17 @@ _LENS_LABEL_WORDS: frozenset[str] = frozenset({
     "prism", "lens", "lenses", "band", "bands", "perspective", "perspectives",
     "modulated", "modulation", "channel", "voice", "spectrum",
 })
-_NO_LABEL_TAIL = r"[*_`~\"'\u201d\u2019]*\s*(?:—(?!\d)|[:.\-–](?![^\W_])|[)\]]|$)"
+_INLINE_MD_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?<![^\W_])(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*\*\*(?![^\W_])(?!\*)"),
+    re.compile(r"(?<!\w)___(?![\s_])([^_]+(?<!\s))___(?!\w)"),
+    re.compile(r"(?<![^\W_])(?<!\*)\*\*(?![\s*])([^*]+(?<!\s))\*\*(?![^\W_])(?!\*)"),
+    re.compile(r"(?<!\w)__(?![\s_])([^_]+(?<!\s))__(?!\w)"),
+    re.compile(r"(?<![^\W_])(?<!~)~~(?![\s~])([^~]+(?<!\s))~~(?![^\W_])(?!~)"),
+    re.compile(r"(?<![^\W_])(?<!\*)\*(?![\s*])([^*]+(?<!\s))\*(?![^\W_])(?!\*)"),
+    re.compile(r"(?<!\w)_(?![\s_])([^_]+(?<!\s))_(?!\w)"),
+    re.compile(r"(?<!`)`(?![\s`])([^`]+(?<!\s))`(?!`)"),
+)
+_NO_LABEL_TAIL = r"\s*(?:—(?=\s|[^\W\d_]|$)|[:.\-–](?=\s|[)\]]|$)|[)\]]|$)"
 _POLARITY_NEGATOR_RE = re.compile(
     rf"\b(not|never|no(?!\.\s*\d|\s*#\s*\d|\s+\d+(?:st|nd|rd|th)?{_NO_LABEL_TAIL})|none|neither|nor|cannot|can't|won't|don't|doesn't|didn't|"
     r"shouldn't|mustn't|wouldn't|without|unless|avoid(?:s|ed|ing)?|"
@@ -1556,9 +1566,27 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
     return best
 
 
+def _unwrap_inline_markdown(text: str) -> str:
+    """Unwrap balanced inline Markdown spans (`***`, `___`, `**`, `__`, `~~`, `*`, `_`, `` ` ``) in O(N) time."""
+    out = str(text or "")
+    for pat in _INLINE_MD_PATTERNS:
+        out = pat.sub(r"\1", out)
+    return out
+
+
+def _strip_edge_nonword(text: str) -> str:
+    """O(N) Unicode ``\\w``-exact equivalent of ``re.sub(r'^[^\\w]+|[^\\w]+$', '', text)`` (zero ReDoS)."""
+    m_lo = re.search(r"\w", text)
+    if m_lo is None:
+        return ""
+    m_hi = re.search(r"\w", text[::-1])
+    assert m_hi is not None
+    return text[m_lo.start() : len(text) - m_hi.start()]
+
+
 def _residual_substantive_tokens(text: str) -> set[str]:
-    """Strip passive lens cues, lens color/discipline labels (incl. hyphenated `Blue-Science`), and numbering (`No. 1`)."""
-    rem = _LABEL_ORDINAL_RE.sub(" ", str(text or ""))
+    """Strip balanced inline Markdown, numbering (`No. 1`), passive lens cues, and lens labels (incl. hyphenated)."""
+    rem = _LABEL_ORDINAL_RE.sub(" ", _unwrap_inline_markdown(text))
     for pat in _PASSIVE_LENS_PATTERNS.values():
         rem = pat.sub(" ", rem)
     rem_split = re.sub(r"[-_/]+", " ", rem)
@@ -1573,33 +1601,36 @@ def _is_basis_copy(basis_text: str, mod_text: str) -> bool:
     m_norm = " ".join(str(mod_text or "").lower().split())
     if not b_norm or not m_norm:
         return False
+    b_plain = _unwrap_inline_markdown(b_norm)
+    m_plain = _unwrap_inline_markdown(m_norm)
     # True polarity/negation shift (adding or removing a negator/prohibitor) genuinely contradicts the basis:
     # return False IMMEDIATELY before substring, colon-prefix, or overlap copy checks!
-    b_negs = {w.lower() for w in _POLARITY_NEGATOR_RE.findall(b_norm)}
-    m_negs = {w.lower() for w in _POLARITY_NEGATOR_RE.findall(m_norm)}
+    b_negs = {w.lower() for w in _POLARITY_NEGATOR_RE.findall(b_plain)}
+    m_negs = {w.lower() for w in _POLARITY_NEGATOR_RE.findall(m_plain)}
     if b_negs != m_negs:
         return False
-    if len(b_norm) >= 24 and b_norm in m_norm:
+    if len(b_norm) >= 24 and (b_norm in m_norm or (len(b_plain) >= 24 and b_plain in m_plain)):
         return True
-    b_core = re.sub(r"^[^\w]+|[^\w]+$", "", b_norm)
-    m_core = re.sub(r"^[^\w]+|[^\w]+$", "", m_norm)
+    b_core = _strip_edge_nonword(b_plain)
+    m_core = _strip_edge_nonword(m_plain)
     if b_core and b_core == m_core:
         return True
-    if b_core and re.search(rf"(?<!\w){re.escape(b_core)}(?!\w)", m_norm):
-        colon_m = re.search(rf":\s*{re.escape(b_core)}\W*$", m_norm)
-        if colon_m is not None:
-            prefix = m_norm[: colon_m.start()]
-            pfx_parts = _content_words(re.sub(r"[-_/]+", " ", prefix))
-            has_cue_or_label = bool(pfx_parts & _LENS_LABEL_WORDS) or any(
-                pat.search(prefix) for pat in _PASSIVE_LENS_PATTERNS.values()
-            )
-            if has_cue_or_label and not _residual_substantive_tokens(prefix):
-                return True
-        remainder = re.sub(rf"(?<!\w){re.escape(b_core)}(?!\w)", " ", m_norm)
+    if b_core and re.search(rf"(?<!\w){re.escape(b_core)}(?!\w)", m_plain):
+        if m_core.endswith(b_core):
+            before = m_core[: len(m_core) - len(b_core)].rstrip()
+            if before.endswith(":"):
+                prefix = before[:-1]
+                pfx_parts = _content_words(re.sub(r"[-_/]+", " ", prefix))
+                has_cue_or_label = bool(pfx_parts & _LENS_LABEL_WORDS) or any(
+                    pat.search(prefix) for pat in _PASSIVE_LENS_PATTERNS.values()
+                )
+                if has_cue_or_label and not _residual_substantive_tokens(prefix):
+                    return True
+        remainder = re.sub(rf"(?<!\w){re.escape(b_core)}(?!\w)", " ", m_plain)
         if not _residual_substantive_tokens(remainder):
             return True
-    b_toks = _content_words(b_norm)
-    m_toks = _content_words(m_norm)
+    b_toks = _content_words(b_plain)
+    m_toks = _content_words(m_plain)
     if len(b_toks) < 4 or not m_toks:
         return False
     overlap = len(b_toks & m_toks)

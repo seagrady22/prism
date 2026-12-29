@@ -1069,25 +1069,55 @@ def test_slice6_r7_m1_to_m4_regressions() -> None:
         assert aud_md["alignment"]["verified_full_spectrum"] is False, md_mods
 
     # End-to-end genuine numeric-negation modulations MUST remain verified_full_spectrum=True (0 copy FPs)
-    for num_b in (
-        "1.5% surcharges are permitted under the contract.",
-        "1:1 meetings are permitted under the contract.",
-        "3–5 day extensions are permitted under the contract.",
-        "3—5 day extensions are permitted under the contract.",
+    for num_b, neg_expr in (
+        ("1.5% surcharges are permitted under the contract.", "No 1.5% surcharges are permitted under the contract."),
+        ("1:1 meetings are permitted under the contract.", "No 1:1 meetings are permitted under the contract."),
+        ("3–5 day extensions are permitted under the contract.", "No 3–5 day extensions are permitted under the contract."),
+        ("3—5 day extensions are permitted under the contract.", "No 3—5 day extensions are permitted under the contract."),
+        ("1:* relationships are permitted under the contract.", "No 1:* relationships are permitted under the contract."),
+        ("1.* releases are permitted under the contract.", "No 1.* releases are permitted under the contract."),
+        ("3..5 retries are permitted under the contract.", "No 3..5 retries are permitted under the contract."),
+        ("3—5 day extensions are permitted under the contract.", "No 3—**5** day extensions are permitted under the contract."),
+        ("1:N fanouts are permitted under the contract.", "No 1:**N** fanouts are permitted under the contract."),
+        ("1:* relationships are permitted under the contract.", "**No 1:* relationships are permitted under the contract.**"),
     ):
+        assert _is_basis_copy(num_b, "Blue Science: Measure, verify, test: " + neg_expr) is False, neg_expr
         aud_neg = audit_modulated_spectrum(
             "Check contract rule?",
             num_b,
             stamp_text("Fail closed: enforce mandatory owner authority."),
             extract_implicit_skeleton("Check contract rule?", basis_answer=num_b),
             {
-                "science": "Blue Science: Measure empirical logs, benchmark latency, verify variance, and test evidence first: No " + num_b,
-                "craft": "Amber Craft: Ship a minimal thin slice, simplify, delete bloat, and build a fast reversible patch now: No " + num_b,
-                "art": "Magenta Art: Zoom out to reframe the metaphor, unify the architecture, and synthesize a higher-order mental model: No " + num_b,
+                "science": "Blue Science: Measure empirical logs, benchmark latency, verify variance, and test evidence first: " + neg_expr,
+                "craft": "Amber Craft: Ship a minimal thin slice, simplify, delete bloat, and build a fast reversible patch now: " + neg_expr,
+                "art": "Magenta Art: Zoom out to reframe the metaphor, unify the architecture, and synthesize a higher-order mental model: " + neg_expr,
             },
         )
-        assert aud_neg["alignment"]["basis_copy_flags"] == [], (num_b, aud_neg["alignment"])
-        assert aud_neg["alignment"]["verified_full_spectrum"] is True, (num_b, aud_neg["alignment"])
+        assert aud_neg["alignment"]["basis_copy_flags"] == [], (neg_expr, aud_neg["alignment"])
+        assert aud_neg["alignment"]["verified_full_spectrum"] is True, (neg_expr, aud_neg["alignment"])
+
+    assert _is_basis_copy("1:* and strict rules apply.", "Blue Science: No 1:* and *strict* rules apply.") is False
+    # All balanced Markdown + em-dash numbered label variants MUST be caught as copies
+    for fmt_copy in (
+        "*Blue Science No 1:* Measure, verify, test: Drive.",
+        "_Blue Science No 1:_ Measure, verify, test: Drive.",
+        "***Blue Science No 1:*** Measure, verify, test: Drive.",
+        "~~Blue Science No 1:~~ Measure, verify, test: Drive.",
+        "Blue Science No 1—**Measure**, verify, test: Drive.",
+        "Blue Science (No 1.): Measure, verify, test: Drive.",
+    ):
+        assert _is_basis_copy("Drive.", fmt_copy) is True, fmt_copy
+
+    # Linear O(N) runtime on 8,000 repeated Markdown markers in `_is_basis_copy` (no O(N^2) edge-trim ReDoS!)
+    for adv_mod in (
+        "**Blue Science No 1" + ("*" * 8000) + ": Measure, verify, test: Drive.",
+        "**Blue Science No 1:** " + ("*" * 8000) + " Measure, verify, test: Drive.",
+        "**Blue Science No 1" + ("~" * 8000) + ": Measure, verify, test: Drive.",
+    ):
+        t_md = time.perf_counter()
+        _is_basis_copy("Drive.", adv_mod)
+        dt_md = time.perf_counter() - t_md
+        assert dt_md < 0.05, f"_is_basis_copy ReDoS ({dt_md:.3f}s) on {adv_mod[:40]!r}"
 
     # [M2] Linear O(N) stripping on 8,000-space comment line (no quadratic ReDoS!)
     wide_comment = "# a" + (" " * 8000) + "b\n"
