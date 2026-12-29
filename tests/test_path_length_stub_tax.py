@@ -1883,3 +1883,71 @@ def test_r12_m1_to_m5_prose_u2028_real_packet_retries_and_long_blind_if_guard(tm
         })
         assert r5["ok"] is True
         assert r5["stop_brake_gate"]["raw_brakes"] == 1 and r5["stop_brake_gate"]["survived_brakes"] == 1
+
+
+def test_r13_2_to_5_phaser_early_retry_decimal_footer_cap_and_if_paren(tmp_path: Path):
+    from prism.mcp_server import MAX_BUDGET_TOKENS
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # #2: caller-first phaser_order_events matches early refusal prediction (retry #1 succeeds)
+    dp2 = ("deep/" * 44) + "a2.py"
+    (tmp_path / dp2).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / dp2).write_text(
+        "def z():\n    return 0\n\ndef needle(x='" + ("x" * 500) + "'):\n    assert x\n    return z()\n",
+        encoding="utf-8",
+    )
+    for blind in (False, True):
+        r2_1 = srv.tool_prism_packet({
+            "paths": [dp2], "task": "needle", "sidechain_key_ids": [f"{dp2}::z", f"{dp2}::needle"],
+            "budget_tokens": 128, "passthrough_below_tokens": 0, "blind": blind,
+        })
+        assert r2_1["ok"] is False and r2_1["min_budget_tokens"] > 128
+        r2_2 = srv.tool_prism_packet({
+            "paths": [dp2], "task": "needle", "sidechain_key_ids": [f"{dp2}::z", f"{dp2}::needle"],
+            "budget_tokens": r2_1["min_budget_tokens"], "passthrough_below_tokens": 0, "blind": blind,
+        })
+        assert r2_2["ok"] is True and r2_2["packet_tokens"] <= r2_1["min_budget_tokens"]
+
+    # #3: decimal boundary 128 -> 1,000 re-settles unclipped footer width with cand_b (retry #1 succeeds)
+    (tmp_path / "a.py").write_text(
+        "def needle(x='" + ("x" * 3622) + "'):\n    return x\n\ndef z():\n    return 0\n",
+        encoding="utf-8",
+    )
+    r3_1 = srv.tool_prism_packet({
+        "paths": ["a.py"], "task": "needle", "sidechain_key_ids": ["a.py::needle"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert r3_1["ok"] is False
+    r3_2 = srv.tool_prism_packet({
+        "paths": ["a.py"], "task": "needle", "sidechain_key_ids": ["a.py::needle"],
+        "budget_tokens": r3_1["min_budget_tokens"], "passthrough_below_tokens": 0,
+    })
+    assert r3_2["ok"] is True and r3_2["packet_tokens"] <= r3_1["min_budget_tokens"]
+
+    # #4: infeasible >MAX_BUDGET_TOKENS single-line signature omits min_budget_tokens & names MAX_BUDGET_TOKENS
+    (tmp_path / "huge.py").write_text("def needle(x='" + ("x" * 520000) + "'):\n    assert x\n    return x\n", encoding="utf-8")
+    r4_p = srv.tool_prism_packet({
+        "paths": ["huge.py"], "task": "needle", "sidechain_key_ids": ["huge.py::needle"],
+        "budget_tokens": MAX_BUDGET_TOKENS, "passthrough_below_tokens": 0,
+    })
+    assert r4_p["ok"] is False and "min_budget_tokens" not in r4_p and "MAX_BUDGET_TOKENS" in r4_p["error"]
+    r4_s = srv.tool_prism_skeleton({
+        "paths": ["huge.py"], "sidechain_key_ids": ["huge.py::needle"],
+        "max_tokens": MAX_BUDGET_TOKENS, "passthrough_below_tokens": 0,
+    })
+    assert r4_s["ok"] is False and "min_budget_tokens" not in r4_s and "MAX_BUDGET_TOKENS" in r4_s["error"]
+
+    # #5: `if(` without space after `if` in blind mode > 120 chars reports 1/1 at 145 & 600
+    (tmp_path / "ifp.py").write_text(
+        "def needle(x):\n    if(" + " and ".join(["x"] * 19) + "): return 0\n"
+        + "    x += 1\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    for b in (145, 600):
+        r5 = srv.tool_prism_packet({
+            "paths": ["ifp.py"], "task": "needle", "sidechain_key_ids": ["ifp.py::needle"],
+            "budget_tokens": b, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r5["ok"] is True
+        assert r5["stop_brake_gate"]["raw_brakes"] == 1 and r5["stop_brake_gate"]["survived_brakes"] == 1

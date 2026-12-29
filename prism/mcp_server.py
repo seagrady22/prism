@@ -635,16 +635,23 @@ def _enforce_packet_mode_budget(
 
     def _framing_err(min_needed: int) -> dict[str, Any]:
         req_tok = max(budget_tokens + 1, min_req if min_req > 0 else min_needed)
-        return {
+        infeasible = req_tok > MAX_BUDGET_TOKENS
+        err_m: dict[str, Any] = {
             "ok": False,
             "error": (
                 f"budget_tokens ({budget_tokens:,}) is too small to fit {out.get('mode', 'packet')} framing "
-                f"(need >= {req_tok:,} tokens). Increase budget_tokens or shorten task/paths."
+                + (
+                    f"(exceeds MAX_BUDGET_TOKENS={MAX_BUDGET_TOKENS:,}). Shorten task/paths or split oversized lines."
+                    if infeasible
+                    else f"(need >= {req_tok:,} tokens). Increase budget_tokens or shorten task/paths."
+                )
             ),
-            "min_budget_tokens": req_tok,
             "files": safe_files,
             "budget_tokens": budget_tokens,
         }
+        if not infeasible:
+            err_m["min_budget_tokens"] = req_tok
+        return err_m
 
     cur_tok = estimate_tokens(pkt)
     mode_name = str(out.get("mode", ""))
@@ -4238,31 +4245,36 @@ class PrismMCPServer:
                 return False
 
             lo_s = max_tokens
-            hi_s = max(max_tokens + 1, skel_tokens if skel_tokens > max_tokens else max_tokens * 2)
-            while hi_s < MAX_BUDGET_TOKENS and not _skel_budget_passes(hi_s):
-                lo_s = hi_s
-                hi_s = min(MAX_BUDGET_TOKENS, hi_s * 2)
-            if _skel_budget_passes(hi_s):
-                while lo_s + 1 < hi_s:
-                    mid_s = (lo_s + hi_s) // 2
-                    if _skel_budget_passes(mid_s):
-                        hi_s = mid_s
-                    else:
-                        lo_s = mid_s
-                min_s_need = hi_s
-            else:
-                min_s_need = max(max_tokens + 1, hi_s)
+            hi_s = min(MAX_BUDGET_TOKENS, max(max_tokens + 1, skel_tokens if skel_tokens > max_tokens else max_tokens * 2))
+            min_s_need: int | None = None
+            if max_tokens < MAX_BUDGET_TOKENS:
+                while hi_s < MAX_BUDGET_TOKENS and not _skel_budget_passes(hi_s):
+                    lo_s = hi_s
+                    hi_s = min(MAX_BUDGET_TOKENS, hi_s * 2)
+                if _skel_budget_passes(hi_s):
+                    while lo_s + 1 < hi_s:
+                        mid_s = (lo_s + hi_s) // 2
+                        if _skel_budget_passes(mid_s):
+                            hi_s = mid_s
+                        else:
+                            lo_s = mid_s
+                    min_s_need = hi_s
             err_s: dict[str, Any] = {
                 "ok": False,
                 "error": (
                     f"max_tokens ({max_tokens:,}) is too small to fit any skeleton event "
-                    f"(need >= {min_s_need:,} tokens). Increase max_tokens or pass fewer/shorter paths."
+                    + (
+                        f"(need >= {min_s_need:,} tokens). Increase max_tokens or pass fewer/shorter paths."
+                        if min_s_need is not None
+                        else f"(exceeds MAX_BUDGET_TOKENS={MAX_BUDGET_TOKENS:,}). Shorten paths/lines or unpin oversized symbols."
+                    )
                 ),
-                "min_budget_tokens": min_s_need,
                 "files": files,
                 **resolved_meta,
                 "max_tokens": max_tokens,
             }
+            if min_s_need is not None:
+                err_s["min_budget_tokens"] = min_s_need
             return (
                 _scrub_blind_payload(err_s, files=files, event_labels=event_labels, all_events=all_events)
                 if blind_mode
@@ -5375,13 +5387,22 @@ class PrismMCPServer:
             cand_b: int,
             tg_lines: Sequence[_TaggedLine],
             pre_comp: CompressedSkeleton | None,
-            pre_tok: int,
+            pre_body: str,
+            pre_trunc: bool,
             pre_omitted: int,
             has_pt: bool,
             all_unp: bool,
         ) -> bool:
             """Exact mirror of the post-settle hard UTF-8 clip loop for candidate ``cand_b``."""
-            if pre_tok <= cand_b:
+            _, cand_pre_tok, _, _ = _settle_packet_footer(
+                f"{header}\n{pre_body}",
+                raw_total=raw_total,
+                budget_tokens=cand_b,
+                is_trunc=pre_trunc,
+                omitted_count=pre_omitted,
+                all_unparsed=all_unp,
+            )
+            if cand_pre_tok <= cand_b:
                 if skel_events and pre_comp is not None:
                     return bool(pre_comp.events) or (has_pt and any(t[1] == "passthrough_body" and t[0].strip() for t in tg_lines))
                 if has_pt:
@@ -5431,8 +5452,10 @@ class PrismMCPServer:
                     return False
                 av_b = max(0, av_b - 4)
 
-        def _search_min_pkt_budget(pass_fn: Any, floor_b: int, hi_hint: int) -> int:
-            """Find minimum passing budget in ``[floor_b, MAX_BUDGET_TOKENS]`` via exponential + binary search."""
+        def _search_min_pkt_budget(pass_fn: Any, floor_b: int, hi_hint: int) -> int | None:
+            """Find minimum passing budget in ``[floor_b, MAX_BUDGET_TOKENS]``, or ``None`` if infeasible."""
+            if floor_b > MAX_BUDGET_TOKENS:
+                return None
             lo_b = max(budget_tokens, floor_b - 1)
             hi_b = min(MAX_BUDGET_TOKENS, max(floor_b, hi_hint))
             if pass_fn(floor_b):
@@ -5448,7 +5471,26 @@ class PrismMCPServer:
                     else:
                         lo_b = mid_b
                 return hi_b
-            return max(floor_b, hi_b)
+            return None
+
+        def _pkt_budget_refusal(what: str, min_need: int | None, tail_hint: str) -> dict[str, Any]:
+            if min_need is not None:
+                msg = f"budget_tokens ({budget_tokens:,}) is too small to fit {what} (need >= {min_need:,} tokens). {tail_hint}"
+            else:
+                msg = (
+                    f"budget_tokens ({budget_tokens:,}) is too small to fit {what} "
+                    f"(exceeds MAX_BUDGET_TOKENS={MAX_BUDGET_TOKENS:,}). Shorten paths/lines or unpin oversized symbols."
+                )
+            err_d: dict[str, Any] = {
+                "ok": False,
+                "error": msg,
+                "files": files,
+                **resolved_meta_pkt,
+                "budget_tokens": budget_tokens,
+            }
+            if min_need is not None:
+                err_d["min_budget_tokens"] = min_need
+            return _scrub_early_blind(err_d)
 
         # Minimum budget check: refuse cleanly if budget_tokens cannot fit even 1 signature per file
         files_with_events = [lbl for lbl in skeleton_files if events_by_canonical[lbl]]
@@ -5517,8 +5559,9 @@ class PrismMCPServer:
                     enable_bus_task_ducking=multi_bus_e,
                     amortize_paths=not blind_mode,
                 )
+                syn_e: dict[str, Any] | None = None
                 if multi_bus_e:
-                    comp_base_e, _ = _apply_synergy_bus(
+                    comp_base_e, syn_e = _apply_synergy_bus(
                         comp_base_e,
                         skel_events,
                         skel_sources,
@@ -5527,7 +5570,8 @@ class PrismMCPServer:
                         amortize_paths=not blind_mode,
                     )
                 ev_by_lbl_e = {event_labels[lbl]: events_by_canonical[lbl] for lbl in skeleton_files}
-                early_call_edges = None if blind_mode else _extract_directed_call_edges(skel_events, skel_sources)
+                dir_edges_e = _extract_directed_call_edges(skel_events, skel_sources)
+                early_call_edges = None if blind_mode else dir_edges_e
                 pt_txt_e = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
                 pt_tok_e = estimate_tokens(pt_txt_e) + 4 if pt_txt_e else 0
 
@@ -5545,6 +5589,13 @@ class PrismMCPServer:
                         position_independent=position_independent,
                         amortize_paths=not blind_mode,
                     )
+                    c_e = phaser_order_events(
+                        c_e,
+                        anchor_path=(syn_e or {}).get("anchor_file"),
+                        fused_files=(syn_e or {}).get("fused_files", ()),
+                        call_edges=dir_edges_e,
+                        amortize_paths=not blind_mode,
+                    )
                     has_vis_e = any(ce.mode != "addr" for ce in c_e.events)
                     use_gc_e = bool(arguments.get("collapse_gaps", bool(om_e) and has_vis_e)) and (not blind_mode)
                     sk_e = render_skeleton(
@@ -5558,14 +5609,6 @@ class PrismMCPServer:
                         call_edges=early_call_edges,
                     )
                     body_e = f"{sk_e}\n\n{pt_txt_e}" if pt_txt_e else sk_e
-                    _, pre_tok_e, _, _ = _settle_packet_footer(
-                        f"{header}\n{body_e}",
-                        raw_total=raw_total,
-                        budget_tokens=cand_b,
-                        is_trunc=bool(om_e),
-                        omitted_count=len(om_e),
-                        all_unparsed=False,
-                    )
                     tg_e = _build_tagged_skeleton_lines(
                         c_e,
                         skel_sources,
@@ -5580,22 +5623,13 @@ class PrismMCPServer:
                     if pt_txt_e:
                         tg_e.append(("", "sep", "", 0, False))
                         tg_e.extend(_build_tagged_passthrough_lines(passthrough_files, passthrough_blocks, event_labels))
-                    return _pkt_clip_passes(cand_b, tg_e, c_e, pre_tok_e, len(om_e), bool(pt_txt_e), False)
+                    return _pkt_clip_passes(cand_b, tg_e, c_e, body_e, bool(om_e), len(om_e), bool(pt_txt_e), False)
 
-                min_budget_needed = _search_min_pkt_budget(_early_cand_passes, early_floor, early_floor * 2)
-                return _scrub_early_blind(
-                    {
-                        "ok": False,
-                        "error": (
-                            f"budget_tokens ({budget_tokens:,}) is too small to fit even 1 signature per file "
-                            f"(need >= {min_budget_needed:,} tokens across {len(files_with_events)} files). "
-                            "Increase budget_tokens or pass fewer paths."
-                        ),
-                        "min_budget_tokens": min_budget_needed,
-                        "files": files,
-                        **resolved_meta_pkt,
-                        "budget_tokens": budget_tokens,
-                    }
+                min_budget_found = _search_min_pkt_budget(_early_cand_passes, early_floor, early_floor * 2)
+                return _pkt_budget_refusal(
+                    f"even 1 signature per file across {len(files_with_events)} files",
+                    min_budget_found,
+                    "Increase budget_tokens or pass fewer paths.",
                 )
 
         resolved_keys, _, _ = _resolve_event_ids(raw_keys, skel_events) if raw_keys and skel_events else ([], [], {})
@@ -6525,13 +6559,17 @@ class PrismMCPServer:
             else:
                 tagged_body = [(ln, "unparsed", "", 0, False) for ln in split_source_lines(body)]
 
-            def _post_clip_min_budget(floor_b: int) -> int:
+            orig_body_pre_clip = body
+            orig_trunc_pre_clip = truncated
+
+            def _post_clip_min_budget(floor_b: int) -> int | None:
                 return _search_min_pkt_budget(
                     lambda cb: _pkt_clip_passes(
                         cb,
                         tagged_body,
                         orig_comp_pre_clip,
-                        pre_clip_pkt_tokens,
+                        orig_body_pre_clip,
+                        orig_trunc_pre_clip,
                         len(orig_omitted_pre_clip),
                         bool(pt_text),
                         all_unparsed,
@@ -6542,18 +6580,8 @@ class PrismMCPServer:
 
             if empty_tok > budget_tokens:
                 min_hdr_need = _post_clip_min_budget(max(budget_tokens + 1, empty_tok))
-                return _scrub_early_blind(
-                    {
-                        "ok": False,
-                        "error": (
-                            f"budget_tokens ({budget_tokens:,}) is too small to fit packet header and footer "
-                            f"(need >= {min_hdr_need:,} tokens). Increase budget_tokens or shorten task/paths."
-                        ),
-                        "min_budget_tokens": min_hdr_need,
-                        "files": files,
-                        **resolved_meta_pkt,
-                        "budget_tokens": budget_tokens,
-                    }
+                return _pkt_budget_refusal(
+                    "packet header and footer", min_hdr_need, "Increase budget_tokens or shorten task/paths."
                 )
             shell_bytes = len(empty_pkt.encode("utf-8"))
             avail_bytes = max(0, max_pkt_bytes - shell_bytes)
@@ -6605,53 +6633,23 @@ class PrismMCPServer:
                     break
                 if avail_bytes <= 0:
                     min_av_need = _post_clip_min_budget(max(budget_tokens + 1, pkt_tokens))
-                    return _scrub_early_blind(
-                        {
-                            "ok": False,
-                            "error": (
-                                f"budget_tokens ({budget_tokens:,}) is too small to fit packet header and footer "
-                                f"(need >= {min_av_need:,} tokens). Increase budget_tokens or shorten task/paths."
-                            ),
-                            "min_budget_tokens": min_av_need,
-                            "files": files,
-                            **resolved_meta_pkt,
-                            "budget_tokens": budget_tokens,
-                        }
+                    return _pkt_budget_refusal(
+                        "packet header and footer", min_av_need, "Increase budget_tokens or shorten task/paths."
                     )
                 avail_bytes = max(0, avail_bytes - 4)
             # Refuse clipped skeleton if clipping dropped every event and left zero non-whitespace source lines
             if skel_events and not comp.events and not any(t[1] == "passthrough_body" and t[0].strip() for t in kept_tagged_final):
                 min_skel_need = _post_clip_min_budget(budget_tokens + 1)
-                return _scrub_early_blind(
-                    {
-                        "ok": False,
-                        "error": (
-                            f"budget_tokens ({budget_tokens:,}) is too small to fit any skeleton event "
-                            f"(need >= {min_skel_need:,} tokens). Increase budget_tokens or shorten task/paths."
-                        ),
-                        "min_budget_tokens": min_skel_need,
-                        "files": files,
-                        **resolved_meta_pkt,
-                        "budget_tokens": budget_tokens,
-                    }
+                return _pkt_budget_refusal(
+                    "any skeleton event", min_skel_need, "Increase budget_tokens or shorten task/paths."
                 )
             # Refuse pure raw passthrough if clipping left zero non-whitespace source lines (only framing/blank lines)
             if not skel_events and pt_text:
                 kept_pt_body = [t for t in kept_tagged_final if t[1] == "passthrough_body"]
                 if not any(t[0].strip() for t in kept_pt_body):
                     min_pt_need = _post_clip_min_budget(budget_tokens + 1)
-                    return _scrub_early_blind(
-                        {
-                            "ok": False,
-                            "error": (
-                                f"budget_tokens ({budget_tokens:,}) is too small to fit raw passthrough source lines "
-                                f"(need >= {min_pt_need:,} tokens). Increase budget_tokens or shorten task/paths."
-                            ),
-                            "min_budget_tokens": min_pt_need,
-                            "files": files,
-                            **resolved_meta_pkt,
-                            "budget_tokens": budget_tokens,
-                        }
+                    return _pkt_budget_refusal(
+                        "raw passthrough source lines", min_pt_need, "Increase budget_tokens or shorten task/paths."
                     )
                 surv_pt_tok = min(raw_total, estimate_tokens("\n".join(t[0] for t in kept_pt_body)))
                 hdr_pt_tok = sum(estimate_tokens(t[0]) for t in kept_tagged_final if t[1] == "passthrough_hdr")
@@ -6779,8 +6777,10 @@ class PrismMCPServer:
                                         return False
                                     if extract_stop_brakes(bln_s, mode="code", dedup=False):
                                         return True
-                                    if str(raw_b.get("norm", "")).lower().startswith("if "):
-                                        return bool(re.search(r"\bif\b.+\b(?:return|raise|throw|continue|break)\b", bln_s))
+                                    if re.match(r"^if(?:\s|\()", str(raw_b.get("norm", "")), re.IGNORECASE):
+                                        return bool(
+                                            re.search(r"\bif(?:\s|\().+\b(?:return|raise|throw|continue|break)\b", bln_s, re.IGNORECASE)
+                                        )
                                     return False
 
                                 for _b in _brakes:
@@ -6808,8 +6808,14 @@ class PrismMCPServer:
                                         or bool(extract_stop_brakes(_ln_txt, mode="code", dedup=False))
                                         or (
                                             blind_mode
-                                            and str(_b.get("norm", "")).lower().startswith("if ")
-                                            and bool(re.search(r"\bif\b.+\b(?:return|raise|throw|continue|break)\b", _ln_txt))
+                                            and bool(re.match(r"^if(?:\s|\()", str(_b.get("norm", "")), re.IGNORECASE))
+                                            and bool(
+                                                re.search(
+                                                    r"\bif(?:\s|\().+\b(?:return|raise|throw|continue|break)\b",
+                                                    _ln_txt,
+                                                    re.IGNORECASE,
+                                                )
+                                            )
                                         )
                                     ):
                                         _sb_surv += 1
