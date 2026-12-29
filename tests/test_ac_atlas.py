@@ -552,20 +552,32 @@ def test_slice6_r2_m9_to_m12_regressions(tmp_path: Path) -> None:
     assert "empty-space" in txt_code.lower()
     assert "prism ac explain empty-space-holes" in txt_code
 
-    # [M11] Mixed numeric + discrete domain with missing finite combo (cartesian_swap) -> needs-fix, NOT open-numeric
+    # [M11 + F6] Isolated mixed numeric + discrete domain (ZERO INERT_AXIS, sole WARN = EMPTY_SPACE_HOLES)
+    # where >6 higher-priority numeric probes push cartesian_swap past probe_limit=6 MUST still classify as needs-fix!
     mixed_hole = (
-        "domain mixed_dom\nlaw gate\n"
+        "domain mixed_dom\n"
+        "law gate\n"
         "  for a in [false, true]\n"
         "  for b in [false, true]\n"
-        "  for n in [3, 10, 20]\n"
+        "  given n = 10\n"
         "  where a or b\n"
-        "  expect ok = (a and n >= 10) or b\n"
+        "  expect both = a and b\n"
+        "law intervals\n"
+        "  given a = true\n"
+        "  given b = true\n"
+        "  for n in [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]\n"
+        '  expect bucket = "b0" if n < 12 else ("b1" if n < 14 else ("b2" if n < 16 else ("b3" if n < 18 else ("b4" if n < 20 else "b5"))))\n'
     )
+    d6 = diagnose_ac(mixed_hole, probe_limit=6)
+    d30 = diagnose_ac(mixed_hole, probe_limit=30)
+    warn_codes6 = [f["code"] for f in d6["findings"] if f["severity"] in ("FAIL", "WARN")]
+    assert warn_codes6 == ["EMPTY_SPACE_HOLES"], warn_codes6
+    assert "cartesian_swap" in d6["domains"]["mixed_dom"]["probe_kinds_all"]
     m_mix = map_ac(text=mixed_hole, source_label="mixed.ac")
     assert m_mix["health_bins"]["needs-fix"] == 1
     assert m_mix["health_bins"]["open-numeric"] == 0
-    spot_mix = format_doctor_spotlight(diagnose_ac(mixed_hole), source_label="mixed.ac")
-    assert "BIN: needs-fix" in spot_mix
+    assert "BIN: needs-fix" in format_doctor_spotlight(d6, source_label="mixed.ac")
+    assert "BIN: needs-fix" in format_doctor_spotlight(d30, source_label="mixed.ac")
 
     # [M12] ALL 5 postures emitted by evidence.py / doctor.py resolve in explain_term with compact cards
     all_postures = (

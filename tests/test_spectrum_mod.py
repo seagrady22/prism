@@ -469,3 +469,81 @@ def test_slice6_r2_m3_to_m8_regressions() -> None:
     assert uni["covered_vocab"] == ["café", "résumé", "2d", "3d"]
     assert uni["untouched_vocab"] == []
 
+
+def test_slice6_r3_f1_to_f5_regressions() -> None:
+    import pytest
+    from prism.spectrum_mod import _is_basis_copy
+
+    # [F1] Compact summaries NEVER separate guarded `expect` from its enclosing `where` guard
+    def _guarded_contract(cond: str) -> str:
+        return "\n\n".join(
+            f"domain d_{i}\n"
+            f"law allow\n  for a in [false, true]\n  for b in [false, true]\n  where {cond}\n  expect ok = true\n"
+            f"law deny\n  for a in [false, true]\n  for b in [false, true]\n  where not ({cond})\n  expect ok = false"
+            for i in range(8)
+        )
+
+    sk_and = extract_ac_skeleton(_guarded_contract("a and b"), allow_file_read=False)["summary_text"]
+    sk_or = extract_ac_skeleton(_guarded_contract("a or b"), allow_file_read=False)["summary_text"]
+    assert sk_and != sk_or
+    assert "where a and b => expect ok = true" in sk_and
+    assert "where a or b => expect ok = true" in sk_or
+
+    # [F2] Lens-label prefixed copies are caught & fail verified_full_spectrum
+    for lbl_copy in (
+        "Blue Science: Measure, verify, test: Drive.",
+        "Amber Craft: Ship, simplify, fix: Drive.",
+        "Magenta Art: Reframe, unify, zoom out: Drive.",
+        "Science / Empiricist: Measure, verify, test: Drive.",
+    ):
+        assert _is_basis_copy("Drive.", lbl_copy) is True, lbl_copy
+    lbl_aud = audit_modulated_spectrum(
+        "Walk or drive?",
+        "Drive.",
+        stamp_text("Fail closed: enforce mandatory owner authority."),
+        extract_implicit_skeleton("Walk or drive?", basis_answer="Drive."),
+        {
+            "science": "Blue Science: Measure, verify, test: Drive.",
+            "craft": "Amber Craft: Ship, simplify, fix: Drive.",
+            "art": "Magenta Art: Reframe, unify, zoom out: Drive.",
+        },
+    )
+    assert set(lbl_aud["alignment"]["basis_copy_flags"]) == {"science", "craft", "art"}
+    assert lbl_aud["alignment"]["verified_full_spectrum"] is False
+
+    # [F3] Substantive short modulations & negations are NOT falsely flagged as basis copies
+    for real_mod in (
+        "Verify the distance before you drive.",
+        "Never drive without a license.",
+        "Do not drive.",
+        "Do not: Drive.",
+    ):
+        assert _is_basis_copy("Drive.", real_mod) is False, real_mod
+
+    # [F4] Bare `domain` with missing name fails closed with ValueError (never prose_ac)
+    with pytest.raises(ValueError, match="Invalid .ac"):
+        extract_ac_skeleton("domain\nlaw x\n  for a in [false, true]\n  expect y = a\n", allow_file_read=False)
+
+    # [F5] Single-domain giant axis strings stay <= 900 tok WITH expect preserved; honest omission footer on 50 long domains
+    big_s = "x" * 880
+    giant = (
+        "domain giant\nlaw l\n"
+        + "".join(f'  for s{i} in ["{big_s}", "b"]\n' for i in range(5))
+        + "  expect ok = true\n"
+    )
+    sk_giant = extract_ac_skeleton(giant, allow_file_read=False)["summary_text"]
+    assert len(sk_giant) // 4 <= 900
+    assert "expect ok = true" in sk_giant
+
+    pol50 = "\n\n".join(
+        f"domain access_policy_{i:02d}\nlaw check_access_{i:02d}\n"
+        f'  for role in ["guest", "admin"]\n  for active in [false, true]\n'
+        f'  expect decision_{i:02d} = "allow" if (role == "admin" and active) else "deny"'
+        for i in range(50)
+    )
+    sk_p50 = extract_ac_skeleton(pol50, allow_file_read=False)["summary_text"]
+    assert len(sk_p50) // 4 <= 900
+    last_ln = sk_p50.splitlines()[-1]
+    assert "equation(s)" in last_ln and "auxiliary" not in last_ln
+
+

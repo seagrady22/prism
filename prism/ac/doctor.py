@@ -1247,6 +1247,7 @@ def _lint_domain(
                 "axis_sensitivity": {},
                 "invariants": [],
                 "probes": [],
+                "probe_kinds_all": [],
                 "hole_stubs": [],
             },
             findings,
@@ -1254,7 +1255,9 @@ def _lint_domain(
 
     comp = rule_compression(program, laws)
     invs = output_invariants(program, laws)
-    probes = probe_empty_space(program, laws, limit=probe_limit)
+    all_probes = probe_empty_space(program, laws, limit=max(256, probe_limit)) if probe_limit > 0 else []
+    probes = all_probes[:probe_limit]
+    probe_kinds_all = sorted({str(pr.get("kind") or "") for pr in all_probes if pr.get("kind")})
     sens = axis_sensitivity(laws)
     law_blocks = _parse_domain_clauses(dsrc, start_line)
     law_by_name = {b["name"]: b for b in law_blocks}
@@ -1721,6 +1724,7 @@ def _lint_domain(
             "axis_sensitivity": sens,
             "invariants": _json_safe_value(invs),
             "probes": _json_safe_value(probes),
+            "probe_kinds_all": probe_kinds_all,
             "hole_stubs": hole_stubs,
         },
         findings,

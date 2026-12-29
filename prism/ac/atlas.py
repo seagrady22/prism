@@ -929,9 +929,12 @@ def _domain_has_numeric_axis(dsrc: str, drep: Mapping[str, Any]) -> bool:
 
 
 def _is_purely_numeric_open_space(dsrc: str, drep: Mapping[str, Any]) -> bool:
-    """True iff all empty-space probes are strictly numeric open-line probes (zero discrete ``cartesian_swap`` holes)."""
+    """True iff all empty-space probes (untruncated via ``probe_kinds_all``) are strictly numeric open-line probes."""
     if not _domain_has_numeric_axis(dsrc, drep):
         return False
+    all_kinds = drep.get("probe_kinds_all")
+    if isinstance(all_kinds, (list, tuple)) and all_kinds:
+        return all(str(k) in _NUMERIC_OPEN_PROBE_KINDS for k in all_kinds)
     probes = drep.get("probes") or ()
     if not probes:
         return True
