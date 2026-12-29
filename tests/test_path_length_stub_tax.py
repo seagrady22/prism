@@ -2415,3 +2415,39 @@ def test_r20_m1_to_m4_blind_placeholder_closure_structured_ms_blocks_and_empty_b
     r4_ok = srv.tool_prism_skeleton({"paths": ["m.py", "v_a.py", "v_b.py"], "mode": "vocoder", "blind": True, "task": "audit", "max_tokens": mb4})
     assert r4_ok["ok"] is True and "@F2:L1-L1" in r4_ok["packet"] and estimate_tokens(r4_ok["packet"]) <= mb4
     assert srv.tool_prism_skeleton({"paths": ["m.py", "v_a.py", "v_b.py"], "mode": "vocoder", "blind": True, "task": "audit", "max_tokens": mb4 - 1})["ok"] is False
+
+
+def test_r21_m1_m2_diff_prefix_stripping_and_unicode_line_separator_blind_map(tmp_path: Path):
+    from prism.blind_prime import alpha_normalize_source
+    from prism.mcp_server import _map_blind_lines_to_raw
+    from prism.skeleton_types import split_source_lines
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: unified-diff 1-char prefix (`-`, `+`, ` `) stripped before substantive check (`-    ""` rejected)
+    words = " ".join(f"word{i}" for i in range(20))
+    (tmp_path / "a.py").write_text('import os\nif True:\n\n    """needle"""\n    msg = "' + words + ' 0"\n', encoding="utf-8")
+    (tmp_path / "b.py").write_text('import os\nif True:\n\n    msg = "' + words + ' 1"\n', encoding="utf-8")
+    r1 = srv.tool_prism_skeleton({"paths": ["a.py", "b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": 64})
+    assert r1["ok"] is False and r1["min_budget_tokens"] > 64
+    mb1 = r1["min_budget_tokens"]
+    r1_ok = srv.tool_prism_skeleton({"paths": ["a.py", "b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb1})
+    assert r1_ok["ok"] is True and "= " in r1_ok["packet"] and estimate_tokens(r1_ok["packet"]) <= mb1
+    assert srv.tool_prism_skeleton({"paths": ["a.py", "b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb1 - 1})["ok"] is False
+
+    # M2: Unicode line separators (`\u2028`, `\u2029`, `\x85`, `\x0c`) preserve exact blind stop-brake provenance
+    for fname, src in (
+        ("u1.py", 'def foo():\n    x="a\u2028b"\n    assert False\n'),
+        ("u2.py", 'def foo():\n    x="a\u2029b"\n    assert False\n'),
+        ("u3.js", 'function foo() {\n    const x = "a\u2028b";\n    if (!x) return 0;\n}\n'),
+    ):
+        (tmp_path / fname).write_text(src, encoding="utf-8")
+        bl_lns = alpha_normalize_source(src, path=fname, defined_names=("foo",)).blind_source.splitlines()
+        mp = _map_blind_lines_to_raw(split_source_lines(src), bl_lns, path=fname, leaf="foo", fn_idx=0)
+        assert mp[:4] == [1, 2, 2, 3]
+        r2 = srv.tool_prism_packet({
+            "paths": [fname], "task": "audit", "blind": True,
+            "sidechain_key_ids": [f"{fname}::foo"], "budget_tokens": 500,
+        })
+        assert r2["ok"] is True
+        assert r2["stop_brake_gate"]["raw_brakes"] == 1 and r2["stop_brake_gate"]["survived_brakes"] == 1

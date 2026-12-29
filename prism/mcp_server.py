@@ -1113,7 +1113,16 @@ def _simulate_blind_line_map(
 
         def _flush() -> None:
             nonlocal cur_txt, cur_exec_ln
-            sim_lines.append(("".join(cur_txt).rstrip(), cur_exec_ln))
+            raw_ln = "".join(cur_txt)
+            if not raw_ln:
+                sub_lns = [""]
+            else:
+                sub_lns = raw_ln.splitlines()
+                if not sub_lns or raw_ln[-1] in "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029":
+                    sub_lns.append("")
+            for sub in sub_lns:
+                s_clean = sub.rstrip()
+                sim_lines.append((s_clean, cur_exec_ln if s_clean else 0))
             cur_txt = []
             cur_exec_ln = 0
 

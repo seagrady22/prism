@@ -1262,6 +1262,13 @@ def _is_substantive_line(ln: str, *, blind: bool = False) -> bool:
     return True
 
 
+def _is_sub_diff_line(ln: str, *, blind: bool = False) -> bool:
+    if ln.startswith(("--- ", "+++ ", "@@ ")):
+        return False
+    payload = ln[1:] if ln[:1] in ("-", "+", " ") else ln
+    return _is_substantive_line(payload, blind=blind)
+
+
 def _exact_block_lines(text: str) -> list[str]:
     """Split lines like ``split_source_lines`` while preserving a trailing empty line after ``\\n``/``\\r``."""
     if not text:
@@ -1691,10 +1698,7 @@ def mid_side_encode(
         if blk_kind in ("full", "stub"):
             return any(_is_substantive_line(ln, blind=blind) for ln in b_lns[1:])
         if blk_kind == "diff":
-            return any(
-                _is_substantive_line(ln, blind=blind) and not ln.startswith(("--- ", "+++ ", "@@ "))
-                for ln in b_lns[1:]
-            )
+            return any(_is_sub_diff_line(ln, blind=blind) for ln in b_lns[1:])
         if blk_kind == "addr":
             return False
         return bool(b_lns and _is_substantive_line(b_lns[0], blind=blind))
@@ -1769,8 +1773,7 @@ def mid_side_encode(
                 c_idxs = [
                     blk_cur + j
                     for j in range(1, len(b_lns))
-                    if _is_substantive_line(b_lns[j], blind=sub_blind_ms)
-                    and not b_lns[j].startswith(("--- ", "+++ ", "@@ "))
+                    if _is_sub_diff_line(b_lns[j], blind=sub_blind_ms)
                 ]
                 ms_spans.append(
                     {
@@ -3405,8 +3408,11 @@ def ambisonic_bformat_encode(
             c_idxs = [
                 amb_cur + j
                 for j in range(1, len(b_lns))
-                if _is_substantive_line(b_lns[j], blind=sub_blind_amb)
-                and not (is_div_diff and b_lns[j].startswith(("--- ", "+++ ", "@@ ")))
+                if (
+                    _is_sub_diff_line(b_lns[j], blind=sub_blind_amb)
+                    if is_div_diff
+                    else _is_substantive_line(b_lns[j], blind=sub_blind_amb)
+                )
             ]
             is_hdr_only = (len(b_lns) == 1 and b_lns[0].lstrip().startswith(("## ", "### "))) or (
                 sub_blind_amb and (ch, b_idx) in non_sub_amb_singles
