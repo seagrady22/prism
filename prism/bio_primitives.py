@@ -29,6 +29,7 @@ and implemented in 100% pure Python stdlib (zero external runtime deps):
 from __future__ import annotations
 
 import argparse
+import ast
 import io
 import json
 import math
@@ -179,22 +180,33 @@ def audit_stop_brake_survival(
             "dropped_lines": [],
         }
 
-    _FLOOR_DIV_RHS_RX = re.compile(
-        r"^\s*(?:[-+~]\s*)?(?:\d|\.\d|[([]|"
-        r"[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:[;,)\]}[:.+\-*/%&|^<>=!]|$|\b(?:and|or|in|is|not|if|else)\b)|\())"
-    )
+    def _is_valid_python_line(st: str) -> bool:
+        """Return True iff `st` parses as valid Python (so `//` is floor-div, never a C/JS comment)."""
+        cands = [st]
+        if st.startswith("elif "):
+            cands.append("if " + st[5:])
+        if st.endswith(":"):
+            cands.extend(c + " pass" for c in list(cands))
+        for cand in cands:
+            for wrapped in (cand, f"async def _f():\n    for _ in ():\n        {cand}\n"):
+                try:
+                    ast.parse(wrapped)
+                    return True
+                except (SyntaxError, ValueError, RecursionError):
+                    continue
+        return False
 
     def _strip_code_comment(line: str) -> str:
-        """Strip trailing `#` or C-style `//` comments outside strings, preserving Python `//` floor-div."""
+        """Strip trailing `#` or C-style `//` and `/* ... */` comments outside strings, preserving Python `//` floor-div via `ast.parse`."""
         st = line.lstrip()
-        if st.startswith(("#", "//", "/*", "*")):
+        if st.startswith(("#", "//")):
             return st if _PROSE_BRAKE_RX.search(st) else ""
+        is_py_line = ("//" in st) and _is_valid_python_line(st)
         buf: list[str] = []
         quote: str | None = None
         escaped = False
         i_ch = 0
         n_ch = len(line)
-        prev_nonws = ""
         while i_ch < n_ch:
             ch = line[i_ch]
             if quote is not None:
@@ -205,7 +217,6 @@ def audit_stop_brake_survival(
                     escaped = True
                 elif ch == quote:
                     quote = None
-                    prev_nonws = ch
                 i_ch += 1
                 continue
             if ch in ("'", '"', "`"):
@@ -215,31 +226,30 @@ def audit_stop_brake_survival(
                 continue
             if ch == "#":
                 break
-            if ch == "/" and i_ch + 1 < n_ch and line[i_ch + 1] == "/":
-                if prev_nonws and (prev_nonws.isalnum() or prev_nonws in ("_", ")", "]")):
-                    if i_ch + 2 < n_ch and line[i_ch + 2] == "=":
-                        buf.append("//=")
-                        prev_nonws = "="
-                        i_ch += 3
-                        continue
-                    if _FLOOR_DIV_RHS_RX.match(line[i_ch + 2 :]):
-                        buf.append("//")
-                        prev_nonws = "/"
-                        i_ch += 2
-                        continue
-                break
+            if not is_py_line and ch == "/" and i_ch + 1 < n_ch:
+                nxt = line[i_ch + 1]
+                if nxt == "/":
+                    break
+                if nxt == "*":
+                    end_blk = line.find("*/", i_ch + 2)
+                    if end_blk < 0:
+                        break
+                    buf.append(" ")
+                    i_ch = end_blk + 2
+                    continue
             buf.append(ch)
-            if not ch.isspace():
-                prev_nonws = ch
             i_ch += 1
-        return "".join(buf).strip()
+        cleaned_out = "".join(buf).strip()
+        if not cleaned_out and st.startswith("/*") and _PROSE_BRAKE_RX.search(st):
+            return st
+        return cleaned_out
 
     def _split_code_slots(line: str) -> list[str]:
         """Split a code line on `;` outside strings/comments, stripping non-invariant comments."""
         cleaned = _strip_code_comment(line)
         if not cleaned:
             return []
-        if cleaned.startswith(("#", "//", "/*", "*")):
+        if cleaned.startswith(("#", "//", "/*")):
             return [cleaned]
         slots: list[str] = []
         buf: list[str] = []
@@ -398,14 +408,10 @@ def audit_stop_brake_survival(
         for idx_l, (rln, cln) in enumerate(zip(comp_lines_raw, comp_lines_clean)):
             exact_raw_q[_STOP_NORM_WS_RX.sub(" ", rln).strip().lower()].append(idx_l)
             if cln:
-                cln_norm = _STOP_NORM_WS_RX.sub(" ", cln).strip().lower()
-                exact_clean_q[cln_norm].append(idx_l)
-                cln_nosemi = cln_norm.rstrip(";").strip()
-                if cln_nosemi and cln_nosemi != cln_norm:
-                    exact_clean_q[cln_nosemi].append(idx_l)
+                exact_clean_q[_STOP_NORM_WS_RX.sub(" ", cln).strip().lower()].append(idx_l)
 
         used_lines: set[int] = set()
-        # Pass 0: full-line exact equality BEFORE `;` splitting (handles multi-statement brakes like `assert a; assert b`)
+        # Pass 0: strict 1-to-1 full-line exact equality BEFORE `;` splitting (no dual-indexing!)
         for idx_b, br in enumerate(raw_brakes):
             needle = br["norm"].lower()
             rq = exact_raw_q.get(needle)
@@ -425,15 +431,86 @@ def audit_stop_brake_survival(
                 used_lines.add(cq.popleft())
                 matched[idx_b] = True
 
-        # Split only unconsumed lines into `;`-separated statement slots (with trailing comments stripped)
-        comp_slots = [
-            slot
-            for idx_l, ln in enumerate(comp_lines_raw)
-            if idx_l not in used_lines
-            for slot in _split_code_slots(ln)
-        ]
-        comp_norm_slots = [_STOP_NORM_WS_RX.sub(" ", s).strip().lower() for s in comp_slots]
-        comp_tok_slots = [frozenset(_brake_signature_tokens(s)) for s in comp_slots]
+        # Split unconsumed lines into `;`-separated statement slots while tracking line provenance
+        unconsumed_line_slots: list[list[tuple[str, frozenset[str], bool]]] = []
+        for idx_l, ln in enumerate(comp_lines_raw):
+            if idx_l in used_lines:
+                continue
+            l_slots = _split_code_slots(ln)
+            if l_slots:
+                unconsumed_line_slots.append(
+                    [
+                        (_STOP_NORM_WS_RX.sub(" ", s).strip().lower(), frozenset(_brake_signature_tokens(s)), False)
+                        for s in l_slots
+                    ]
+                )
+
+        def _slot_matches(needle_s: str, sig_s: frozenset[str], cnorm_s: str, ctoks_s: frozenset[str]) -> bool:
+            if needle_s == cnorm_s or _contains_bounded(needle_s, cnorm_s):
+                return True
+            stripped_n = needle_s.rstrip(";").strip()
+            if stripped_n and stripped_n != needle_s and (stripped_n == cnorm_s or _contains_bounded(stripped_n, cnorm_s)):
+                return True
+            return len(sig_s) >= 2 and (len(sig_s & ctoks_s) / len(sig_s)) >= 0.70
+
+        # Pass 0b: match multi-statement raw brakes (`>= 2` `;`-separated slots) against contiguous slot slices
+        # Exact contiguous slot matches run first so non-exact matches never steal an exact sibling's slice.
+        multi_brakes: list[tuple[int, list[tuple[str, frozenset[str]]]]] = []
+        for idx_b, br in enumerate(raw_brakes):
+            if matched[idx_b]:
+                continue
+            b_parts = _split_code_slots(br["text"])
+            if len(b_parts) >= 2:
+                multi_brakes.append(
+                    (
+                        idx_b,
+                        [
+                            (_STOP_NORM_WS_RX.sub(" ", p).strip().lower(), frozenset(_brake_signature_tokens(p)))
+                            for p in b_parts
+                        ],
+                    )
+                )
+        for exact_only in (True, False):
+            for idx_b, b_seq in sorted(multi_brakes, key=lambda x: -len(x[1])):
+                if matched[idx_b]:
+                    continue
+                k_len = len(b_seq)
+                found_multi = False
+                for line_rec in unconsumed_line_slots:
+                    n_ls = len(line_rec)
+                    if n_ls < k_len:
+                        continue
+                    for start_s in range(n_ls - k_len + 1):
+                        if any(line_rec[start_s + off][2] for off in range(k_len)):
+                            continue
+                        ok_slice = (
+                            all(b_seq[off][0] == line_rec[start_s + off][0] for off in range(k_len))
+                            if exact_only
+                            else all(
+                                _slot_matches(
+                                    b_seq[off][0], b_seq[off][1], line_rec[start_s + off][0], line_rec[start_s + off][1]
+                                )
+                                for off in range(k_len)
+                            )
+                        )
+                        if ok_slice:
+                            for off in range(k_len):
+                                cn, ct, _ = line_rec[start_s + off]
+                                line_rec[start_s + off] = (cn, ct, True)
+                            matched[idx_b] = True
+                            found_multi = True
+                            break
+                    if found_multi:
+                        break
+
+        comp_norm_slots: list[str] = []
+        comp_tok_slots: list[frozenset[str]] = []
+        for line_rec in unconsumed_line_slots:
+            for cn, ct, is_used in line_rec:
+                if not is_used:
+                    comp_norm_slots.append(cn)
+                    comp_tok_slots.append(ct)
+
         slot_exact_q: dict[str, deque[int]] = defaultdict(deque)
         for s_i, cnorm in enumerate(comp_norm_slots):
             slot_exact_q[cnorm].append(s_i)
@@ -452,7 +529,7 @@ def audit_stop_brake_survival(
 
         # Pass 2: ONE unified order-independent iterative Dinic matcher for contained-substring + >=70% fuzzy edges
         rem_b = [k for k in range(n_br) if not matched[k]]
-        rem_s = [i for i in range(len(comp_slots)) if i not in used_slots]
+        rem_s = [i for i in range(len(comp_norm_slots)) if i not in used_slots]
         if rem_b and rem_s:
             l_grouped: dict[tuple[str, frozenset[str]], list[int]] = defaultdict(list)
             for idx_b in rem_b:
@@ -463,11 +540,7 @@ def audit_stop_brake_survival(
                 r_grouped[(comp_norm_slots[s_i], comp_tok_slots[s_i])] += 1
 
             def _code_edge(kl: tuple[str, frozenset[str]], kr: tuple[str, frozenset[str]]) -> bool:
-                needle_l, sig_l = kl
-                cnorm_r, ctoks_r = kr
-                if _contains_bounded(needle_l, cnorm_r):
-                    return True
-                return len(sig_l) >= 2 and (len(sig_l & ctoks_r) / len(sig_l)) >= 0.70
+                return _slot_matches(kl[0], kl[1], kr[0], kr[1])
 
             for m_idx in _max_bipartite_match_grouped(list(l_grouped.items()), list(r_grouped.items()), _code_edge):
                 matched[m_idx] = True

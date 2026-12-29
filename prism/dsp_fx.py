@@ -1806,15 +1806,12 @@ def mid_side_encode(
     unclipped_ms_tok = pkt_tok
     min_req_ms = 0
     if _include_internal and pkt_tok > budget_tokens:
-        if not orig_ms_spans:
+        valid_ms_spans = [sp for sp in orig_ms_spans if sp["is_single_line"] or sp["content_idxs"]]
+        if not valid_ms_spans:
             min_req_ms = unclipped_ms_tok
         else:
-            sp0_m = orig_ms_spans[0]
-            end_m_idx = (
-                sp0_m["hdr_idx"]
-                if sp0_m["is_single_line"]
-                else (sp0_m["content_idxs"][0] if sp0_m["content_idxs"] else sp0_m["hdr_idx"])
-            )
+            sp0_m = valid_ms_spans[0]
+            end_m_idx = sp0_m["hdr_idx"] if sp0_m["is_single_line"] else sp0_m["content_idxs"][0]
             need_m_lns = max(1, end_m_idx - hdr_ms_cnt + 1)
             orig_m_lns = split_source_lines(orig_ms_body)
             prefix_m = "\n".join(orig_m_lns[:need_m_lns])
@@ -2406,15 +2403,12 @@ def vocoder_cross_synth(
     unclipped_voc_tok = pkt_tok
     min_req_voc = 0
     if _include_internal and pkt_tok > budget_tokens:
-        if not orig_voc_spans:
+        valid_voc_spans = [sp for sp in orig_voc_spans if sp["tier"] == "stub" or sp["body_idxs"]]
+        if not valid_voc_spans:
             min_req_voc = unclipped_voc_tok
         else:
-            sp0_v = orig_voc_spans[0]
-            end_v_idx = (
-                sp0_v["hdr_idx"]
-                if sp0_v["tier"] == "stub"
-                else (sp0_v["body_idxs"][0] if sp0_v["body_idxs"] else sp0_v["hdr_idx"])
-            )
+            sp0_v = valid_voc_spans[0]
+            end_v_idx = sp0_v["hdr_idx"] if sp0_v["tier"] == "stub" else sp0_v["body_idxs"][0]
             need_v_lns = max(1, end_v_idx - hdr_ln_cnt + 1)
             orig_v_lns = split_source_lines(orig_voc_body)
             prefix_v = "\n".join(orig_v_lns[:need_v_lns])
@@ -3342,13 +3336,10 @@ def ambisonic_bformat_encode(
     unclipped_amb_tok = pkt_tok
     min_req_amb = 0
     if _include_internal and (pkt_tok > budget_tokens or amb_placeholder_only):
-        if orig_amb_spans:
-            sp0_a = orig_amb_spans[0]
-            end_a_idx = (
-                sp0_a["hdr_idx"]
-                if sp0_a["is_single_line"]
-                else (sp0_a["content_idxs"][0] if sp0_a["content_idxs"] else sp0_a["hdr_idx"])
-            )
+        valid_amb_spans = [sp for sp in orig_amb_spans if sp["is_single_line"] or sp["content_idxs"]]
+        if valid_amb_spans:
+            sp0_a = valid_amb_spans[0]
+            end_a_idx = sp0_a["hdr_idx"] if sp0_a["is_single_line"] else sp0_a["content_idxs"][0]
             need_a_lns = max(1, end_a_idx - hdr_amb_cnt + 1)
             orig_a_lns = split_source_lines(orig_amb_body)
             prefix_a = "\n".join(orig_a_lns[:need_a_lns])

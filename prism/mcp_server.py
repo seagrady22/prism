@@ -1010,6 +1010,225 @@ def _stripped_blind_raw_lines(
     return stripped
 
 
+def _simulate_blind_line_map(
+    raw_lines: Sequence[str],
+    path: str,
+    stripped_lns: set[int],
+) -> list[int] | None:
+    """Compute exact 1-based raw line provenance per blind output line by mirroring blind_prime's span edits."""
+    if not raw_lines:
+        return []
+    src = "\n".join(raw_lines)
+    ext = Path(path).suffix.lower() if path else ""
+
+    def _apply_edits_to_line_map(src_text: str, edits: Sequence[tuple[int, int, str]]) -> list[int]:
+        # Build char-index -> 1-based line number lookup via newline offsets
+        line_starts: list[int] = [0]
+        for idx_c, ch in enumerate(src_text):
+            if ch == "\n":
+                line_starts.append(idx_c + 1)
+
+        def _line_at(pos: int) -> int:
+            lo, hi = 0, len(line_starts) - 1
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if line_starts[mid] <= pos:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            return lo + 1
+
+        sim_lines: list[tuple[str, int]] = []
+        cur_txt: list[str] = []
+        cur_exec_ln = 0
+
+        def _flush() -> None:
+            nonlocal cur_txt, cur_exec_ln
+            sim_lines.append(("".join(cur_txt).rstrip(), cur_exec_ln))
+            cur_txt = []
+            cur_exec_ln = 0
+
+        def _emit_kept(s_pos: int, e_pos: int) -> None:
+            nonlocal cur_exec_ln
+            if s_pos >= e_pos:
+                return
+            chunk = src_text[s_pos:e_pos]
+            orig_ln = _line_at(s_pos)
+            parts = chunk.split("\n")
+            for p_i, part in enumerate(parts):
+                if p_i > 0:
+                    _flush()
+                    orig_ln += 1
+                if part:
+                    cur_txt.append(part)
+                    if cur_exec_ln == 0 and part.strip() and orig_ln not in stripped_lns:
+                        cur_exec_ln = orig_ln
+
+        cursor = 0
+        for s_off, e_off, rep in sorted(edits, key=lambda e: e[0]):
+            if s_off < cursor:
+                continue
+            _emit_kept(cursor, s_off)
+            if rep:
+                rep_parts = rep.split("\n")
+                for rp_i, rp in enumerate(rep_parts):
+                    if rp_i > 0:
+                        _flush()
+                    if rp:
+                        cur_txt.append(rp)
+            cursor = e_off
+        _emit_kept(cursor, len(src_text))
+        _flush()
+
+        # Mirror `re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip("\n")` 1-to-1
+        start_i = 0
+        end_i = len(sim_lines)
+        while start_i < end_i and sim_lines[start_i][0] == "":
+            start_i += 1
+        while end_i > start_i and sim_lines[end_i - 1][0] == "":
+            end_i -= 1
+        collapsed: list[int] = []
+        prev_blank = False
+        for txt_l, ln_m in sim_lines[start_i:end_i]:
+            if txt_l == "":
+                if prev_blank:
+                    continue
+                prev_blank = True
+                collapsed.append(0)
+            else:
+                prev_blank = False
+                collapsed.append(ln_m)
+        return collapsed
+
+    if ext in (".py", ".pyi", ".pyw"):
+        import io
+        import textwrap
+        import tokenize
+
+        def _py_edits(src_text: str) -> list[tuple[int, int, str]] | None:
+            try:
+                toks = list(tokenize.generate_tokens(io.StringIO(src_text).readline))
+            except (tokenize.TokenError, IndentationError, SyntaxError):
+                return None
+            lines_ke = src_text.splitlines(keepends=True)
+            line_offs: list[int] = []
+            acc = 0
+            for ln_k in lines_ke:
+                line_offs.append(acc)
+                acc += len(ln_k)
+
+            def _to_off(pos: tuple[int, int]) -> int:
+                r, c = pos
+                if r <= 0:
+                    return 0
+                if r > len(line_offs):
+                    return len(src_text)
+                return line_offs[r - 1] + c
+
+            doc_str_idxs: set[int] = set()
+            prev_sig = tokenize.INDENT
+            prev_str = ""
+            n_t = len(toks)
+            idx_t = 0
+            while idx_t < n_t:
+                tk = toks[idx_t]
+                tt, ts = tk.type, tk.string
+                if tt in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENCODING):
+                    idx_t += 1
+                    continue
+                at_doc = (prev_sig == tokenize.INDENT) or (prev_sig == tokenize.OP and prev_str == ":")
+                if at_doc and (tt == tokenize.STRING or (tt == tokenize.OP and ts == "(")):
+                    j = idx_t
+                    hits: list[int] = []
+                    pdepth = 0
+                    ok_doc = True
+                    while j < n_t:
+                        tj = toks[j]
+                        if tj.type in (tokenize.NL, tokenize.COMMENT):
+                            j += 1
+                            continue
+                        if tj.type == tokenize.STRING:
+                            hits.append(j)
+                            j += 1
+                            continue
+                        if tj.type == tokenize.OP and tj.string == "(":
+                            pdepth += 1
+                            j += 1
+                            continue
+                        if tj.type == tokenize.OP and tj.string == ")" and pdepth > 0:
+                            pdepth -= 1
+                            j += 1
+                            continue
+                        if pdepth == 0 and tj.type in (tokenize.NEWLINE, tokenize.ENDMARKER, tokenize.DEDENT):
+                            break
+                        ok_doc = False
+                        break
+                    if ok_doc and hits and pdepth == 0:
+                        doc_str_idxs.update(hits)
+                        prev_sig = tokenize.STRING
+                        prev_str = ""
+                        idx_t = j
+                        continue
+                prev_sig = tt
+                prev_str = ts
+                idx_t += 1
+
+            edits_py: list[tuple[int, int, str]] = []
+            for idx_k, tk in enumerate(toks):
+                if tk.type == tokenize.COMMENT:
+                    edits_py.append((_to_off(tk.start), _to_off(tk.end), ""))
+                elif idx_k in doc_str_idxs:
+                    edits_py.append((_to_off(tk.start), _to_off(tk.end), '""'))
+            return edits_py
+
+        ed = _py_edits(src)
+        if ed is not None:
+            return _apply_edits_to_line_map(src, ed)
+        ded = textwrap.dedent(src)
+        ed_d = _py_edits(ded)
+        if ed_d is not None:
+            return _apply_edits_to_line_map(ded, ed_d)
+        from prism.blind_prime import _PY_FALLBACK_LEX_RX
+
+        fb_edits: list[tuple[int, int, str]] = []
+        for m in _PY_FALLBACK_LEX_RX.finditer(src):
+            k = m.lastgroup
+            if k == "line_comment":
+                fb_edits.append((m.start(), m.end(), ""))
+            elif k == "docstring":
+                fb_edits.append((m.start(), m.end(), '""'))
+        return _apply_edits_to_line_map(src, fb_edits)
+
+    from prism._comments import comment_and_string
+    from prism.blind_prime import (
+        _GENERIC_LEX_RX,
+        _JS_LEX_RX,
+        _JS_LIKE_SUFFIXES,
+        _PROSE_LEX_RX,
+        _PROSE_SUFFIXES,
+        _other_lex_rx,
+        _with_other_letters,
+    )
+
+    other = comment_and_string(path, src)
+    if other is not None:
+        lex_rx = _other_lex_rx(*other)
+    elif ext in _PROSE_SUFFIXES:
+        lex_rx = _PROSE_LEX_RX
+    elif ext in _JS_LIKE_SUFFIXES:
+        lex_rx = _JS_LEX_RX
+    else:
+        lex_rx = _GENERIC_LEX_RX
+    if not src.isascii():
+        lex_rx = _with_other_letters(lex_rx)
+    gen_edits: list[tuple[int, int, str]] = []
+    for m in lex_rx.finditer(src):
+        k = m.lastgroup
+        if k in ("block_comment", "line_comment"):
+            gen_edits.append((m.start(), m.end(), "\n" if "\n" in m.group(0) else ""))
+    return _apply_edits_to_line_map(src, gen_edits)
+
+
 def _map_blind_lines_to_raw(
     raw_lines: Sequence[str],
     blind_lines: Sequence[str],
@@ -1024,6 +1243,9 @@ def _map_blind_lines_to_raw(
     if not blind_lines:
         return []
     stripped_lns = _stripped_blind_raw_lines(raw_lines, path, full_source=full_source, start_line=start_line)
+    sim_map = _simulate_blind_line_map(raw_lines, path, stripped_lns)
+    if sim_map is not None and len(sim_map) == len(blind_lines):
+        return sim_map
     if len(blind_lines) == len(raw_lines):
         return [
             i + 1 if (bln.strip() and bln.strip() != '""' and (i + 1) not in stripped_lns) else 0
@@ -3583,6 +3805,7 @@ class PrismMCPServer:
                 "deduped_grains": gc["deduped_grains"],
                 "packet": gc["cloud"],
                 "_grain_spans": gc.get("_grain_spans"),
+                "_min_required_tokens": gc.get("_min_required_tokens", 0),
             }
             if blind_mode:
                 out_sgc["blind"] = True
@@ -4919,6 +5142,7 @@ class PrismMCPServer:
                 "deduped_grains": gc["deduped_grains"],
                 "packet": gc["cloud"],
                 "_grain_spans": gc.get("_grain_spans"),
+                "_min_required_tokens": gc.get("_min_required_tokens", 0),
             }
             if blind_mode:
                 out_gc["blind"] = True

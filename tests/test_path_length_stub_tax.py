@@ -1747,3 +1747,107 @@ def test_r9_m9_alt_mode_min_budget_tokens_succeeds_on_first_retry(tmp_path: Path
         "paths": ["prism/skeleton.py"], "task": "estimate_tokens " + ("界" * 50), "mode": "granular", "max_tokens": rg1["min_budget_tokens"],
     })
     assert rg2["ok"] is True and rg2["packet_tokens"] <= rg1["min_budget_tokens"]
+
+
+# ---------------------------------------------------------------------------
+# 14. Round-10 Regressions (#1..#8 Zero-Heuristic Fixes)
+# ---------------------------------------------------------------------------
+
+def test_r10_1_to_5_ast_floordiv_starred_inline_block_comments_and_order_independence():
+    from prism.bio_primitives import audit_stop_brake_survival
+
+    # #1: multi-stmt raw brake matches inside longer compressed line without double-counting
+    r1 = audit_stop_brake_survival("assert ready; assert enabled\n", "assert ready; assert enabled; log()\n", mode="code")
+    assert r1["raw_brakes"] == 1 and r1["survived_brakes"] == 1 and r1["watchdog_alert"] is False
+    r1_nd = audit_stop_brake_survival("assert ready; assert enabled\nassert ready\n", "assert ready; assert enabled; log()\n", mode="code")
+    assert r1_nd["raw_brakes"] == 2 and r1_nd["survived_brakes"] == 1
+    r1_ex = audit_stop_brake_survival("assert ready; assert enabled\nassert valid\n", "assert ready; assert enabled; assert valid\n", mode="code")
+    assert r1_ex["raw_brakes"] == 2 and r1_ex["survived_brakes"] == 2
+
+    # #2: non-Python `//` comments with `;` and inline `/* ... */` comments strip cleanly
+    r2 = audit_stop_brake_survival("assert(ready)\nassert(enabled)\n", "const n = 1; assert(ready) // TODO; assert(enabled)\n", mode="code")
+    assert r2["raw_brakes"] == 2 and r2["survived_brakes"] == 1
+    r2b = audit_stop_brake_survival("assert(ready)\n", "/* note */ assert(ready);\n", mode="code")
+    assert r2b["survived_brakes"] == 1
+    r2c = audit_stop_brake_survival("assert(ready)\nassert(enabled)\n", "assert(ready); /* assert(enabled) */\n", mode="code")
+    assert r2c["raw_brakes"] == 2 and r2c["survived_brakes"] == 1
+
+    # #3: valid Python `//` floor division (Unicode `δ`, spaced calls, `//=`, `return`) preserved via ast.parse
+    for expr in (
+        "n = count // δ; assert ready; assert enabled\n",
+        "n = count // len (items); assert ready; assert enabled\n",
+        "n //= δ; assert ready; assert enabled\n",
+        "return count // δ; assert ready; assert enabled\n",
+    ):
+        r3 = audit_stop_brake_survival("assert ready\nassert enabled\n", expr, mode="code")
+        assert r3["raw_brakes"] == 2 and r3["survived_brakes"] == 2
+
+    # #4: `*` at line start (Python starred unpacking / C pointer deref) is NOT stripped as a comment
+    r4 = audit_stop_brake_survival("assert ready\nassert enabled\n", "*rest, last = items; assert ready; assert enabled\n", mode="code")
+    assert r4["raw_brakes"] == 2 and r4["survived_brakes"] == 2
+
+    # #5: Pass 0 strict 1-to-1 (no dual-indexing) is order-independent across all 4 permutations
+    for raw5 in ("assert x\nassert x;\n", "assert x;\nassert x\n"):
+        for comp5 in ("assert x; # first\nassert x # second\n", "assert x # second\nassert x; # first\n"):
+            r5 = audit_stop_brake_survival(raw5, comp5, mode="code")
+            assert r5["raw_brakes"] == 2 and r5["survived_brakes"] == 2
+
+
+def test_r10_6_to_8_parenthesized_docstrings_empty_blind_ms_and_granular_fixed_point(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # #6: parenthesized and implicitly concatenated multiline docstrings map `assert` to exact line (1/1)
+    (tmp_path / "pdoc.py").write_text(
+        'def needle(x):\n    ("""\n    Example\n    """)\n    assert x\n'
+        + "    x += 1\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    for b in (128, 600):
+        r6 = srv.tool_prism_packet({
+            "paths": ["pdoc.py"], "task": "needle", "sidechain_key_ids": ["pdoc.py::needle"],
+            "budget_tokens": b, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r6["ok"] is True
+        assert r6["stop_brake_gate"]["raw_brakes"] == 1 and r6["stop_brake_gate"]["survived_brakes"] == 1
+
+    (tmp_path / "pdoc_bs.py").write_text(
+        'def needle(x):\n    """\n    assert False\n    """ \\\n    "more"\n    assert False\n'
+        + "    x += 1\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    for b in (128, 600):
+        r6b = srv.tool_prism_packet({
+            "paths": ["pdoc_bs.py"], "task": "needle", "sidechain_key_ids": ["pdoc_bs.py::needle"],
+            "budget_tokens": b, "passthrough_below_tokens": 0, "blind": True,
+        })
+        g6b = r6b["stop_brake_gate"]
+        assert g6b["raw_brakes"] == 2 and g6b["survived_brakes"] == 1
+        assert [d["line"] for d in g6b["dropped_brake_snippets"]] == [3]
+
+    # #7: mid_side blind comment-only empty block skipped in min_budget_tokens -> exact 104, first retry succeeds
+    (tmp_path / "a.py").write_text("# needle\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("def other():\n    return 1\n", encoding="utf-8")
+    r7_1 = srv.tool_prism_skeleton({
+        "paths": ["a.py", "b.py"], "task": "needle", "mode": "mid_side", "blind": True, "max_tokens": 80,
+    })
+    assert r7_1["ok"] is False and r7_1["min_budget_tokens"] == 104
+    r7_2 = srv.tool_prism_skeleton({
+        "paths": ["a.py", "b.py"], "task": "needle", "mode": "mid_side", "blind": True, "max_tokens": r7_1["min_budget_tokens"],
+    })
+    assert r7_2["ok"] is True and r7_2["packet_tokens"] <= r7_1["min_budget_tokens"]
+
+    # #8: granular deep-path fixed-point min_budget_tokens succeeds on retry #1 (ASCII 500/5000 & CJK 1000)
+    for tag, src_body in (
+        ("a500.py", "needle = '" + "x" * 500 + "'\n"),
+        ("a5000.py", "needle = '" + "x" * 5000 + "'\n"),
+        ("cjk1000.py", "needle = '" + "界" * 1000 + "'\n"),
+    ):
+        dp = ("deep/" * 44) + tag
+        (tmp_path / dp).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / dp).write_text(src_body, encoding="utf-8")
+        r8_1 = srv.tool_prism_skeleton({"paths": [dp], "task": "needle", "mode": "granular", "max_tokens": 64})
+        assert r8_1["ok"] is False and r8_1["min_budget_tokens"] > 64
+        r8_2 = srv.tool_prism_skeleton({
+            "paths": [dp], "task": "needle", "mode": "granular", "max_tokens": r8_1["min_budget_tokens"],
+        })
+        assert r8_2["ok"] is True and r8_2["packet_tokens"] <= r8_1["min_budget_tokens"]

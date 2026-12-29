@@ -345,6 +345,61 @@ def granular_cloud(
             clipped_first = True
             cloud, cloud_tok, files_hit, grain_spans = _render_cloud(selected, omitted)
 
+    min_req_gc = 0
+    if _include_spans and (cloud_tok > budget_tokens or (selected and not any(sp["body_idxs"] for sp in grain_spans))):
+        if unique_grains:
+            g0_raw = unique_grains[0]
+            hdr_tok_gc = estimate_tokens(header)
+            omit_one = max(0, len(unique_grains) - 1)
+
+            def _first_grain_req(cand_b: int) -> int:
+                av_b = max(32, cand_b - hdr_tok_gc - 52)
+                g_sim = dict(g0_raw)
+                if g_sim["tokens"] > av_b:
+                    mc_b = max(64, (av_b - 16) * 4)
+                    if len(g_sim["body"]) > mc_b:
+                        g_sim["body"] = g_sim["body"][:mc_b].rstrip() + "\n... [clipped to budget]"
+                c_sim, c_tok_sim, _, sp_sim = _render_cloud([g_sim], omit_one)
+                if c_tok_sim > cand_b:
+                    over_c = max(32, (c_tok_sim - cand_b + 16) * 4)
+                    if len(g_sim["body"]) > over_c + 32:
+                        g_sim["body"] = g_sim["body"][: len(g_sim["body"]) - over_c].rstrip() + "\n... [clipped to budget]"
+                        c_sim, c_tok_sim, _, sp_sim = _render_cloud([g_sim], omit_one)
+                if not (sp_sim and sp_sim[0]["body_idxs"]):
+                    return max(cand_b + 1, c_tok_sim)
+                if c_tok_sim <= cand_b:
+                    return cand_b
+                sim_lns = split_source_lines(c_sim)
+                g_end = sp_sim[0]["body_idxs"][0] + 1
+                if g_end <= len(sim_lns):
+                    return min(c_tok_sim, estimate_tokens("\n".join(sim_lns[:g_end]) + "\n... [clipped to budget]\n"))
+                return c_tok_sim
+
+            req_b = max(budget_tokens + 1, _first_grain_req(budget_tokens))
+            converged = False
+            for _ in range(10):
+                nxt_b = _first_grain_req(req_b)
+                if nxt_b <= req_b:
+                    converged = True
+                    break
+                req_b = nxt_b
+            if not converged:
+                _, hi_tok, _, _ = _render_cloud([g0_raw], omit_one)
+                lo_b = req_b
+                hi_b = max(req_b, hi_tok)
+                for _ in range(14):
+                    if lo_b >= hi_b:
+                        break
+                    mid_b = (lo_b + hi_b) // 2
+                    if _first_grain_req(mid_b) <= mid_b:
+                        hi_b = mid_b
+                    else:
+                        lo_b = mid_b + 1
+                req_b = hi_b
+            min_req_gc = req_b
+        else:
+            min_req_gc = cloud_tok
+
     ratio = round(raw_total_tokens / max(1, cloud_tok), 2) if raw_total_tokens else 1.0
     saved = round(100.0 * (1.0 - cloud_tok / max(1, raw_total_tokens)), 1) if raw_total_tokens else 0.0
     res_gc: dict[str, Any] = {
@@ -365,6 +420,8 @@ def granular_cloud(
         res_gc["blind_file_map"] = blind_file_map
     if _include_spans:
         res_gc["_grain_spans"] = grain_spans
+        if min_req_gc > 0:
+            res_gc["_min_required_tokens"] = min_req_gc
     return res_gc
 
 
