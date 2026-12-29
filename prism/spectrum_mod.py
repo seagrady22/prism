@@ -225,13 +225,20 @@ _LENS_LABEL_WORDS: frozenset[str] = frozenset({
     "modulated", "modulation", "channel", "voice", "spectrum",
 })
 _POLARITY_NEGATOR_RE = re.compile(
-    r"\b(not|never|no|none|neither|nor|cannot|can't|won't|don't|doesn't|didn't|"
+    r"\b(not|never|no(?!\.\s*\d|\s*#\s*\d|\s+\d)|none|neither|nor|cannot|can't|won't|don't|doesn't|didn't|"
     r"shouldn't|mustn't|wouldn't|without|unless|avoid(?:s|ed|ing)?|"
     r"forbid(?:s|den|ding)?|forbade|prohibit(?:s|ed|ing)?|refus(?:e|es|ed|ing)|"
     r"stop(?:s|ped|ping)?|halt(?:s|ed|ing)?|block(?:s|ed|ing)?|"
     r"den(?:y|ies|ied|ying)|reject(?:s|ed|ing)?)\b",
     re.IGNORECASE,
 )
+_LABEL_ORDINAL_RE = re.compile(
+    r"\b(?:no(?:\.\s*|\s*#\s*|\s+)\d+(?:st|nd|rd|th)?|\d+(?:st|nd|rd|th))\b",
+    re.IGNORECASE,
+)
+_AC_EDGE_WS_RE = re.compile(r"^[^\S\u2028\u2029]+|[^\S\u2028\u2029]+$")
+_AC_LEAD_WS_RE = re.compile(r"^[^\S\u2028\u2029]+")
+_AC_TRAIL_WS_RE = re.compile(r"[^\S\u2028\u2029]+$")
 
 # Technical 2-char identifiers preserved alongside >=3-char terms & Unicode/CJK words
 _TECH_SHORT_TERMS: frozenset[str] = frozenset({
@@ -588,19 +595,31 @@ def _build_unique_display_labels(names: Sequence[str], max_bytes: int = 32) -> d
     return resolved
 
 
+def _strip_ac_ws(text: str) -> str:
+    """Strip horizontal/Unicode whitespace (incl. ``\\u00a0``) identically to ``prism.ac.syntax``, preserving ``\\u2028``/``\\u2029``."""
+    return _AC_EDGE_WS_RE.sub("", text)
+
+
+def _lstrip_ac_ws(text: str) -> str:
+    return _AC_LEAD_WS_RE.sub("", text)
+
+
+def _rstrip_ac_ws(text: str) -> str:
+    return _AC_TRAIL_WS_RE.sub("", text)
+
+
 def _first_non_comment_line(text: str) -> str:
     for ln in split_source_lines(text):
-        st = ln.strip(" \t")
+        st = _strip_ac_ws(ln)
         if st and not st.startswith("#"):
             return st
     return ""
 
 
-def _extract_domain_equation_units(
-    dname: str,
+def _extract_domain_law_blocks(
     lines: Sequence[str],
-) -> list[tuple[str, list[str], list[str], str]]:
-    """Extract complete atomic ``(law_name, givens, wheres, expect_line)`` units regardless of clause order."""
+) -> list[tuple[str, list[str], list[str], list[str]]]:
+    """Collect complete ``(law_name, givens, wheres, expects)`` blocks without duplicating shared guards across expects."""
     blocks: list[tuple[str, list[str], list[str], list[str]]] = []
     cur_law = ""
     cur_givens: list[str] = []
@@ -608,7 +627,7 @@ def _extract_domain_equation_units(
     cur_expects: list[str] = []
     in_law = False
     for raw in lines:
-        st = raw.strip(" \t")
+        st = _strip_ac_ws(raw)
         if st.startswith("law "):
             if in_law:
                 blocks.append((cur_law, cur_givens, cur_wheres, cur_expects))
@@ -620,18 +639,51 @@ def _extract_domain_equation_units(
             in_law = True
         elif in_law:
             if st.startswith("given "):
-                cur_givens.append(st[6:].strip(" \t"))
+                cur_givens.append(_strip_ac_ws(st[6:]))
             elif st.startswith("where "):
-                cur_wheres.append(st[6:].strip(" \t"))
+                cur_wheres.append(_strip_ac_ws(st[6:]))
             elif st.startswith("expect "):
                 cur_expects.append(st)
     if in_law:
         blocks.append((cur_law, cur_givens, cur_wheres, cur_expects))
+    return blocks
+
+
+def _extract_domain_equation_units(
+    dname: str,
+    lines: Sequence[str],
+) -> list[tuple[str, list[str], list[str], str]]:
+    """Extract complete atomic ``(law_name, givens, wheres, expect_line)`` units regardless of clause order."""
     units: list[tuple[str, list[str], list[str], str]] = []
-    for lname, givens, wheres, expects in blocks:
+    for lname, givens, wheres, expects in _extract_domain_law_blocks(lines):
         for exp in expects:
             units.append((lname, givens, wheres, exp))
     return units
+
+
+def _guard_text_stats(givens: Sequence[str], wheres: Sequence[str]) -> tuple[int, int, int, int]:
+    """Compute ``(guard_bytes, short_bytes, n_long, overhead_bytes)`` in O(len(clauses)) with ZERO string joins."""
+    if not givens and not wheres:
+        return (0, 0, 0, 0)
+    g_lens = [_utf8_bytes(g) for g in givens]
+    w_lens = [_utf8_bytes(w) for w in wheres]
+    item_sum = sum(g_lens) + sum(w_lens)
+    overhead = 0
+    n_parts = 0
+    if g_lens:
+        overhead += 6 + 2 * (len(g_lens) - 1)  # "given " + ", "
+        n_parts += 1
+    if w_lens:
+        if len(w_lens) == 1:
+            overhead += 6  # "where "
+        else:
+            overhead += 6 + 2 * len(w_lens) + 5 * (len(w_lens) - 1)  # "where " + "()" + " and "
+        n_parts += 1
+    if n_parts == 2:
+        overhead += 3  # " | "
+    short_b = sum(n for n in g_lens if n <= 48) + sum(n for n in w_lens if n <= 48)
+    n_long = sum(1 for n in g_lens if n > 48) + sum(1 for n in w_lens if n > 48)
+    return (item_sum + overhead, short_b, n_long, overhead)
 
 
 def _assemble_guard_text(givens: Sequence[str], wheres: Sequence[str]) -> str:
@@ -646,47 +698,56 @@ def _assemble_guard_text(givens: Sequence[str], wheres: Sequence[str]) -> str:
     return " | ".join(guard_parts)
 
 
-def _clip_guard_clauses(givens: Sequence[str], wheres: Sequence[str], max_bytes: int) -> str | None:
-    """Clip ONLY the longest guard clause(s) via water-filling so short clauses (`where not a or b`, `given role = "r0"`) stay intact."""
-    full_guard = _assemble_guard_text(givens, wheres)
-    if _utf8_bytes(full_guard) <= max_bytes:
-        return full_guard
-    if max_bytes < 16:
+def _clip_guard_clauses(
+    givens: Sequence[str],
+    wheres: Sequence[str],
+    max_bytes: int,
+    *,
+    guard_stats: tuple[int, int, int, int] | None = None,
+) -> str | None:
+    """Clip ONLY oversized guard clauses (>48 B) while preserving ALL short policy clauses (`<= 48` B) 100% verbatim.
+
+    Returns ``None`` (never mangling or dropping a short distinguishing clause!) if the short clauses plus
+    at least 16 bytes per oversized clause cannot fit inside *max_bytes*.
+    """
+    guard_b, short_b, n_long, overhead = (
+        guard_stats if guard_stats is not None else _guard_text_stats(givens, wheres)
+    )
+    if guard_b == 0:
+        return ""
+    if guard_b <= max_bytes:
+        return _assemble_guard_text(givens, wheres)
+    if max_bytes < 16 or n_long == 0:
+        return None
+    payload_budget = max_bytes - overhead
+    if payload_budget < short_b + n_long * 16:
         return None
 
     g_list = list(givens)
     w_list = list(wheres)
     items = [*g_list, *w_list]
     item_lens = [_utf8_bytes(x) for x in items]
-    overhead = _utf8_bytes(full_guard) - sum(item_lens)
-    payload_budget = max_bytes - overhead
-
-    if items and payload_budget >= len(items) * 12:
-        m = len(items)
-        order = sorted(range(m), key=lambda i: item_lens[i])
-        caps = list(item_lens)
-        rem_b = payload_budget
-        for pos, idx in enumerate(order):
-            left = m - pos
-            share = rem_b // left
-            if item_lens[idx] <= share:
-                caps[idx] = item_lens[idx]
-                rem_b -= item_lens[idx]
-            else:
-                base, extra = divmod(rem_b, left)
-                for j, ridx in enumerate(order[pos:]):
-                    caps[ridx] = base + (1 if j < extra else 0)
-                break
-        clipped = [
-            items[i] if item_lens[i] <= caps[i] else _clip_utf8_middle(items[i], caps[i], sep="...")
-            for i in range(m)
-        ]
-        n_g = len(g_list)
-        cand = _assemble_guard_text(clipped[:n_g], clipped[n_g:])
-        if _utf8_bytes(cand) <= max_bytes:
-            return cand
-
-    return _clip_utf8_middle(full_guard, max_bytes, sep="...")
+    long_idxs = sorted((i for i, n in enumerate(item_lens) if n > 48), key=lambda i: item_lens[i])
+    caps = list(item_lens)
+    rem_b = payload_budget - short_b
+    for pos, idx in enumerate(long_idxs):
+        left = len(long_idxs) - pos
+        share = rem_b // left
+        if item_lens[idx] <= share:
+            caps[idx] = item_lens[idx]
+            rem_b -= item_lens[idx]
+        else:
+            base, extra = divmod(rem_b, left)
+            for j, ridx in enumerate(long_idxs[pos:]):
+                caps[ridx] = base + (1 if j < extra else 0)
+            break
+    clipped = [
+        items[i] if item_lens[i] <= caps[i] else _clip_utf8_middle(items[i], caps[i], sep="...")
+        for i in range(len(items))
+    ]
+    n_g = len(g_list)
+    cand = _assemble_guard_text(clipped[:n_g], clipped[n_g:])
+    return cand if _utf8_bytes(cand) <= max_bytes else None
 
 
 def _format_atomic_equation(
@@ -698,29 +759,31 @@ def _format_atomic_equation(
     exp_line: str,
     *,
     max_bytes: int | None = None,
+    guard_stats: tuple[int, int, int, int] | None = None,
 ) -> str | None:
-    """Format one atomic ``(given, where) => expect`` line strictly within *max_bytes* UTF-8 bytes; NEVER clip ``expect``."""
+    """Format one atomic ``(given, where) => expect`` line strictly within *max_bytes* UTF-8 bytes; NEVER clip ``expect`` or short clauses."""
     pfx = f"{dlabel}.{llabel}" if (multi_law and llabel) else dlabel
-    guard_str = _assemble_guard_text(givens, wheres)
+    stats = guard_stats if guard_stats is not None else _guard_text_stats(givens, wheres)
+    guard_b = stats[0]
+    pfx_b = _utf8_bytes(pfx)
+    exp_b = _utf8_bytes(exp_line)
 
-    if guard_str:
-        full = f"{pfx}: {guard_str} => {exp_line}"
-        if max_bytes is None or _utf8_bytes(full) <= max_bytes:
-            return full
-        # Clip ONLY oversized guard clause(s) so short clauses and the COMPLETE `expect ...` tail stay intact!
-        fixed_b = _utf8_bytes(pfx) + 6 + _utf8_bytes(exp_line)  # ": " + " => "
-        avail_guard = max_bytes - fixed_b
+    if guard_b > 0:
+        full_b = pfx_b + 6 + guard_b + exp_b  # ": " + " => "
+        if max_bytes is None or full_b <= max_bytes:
+            return f"{pfx}: {_assemble_guard_text(givens, wheres)} => {exp_line}"
+        avail_guard = max_bytes - (pfx_b + 6 + exp_b)
         if avail_guard >= 16:
-            clipped_guard = _clip_guard_clauses(givens, wheres, avail_guard)
+            clipped_guard = _clip_guard_clauses(givens, wheres, avail_guard, guard_stats=stats)
             if clipped_guard is not None:
                 cand = f"{pfx}: {clipped_guard} => {exp_line}"
                 if _utf8_bytes(cand) <= max_bytes:
                     return cand
         return None
 
-    full = f"{pfx}: {exp_line}"
-    if max_bytes is None or _utf8_bytes(full) <= max_bytes:
-        return full
+    full_b = pfx_b + 2 + exp_b
+    if max_bytes is None or full_b <= max_bytes:
+        return f"{pfx}: {exp_line}"
     return None
 
 
@@ -728,20 +791,23 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
     """Emit comment-free `.ac` equations fairly across all domains strictly within *byte_budget* UTF-8 bytes.
 
     Guarantees:
-      1. Line splitting uses ``split_source_lines`` (preserving U+2028/U+2029 inside string literals).
+      1. Line splitting uses ``split_source_lines`` + Unicode-safe ``_strip_ac_ws`` (matching ``prism.ac.syntax``
+         for ``\\u00a0`` indentation while preserving ``\\u2028``/``\\u2029`` inside string literals and comments).
       2. Guarded `expect` clauses stay atomically paired with all `given`/`where` clauses (any order, parenthesized).
       3. Distinct domains (and laws) get collision-free display labels.
-      4. If ALL unclipped atomic equations fit inside *byte_budget*, NONE are clipped or dropped for a pessimistic footer.
-      5. When clipping IS needed, only oversized guard clauses clip (short clauses + complete `expect` stay intact).
+      4. O(1)-budget preflight computes exact guard byte costs ONCE per law block (zero quadratic string duplication)
+         and short-circuits immediately when total bytes exceed *byte_budget*.
+      5. When clipping IS needed, only oversized guard clauses (`> 48` B) clip; short policy clauses (`<= 48` B) and
+         complete `expect` clauses are NEVER truncated (unfit equations are omitted honestly).
       6. Total rendered UTF-8 bytes (including `  ` indent + newlines + footer) stays `<= byte_budget`,
          and omission footers count EVERY domain missing `>= 1` equation.
     """
     per_dom_lines: list[tuple[str, list[str]]] = []
     for dname, dsrc in dom_map.items():
         code_lines = [
-            ln.rstrip(" \t")
+            _rstrip_ac_ws(ln)
             for ln in split_source_lines(dsrc)
-            if ln.strip(" \t") and not ln.lstrip(" \t").startswith("#")
+            if _strip_ac_ws(ln) and not _lstrip_ac_ws(ln).startswith("#")
         ]
         per_dom_lines.append((dname, code_lines))
     if not per_dom_lines or byte_budget <= 0:
@@ -750,51 +816,90 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
     def _line_cost(ln: str) -> int:
         return _utf8_bytes(ln) + 3  # "\n  " + line
 
-    # Step A: Exact verbatim contract if it fits inside byte_budget.
-    if sum(_line_cost(ln) for _, lines in per_dom_lines for ln in lines) <= byte_budget:
+    # Step A: Exact verbatim contract if it fits inside byte_budget (short-circuits immediately).
+    verbatim_b = 0
+    verbatim_fits = True
+    for _, lines in per_dom_lines:
+        for ln in lines:
+            verbatim_b += _line_cost(ln)
+            if verbatim_b > byte_budget:
+                verbatim_fits = False
+                break
+        if not verbatim_fits:
+            break
+    if verbatim_fits:
         out: list[str] = []
         for _, lines in per_dom_lines:
             out.extend(lines)
         return out
 
-    # Extract complete atomic (given, where, expect) units with collision-free display labels.
+    # Extract law blocks ONCE per domain (shared guards computed ONCE per law — zero quadratic duplication!).
     dom_order = [d for d, _ in per_dom_lines]
     dom_labels = _build_unique_display_labels(dom_order, max_bytes=32)
-    per_dom_units: list[
-        tuple[str, str, bool, dict[str, str], list[tuple[str, list[str], list[str], str]]]
+    # Each domain entry holds flat references to law-level guard metadata + expect lines.
+    # Tuple per equation reference: (dname, dlabel, multi_law, llabel, pfx_b, givens, wheres, guard_stats, exp_line, exp_b)
+    per_dom_eqs: list[
+        list[tuple[str, str, bool, str, int, list[str], list[str], tuple[int, int, int, int], str, int]]
     ] = []
     total_per_dom: dict[str, int] = {}
     total_eqs = 0
     total_lines = 0
+
     for dname, lines in per_dom_lines:
-        units = _extract_domain_equation_units(dname, lines)
-        law_names = list(dict.fromkeys(u[0] for u in units if u[0]))
+        dlabel = dom_labels[dname]
+        dlabel_b = _utf8_bytes(dlabel)
+        blocks = _extract_domain_law_blocks(lines)
+        law_names = list(dict.fromkeys(b[0] for b in blocks if b[0] and b[3]))
         multi_law = len(law_names) > 1
         law_labels = _build_unique_display_labels(law_names, max_bytes=28) if multi_law else {}
-        per_dom_units.append((dname, dom_labels[dname], multi_law, law_labels, units))
-        total_per_dom[dname] = len(units)
-        total_eqs += len(units)
+        dom_refs: list[
+            tuple[str, str, bool, str, int, list[str], list[str], tuple[int, int, int, int], str, int]
+        ] = []
+        for lname, givens, wheres, expects in blocks:
+            if not expects:
+                continue
+            llabel = law_labels.get(lname, lname) if multi_law else ""
+            pfx_b = dlabel_b + ((1 + _utf8_bytes(llabel)) if (multi_law and llabel) else 0)
+            g_stats = _guard_text_stats(givens, wheres)
+            for exp_line in expects:
+                dom_refs.append(
+                    (dname, dlabel, multi_law, llabel, pfx_b, givens, wheres, g_stats, exp_line, _utf8_bytes(exp_line))
+                )
+        per_dom_eqs.append(dom_refs)
+        total_per_dom[dname] = len(dom_refs)
+        total_eqs += len(dom_refs)
         total_lines += len(lines)
 
-    # Build round-robin schedule of all equation units.
-    rr_items: list[tuple[str, str, bool, str, list[str], list[str], str]] = []
-    max_rounds = max((len(units) for _, _, _, _, units in per_dom_units), default=0)
-    for rnd in range(max_rounds):
-        for dname, dlabel, multi_law, law_labels, units in per_dom_units:
-            if rnd >= len(units):
-                continue
-            lname, givens, wheres, exp_line = units[rnd]
-            llabel = law_labels.get(lname, lname) if multi_law else ""
-            rr_items.append((dname, dlabel, multi_law, llabel, givens, wheres, exp_line))
+    # Step B: Zero-allocation preflight — check exact unclipped byte total and short-circuit immediately if > byte_budget!
+    all_unclipped_bytes = 0
+    all_unclipped_fit = True
+    for dom_refs in per_dom_eqs:
+        for _, _, _, _, pfx_b, _, _, g_stats, _, exp_b in dom_refs:
+            guard_b = g_stats[0]
+            eq_b = (pfx_b + 6 + guard_b + exp_b + 3) if guard_b > 0 else (pfx_b + 2 + exp_b + 3)
+            all_unclipped_bytes += eq_b
+            if all_unclipped_bytes > byte_budget:
+                all_unclipped_fit = False
+                break
+        if not all_unclipped_fit:
+            break
 
-    # Step B: Check if ALL unclipped atomic equations fit inside byte_budget (no clipping, no pessimistic omission reserve!).
-    unclipped: list[str] = []
-    for _, dlabel, multi_law, llabel, givens, wheres, exp_line in rr_items:
-        formatted = _format_atomic_equation(dlabel, multi_law, llabel, givens, wheres, exp_line, max_bytes=None)
-        if formatted is not None:
-            unclipped.append(formatted)
-    all_unclipped_bytes = sum(_line_cost(ln) for ln in unclipped)
-    if len(unclipped) == total_eqs and all_unclipped_bytes <= byte_budget:
+    max_rounds = max((len(dom_refs) for dom_refs in per_dom_eqs), default=0)
+
+    def _iter_round_robin():
+        for rnd in range(max_rounds):
+            for dom_refs in per_dom_eqs:
+                if rnd < len(dom_refs):
+                    yield dom_refs[rnd]
+
+    if all_unclipped_fit:
+        unclipped: list[str] = []
+        for _, dlabel, multi_law, llabel, _, givens, wheres, g_stats, exp_line, _ in _iter_round_robin():
+            formatted = _format_atomic_equation(
+                dlabel, multi_law, llabel, givens, wheres, exp_line, max_bytes=None, guard_stats=g_stats
+            )
+            if formatted is not None:
+                unclipped.append(formatted)
         omitted_aux = max(0, total_lines - total_eqs)
         all_footer = (
             f"# ... ({omitted_aux} input/declaration line(s) omitted; all {total_eqs} equation(s) shown)"
@@ -805,7 +910,7 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
             return [*unclipped, all_footer]
         return unclipped
 
-    # Step C: Budget genuinely exceeded — fair round-robin with clause-preserving guard clipping & exact omission footer.
+    # Step C: Budget genuinely exceeded — lazy round-robin with clause-preserving guard clipping & exact omission footer.
     n_dom = len(per_dom_lines)
     worst_footer = f"# ... ({total_eqs} equation(s) across {n_dom} domain(s) omitted; budget={byte_budget} bytes)"
     omission_reserve = _line_cost(worst_footer)
@@ -816,17 +921,29 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
     used = 0
     emitted_eqs = 0
     emitted_per_dom: dict[str, int] = {d: 0 for d in dom_order}
-    skipped: list[tuple[str, str, bool, str, list[str], list[str], str]] = []
+    skipped: list[
+        tuple[str, str, bool, str, int, list[str], list[str], tuple[int, int, int, int], str, int]
+    ] = []
+    skipped_overflow = False
 
-    for item in rr_items:
-        dname, dlabel, multi_law, llabel, givens, wheres, exp_line = item
+    for item in _iter_round_robin():
+        dname, dlabel, multi_law, llabel, pfx_b, givens, wheres, g_stats, exp_line, exp_b = item
         rem_budget = eq_cap - used - 3
-        if rem_budget <= 0:
-            skipped.append(item)
+        guard_b, short_b, n_long, overhead = g_stats
+        min_needed = (
+            (pfx_b + 6 + exp_b + (guard_b if n_long == 0 else min(guard_b, overhead + short_b + n_long * 16)))
+            if guard_b > 0
+            else (pfx_b + 2 + exp_b)
+        )
+        if rem_budget < min_needed:
+            if len(skipped) < 32:
+                skipped.append(item)
+            else:
+                skipped_overflow = True
             continue
         slot_cap = (
-            min(rem_budget, max(per_unit_guard_cap, _utf8_bytes(exp_line) + 80))
-            if (givens or wheres) and total_eqs > 1
+            min(rem_budget, max(per_unit_guard_cap, exp_b + 160))
+            if guard_b > 0 and total_eqs > 1
             else rem_budget
         )
         entry = _format_atomic_equation(
@@ -837,6 +954,7 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
             wheres,
             exp_line,
             max_bytes=slot_cap,
+            guard_stats=g_stats,
         )
         if entry is None and slot_cap < rem_budget:
             entry = _format_atomic_equation(
@@ -847,22 +965,26 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
                 wheres,
                 exp_line,
                 max_bytes=rem_budget,
+                guard_stats=g_stats,
             )
         if entry is None:
-            skipped.append(item)
+            if len(skipped) < 32:
+                skipped.append(item)
+            else:
+                skipped_overflow = True
             continue
         out.append(entry)
         used += _line_cost(entry)
         emitted_eqs += 1
         emitted_per_dom[dname] += 1
 
-    # Reclaim omission_reserve if ALL skipped items fit cleanly inside full byte_budget (zero omissions!).
-    if skipped and eq_cap < byte_budget:
+    # Reclaim omission_reserve ONLY if ALL skipped items fit cleanly inside full byte_budget (zero omissions!).
+    if skipped and not skipped_overflow and eq_cap < byte_budget and len(skipped) * 10 <= byte_budget - used:
         trial_entries: list[tuple[str, str]] = []
         trial_used = used
-        for dname, dlabel, multi_law, llabel, givens, wheres, exp_line in skipped:
+        for dname, dlabel, multi_law, llabel, pfx_b, givens, wheres, g_stats, exp_line, exp_b in skipped:
             rem_full = byte_budget - trial_used - 3
-            if rem_full <= 0:
+            if rem_full < pfx_b + 2 + exp_b:
                 trial_entries = []
                 break
             entry = _format_atomic_equation(
@@ -873,6 +995,7 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
                 wheres,
                 exp_line,
                 max_bytes=rem_full,
+                guard_stats=g_stats,
             )
             if entry is None:
                 trial_entries = []
@@ -990,7 +1113,7 @@ def extract_ac_skeleton(
     else:
         raw_text = str(ac_source or "")
 
-    raw_text = raw_text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip(" \t\n\r")
+    raw_text = _strip_ac_ws(raw_text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n"))
     basis_lower = str(basis_answer or "").lower()
     basis_sents = _extract_sentences(basis_answer) if basis_answer else []
     basis_claim = basis_sents[0] if basis_sents else ""
@@ -1141,11 +1264,12 @@ def extract_ac_skeleton(
         source_disp = _clip_utf8_prefix(source_label, 24)
         header_line = _clip_utf8_prefix(f"AC Domain: {header_dom} ({source_disp}) | {header_bits}", 120)
 
-        raw_code_bytes = sum(
-            _utf8_bytes(ln.rstrip(" \t")) + 1
+        code_lines_raw = [
+            _rstrip_ac_ws(ln)
             for ln in split_source_lines(raw_text)
-            if ln.strip(" \t") and not ln.lstrip(" \t").startswith("#")
-        )
+            if _strip_ac_ws(ln) and not _lstrip_ac_ws(ln).startswith("#")
+        ]
+        raw_code_bytes = sum(_utf8_bytes(ln) for ln in code_lines_raw) + max(0, len(code_lines_raw) - 1)
         # Strict <= 900-token (<= 3,600 UTF-8 byte) hard cap for BOTH single- and multi-domain contracts.
         total_cap = _AC_SUMMARY_BYTE_BUDGET
         if len(domain_names) > 1 and raw_code_bytes > 1_200:
@@ -1459,8 +1583,8 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
 
 
 def _residual_substantive_tokens(text: str) -> set[str]:
-    """Strip passive lens cues and lens color/discipline labels (incl. hyphenated `Blue-Science`) and return remaining tokens."""
-    rem = str(text or "")
+    """Strip passive lens cues, lens color/discipline labels (incl. hyphenated `Blue-Science`), and numbering (`No. 1`)."""
+    rem = _LABEL_ORDINAL_RE.sub(" ", str(text or ""))
     for pat in _PASSIVE_LENS_PATTERNS.values():
         rem = pat.sub(" ", rem)
     rem_split = re.sub(r"[-_/]+", " ", rem)

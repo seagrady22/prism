@@ -878,5 +878,115 @@ def test_slice6_r5_c1_to_c9_regressions(tmp_path: Path) -> None:
     assert "across 53 domain(s) omitted" in split_source_lines(s8)[-1]
 
 
+def test_slice6_r6_m1_to_m4_regressions() -> None:
+    import tracemalloc
+    from prism.skeleton_types import estimate_tokens
+    from prism.spectrum_mod import _fair_budget_ac_equations, _is_basis_copy
+
+    # [M1] Numbering `No. 1` / `No. 2` / `No #3` is NOT grammatical negation and MUST still be caught as basis copy
+    basis_long = "Require explicit owner consent."
+    no_mods = {
+        "science": "Blue Science No. 1: Measure, verify, test: " + basis_long,
+        "craft": "Amber Craft No. 2: Ship, simplify, fix: " + basis_long,
+        "art": "Magenta Art No. 3: Reframe, unify, zoom out: " + basis_long,
+    }
+    for v in no_mods.values():
+        assert _is_basis_copy(basis_long, v) is True, v
+    aud_no = audit_modulated_spectrum(
+        "Who approves?",
+        basis_long,
+        stamp_text("Fail closed: enforce mandatory owner authority."),
+        extract_implicit_skeleton("Who approves?", basis_answer=basis_long),
+        no_mods,
+    )
+    assert set(aud_no["alignment"]["basis_copy_flags"]) == {"science", "craft", "art"}
+    assert aud_no["alignment"]["verified_full_spectrum"] is False
+
+    for short_v in (
+        "Blue Science No. 1: Measure, verify, test: Drive.",
+        "Amber Craft No. 2nd: Ship, simplify, fix: Drive.",
+        "Magenta Art No #3: Reframe, unify, zoom out: Drive.",
+    ):
+        assert _is_basis_copy("Drive.", short_v) is True, short_v
+    assert _is_basis_copy("Drive.", "Violet Law: No: Drive.") is False
+    assert _is_basis_copy("Drive.", "Violet Law: No one should drive.") is False
+
+    # [M2] Guard clipping NEVER erases short distinguishing policy clauses (omits honestly if they cannot fit)
+    def _m2_contract(flip: bool) -> str:
+        g1, g2 = ("not a or b", "a or not b") if not flip else ("a or not b", "not a or b")
+        return (
+            'domain d_one\n  law l1\n    given role = "r0"\n    for a in [false, true]\n    for b in [false, true]\n'
+            f'    where {g1}\n    where role != "{"v" * 250}"\n    expect msg = "{"x" * 900}"\n'
+            'domain d_two\n  law l2\n    given role = "r1"\n    for a in [false, true]\n    for b in [false, true]\n'
+            f'    where {g2}\n    where role != "{"w" * 250}"\n    expect msg = "{"y" * 900}"\n'
+            'domain d_three\n  law l3\n    given role = "r2"\n    for a in [false, true]\n    for b in [false, true]\n'
+            f'    where {g1}\n    where role != "{"z" * 250}"\n    expect msg = "{"q" * 900}"\n'
+        )
+
+    s2a = extract_ac_skeleton(_m2_contract(False), allow_file_read=False)["summary_text"]
+    s2b = extract_ac_skeleton(_m2_contract(True), allow_file_read=False)["summary_text"]
+    assert estimate_tokens(s2a) <= 900 and s2a != s2b
+    assert 'given role = "r0"' in s2a and "(not a or b)" in s2a
+    assert 'given role = "r0"' in s2b and "(a or not b)" in s2b
+
+    tiny_out = _fair_budget_ac_equations(
+        {
+            "d": (
+                'domain d\n  law l\n    given role = "r0"\n    for a in [false, true]\n    for b in [false, true]\n'
+                '    where not a or b\n    where role != "vvvv"\n    expect ok = a and b\n'
+            )
+        },
+        50,
+    )
+    assert not any("expect ok" in ln and "not a or b" not in ln for ln in tiny_out)
+
+    # [M3] Unicode horizontal whitespace (`\u00a0`) indentation preserves all `where` guards & strips comments
+    def _nbsp_contract(op: str) -> str:
+        return "\n".join(
+            f"domain nbsp_dom_{i:02d}\n"
+            f"\u00a0\u00a0# NBSP-indented comment\n"
+            f"\u00a0\u00a0law check_{i:02d}\n"
+            f"\u00a0\u00a0\u00a0\u00a0for a in [false, true]\n"
+            f"\u00a0\u00a0\u00a0\u00a0for b in [false, true]\n"
+            f'\u00a0\u00a0\u00a0\u00a0for pad in ["lane_alpha_01", "lane_beta_02", "lane_gamma_03", "lane_delta_04", "lane_eps_05"]\n'
+            f"\u00a0\u00a0\u00a0\u00a0where a {op} b\n"
+            f"\u00a0\u00a0\u00a0\u00a0expect ok_{i:02d} = a == b\n"
+            for i in range(8)
+        )
+
+    s3_and = extract_ac_skeleton(_nbsp_contract("and"), allow_file_read=False)["summary_text"]
+    s3_or = extract_ac_skeleton(_nbsp_contract("or"), allow_file_read=False)["summary_text"]
+    assert "for pad in" not in s3_and and s3_and != s3_or
+    assert s3_and.count("where a and b => expect ok_") == 8
+    assert s3_or.count("where a or b => expect ok_") == 8
+    assert "NBSP-indented comment" not in s3_and
+
+    # [M4] No quadratic memory amplification on 48 guards x 768 expects (~60 KB) + exact N-1 newline byte cap
+    mega_src = (
+        'domain mega\n  law l\n    for x in ["a", "b"]\n'
+        + "\n".join(f'    where x != "{"g" * 800}_{i:02d}"' for i in range(48))
+        + "\n"
+        + "\n".join(f'    expect e_{i:03d} = x == "a"' for i in range(768))
+    )
+    tracemalloc.start()
+    try:
+        eqs_m4 = _fair_budget_ac_equations({"mega": mega_src}, 3480)
+        _, peak_b = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak_b < 2 * 1024 * 1024, f"quadratic memory regression: {peak_b} bytes"
+    assert sum(len(ln.encode("utf-8")) + 3 for ln in eqs_m4) <= 3480
+
+    # Exact N-1 newline accounting: summary bytes NEVER exceed raw bytes even with no trailing newline
+    tight_multi = "\n".join(
+        f'domain t_{i:02d}\nlaw l\n  for a in [false, true]\n  for b in [false, true]\n  expect res_{i:02d} = a and b'
+        for i in range(15)
+    )
+    assert not tight_multi.endswith("\n")
+    st_tight = extract_ac_skeleton(tight_multi, allow_file_read=False)["summary_text"]
+    assert len(st_tight.encode("utf-8")) <= len(tight_multi.encode("utf-8"))
+
+
+
 
 
