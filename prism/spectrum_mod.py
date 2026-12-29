@@ -40,6 +40,12 @@ from typing import Any, Mapping, Sequence
 
 from prism.bands import _POLES_12, _stdlib_assess_spectrum
 from prism.helix_spl import compute_spectral_spread
+from prism.membrane import (
+    SCOPE_CHOICES,
+    extract_membrane,
+    extract_membrane_from_repo,
+    recommend_scope,
+)
 from prism.psycho import compute_fisher_rao_distance
 
 __all__ = [
@@ -561,22 +567,63 @@ def extract_implicit_skeleton(
 # ---------------------------------------------------------------------------
 
 
+def _normalize_boundary_probes(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    if isinstance(raw, str) and raw.strip():
+        out: list[str] = []
+        for ln in raw.splitlines():
+            cleaned = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", ln).strip()
+            if cleaned:
+                out.append(cleaned)
+        return out
+    return []
+
+
 def build_modulation_prompt(
     question: str,
     basis_answer: str,
     basis_fp: SpectralStamp,
     ac_skeleton: Mapping[str, Any],
+    *,
+    membrane: Mapping[str, Any] | None = None,
+    scope: str = "auto",
+    include_boundary_probes: bool = False,
 ) -> tuple[str, list[str]]:
-    """Build ONE O(1) structured prompt that modulates a single stamped basis into the 3 missing bands."""
+    """Build ONE O(1) structured prompt that modulates a single stamped basis into the 3 missing bands.
+
+    Optional architectural Membrane (`E_M`, `∂M`, `I_M`), Valence-0 scope routing (`auto | surgical | wide`),
+    and executable `boundary_probes` remain 100% opt-in so existing 4-argument callers stay unchanged.
+    """
     missing_lenses = [k for k in LENS_ORDER if k != basis_fp.dominant_lens]
     is_zero_ac = ac_skeleton.get("mode") == "implicit_valence0"
-    keys_list = [*(["inferred_ac"] if is_zero_ac else []), *missing_lenses, "white_light"]
-    keys_example = ", ".join(
-        f'"{k}": "3 concise lines: Stakeholders | Hard Invariants | Unstated Premise"'
-        if k == "inferred_ac"
-        else f'"{k}": "2-4 crisp sentences..."'
-        for k in keys_list
+    req_scope = str(scope or "auto").strip().lower()
+    membrane_active = (membrane is not None) or (req_scope != "auto")
+    probes_active = bool(include_boundary_probes or membrane_active)
+    scope_info = (
+        recommend_scope(question, membrane=membrane, requested_scope=req_scope)
+        if membrane_active
+        else None
     )
+
+    keys_list = [
+        *(["inferred_ac"] if is_zero_ac else []),
+        *(["membrane_partition"] if membrane_active else []),
+        *missing_lenses,
+        "white_light",
+        *(["boundary_probes"] if probes_active else []),
+    ]
+
+    def _schema_placeholder(key: str) -> str:
+        if key == "inferred_ac":
+            return '"inferred_ac": "3 concise lines: Stakeholders | Hard Invariants | Unstated Premise"'
+        if key == "membrane_partition":
+            return '"membrane_partition": "E_M (exterior seam) | dM (boundary ABI to preserve) | I_M (interior leaf guard)"'
+        if key == "boundary_probes":
+            return '"boundary_probes": ["concrete edge-case input/assertion 1", "concrete edge-case input/assertion 2"]'
+        return f'"{key}": "2-4 crisp sentences..."'
+
+    keys_example = ", ".join(_schema_placeholder(k) for k in keys_list)
     untouched = ", ".join(ac_skeleton.get("untouched_vocab") or []) or "(all explicit terms touched)"
     header_label = (
         "AUTO-LIFTED VALENCE-0 SKELETON (ZERO-.AC MODE)"
@@ -594,20 +641,57 @@ def build_modulation_prompt(
         f"=== {header_label} ===",
         str(ac_skeleton.get("summary_text") or "").strip(),
         f"Question/AC terms untouched by basis: {untouched}",
+    ]
+    if membrane_active and scope_info is not None:
+        mem_text = str(
+            (membrane.get("rendered_block") or membrane.get("summary_text") or "")
+            if isinstance(membrane, Mapping)
+            else ""
+        ).strip()
+        if mem_text:
+            lines.extend(["", mem_text])
+        lines.extend(["", "=== VALENCE-0 SCOPE & MEMBRANE CONTRACT (E_M / ∂M / I_M) ==="])
+        if scope_info["scope"] == "surgical":
+            lines.append(
+                f"Scope Mode: SURGICAL ({scope_info['reason']}) — narrow single-seam change: freeze ∂M "
+                "signatures, existing error-message formats, and shared helpers unless explicitly required."
+            )
+        else:
+            lines.append(
+                f"Scope Mode: WIDE ({scope_info['reason']}) — cross-membrane architectural sweep permitted: "
+                "update owning E_M base seams, shared registries, and coordinated call sites while keeping ∂M explicit."
+            )
+        lines.append(
+            "Non-Suppression Rule: partitioning into E_M (exterior shared seam), ∂M (boundary ABI contract), "
+            "and I_M (interior leaf residual) is additive — fixing E_M must NEVER weaken or bypass an I_M "
+            "leaf guard, and keeping an I_M guard must NEVER silently break ∂M."
+        )
+
+    lines.extend([
         "",
         f"=== SINGLE-BAND BASIS (ALREADY STAMPED: [{basis_fp.color.upper()} · {basis_fp.discipline}]) ===",
         basis_answer.strip(),
         "",
         "=== REQUIRED COMPLEMENTARY MODULATIONS ===",
-    ]
+    ])
     if is_zero_ac:
         lines.append(
             "- `inferred_ac`: First lift a 3-line implicit AC contract BEFORE modulating: "
             "(1) Distinct stakeholder trees (`who`), (2) Hard invariants / failure modes that cannot silently break, "
             "(3) Open/unstated Valence-0 premises (`why / who owns the call / when`)."
         )
+    if membrane_active:
+        lines.append(
+            "- `membrane_partition`: Partition the solution cleanly into `E_M` (exterior shared seam), "
+            "`dM` (boundary ABI / public contract to preserve), and `I_M` (interior leaf edge-case guard)."
+        )
     for k in missing_lenses:
         lines.append(f"- `{k}` ({LENSES[k]['color']} · {LENSES[k]['discipline']}): {_MODULATION_DIRECTIVES[k]}")
+    if probes_active:
+        lines.append(
+            "- `boundary_probes`: List 2-3 concrete, executable edge-case inputs or assertions targeting "
+            "silent `I_M` leaf defects (wrong type, empty/degenerate, extreme length) and `∂M` ABI contracts."
+        )
     lines.extend([
         "",
         "Rules:",
@@ -620,7 +704,7 @@ def build_modulation_prompt(
     return "\n".join(lines), missing_lenses
 
 
-def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict[str, str]:
+def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict[str, Any]:
     """Parse JSON returned by the O(1) modulator cleanly even if wrapped in fences."""
     txt = str(raw_text or "").strip()
     if "```" in txt:
@@ -633,11 +717,15 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
         try:
             obj = json.loads(txt[start : end + 1])
             if isinstance(obj, dict):
-                out: dict[str, str] = {}
-                for k in ("inferred_ac", *expected_lenses, "white_light"):
+                out: dict[str, Any] = {}
+                for k in ("inferred_ac", "membrane_partition", *expected_lenses, "white_light"):
                     if k in obj and str(obj[k]).strip():
                         val = obj[k]
                         out[k] = "\n".join(str(x) for x in val).strip() if isinstance(val, list) else str(val).strip()
+                if "boundary_probes" in obj:
+                    probes = _normalize_boundary_probes(obj["boundary_probes"])
+                    if probes:
+                        out["boundary_probes"] = probes
                 return out
         except json.JSONDecodeError:
             pass
@@ -649,10 +737,12 @@ def audit_modulated_spectrum(
     basis_answer: str,
     basis_fp: SpectralStamp,
     ac_skeleton: Mapping[str, Any],
-    parsed_mod: Mapping[str, str],
+    parsed_mod: Mapping[str, Any],
     *,
     mod_agent: str = "modulator",
     mod_model: str = "unknown",
+    membrane: Mapping[str, Any] | None = None,
+    scope_info: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Deterministically stamp & Fisher-Rao verify a basis + 3 modulated bands (`<1 ms`, 0 LLM calls)."""
     missing_lenses = [k for k in LENS_ORDER if k != basis_fp.dominant_lens]
@@ -718,6 +808,19 @@ def audit_modulated_spectrum(
         if re.search(rf"\b{re.escape(v.lower())}\b", combined_all)
     )
 
+    membrane_summary: dict[str, Any] | None = None
+    if isinstance(membrane, Mapping):
+        membrane_summary = {
+            "ancestors": list(membrane.get("ancestors") or []),
+            "abi_contracts": list(membrane.get("abi_contracts") or []),
+            "exterior_methods": list(membrane.get("exterior_methods") or []),
+            "shared_modules": list(membrane.get("shared_modules") or []),
+            "hydrated_ids": list(membrane.get("hydrated_ids") or []),
+            "scanned_files": membrane.get("scanned_files"),
+            "focus_ids": list(membrane.get("focus_ids") or []),
+            "summary_text": str(membrane.get("summary_text") or ""),
+        }
+
     return {
         "question": question,
         "basis_lens": basis_fp.dominant_lens,
@@ -725,6 +828,10 @@ def audit_modulated_spectrum(
         "missing_lenses": missing_lenses,
         "ac_skeleton": dict(ac_skeleton),
         "inferred_ac": str(parsed_mod.get("inferred_ac", "") or "").strip(),
+        "membrane_partition": str(parsed_mod.get("membrane_partition", "") or "").strip(),
+        "boundary_probes": _normalize_boundary_probes(parsed_mod.get("boundary_probes")),
+        "scope": dict(scope_info) if isinstance(scope_info, Mapping) else None,
+        "membrane": membrane_summary,
         "modulator": f"{mod_agent}:{mod_model}",
         "bands": bands,
         "pool_spectrum": pool_spectrum,
@@ -917,15 +1024,43 @@ def modulate_from_basis(
     basis_model: str = "single-band",
     modulator_spec: str = "agy:gemini-4-neon-medium",
     timeout_s: int = 90,
+    membrane: Mapping[str, Any] | None = None,
+    repo_path: str | Path | None = None,
+    scope: str = "auto",
+    include_boundary_probes: bool | None = None,
 ) -> dict[str, Any]:
-    """O(1) Single-Band -> Full-Spectrum Modulator (works WITH a `.ac` file OR in zero-`.ac` mode)."""
+    """O(1) Single-Band -> Full-Spectrum Modulator (supports `.ac`, zero-`.ac`, Membrane, and Scope routing)."""
     basis_fp = stamp_text(basis_answer, agent_id=basis_agent, model=basis_model)
     ac_skel = (
         extract_ac_skeleton(ac_source, basis_answer=basis_answer)
         if ac_source is not None and str(ac_source).strip()
         else extract_implicit_skeleton(question, basis_answer=basis_answer)
     )
-    mod_prompt, missing_lenses = build_modulation_prompt(question, basis_answer, basis_fp, ac_skel)
+    resolved_membrane: Mapping[str, Any] | None = membrane
+    if resolved_membrane is None and repo_path is not None and str(repo_path).strip():
+        resolved_membrane = extract_membrane_from_repo(repo_path, task=question)
+
+    req_scope = str(scope or "auto").strip().lower()
+    scope_info = (
+        recommend_scope(question, membrane=resolved_membrane, requested_scope=req_scope)
+        if (resolved_membrane is not None or req_scope != "auto")
+        else None
+    )
+    probes_flag = (
+        bool(include_boundary_probes)
+        if include_boundary_probes is not None
+        else (resolved_membrane is not None or scope_info is not None)
+    )
+
+    mod_prompt, missing_lenses = build_modulation_prompt(
+        question,
+        basis_answer,
+        basis_fp,
+        ac_skel,
+        membrane=resolved_membrane,
+        scope=req_scope,
+        include_boundary_probes=probes_flag,
+    )
 
     mod_agent, mod_model, raw_mod = invoke_cold_prompt(modulator_spec, mod_prompt, timeout_s=timeout_s)
     parsed = parse_modulation_json(raw_mod, missing_lenses)
@@ -940,6 +1075,8 @@ def modulate_from_basis(
         parsed,
         mod_agent=mod_agent,
         mod_model=mod_model,
+        membrane=resolved_membrane,
+        scope_info=scope_info,
     )
 
 
@@ -976,6 +1113,21 @@ def format_modulation_report(result: Mapping[str, Any]) -> str:
         + "  ".join(f"{LENSES[k]['color']}={bfp.lens_distribution[k]*100:.0f}%" for k in LENS_ORDER),
         f"Skeleton    : {skel['domain']} ({skel['mode']}, {len(skel.get('vocab', []))} terms; "
         f"unstated axes: {', '.join(skel.get('missing_axes') or []) or 'none'})",
+        *(
+            [f"Scope       : {result['scope']['scope'].upper()} ({result['scope']['reason']})"]
+            if isinstance(result.get("scope"), Mapping)
+            else []
+        ),
+        *(
+            [
+                f"Membrane    : {len(result['membrane'].get('ancestors') or [])} inheritance edge(s), "
+                f"{len(result['membrane'].get('abi_contracts') or [])} ∂M ABI contract(s), "
+                f"{len(result['membrane'].get('exterior_methods') or [])} E_M seam(s), "
+                f"{len(result['membrane'].get('shared_modules') or [])} shared module(s)"
+            ]
+            if isinstance(result.get("membrane"), Mapping)
+            else []
+        ),
         f"Modulator   : {result['modulator']}  (1 LLM call for 3 missing bands + White-Light)",
         "",
         f"POOL SPECTRUM [{audit['verdict']}] · {audit['count']} bands · flavors: {', '.join(audit['colors'])}",
@@ -985,6 +1137,8 @@ def format_modulation_report(result: Mapping[str, Any]) -> str:
     ]
     if result.get("inferred_ac"):
         lines.extend(["", "=== AUTO-LIFTED IMPLICIT AC (ZERO-.AC MODE) ===", str(result["inferred_ac"])])
+    if result.get("membrane_partition"):
+        lines.extend(["", "=== MEMBRANE PARTITION (E_M / ∂M / I_M) ===", str(result["membrane_partition"])])
     lines.extend(["", "=== 4-BAND HARMONIC STACK (1 BASIS + 3 MODULATED) ==="])
     for k in LENS_ORDER:
         b = result["bands"].get(k)
@@ -1004,6 +1158,10 @@ def format_modulation_report(result: Mapping[str, Any]) -> str:
         lines.append(f"  {b['text']}")
     if result.get("white_light"):
         lines.extend(["", "=== WHITE-LIGHT SYNTHESIS ===", str(result["white_light"])])
+    if result.get("boundary_probes"):
+        lines.extend(["", "=== EXECUTABLE BOUNDARY PROBES (I_M & ∂M) ==="])
+        for idx, probe in enumerate(result["boundary_probes"], start=1):
+            lines.append(f"  {idx}. {probe}")
     return "\n".join(lines)
 
 
@@ -1023,16 +1181,21 @@ def main(argv: Sequence[str] | None = None, *, default_subcmd: str | None = None
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw and raw[0] in ("reason", "lwr"):
         raw[0] = "modulate"
-    if default_subcmd and (not raw or raw[0] not in ("stamp", "modulate", "-h", "--help")):
+    if default_subcmd and (not raw or raw[0] not in ("stamp", "modulate")):
         raw = [default_subcmd, *raw]
 
     parser = argparse.ArgumentParser(
-        prog="prism reason",
+        prog="prism",
         description="O(1) Lost-Wax Reasoning (prism reason / prism lwr): Zero-LLM Stamper & Inverse-Mold Modulator",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_stamp = sub.add_parser("stamp", help="O(1) zero-LLM passive flavor stamp on any response text or file")
+    p_stamp = sub.add_parser(
+        "stamp",
+        prog="prism stamp",
+        help="O(1) zero-LLM passive flavor stamp on any response text or file",
+        description="O(1) zero-LLM passive 4-color spectral stamp on any response text or file",
+    )
     p_stamp.add_argument("text_or_path", help="Raw response text or path to a text file")
     p_stamp.add_argument("--agent", default="agent")
     p_stamp.add_argument("--model", default="unknown")
@@ -1040,7 +1203,9 @@ def main(argv: Sequence[str] | None = None, *, default_subcmd: str | None = None
 
     p_mod = sub.add_parser(
         "modulate",
-        help="O(1) derive a full 4-band spectrum from 1 basis answer (with optional --ac file, or zero-.ac auto-lift)",
+        prog="prism reason",
+        help="O(1) derive a full 4-band spectrum from 1 basis answer (optional --ac, --membrane, --repo, --scope)",
+        description="O(1) Lost-Wax Reasoning (prism reason / prism lwr): inflate once, invert mold, cast missing bands",
     )
     p_mod.add_argument("question", help="The real question or decision")
     p_mod.add_argument(
@@ -1058,6 +1223,27 @@ def main(argv: Sequence[str] | None = None, *, default_subcmd: str | None = None
         "--modulator",
         default="agy:gemini-4-neon-medium",
         help="Runner[:model] to synthesize the 3 complementary bands + White-Light in 1 O(1) call",
+    )
+    p_mod.add_argument(
+        "--membrane",
+        action="store_true",
+        help="Enable architectural Membrane partitioning (E_M / ∂M / I_M) and executable boundary probes",
+    )
+    p_mod.add_argument(
+        "--repo",
+        default="",
+        help="Optional local Python repo path for zero-LLM pure-AST Membrane detection (implies --membrane)",
+    )
+    p_mod.add_argument(
+        "--scope",
+        choices=SCOPE_CHOICES,
+        default="auto",
+        help="Blast-radius scope mode: auto (default, fail-closed surgical), surgical, or wide",
+    )
+    p_mod.add_argument(
+        "--probes",
+        action="store_true",
+        help="Always request 2-3 executable edge-case boundary_probes targeting I_M & ∂M",
     )
     p_mod.add_argument("--json", action="store_true", dest="as_json")
 
@@ -1087,6 +1273,8 @@ def main(argv: Sequence[str] | None = None, *, default_subcmd: str | None = None
             else:
                 basis_prompt = f"Answer concisely (3-4 sentences max) from your honest perspective:\n\n{args.question}"
             b_agent, b_model, basis_txt = invoke_cold_prompt(args.basis_runner, basis_prompt)
+        repo_arg = args.repo.strip() or None
+        mem_arg = {"summary_text": ""} if (args.membrane and not repo_arg) else None
         res = modulate_from_basis(
             args.question,
             basis_txt,
@@ -1094,6 +1282,10 @@ def main(argv: Sequence[str] | None = None, *, default_subcmd: str | None = None
             basis_agent=b_agent,
             basis_model=b_model,
             modulator_spec=args.modulator,
+            membrane=mem_arg,
+            repo_path=repo_arg,
+            scope=args.scope,
+            include_boundary_probes=(True if args.probes else None),
         )
         if args.as_json:
             print(json.dumps(_json_safe_result(res), indent=2, ensure_ascii=False))

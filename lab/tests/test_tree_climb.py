@@ -380,8 +380,18 @@ def test_zone_budgeted_packet_and_large_file_on_demand_hydration(tmp_path: Path)
 def test_zero_repo_specific_overfit_in_membrane_and_trunk_extractor() -> None:
     import inspect
     import lab.tree_climb as tc
+    import prism.membrane as pm
+    import prism.spectrum_mod as sm
 
-    src = inspect.getsource(tc.extract_trunk_seams) + "\n" + inspect.getsource(tc._prism_modulated_one_shot_patch)
+    src = (
+        inspect.getsource(pm.extract_membrane)
+        + "\n"
+        + inspect.getsource(sm.build_modulation_prompt)
+        + "\n"
+        + inspect.getsource(tc.extract_trunk_seams)
+        + "\n"
+        + inspect.getsource(tc._prism_modulated_one_shot_patch)
+    )
     forbidden = (
         "_receive_data_loop",
         "wait_closed",

@@ -6,12 +6,14 @@ from pathlib import Path
 
 from prism import cli as prism_cli
 from prism.spectrum_mod import (
+    _json_safe_result,
     audit_modulated_spectrum,
     build_modulation_prompt,
     extract_ac_skeleton,
     extract_implicit_skeleton,
     format_modulation_report,
     modulate_from_basis,
+    parse_modulation_json,
     stamp_text,
 )
 
@@ -138,3 +140,124 @@ def test_materialize_git_snapshot_scoped_paths_and_injection_guard(tmp_path: Pat
         materialize_git_snapshot(src, "WORKTREE", tmp_path / "bad1", paths=["--exec=evil"])
     with pytest.raises(SecurityError):
         materialize_git_snapshot(src, "WORKTREE", tmp_path / "bad2", paths=["../escape.py"])
+
+
+def test_membrane_scope_and_boundary_probes_in_modulation_pipeline(monkeypatch, tmp_path: Path) -> None:
+    import prism.spectrum_mod as sm
+
+    pkg = tmp_path / "codec"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "base.py").write_text(
+        "from abc import ABC, abstractmethod\n"
+        "class BaseCodec(ABC):\n"
+        "    @abstractmethod\n"
+        "    def _decode(self, payload):\n"
+        "        raise NotImplementedError\n"
+        "    def dispatch(self, payload):\n"
+        "        return self._decode(payload)\n",
+        encoding="utf-8",
+    )
+    (pkg / "shared.py").write_text("SHARED_TABLE = {'ok': 1}\n", encoding="utf-8")
+    (pkg / "leaf.py").write_text(
+        "from codec.base import BaseCodec\n"
+        "from codec.shared import SHARED_TABLE\n"
+        "class LeafCodec(BaseCodec):\n"
+        "    def _decode(self, payload):\n"
+        "        return SHARED_TABLE.get(payload)\n",
+        encoding="utf-8",
+    )
+
+    seen_prompts: list[str] = []
+
+    def _fake_mod(spec: str, prompt: str, *, timeout_s: int = 90):
+        seen_prompts.append(prompt)
+        return "agy", "gemini-mock", json.dumps({
+            "inferred_ac": "Stakeholders: caller & subclass authors | Invariant: preserve BaseCodec._decode | Premise: input types",
+            "membrane_partition": "E_M: BaseCodec.dispatch | dM: preserve BaseCodec._decode signature | I_M: guard non-str payload in LeafCodec._decode",
+            "craft": "Keep the patch minimal, reversible, and simple inside LeafCodec._decode.",
+            "law": "Fail closed: enforce mandatory contract invariants, preserve BaseCodec._decode ABI, and reject invalid payload types.",
+            "art": "Step up one level to unify the framing across BaseCodec and sibling codecs as one shared mental model.",
+            "white_light": "Guard invalid payload types surgically inside LeafCodec._decode while preserving BaseCodec._decode ABI.",
+            "boundary_probes": [
+                "LeafCodec()._decode(None) -> reject or return deterministic sentinel",
+                "LeafCodec()._decode(True) -> do not confuse bool with int/str key",
+            ],
+        })
+
+    monkeypatch.setattr(sm, "invoke_cold_prompt", _fake_mod)
+    res = modulate_from_basis(
+        "Fix LeafCodec._decode crash on invalid payload",
+        "Measure real-world payload metrics and check empirical error bars first.",
+        repo_path=tmp_path,
+        scope="auto",
+    )
+    assert len(seen_prompts) == 1
+    assert "ARCHITECTURAL MEMBRANE MAP" in seen_prompts[0]
+    assert "Scope Mode: SURGICAL" in seen_prompts[0]
+    assert "Non-Suppression Rule" in seen_prompts[0]
+    assert '"membrane_partition"' in seen_prompts[0]
+    assert '"boundary_probes"' in seen_prompts[0]
+
+    assert res["scope"]["scope"] == "surgical"
+    assert res["membrane"]["abi_contracts"] == ["BaseCodec._decode"]
+    assert "E_M: BaseCodec.dispatch" in res["membrane_partition"]
+    assert len(res["boundary_probes"]) == 2
+    assert res["pool_spectrum"]["verdict"] == "FULL_SPECTRUM"
+
+    report = format_modulation_report(res)
+    assert "Scope       : SURGICAL" in report
+    assert "=== MEMBRANE PARTITION (E_M / ∂M / I_M) ===" in report
+    assert "=== EXECUTABLE BOUNDARY PROBES (I_M & ∂M) ===" in report
+    assert json.loads(json.dumps(_json_safe_result(res)))["scope"]["scope"] == "surgical"
+
+    # Also verify bulleted-string fallback for boundary_probes
+    parsed_str = parse_modulation_json(
+        json.dumps({"craft": "Ship fast.", "boundary_probes": "- probe one\n2. probe two"}),
+        ["craft"],
+    )
+    assert parsed_str["boundary_probes"] == ["probe one", "probe two"]
+
+
+def test_prism_cli_reason_membrane_and_scope_flags(monkeypatch, capsys) -> None:
+    import prism.spectrum_mod as sm
+
+    try:
+        prism_cli.main(["reason", "--help"])
+    except SystemExit as exc:
+        assert exc.code == 0
+    help_txt = capsys.readouterr().out
+    assert "--membrane" in help_txt
+    assert "--repo" in help_txt
+    assert "--scope" in help_txt
+    assert "--probes" in help_txt
+
+    def _fake_mod(spec: str, prompt: str, *, timeout_s: int = 90):
+        assert "Scope Mode: WIDE" in prompt
+        return "claude", "claude-mock", json.dumps({
+            "inferred_ac": "Wide migration across subclasses.",
+            "membrane_partition": "E_M: shared base | dM: explicit deprecation warning | I_M: leaf edge guard",
+            "science": "Measure empirical adoption metrics and benchmark error bars before removing legacy API.",
+            "craft": "Ship a clean reversible deprecation flag quickly across call sites.",
+            "art": "Step up one level to unify the mental model across all sibling adapters.",
+            "white_light": "Run a coordinated wide migration with an explicit deprecation boundary.",
+            "boundary_probes": ["Deprecated call emits warning without silent data loss"],
+        })
+
+    monkeypatch.setattr(sm, "invoke_cold_prompt", _fake_mod)
+    rc = prism_cli.main([
+        "reason",
+        "Refactor shared base across all subclasses",
+        "--basis-text",
+        "Fail closed: enforce mandatory contract invariants and never silently break callers.",
+        "--membrane",
+        "--scope",
+        "wide",
+        "--json",
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["scope"]["scope"] == "wide"
+    assert out["scope"]["overridden"] is True
+    assert "E_M: shared base" in out["membrane_partition"]
+    assert out["boundary_probes"] == ["Deprecated call emits warning without silent data loss"]
