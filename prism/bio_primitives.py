@@ -124,6 +124,63 @@ def _detect_brake_mode(text: str) -> str:
     return "code" if code_hits >= 2 else "prose"
 
 
+def _split_unicode_ls_outside_strings(line: str) -> list[str]:
+    """Split a code line on U+2028/U+2029 outside quoted strings & block comments (JS/TS line terminators)."""
+    if "\u2028" not in line and "\u2029" not in line:
+        return [line]
+    parts: list[str] = []
+    buf: list[str] = []
+    quote = ""
+    in_line_comment = False
+    in_block_comment = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if quote:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                buf.append(line[i])
+            elif ch == quote:
+                quote = ""
+        elif in_block_comment:
+            if ch == "*" and i + 1 < n and line[i + 1] == "/":
+                buf.append("*/")
+                in_block_comment = False
+                i += 2
+                continue
+            buf.append(ch)
+        elif in_line_comment:
+            if ch in ("\u2028", "\u2029"):
+                parts.append("".join(buf))
+                buf = []
+                in_line_comment = False
+            else:
+                buf.append(ch)
+        elif ch == "/" and i + 1 < n and line[i + 1] == "/":
+            buf.append("//")
+            in_line_comment = True
+            i += 2
+            continue
+        elif ch == "/" and i + 1 < n and line[i + 1] == "*":
+            buf.append("/*")
+            in_block_comment = True
+            i += 2
+            continue
+        elif ch in ("'", '"', "`"):
+            quote = ch
+            buf.append(ch)
+        elif ch in ("\u2028", "\u2029"):
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    parts.append("".join(buf))
+    return parts
+
+
 def extract_stop_brakes(text: str, *, mode: str = "auto", dedup: bool = True) -> list[dict[str, Any]]:
     """Extract hard STOP-brake lines (guards, assertions, boundary invariants) from code or prose."""
     if not text:
@@ -134,29 +191,31 @@ def extract_stop_brakes(text: str, *, mode: str = "auto", dedup: bool = True) ->
     seen_norm: set[str] = set()
     src_lines = split_source_lines(text) if resolved == "code" else text.splitlines()
     for lineno, raw_ln in enumerate(src_lines, start=1):
-        stripped = raw_ln.strip()
-        if not stripped or len(stripped) < 4:
-            continue
-        if resolved == "code" and stripped.startswith(("#", "//", "/*", "*")):
-            # Still allow explicit invariant/NEVER comments in code
-            if not _PROSE_BRAKE_RX.search(stripped):
+        segs = _split_unicode_ls_outside_strings(raw_ln) if resolved == "code" else (raw_ln,)
+        for seg in segs:
+            stripped = seg.strip()
+            if not stripped or len(stripped) < 4:
                 continue
-        m = rx.search(stripped)
-        if not m:
-            continue
-        norm = _STOP_NORM_WS_RX.sub(" ", stripped)
-        if dedup:
-            if norm in seen_norm:
+            if resolved == "code" and stripped.startswith(("#", "//", "/*", "*")):
+                # Still allow explicit invariant/NEVER comments in code
+                if not _PROSE_BRAKE_RX.search(stripped):
+                    continue
+            m = rx.search(stripped)
+            if not m:
                 continue
-            seen_norm.add(norm)
-        brakes.append(
-            {
-                "line": lineno,
-                "trigger": m.group(0).strip()[:40],
-                "text": stripped[:160],
-                "norm": norm,
-            }
-        )
+            norm = _STOP_NORM_WS_RX.sub(" ", stripped)
+            if dedup:
+                if norm in seen_norm:
+                    continue
+                seen_norm.add(norm)
+            brakes.append(
+                {
+                    "line": lineno,
+                    "trigger": m.group(0).strip()[:40],
+                    "text": stripped[:160],
+                    "norm": norm,
+                }
+            )
     return brakes
 
 
@@ -270,7 +329,13 @@ def apply_stop_brake_pinning(
         else:
             # Count ONLY brakes whose normalized text survives inside `ev.signature` (multiset-exact)
             if ce.mode == "stub" and ev.signature:
-                sig_counts = Counter(sb["norm"].lower() for sb in extract_stop_brakes(ev.signature, mode="code", dedup=False))
+                first_raw_ln = src_lines[max(0, ev.start_line - 1)] if src_lines else ""
+                sig_for_brakes = (
+                    re.sub(r"\s+\.\.\.$", "", ev.signature)
+                    if (ev.signature.endswith(" ...") and not first_raw_ln.rstrip().endswith("..."))
+                    else ev.signature
+                )
+                sig_counts = Counter(sb["norm"].lower() for sb in extract_stop_brakes(sig_for_brakes, mode="code", dedup=False))
                 sig_hits = 0
                 for b in brakes:
                     nk = b["norm"].lower()

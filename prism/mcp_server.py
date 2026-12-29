@@ -6698,6 +6698,68 @@ class PrismMCPServer:
                 _sb_raw = 0
                 _sb_surv = 0
                 _sb_dropped: list[dict[str, Any]] = []
+                def _strip_code_line_comments(raw_ln: str, path_s: str) -> str:
+                    """Strip `#` (Python/shell) or `//` / `/*...*/` (C-like) comments outside strings."""
+                    ext_c = Path(path_s).suffix.lower()
+                    is_hash_c = ext_c in (".py", ".pyi", ".pyw", ".rb", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".r")
+                    is_slash_c = ext_c in (
+                        ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".rs", ".c", ".h", ".cpp", ".cc", ".cxx",
+                        ".hpp", ".hh", ".go", ".java", ".sol", ".cs", ".swift", ".kt", ".kts", ".scala", ".zig",
+                    )
+                    if not is_hash_c and not is_slash_c:
+                        return raw_ln
+                    out_c: list[str] = []
+                    quote = ""
+                    i = 0
+                    n = len(raw_ln)
+                    while i < n:
+                        ch = raw_ln[i]
+                        if quote:
+                            out_c.append(ch)
+                            if ch == "\\" and i + 1 < n:
+                                i += 1
+                                out_c.append(raw_ln[i])
+                            elif ch == quote:
+                                quote = ""
+                            i += 1
+                            continue
+                        if ch in ("'", '"', "`"):
+                            quote = ch
+                            out_c.append(ch)
+                            i += 1
+                            continue
+                        if is_hash_c and ch == "#":
+                            break
+                        if is_slash_c and ch == "/" and i + 1 < n:
+                            nxt = raw_ln[i + 1]
+                            if nxt == "/":
+                                break
+                            if nxt == "*":
+                                end_b = raw_ln.find("*/", i + 2)
+                                if end_b < 0:
+                                    break
+                                i = end_b + 2
+                                out_c.append(" ")
+                                continue
+                        out_c.append(ch)
+                        i += 1
+                    return "".join(out_c)
+
+                def _is_exec_code_brake(raw_ev_lns: Sequence[str], doc_lns: set[int], b_rec: Mapping[str, Any], path_s: str) -> bool:
+                    ln_idx = int(b_rec.get("line", 0))
+                    if ln_idx <= 0 or ln_idx > len(raw_ev_lns) or ln_idx in doc_lns:
+                        return False
+                    b_norm = str(b_rec.get("norm", "")).strip()
+                    if not b_norm or b_norm.startswith(("#", "//", "/*", "*")):
+                        return False
+                    seg_code = _strip_code_line_comments(b_norm, path_s)
+                    seg_brakes = {sb["norm"].lower() for sb in extract_stop_brakes(seg_code, mode="code", dedup=False)}
+                    if not seg_brakes:
+                        return False
+                    raw_code = _strip_code_line_comments(raw_ev_lns[ln_idx - 1], path_s)
+                    raw_brakes = {sb["norm"].lower() for sb in extract_stop_brakes(raw_code, mode="code", dedup=False)}
+                    return bool(seg_brakes & raw_brakes)
+
                 for _ev in skel_events:
                     if _ev.kind not in ("func", "async_func", "method", "class", "block"):
                         continue
@@ -6734,10 +6796,16 @@ class PrismMCPServer:
                                 for bln, oln in zip(_bl_lns, _bl_map):
                                     if oln > 0:
                                         _bl_by_ln[oln] = f"{_bl_by_ln[oln]} {bln}" if oln in _bl_by_ln else bln
+                                _doc_lns_b = _stripped_blind_raw_lines(_raw_ev_lns, _ev.path)
+
                                 def _blind_brake_kept(raw_b: Mapping[str, Any], bln_s: str) -> bool:
                                     if not bln_s.strip():
                                         return False
                                     if extract_stop_brakes(bln_s, mode="code", dedup=False):
+                                        return True
+                                    if _is_exec_code_brake(_raw_ev_lns, _doc_lns_b, raw_b, _ev.path) and bool(
+                                        bln_s.strip(" \t\r\n\"'(),;\\")
+                                    ):
                                         return True
                                     if re.match(r"^if\b", str(raw_b.get("norm", "")), re.IGNORECASE):
                                         return bool(
@@ -6761,6 +6829,8 @@ class PrismMCPServer:
                                 _sb_surv += len(_brakes)
                         else:
                             _ev_surv_body = surv_body_by_eid.get(_ev.event_id, {})
+                            _raw_ev_lns_c = _slines[max(0, _ev.start_line - 1) : min(len(_slines), _ev.end_line)]
+                            _doc_lns_c = _stripped_blind_raw_lines(_raw_ev_lns_c, _ev.path) if blind_mode else set()
                             for _b in _brakes:
                                 _ln_info = _ev_surv_body.get(_b["line"])
                                 if _ln_info is not None:
@@ -6768,6 +6838,12 @@ class PrismMCPServer:
                                     if _ln_txt.strip() and (
                                         (not blind_mode and not _mid_c)
                                         or bool(extract_stop_brakes(_ln_txt, mode="code", dedup=False))
+                                        or (
+                                            blind_mode
+                                            and not _mid_c
+                                            and _is_exec_code_brake(_raw_ev_lns_c, _doc_lns_c, _b, _ev.path)
+                                            and bool(_ln_txt.strip(" \t\r\n\"'(),;\\"))
+                                        )
                                         or (
                                             blind_mode
                                             and bool(re.match(r"^if\b", str(_b.get("norm", "")), re.IGNORECASE))
@@ -6791,6 +6867,7 @@ class PrismMCPServer:
                                 )
                     elif _ce is not None and _ce.mode == "stub":
                         _hdr_info = surv_hdr_by_eid.get(_ev.event_id) if was_hard_clipped else ("", False)
+                        _first_raw_ln = _slines[max(0, _ev.start_line - 1)] if _slines else ""
                         if blind_mode:
                             if was_hard_clipped and _hdr_info is None:
                                 _blind_sig = ""
@@ -6806,7 +6883,17 @@ class PrismMCPServer:
                                 )
                             else:
                                 _blind_sig = ""
-                            _sig_brakes = extract_stop_brakes(_blind_sig, mode="code", dedup=False) if _blind_sig else []
+                            _blind_sig_for_b = (
+                                re.sub(r"\s+\.\.\.$", "", _blind_sig)
+                                if (
+                                    _blind_sig
+                                    and (not was_hard_clipped or not _hdr_info[1])
+                                    and _blind_sig.endswith(" ...")
+                                    and not _first_raw_ln.rstrip().endswith("...")
+                                )
+                                else _blind_sig
+                            )
+                            _sig_brakes = extract_stop_brakes(_blind_sig_for_b, mode="code", dedup=False) if _blind_sig_for_b else []
                             _rem_sig = len(_sig_brakes)
                             for _b in _brakes:
                                 if _rem_sig > 0:
@@ -6824,7 +6911,16 @@ class PrismMCPServer:
                             if was_hard_clipped and _hdr_info is None:
                                 _sig_brakes = []
                             elif not was_hard_clipped or not _hdr_info[1]:
-                                _sig_brakes = extract_stop_brakes(_ev.signature, mode="code", dedup=False) if _ev.signature else []
+                                _sig_for_b = (
+                                    re.sub(r"\s+\.\.\.$", "", _ev.signature)
+                                    if (
+                                        _ev.signature
+                                        and _ev.signature.endswith(" ...")
+                                        and not _first_raw_ln.rstrip().endswith("...")
+                                    )
+                                    else (_ev.signature or "")
+                                )
+                                _sig_brakes = extract_stop_brakes(_sig_for_b, mode="code", dedup=False) if _sig_for_b else []
                             else:
                                 _kept_h = _hdr_info[0]
                                 _orig_h = orig_hdr_by_eid.get(_ev.event_id, "")

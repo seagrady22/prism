@@ -1359,16 +1359,16 @@ def mid_side_encode(
         rel_map = {ev.event_id: sc for ev, sc in zip(all_evs, scores)}
 
     mid_identical_ids: set[str] = set()
-    mid_blocks: list[str] = []
+    mid_blocks: list[tuple[int, str, frozenset[int]]] = []  # (header_line_count, rendered_block, skip_rel_lines)
     shared_identical_count = 0
 
     if shared_imports:
         if blind:
-            mid_blocks.append(f"## MID · Shared Imports ({len(shared_imports)} common across >=2 channels)")
+            mid_blocks.append((1, f"## MID · Shared Imports ({len(shared_imports)} common across >=2 channels)", frozenset()))
         else:
             imp_preview = "\n".join(shared_imports[:18])
             more = f"\n# (+{len(shared_imports) - 18} more shared imports)" if len(shared_imports) > 18 else ""
-            mid_blocks.append(f"## MID · Shared Imports ({len(shared_imports)} common across >=2 files)\n{imp_preview}{more}")
+            mid_blocks.append((1, f"## MID · Shared Imports ({len(shared_imports)} common across >=2 files)\n{imp_preview}{more}", frozenset()))
 
     # Identical blocks across >= 2 distinct files -> emit ONCE in Mid
     ident_groups: list[tuple[float, str, list[tuple[str, SkeletonEvent, str]]]] = []
@@ -1389,14 +1389,16 @@ def mid_side_encode(
         if blind:
             rep_sig = alpha_normalize_signature(rep_ev.signature, path=rep_p, symbol_name=_leaf_name(rep_ev))
             content = rep_body if estimate_tokens(rep_body) <= 140 else rep_sig
-            mid_blocks.append(f"## MID · Identical [{locs}]\n{content}")
+            hdr_m = f"## MID · Identical [{locs}]"
+            mid_blocks.append((len(_exact_block_lines(hdr_m)), f"{hdr_m}\n{content}", frozenset()))
         else:
             content = rep_body if estimate_tokens(rep_body) <= 140 else rep_ev.signature
-            mid_blocks.append(f"## MID · Identical `{_leaf_name(rep_ev)}` [{locs}]\n{content}")
+            hdr_m = f"## MID · Identical `{_leaf_name(rep_ev)}` [{locs}]"
+            mid_blocks.append((len(_exact_block_lines(hdr_m)), f"{hdr_m}\n{content}", frozenset()))
 
     # Shared symbol names with DIVERGENT implementations -> shared signature in Mid, unified diff in Side
     divergent_ids: set[str] = set()
-    divergent_diffs: dict[str, list[str]] = defaultdict(list)
+    divergent_diffs: dict[str, list[tuple[int, str]]] = defaultdict(list)
     shared_divergent_count = 0
 
     for leaf, grp in sorted(by_leaf.items()):
@@ -1413,14 +1415,21 @@ def mid_side_encode(
         locs = ", ".join(f"{p}:L{ev.start_line}-L{ev.end_line}" for p, ev, _ in rem[:4])
         distinct_sigs = list(dict.fromkeys(ev.signature.strip() for _, ev, _ in rem))
         if len(distinct_sigs) > 1:
-            sig_preview = "\n".join(f"  - {p}: {ev.signature}" for p, ev, _ in rem[:4])
-            mid_blocks.append(
-                f"## MID · Shared Contract `{leaf}` (values/bodies DIFFER — see Side diffs) [{locs}]\n{sig_preview}"
-            )
+            hdr_m = f"## MID · Shared Contract `{leaf}` (values/bodies DIFFER — see Side diffs) [{locs}]"
+            hdr_m_h = len(_exact_block_lines(hdr_m))
+            sig_items = [f"  - {p}: {ev.signature}" for p, ev, _ in rem[:4]]
+            sig_skip: set[int] = set()
+            rel_off = hdr_m_h
+            for (p_s, _, _), item_s in zip(rem[:4], sig_items):
+                pref_h = len(_exact_block_lines(f"  - {p_s}"))
+                for k_s in range(max(0, pref_h - 1)):
+                    sig_skip.add(rel_off + k_s)
+                rel_off += len(_exact_block_lines(item_s))
+            sig_preview = "\n".join(sig_items)
+            mid_blocks.append((hdr_m_h, f"{hdr_m}\n{sig_preview}", frozenset(sig_skip)))
         else:
-            mid_blocks.append(
-                f"## MID · Shared Contract `{leaf}` (divergent bodies — see Side diffs) [{locs}]\n{base_ev.signature}"
-            )
+            hdr_m = f"## MID · Shared Contract `{leaf}` (divergent bodies — see Side diffs) [{locs}]"
+            mid_blocks.append((len(_exact_block_lines(hdr_m)), f"{hdr_m}\n{base_ev.signature}", frozenset()))
         for p, ev, body in rem:
             divergent_ids.add(ev.event_id)
         # Compute compact symmetric diff against base_p for each subsequent channel
@@ -1438,9 +1447,10 @@ def mid_side_encode(
             )
             if diff_lines:
                 clipped = diff_lines[:24]
+                d_hdr_h = sum(len(_exact_block_lines(clipped[k])) for k in range(min(2, len(clipped))))
                 if len(diff_lines) > 24:
                     clipped.append(f"... (+{len(diff_lines) - 24} diff lines; hydrate {ev.event_id})")
-                divergent_diffs[p].append("\n".join(clipped))
+                divergent_diffs[p].append((d_hdr_h, "\n".join(clipped)))
 
     # 2c. Fuzzy Prose/Doc Mid Clustering (daily check-ins, transcripts, near-duplicate markdown sections)
     fuzzy_mid_ids: set[str] = set()
@@ -1528,12 +1538,12 @@ def mid_side_encode(
             if blind:
                 base_sig = alpha_normalize_signature(base_ev.signature, path=base_p, symbol_name=_leaf_name(base_ev))
                 content = base_body if estimate_tokens(base_body) <= 140 else base_sig
-                mid_blocks.append(f"## MID · Fuzzy Baseline [{locs} | jaccard={avg_jac:.2f}]\n{content}")
+                hdr_f = f"## MID · Fuzzy Baseline [{locs} | jaccard={avg_jac:.2f}]"
+                mid_blocks.append((len(_exact_block_lines(hdr_f)), f"{hdr_f}\n{content}", frozenset()))
             else:
                 content = base_body if estimate_tokens(base_body) <= 140 else base_ev.signature
-                mid_blocks.append(
-                    f"## MID · Fuzzy Baseline `{_leaf_name(base_ev)}` [{locs} | jaccard={avg_jac:.2f}]\n{content}"
-                )
+                hdr_f = f"## MID · Fuzzy Baseline `{_leaf_name(base_ev)}` [{locs} | jaccard={avg_jac:.2f}]"
+                mid_blocks.append((len(_exact_block_lines(hdr_f)), f"{hdr_f}\n{content}", frozenset()))
             for _, _, ev, _ in members:
                 fuzzy_mid_ids.add(ev.event_id)
             base_lines = base_body.splitlines()
@@ -1558,19 +1568,20 @@ def mid_side_encode(
                 )
                 if diff_lines:
                     clipped = diff_lines[:20]
+                    d_hdr_h = sum(len(_exact_block_lines(clipped[k])) for k in range(min(2, len(clipped))))
                     if len(diff_lines) > 20:
                         hyd_ref = f"{path_to_alias[p]}:L{ev.start_line}-L{ev.end_line}" if blind else ev.event_id
                         clipped.append(f"... (+{len(diff_lines) - 20} diff lines; hydrate {hyd_ref})")
-                    divergent_diffs[p].append("\n".join(clipped))
+                    divergent_diffs[p].append((d_hdr_h, "\n".join(clipped)))
 
-    # 3. Side Channels: unique symbols + divergent diffs per file (tagged with exact block kind so source text never spoofs boundaries!)
-    side_blocks_by_file: dict[str, list[tuple[float, str, str]]] = defaultdict(list)
+    # 3. Side Channels: unique symbols + divergent diffs per file (tagged with exact block kind & header height!)
+    side_blocks_by_file: dict[str, list[tuple[float, str, int, str]]] = defaultdict(list)
     for p in paths:
         uniq_imp = [ln for ln in imports_by_file[p] if ln not in shared_import_set]
         if uniq_imp and not blind:
-            side_blocks_by_file[p].append((0.1, "unique_imports", f"# unique imports ({len(uniq_imp)}): " + "; ".join(uniq_imp[:6])))
-        for diff_txt in divergent_diffs.get(p, ()):
-            side_blocks_by_file[p].append((2.0, "diff", diff_txt))
+            side_blocks_by_file[p].append((0.1, "unique_imports", 0, f"# unique imports ({len(uniq_imp)}): " + "; ".join(uniq_imp[:6])))
+        for d_hdr_h, diff_txt in divergent_diffs.get(p, ()):
+            side_blocks_by_file[p].append((2.0, "diff", d_hdr_h, diff_txt))
         al = path_to_alias[p]
         for ev in events_by_path.get(p, ()):
             if (
@@ -1587,23 +1598,31 @@ def mid_side_encode(
             pri = 1.5 * r_sc + (0.45 if slew["nyquist_exceeded"] else 0.0) + 0.1 * ev.novelty_crest
             if (r_sc > 0.15 or slew["nyquist_exceeded"]) and estimate_tokens(body) <= 130:
                 blk_kind = "full"
-                if blind:
-                    blk = f"# {al}:L{ev.start_line}-L{ev.end_line} [SIDE full]\n{body}"
-                else:
-                    blk = f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE full]\n{body}"
+                hdr_s = (
+                    f"# {al}:L{ev.start_line}-L{ev.end_line} [SIDE full]"
+                    if blind
+                    else f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE full]"
+                )
+                blk_hdr_h = len(_exact_block_lines(hdr_s))
+                blk = f"{hdr_s}\n{body}"
             else:
                 if blind:
                     bsig = alpha_normalize_signature(ev.signature, path=p, symbol_name=_leaf_name(ev))
                     if bsig:
                         blk_kind = "stub"
-                        blk = f"# {al}:L{ev.start_line}-L{ev.end_line} [SIDE stub]\n{bsig}"
+                        hdr_s = f"# {al}:L{ev.start_line}-L{ev.end_line} [SIDE stub]"
+                        blk_hdr_h = len(_exact_block_lines(hdr_s))
+                        blk = f"{hdr_s}\n{bsig}"
                     else:
                         blk_kind = "addr"
+                        blk_hdr_h = 0
                         blk = f"# {al}:L{ev.start_line}-L{ev.end_line} [SIDE addr]"
                 else:
                     blk_kind = "stub"
-                    blk = f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE stub]\n{ev.signature}"
-            side_blocks_by_file[p].append((pri, blk_kind, blk))
+                    hdr_s = f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE stub]"
+                    blk_hdr_h = len(_exact_block_lines(hdr_s))
+                    blk = f"{hdr_s}\n{ev.signature}"
+            side_blocks_by_file[p].append((pri, blk_kind, blk_hdr_h, blk))
         side_blocks_by_file[p].sort(key=lambda x: -x[0])
 
     # Cross-language 12-band spectral similarity & architectural motif contrast (for A x B cross-domain pairs)
@@ -1639,7 +1658,7 @@ def mid_side_encode(
         ]
         if asym_parts:
             motif_lines.append("- asymmetric_motifs (transfer candidates): " + " | ".join(asym_parts))
-        mid_blocks.append("\n".join(motif_lines))
+        mid_blocks.append((1, "\n".join(motif_lines), frozenset()))
 
     # 4. Pack Mid + Side cleanly under budget_tokens
     task_hdr = "" if blind else (f" | task: {task[:120]}" if task.strip() else "")
@@ -1649,84 +1668,89 @@ def mid_side_encode(
     avail = max(80, budget_tokens - estimate_tokens(header) - 56)
     mid_cap = max(64, int(avail * 0.55))
 
-    emitted_mid: list[str] = []
+    emitted_mid: list[tuple[int, str, frozenset[int]]] = []
     mid_tok_used = 0
     truncated = False
-    for blk in mid_blocks:
+    for m_hdr_h, blk, m_skip in mid_blocks:
         t = estimate_tokens(blk) + 4
         if mid_tok_used + t > mid_cap and emitted_mid:
             truncated = True
             continue
-        emitted_mid.append(blk)
+        emitted_mid.append((m_hdr_h, blk, m_skip))
         mid_tok_used += t
 
     side_budget = max(48, avail - mid_tok_used)
     per_side_cap = max(32, side_budget // len(paths))
     emitted_side_sections: list[str] = []
-    emitted_side_entries: list[list[tuple[str, str]]] = []
+    emitted_side_entries: list[tuple[int, list[tuple[str, int, str]]]] = []
     side_tok_used = 0
     for p in paths:
         sec_hdr = f"## SIDE · {path_to_alias[p]} (unique delta)"
+        sec_hdr_h = len(_exact_block_lines(sec_hdr))
         sec_lines = [sec_hdr]
-        sec_entries: list[tuple[str, str]] = []
+        sec_entries: list[tuple[str, int, str]] = []
         used_p = estimate_tokens(sec_hdr) + 4
-        for _, blk_kind, blk in side_blocks_by_file[p]:
+        for _, blk_kind, blk_hdr_h, blk in side_blocks_by_file[p]:
             t = estimate_tokens(blk) + 2
             if used_p + t > per_side_cap and len(sec_lines) > 1:
                 truncated = True
                 break
             sec_lines.append(blk)
-            sec_entries.append((blk_kind, blk))
+            sec_entries.append((blk_kind, blk_hdr_h, blk))
             used_p += t
         if len(sec_lines) == 1:
             sec_lines.append("(identical to Mid — zero unique Side delta)")
         sec_txt = "\n".join(sec_lines)
         side_tok_used += estimate_tokens(sec_txt)
         emitted_side_sections.append(sec_txt)
-        emitted_side_entries.append(sec_entries)
+        emitted_side_entries.append((sec_hdr_h, sec_entries))
 
-    mid_body = "\n\n".join(emitted_mid) if emitted_mid else "(No shared Mid structure detected — channels are orthogonal.)"
+    mid_body = "\n\n".join(b for _, b, _ in emitted_mid) if emitted_mid else "(No shared Mid structure detected — channels are orthogonal.)"
     side_body = "\n\n".join(emitted_side_sections)
     mid_tokens = estimate_tokens(mid_body) if emitted_mid else 0
     side_tokens = max(0, side_tok_used)
     stereo_width = round(side_tokens / max(1, mid_tokens + side_tokens), 3)
 
     # Exact line-index provenance for substantive Mid/Side blocks directly from structured emitted entries
-    def _side_blk_is_non_addr_sub(blk_kind: str, blk: str) -> bool:
+    def _side_blk_is_non_addr_sub(blk_kind: str, blk_hdr_h: int, blk: str) -> bool:
         b_lns = _exact_block_lines(blk)
         if blk_kind in ("full", "stub"):
-            return any(_is_substantive_line(ln, blind=blind) for ln in b_lns[1:])
+            return any(_is_substantive_line(ln, blind=blind) for ln in b_lns[blk_hdr_h:])
         if blk_kind == "diff":
-            return any(_is_sub_diff_line(ln, blind=blind) for ln in b_lns[1:])
+            return any(_is_sub_diff_line(ln, blind=blind) for ln in b_lns[blk_hdr_h:])
         if blk_kind == "addr":
             return False
-        return bool(b_lns and _is_substantive_line(b_lns[0], blind=blind))
+        return any(_is_substantive_line(ln, blind=blind) for ln in b_lns)
 
-    def _mid_blk_is_code_sub(blk: str) -> bool:
+    def _mid_blk_is_code_sub(m_hdr_h: int, blk: str, m_skip: frozenset[int]) -> bool:
         m_lns = _exact_block_lines(blk)
         if not m_lns:
             return False
-        if len(m_lns) == 1 and m_lns[0].lstrip().startswith(("## ", "### ")):
+        if len(m_lns) == m_hdr_h and m_lns[0].lstrip().startswith(("## ", "### ")):
             return False
         if m_lns[0].startswith("## MID · Cross-Language Spectral & Motif Contrast"):
             return False
-        return any(_is_substantive_line(ln, blind=blind) for ln in m_lns[1:])
+        return any(_is_substantive_line(m_lns[j], blind=blind) for j in range(m_hdr_h, len(m_lns)) if j not in m_skip)
 
     has_non_addr_ms = bool(
-        any(_mid_blk_is_code_sub(mb) for mb in mid_blocks)
-        or any(_side_blk_is_non_addr_sub(bk, blk) for blks in side_blocks_by_file.values() for _, bk, blk in blks)
+        any(_mid_blk_is_code_sub(mh, mb, msk) for mh, mb, msk in mid_blocks)
+        or any(_side_blk_is_non_addr_sub(bk, bh, blk) for blks in side_blocks_by_file.values() for _, bk, bh, blk in blks)
     )
     sub_blind_ms = blind and has_non_addr_ms
     hdr_ms_cnt = len(split_source_lines(header)) + 1  # f"{header}\n{body}" -> body starts at hdr_ms_cnt
     ms_spans: list[dict[str, Any]] = []
     ms_cur = hdr_ms_cnt
     if emitted_mid:
-        for m_i, m_blk in enumerate(emitted_mid):
+        for m_i, (m_hdr_h, m_blk, m_skip) in enumerate(emitted_mid):
             if m_i > 0:
                 ms_cur += 1
             m_lns = _exact_block_lines(m_blk)
-            c_idxs = [ms_cur + j for j in range(1, len(m_lns)) if _is_substantive_line(m_lns[j], blind=sub_blind_ms)]
-            is_hdr_only = len(m_lns) == 1 and m_lns[0].lstrip().startswith(("## ", "### "))
+            c_idxs = [
+                ms_cur + j
+                for j in range(m_hdr_h, len(m_lns))
+                if j not in m_skip and _is_substantive_line(m_lns[j], blind=sub_blind_ms)
+            ]
+            is_hdr_only = len(m_lns) == m_hdr_h and m_lns[0].lstrip().startswith(("## ", "### "))
             is_meta_only = is_hdr_only or (
                 has_non_addr_ms
                 and bool(m_lns)
@@ -1735,9 +1759,9 @@ def mid_side_encode(
             ms_spans.append(
                 {
                     "channel": "mid",
-                    "hdr_idx": ms_cur,
-                    "content_idxs": [] if is_meta_only else (c_idxs if c_idxs else ([ms_cur] if len(m_lns) == 1 else [])),
-                    "is_single_line": len(m_lns) == 1 and not is_meta_only,
+                    "hdr_idx": ms_cur + min(len(m_lns), max(1, m_hdr_h)) - 1,
+                    "content_idxs": [] if is_meta_only else (c_idxs if c_idxs else ([ms_cur + len(m_lns) - 1] if len(m_lns) == m_hdr_h else [])),
+                    "is_single_line": len(m_lns) == m_hdr_h and not is_meta_only,
                     "start_idx": ms_cur,
                     "end_idx": ms_cur + len(m_lns),
                 }
@@ -1746,22 +1770,22 @@ def mid_side_encode(
     else:
         ms_cur += len(_exact_block_lines(mid_body))
     ms_cur += 1  # blank line separating mid_body and side_body
-    for s_i, (sec_txt, sec_entries) in enumerate(zip(emitted_side_sections, emitted_side_entries)):
+    for s_i, (sec_txt, (sec_hdr_h, sec_entries)) in enumerate(zip(emitted_side_sections, emitted_side_entries)):
         if s_i > 0:
             ms_cur += 1
-        blk_cur = ms_cur + 1  # line 0 is `## SIDE · <path> (unique delta)` framing header
-        for blk_kind, blk in sec_entries:
+        blk_cur = ms_cur + sec_hdr_h  # skip all lines of `## SIDE · <path> (unique delta)` framing header
+        for blk_kind, blk_hdr_h, blk in sec_entries:
             b_lns = _exact_block_lines(blk)
             if blk_kind in ("full", "stub"):
                 c_idxs = [
                     blk_cur + j
-                    for j in range(1, len(b_lns))
+                    for j in range(blk_hdr_h, len(b_lns))
                     if _is_substantive_line(b_lns[j], blind=sub_blind_ms)
                 ]
                 ms_spans.append(
                     {
                         "channel": "side",
-                        "hdr_idx": blk_cur,
+                        "hdr_idx": blk_cur + min(len(b_lns), max(1, blk_hdr_h)) - 1,
                         "content_idxs": c_idxs,
                         "is_single_line": False,
                         "start_idx": blk_cur,
@@ -1771,13 +1795,13 @@ def mid_side_encode(
             elif blk_kind == "diff":
                 c_idxs = [
                     blk_cur + j
-                    for j in range(1, len(b_lns))
+                    for j in range(blk_hdr_h, len(b_lns))
                     if _is_sub_diff_line(b_lns[j], blind=sub_blind_ms)
                 ]
                 ms_spans.append(
                     {
                         "channel": "side",
-                        "hdr_idx": blk_cur,
+                        "hdr_idx": blk_cur + min(len(b_lns), max(1, blk_hdr_h)) - 1,
                         "content_idxs": c_idxs,
                         "is_single_line": False,
                         "start_idx": blk_cur,
@@ -1785,22 +1809,24 @@ def mid_side_encode(
                     }
                 )
             elif blk_kind == "addr":
+                last_i = blk_cur + len(b_lns) - 1
                 ms_spans.append(
                     {
                         "channel": "side",
-                        "hdr_idx": blk_cur,
-                        "content_idxs": [] if has_non_addr_ms else [blk_cur],
+                        "hdr_idx": last_i,
+                        "content_idxs": [] if has_non_addr_ms else [last_i],
                         "is_single_line": not has_non_addr_ms,
                         "start_idx": blk_cur,
                         "end_idx": blk_cur + len(b_lns),
                     }
                 )
             else:
+                last_i = blk_cur + len(b_lns) - 1
                 ms_spans.append(
                     {
                         "channel": "side",
-                        "hdr_idx": blk_cur,
-                        "content_idxs": [blk_cur],
+                        "hdr_idx": last_i,
+                        "content_idxs": [last_i],
                         "is_single_line": True,
                         "start_idx": blk_cur,
                         "end_idx": blk_cur + len(b_lns),
@@ -1857,7 +1883,7 @@ def mid_side_encode(
 
     has_substantive_ms_cands = bool(
         has_non_addr_ms
-        or any(mb.startswith("## MID · Cross-Language Spectral & Motif Contrast") for mb in mid_blocks)
+        or any(mb.startswith("## MID · Cross-Language Spectral & Motif Contrast") for _, mb, _ in mid_blocks)
     )
     ms_placeholder_only = bool(
         has_substantive_ms_cands and not any(sp["is_single_line"] or sp["content_idxs"] for sp in ms_spans)
@@ -2297,7 +2323,7 @@ def vocoder_cross_synth(
     full_budget_cap = max(320, int(avail * 0.78))
 
     blocks: list[str] = []
-    block_meta: list[tuple[str, int, bool]] = []  # (tier: "full"|"stub", top_resonances_idx or -1, is_non_sub_addr)
+    block_meta: list[tuple[str, int, bool, int]] = []  # (tier, top_resonances_idx, is_non_sub_addr, hdr_lines)
     top_resonances: list[dict[str, Any]] = []
     full_leaf_counts: Counter[str] = Counter()
     used = 0
@@ -2340,10 +2366,12 @@ def vocoder_cross_synth(
                 has_substantive_voc_cand = True
             body_tok = estimate_tokens(body)
             if body_tok <= max_single_full_tok and (used + body_tok + 16 <= full_budget_cap or not blocks):
-                if blind:
-                    blk = f"## VOCODER [full · exc={exc:.2f}] {b_addr}\n{body}"
-                else:
-                    blk = f"## VOCODER [full · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})\n{body}"
+                hdr_v = (
+                    f"## VOCODER [full · exc={exc:.2f}] {b_addr}"
+                    if blind
+                    else f"## VOCODER [full · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})"
+                )
+                blk = f"{hdr_v}\n{body}"
                 t = estimate_tokens(blk) + 2
                 if used + t <= full_budget_cap or not blocks:
                     blocks.append(blk)
@@ -2363,7 +2391,7 @@ def vocoder_cross_synth(
                             rec_r["blind_addr"] = b_addr
                         res_idx = len(top_resonances)
                         top_resonances.append(rec_r)
-                    block_meta.append(("full", res_idx, False))
+                    block_meta.append(("full", res_idx, False, len(_exact_block_lines(hdr_v))))
                     continue
         if exc >= 0.30:
             if blind:
@@ -2397,7 +2425,7 @@ def vocoder_cross_synth(
                         rec_s["blind_addr"] = b_addr
                     res_idx = len(top_resonances)
                     top_resonances.append(rec_s)
-                block_meta.append(("stub", res_idx, is_non_sub_stub))
+                block_meta.append(("stub", res_idx, is_non_sub_stub, 0))
                 continue
             truncated = True
         else:
@@ -2433,12 +2461,17 @@ def vocoder_cross_synth(
     voc_spans: list[dict[str, Any]] = []
     b_cur = hdr_ln_cnt
     sub_blind_voc = blind and has_substantive_voc_cand
-    for b_i, (blk_s, (tier_s, r_idx, is_non_sub_addr)) in enumerate(zip(blocks, block_meta)):
+    for b_i, (blk_s, (tier_s, r_idx, is_non_sub_addr, v_hdr_h)) in enumerate(zip(blocks, block_meta)):
         if b_i > 0:
             b_cur += 1
         blk_lns = _exact_block_lines(blk_s)
-        hdr_i = b_cur
-        body_is = [b_cur + j for j in range(1, len(blk_lns)) if _is_substantive_line(blk_lns[j], blind=sub_blind_voc)]
+        if tier_s == "stub":
+            hdr_i = b_cur + len(blk_lns) - 1
+            body_is: list[int] = []
+        else:
+            eff_h = min(len(blk_lns), max(1, v_hdr_h))
+            hdr_i = b_cur + eff_h - 1
+            body_is = [b_cur + j for j in range(eff_h, len(blk_lns)) if _is_substantive_line(blk_lns[j], blind=sub_blind_voc)]
         b_cur += len(blk_lns)
         voc_spans.append({
             "tier": tier_s,
@@ -3164,7 +3197,7 @@ def ambisonic_bformat_encode(
     truncated = False
 
     # --- Channel W: Omnidirectional Shared Core (Imports, Identical Blocks, Shared Contract Formants) ---
-    w_blocks: list[str] = []
+    w_blocks: list[tuple[int, str, frozenset[int]]] = []  # (hdr_line_count, rendered_block, skip_rel_lines)
     w_used = 0
     if shared_imports:
         if blind:
@@ -3175,7 +3208,7 @@ def ambisonic_bformat_encode(
                 imp_blk += f"\n# (+{len(shared_imports) - 12} more)"
         t = estimate_tokens(imp_blk)
         if w_used + t <= w_cap or not w_blocks:
-            w_blocks.append(imp_blk)
+            w_blocks.append((1, imp_blk, frozenset()))
             w_used += t
 
     ident_count = 0
@@ -3185,18 +3218,20 @@ def ambisonic_bformat_encode(
         hosts = ", ".join(sorted({path_to_alias[p] for p, _, _ in grp}))
         if blind:
             sig0 = alpha_normalize_signature(ev0.signature, path=p0, symbol_name=_leaf_name(ev0))
-            blk = f"### W · Identical (shared by: {hosts})\n{sig0}"
+            hdr_w = f"### W · Identical (shared by: {hosts})"
+            blk = f"{hdr_w}\n{sig0}"
             if estimate_tokens(body0) <= 80 and w_used + estimate_tokens(body0) + 12 <= w_cap:
-                blk = f"### W · Identical (shared by: {hosts})\n{body0}"
+                blk = f"{hdr_w}\n{body0}"
         else:
-            blk = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})\n{ev0.signature}"
+            hdr_w = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})"
+            blk = f"{hdr_w}\n{ev0.signature}"
             if ev0.raw_tokens <= 80 and w_used + estimate_tokens(body0) + 12 <= w_cap:
-                blk = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})\n{body0}"
+                blk = f"{hdr_w}\n{body0}"
         t = estimate_tokens(blk)
         if w_used + t > w_cap and w_blocks:
             truncated = True
             break
-        w_blocks.append(blk)
+        w_blocks.append((len(_exact_block_lines(hdr_w)), blk, frozenset()))
         w_used += t
         ident_count += 1
         for _, ev_m, _ in grp:
@@ -3210,14 +3245,22 @@ def ambisonic_bformat_encode(
         sig_first = (ev0.signature.splitlines() or [""])[0][:100]
         div_formant_lines.append(f"- `{leaf}` ({hosts}): {sig_first}")
     if div_formant_lines:
-        f_blk = "## W · Shared Contract Formants (" + str(len(div_formant_lines)) + ")\n" + "\n".join(div_formant_lines[:10])
+        f_items = div_formant_lines[:10]
+        f_skip: set[int] = set()
+        f_rel = 1
+        for f_ent in f_items:
+            f_ent_lns = _exact_block_lines(f_ent)
+            for k_f in range(max(0, len(f_ent_lns) - 1)):
+                f_skip.add(f_rel + k_f)
+            f_rel += len(f_ent_lns)
+        f_blk = "## W · Shared Contract Formants (" + str(len(div_formant_lines)) + ")\n" + "\n".join(f_items)
         t = estimate_tokens(f_blk)
         if w_used + t <= w_cap + 40 or not w_blocks:
-            w_blocks.append(f_blk)
+            w_blocks.append((1, f_blk, frozenset(f_skip)))
             w_used += t
 
     # --- Channel X: Front Focus Lobe (Steered Direct Signal + Transient Phase-Locked Hotspots) ---
-    x_blocks: list[str] = []
+    x_blocks: list[tuple[int, str, frozenset[int]]] = []
     x_used = 0
     amb_rejected_cands: list[tuple[int, int, float, str]] = []  # (ch_order, min_t, ch_share, sample_section)
     x_cands = [
@@ -3232,19 +3275,23 @@ def ambisonic_bformat_encode(
         if blind:
             al = path_to_alias[r["path"]]
             bsig = alpha_normalize_signature(ev.signature, path=r["path"], symbol_name=_leaf_name(ev))
-            full_blk = f"### X · {al}:L{ev.start_line}-L{ev.end_line} (g={r['decode_gain']:.2f}{slew_tag})\n{r['body']}"
-            stub_blk = f"### X · {al}:L{ev.start_line}-L{ev.end_line} (g={r['decode_gain']:.2f}{slew_tag}) [stub]\n{bsig}"
+            hdr_xf = f"### X · {al}:L{ev.start_line}-L{ev.end_line} (g={r['decode_gain']:.2f}{slew_tag})"
+            hdr_xs = f"### X · {al}:L{ev.start_line}-L{ev.end_line} (g={r['decode_gain']:.2f}{slew_tag}) [stub]"
+            full_blk = f"{hdr_xf}\n{r['body']}"
+            stub_blk = f"{hdr_xs}\n{bsig}"
         else:
-            full_blk = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag})\n{r['body']}"
-            stub_blk = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag}) [stub]\n{ev.signature}"
+            hdr_xf = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag})"
+            hdr_xs = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag}) [stub]"
+            full_blk = f"{hdr_xf}\n{r['body']}"
+            stub_blk = f"{hdr_xs}\n{ev.signature}"
         t_full = estimate_tokens(full_blk)
         t_stub = estimate_tokens(stub_blk)
         if estimate_tokens(r["body"]) <= 280 and x_used + t_full <= x_cap:
-            x_blocks.append(full_blk)
+            x_blocks.append((len(_exact_block_lines(hdr_xf)), full_blk, frozenset()))
             x_used += t_full
             emitted_ids.add(ev.event_id)
         elif x_used + t_stub <= x_cap:
-            x_blocks.append(stub_blk)
+            x_blocks.append((len(_exact_block_lines(hdr_xs)), stub_blk, frozenset()))
             x_used += t_stub
             emitted_ids.add(ev.event_id)
         elif x_blocks:
@@ -3253,14 +3300,16 @@ def ambisonic_bformat_encode(
         else:
             amb_rejected_cands.append((1, t_stub, x_share, "## X · Front Focus Lobe (Direct Steered Signal)\n" + stub_blk))
 
-    # --- Channel Y: Lateral Divergence Lobe (Cross-File Diffs & Unique Sibling Deltas) ---
-    y_blocks: list[str] = []
+    # --- Channel Y: Lateral Divergence Lobe (Cross-File Diffs & Siblings) ---
+    y_blocks: list[tuple[int, str, frozenset[int]]] = []
     y_used = 0
     div_diffs_emitted = 0
     for leaf in sorted(divergent_leaves, key=lambda lf: -max(r["decode_gain"] for r in scored_events if _leaf_name(r["ev"]) == lf)):
         grp = by_leaf[leaf]
         p0, ev0, body0 = grp[0]
         diff_parts: list[str] = []
+        y_skip: set[int] = set()
+        y_rel = 1  # line 0 is `### Y · Divergent ...`
         for p_k, ev_k, body_k in grp[1:]:
             ud = list(
                 difflib.unified_diff(
@@ -3273,7 +3322,13 @@ def ambisonic_bformat_encode(
                 )
             )
             if ud:
-                diff_parts.append("\n".join(ud[:24]))
+                ud_c = ud[:24]
+                dh_y = sum(len(_exact_block_lines(ud_c[k_y])) for k_y in range(min(2, len(ud_c))))
+                for k_y in range(dh_y):
+                    y_skip.add(y_rel + k_y)
+                dp_s = "\n".join(ud_c)
+                y_rel += len(_exact_block_lines(dp_s))
+                diff_parts.append(dp_s)
         if not diff_parts:
             continue
         blk = f"### Y · Divergent `{leaf}`\n" + "\n".join(diff_parts)
@@ -3286,7 +3341,7 @@ def ambisonic_bformat_encode(
             blk = blk[:max_chars].rstrip() + "\n... [diff clipped to Y budget]"
             truncated = True
         t = estimate_tokens(blk)
-        y_blocks.append(blk)
+        y_blocks.append((1, blk, frozenset(y_skip)))
         y_used += t
         div_diffs_emitted += 1
 
@@ -3315,12 +3370,12 @@ def ambisonic_bformat_encode(
             break
         if is_non_sub_y:
             non_sub_amb_singles.add(("Y", len(y_blocks)))
-        y_blocks.append(blk)
+        y_blocks.append((0, blk, frozenset()))
         y_used += t
         emitted_ids.add(ev.event_id)
 
     # --- Channel Z: Vertical Abstraction Lobe (+Z Contracts/Tests or -Z FFI/Native Boundaries) ---
-    z_blocks: list[str] = []
+    z_blocks: list[tuple[int, str, frozenset[int]]] = []
     z_used = 0
     z_dir = 1.0 if el_deg >= 0.0 else -1.0
     z_cands = [
@@ -3343,10 +3398,13 @@ def ambisonic_bformat_encode(
         if abs(el_deg) >= 25.0 and (r["z"] * z_dir) > 0.4 and body_tok <= 180 and z_used + body_tok + 16 <= z_cap:
             if blind:
                 al = path_to_alias[r["path"]]
-                blk = f"### {layer} · {al}:L{ev.start_line}-L{ev.end_line} (z={r['z']:+.2f})\n{r['body']}"
+                hdr_z = f"### {layer} · {al}:L{ev.start_line}-L{ev.end_line} (z={r['z']:+.2f})"
             else:
-                blk = f"### {layer} · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f})\n{r['body']}"
+                hdr_z = f"### {layer} · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f})"
+            z_hdr_h = len(_exact_block_lines(hdr_z))
+            blk = f"{hdr_z}\n{r['body']}"
         else:
+            z_hdr_h = 0
             if blind:
                 al = path_to_alias[r["path"]]
                 bsig = alpha_normalize_signature(ev.signature, path=r["path"], symbol_name=_leaf_name(ev))
@@ -3362,7 +3420,7 @@ def ambisonic_bformat_encode(
             break
         if is_non_sub_z:
             non_sub_amb_singles.add(("Z", len(z_blocks)))
-        z_blocks.append(blk)
+        z_blocks.append((z_hdr_h, blk, frozenset()))
         z_used += t
         emitted_ids.add(ev.event_id)
 
@@ -3387,45 +3445,60 @@ def ambisonic_bformat_encode(
     amb_spans: list[dict[str, Any]] = []
     amb_cur = hdr_amb_cnt
 
-    def _add_amb_section(ch: str, banner: str | None, blks: list[str], sep: str) -> None:
+    def _add_amb_section(ch: str, banner: str | None, blks: list[tuple[int, str, frozenset[int]]], sep: str) -> None:
         nonlocal amb_cur
         if not blks:
             return
         if sections:
             amb_cur += 1  # blank line from "\n\n".join(sections)
+        raw_blks = [b for _, b, _ in blks]
         if banner is not None:
-            sections.append(banner + "\n" + sep.join(blks))
-            amb_cur += 1  # section banner line is framing only
+            sections.append(banner + "\n" + sep.join(raw_blks))
+            amb_cur += len(_exact_block_lines(banner))  # section banner lines are framing only
         else:
-            sections.append(sep.join(blks))
+            sections.append(sep.join(raw_blks))
         sep_blanks = 1 if sep == "\n\n" else 0
-        for b_idx, blk_s in enumerate(blks):
+        for b_idx, (a_hdr_h, blk_s, a_skip) in enumerate(blks):
             if b_idx > 0:
                 amb_cur += sep_blanks
             b_lns = _exact_block_lines(blk_s)
-            is_div_diff = bool(b_lns) and b_lns[0].startswith("### Y · Divergent ")
-            c_idxs = [
-                amb_cur + j
-                for j in range(1, len(b_lns))
-                if (
-                    _is_sub_diff_line(b_lns[j], blind=sub_blind_amb)
-                    if is_div_diff
-                    else _is_substantive_line(b_lns[j], blind=sub_blind_amb)
+            if a_hdr_h == 0:
+                last_i = amb_cur + len(b_lns) - 1
+                is_hdr_only = sub_blind_amb and (ch, b_idx) in non_sub_amb_singles
+                amb_spans.append(
+                    {
+                        "channel": ch,
+                        "hdr_idx": last_i,
+                        "content_idxs": [] if is_hdr_only else [last_i],
+                        "is_single_line": not is_hdr_only,
+                        "start_idx": amb_cur,
+                        "end_idx": amb_cur + len(b_lns),
+                    }
                 )
-            ]
-            is_hdr_only = (len(b_lns) == 1 and b_lns[0].lstrip().startswith(("## ", "### "))) or (
-                sub_blind_amb and (ch, b_idx) in non_sub_amb_singles
-            )
-            amb_spans.append(
-                {
-                    "channel": ch,
-                    "hdr_idx": amb_cur,
-                    "content_idxs": c_idxs if c_idxs else ([] if is_hdr_only else ([amb_cur] if len(b_lns) == 1 else [])),
-                    "is_single_line": len(b_lns) == 1 and not is_hdr_only,
-                    "start_idx": amb_cur,
-                    "end_idx": amb_cur + len(b_lns),
-                }
-            )
+            else:
+                eff_h = min(len(b_lns), a_hdr_h)
+                is_div_diff = bool(b_lns) and b_lns[0].startswith("### Y · Divergent ")
+                c_idxs = [
+                    amb_cur + j
+                    for j in range(eff_h, len(b_lns))
+                    if j not in a_skip
+                    and (
+                        _is_sub_diff_line(b_lns[j], blind=sub_blind_amb)
+                        if is_div_diff
+                        else _is_substantive_line(b_lns[j], blind=sub_blind_amb)
+                    )
+                ]
+                is_hdr_only = len(b_lns) == eff_h and b_lns[0].lstrip().startswith(("## ", "### "))
+                amb_spans.append(
+                    {
+                        "channel": ch,
+                        "hdr_idx": amb_cur + eff_h - 1,
+                        "content_idxs": c_idxs if c_idxs else ([] if is_hdr_only else ([amb_cur + len(b_lns) - 1] if len(b_lns) == eff_h else [])),
+                        "is_single_line": len(b_lns) == eff_h and not is_hdr_only,
+                        "start_idx": amb_cur,
+                        "end_idx": amb_cur + len(b_lns),
+                    }
+                )
             amb_cur += len(b_lns)
 
     _add_amb_section("W", None, w_blocks, "\n\n")

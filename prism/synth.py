@@ -282,8 +282,11 @@ def granular_cloud(
                 cur_ln += 1
             dup_tag = f" | +{len(g['dupes'])} dupes: {', '.join(g['dupes'][:3])}" if g["dupes"] else ""
             hdr = f"## GRAIN {path_to_alias[g['path']]}:L{g['start_line']}-L{g['end_line']} (score={g['score']:.2f}{dup_tag})"
-            hdr_idx = cur_ln
-            cur_ln += 1
+            hdr_lns = split_source_lines(hdr)
+            if hdr.endswith(("\n", "\r")):
+                hdr_lns = [*hdr_lns, ""]
+            hdr_idx = cur_ln + len(hdr_lns) - 1
+            cur_ln += len(hdr_lns)
             raw_g_body = g["body"]
             g_body_lns = split_source_lines(raw_g_body)
             if raw_g_body.endswith(("\n", "\r")):
