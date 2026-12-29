@@ -1309,8 +1309,9 @@ def test_r5_m7_m8_m9_m10_stop_brake_provenance_and_u2028(tmp_path: Path):
     _, sb_m9 = apply_stop_brake_pinning(c_m9, {"m9s.py": src_m9s}, max_pins=0, headroom_tokens=0)
     assert sb_m9["raw_brakes"] == 2 and sb_m9["survived_brakes"] == 1
 
-    # M10: U+2028 inside string literal never creates phantom assertions or splits granular lines
-    assert extract_stop_brakes('x = "hello\u2028assert False"\n', mode="code") == []
+    # M10: U+2028 preserves exact physical line numbers in stop-brakes and never splits granular lines
+    b_m10 = extract_stop_brakes('x = "hello\u2028assert False"\nassert y\n', mode="code", dedup=False)
+    assert [b["line"] for b in b_m10] == [1, 2] and [b["seg"] for b in b_m10] == [1, 0]
     gc_u = granular_cloud({"u.py": 'x = "needle\u2028second"\ny = 1\n'}, "needle")
     assert '"needle\u2028second"' in gc_u["cloud"]
 
@@ -1824,12 +1825,13 @@ def test_r12_m1_to_m5_prose_u2028_real_packet_retries_and_long_blind_if_guard(tm
     from prism.bio_primitives import audit_stop_brake_survival, extract_stop_brakes
     from prism.mcp_server import MAX_BUDGET_TOKENS
 
-    # M1: prose preserves 1ae41bb U+2028 line splitting while code protects U+2028 string literals
+    # M1: prose preserves 1ae41bb U+2028 line splitting and code preserves physical lineno across U+2028
     r1a = audit_stop_brake_survival("Never remove validation.", "Never remove logging.\u2028Keep validation.", mode="prose")
     assert r1a["raw_brakes"] == 1 and r1a["survived_brakes"] == 0 and r1a["watchdog_alert"] is True
     r1b = audit_stop_brake_survival("Never remove validation.\u2028Never remove authorization.", "Never remove validation.", mode="prose")
     assert r1b["raw_brakes"] == 2 and r1b["survived_brakes"] == 1 and r1b["watchdog_alert"] is True
-    assert extract_stop_brakes('x = "hello\u2028assert False"\n', mode="code") == []
+    b1c = extract_stop_brakes('x = "hello\u2028assert False"\nassert y\n', mode="code", dedup=False)
+    assert [b["line"] for b in b1c] == [1, 2]
 
     srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
 
@@ -2511,9 +2513,9 @@ def test_r23_m1_to_m4_js_unicode_ls_stub_ellipsis_blind_ident_brakes_and_multili
         g1 = r1["stop_brake_gate"]
         assert g1["raw_brakes"] == 1 and g1["survived_brakes"] == 1 and g1["survival_pct"] == 100.0
     r1_blk = srv.tool_prism_packet(
-        {"paths": ["m1_blk.js"], "task": "audit", "passthrough_below_tokens": 0, "budget_tokens": 500}
+        {"paths": ["m1_blk.js"], "task": "audit", "blind": True, "sidechain_key_ids": ["m1_blk.js::noop"], "passthrough_below_tokens": 0, "budget_tokens": 500}
     )
-    assert r1_blk["ok"] is True and r1_blk.get("stop_brake_gate") is None
+    assert r1_blk["ok"] is True and r1_blk["stop_brake_gate"]["survived_brakes"] == 0
 
     # M2: synthetic stub " ..." continuation suffix stripped before stop-brake check (blind & non-blind)
     (tmp_path / "m2.py").write_text(
@@ -2632,3 +2634,119 @@ def test_r23_m1_to_m4_js_unicode_ls_stub_ellipsis_blind_ident_brakes_and_multili
         r4_ok = srv.tool_prism_skeleton({"paths": rel_ps, "task": "needle", "mode": mode_nm, "max_tokens": mb4})
         assert r4_ok["ok"] is True and "def needle" in r4_ok["packet"] and estimate_tokens(r4_ok["packet"]) <= mb4
         assert srv.tool_prism_skeleton({"paths": rel_ps, "task": "needle", "mode": mode_nm, "max_tokens": mb4 - 1})["ok"] is False
+
+
+def test_r24_m1_to_m6_js_regex_u2028_double_ellipsis_blind_stub_frag_list_multiline_cmt_and_passthrough(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: regex literal & multiline block comment before U+2028 never suppress stop-brake pinning
+    (tmp_path / "m1_rx.js").write_text(
+        'function foo(x) {\n  let y = /["]/.test(x);\u2028  if (!y) throw new Error("bad");\n  return y;\n}\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "m1_bc.js").write_text(
+        "function foo(x) {\n  /* a\n   * don't */ let y = x;\u2028  if (!y) throw new Error('bad');\n  return y;\n}\n",
+        encoding="utf-8",
+    )
+    for fn, bl in (("m1_rx.js", False), ("m1_bc.js", False), ("m1_bc.js", True)):
+        r1 = srv.tool_prism_packet(
+            {"paths": [fn], "task": "audit", "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+        )
+        assert r1["ok"] is True
+        g1 = r1["stop_brake_gate"]
+        assert g1["raw_brakes"] == 1 and g1["survived_brakes"] == 1 and g1["survival_pct"] == 100.0
+
+    # M2: genuine trailing "..." + synthetic " ..." ("if flag is None: ... ...") strips ONE " ..." -> 1/1
+    (tmp_path / "m2_de.py").write_text(
+        "if flag is None: ...\nelse:\n" + ("    print(1)\n" * 70) + "\ndef foo():\n    return 1\n",
+        encoding="utf-8",
+    )
+    for bl in (False, True):
+        r2 = srv.tool_prism_packet(
+            {
+                "paths": ["m2_de.py"],
+                "task": "flag foo",
+                "sidechain_key_ids": ["m2_de.py::foo"],
+                "blind": bl,
+                "passthrough_below_tokens": 0,
+                "budget_tokens": 500,
+            }
+        )
+        assert r2["ok"] is True
+        g2 = r2["stop_brake_gate"]
+        assert g2["raw_brakes"] == 1 and g2["survived_brakes"] == 1 and g2["survival_pct"] == 100.0
+
+    # M3: blind stub with executable identifier brake (`if fail_closed(flag):`) -> 1/1; comment-only stays 0/1; L1+L32 stays 1/2
+    (tmp_path / "m3_stub.py").write_text(
+        "if fail_closed(flag):\n" + ("    print(1)\n" * 70) + "\ndef foo():\n    return 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m3_cmt.py").write_text(
+        "if flag:  # invariant: positive\n" + ("    print(1)\n" * 70) + "\ndef foo():\n    return 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m3_two.py").write_text(
+        "if flag is None:\n" + ("    print(1)\n" * 30) + "    assert x > 0\n" + ("    print(1)\n" * 40) + "\ndef foo():\n    return 1\n",
+        encoding="utf-8",
+    )
+    for fn, exp_r, exp_s in (("m3_stub.py", 1, 1), ("m3_cmt.py", 1, 0), ("m3_two.py", 2, 1)):
+        r3 = srv.tool_prism_packet(
+            {
+                "paths": [fn],
+                "task": "flag foo",
+                "sidechain_key_ids": [f"{fn}::foo"],
+                "blind": True,
+                "passthrough_below_tokens": 0,
+                "budget_tokens": 500,
+            }
+        )
+        assert r3["ok"] is True
+        g3 = r3["stop_brake_gate"]
+        assert g3["raw_brakes"] == exp_r and g3["survived_brakes"] == exp_s
+
+    # M4: two U+2028-separated guards on one line clipped after call #1 reports 1/2 (not 2/2!), unclipped 2/2
+    guard = 'fail_closed(x, "' + ("z" * 55) + '");'
+    (tmp_path / "m4_dup.js").write_text(
+        "function foo(x) {\n  " + guard + "\u2028  " + guard + "\n" + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    r4_clip = srv.tool_prism_packet(
+        {"paths": ["m4_dup.js"], "task": "audit", "sidechain_key_ids": ["m4_dup.js::foo"], "blind": True, "passthrough_below_tokens": 0, "budget_tokens": 128}
+    )
+    assert r4_clip["ok"] is True and r4_clip["stop_brake_gate"]["raw_brakes"] == 2 and r4_clip["stop_brake_gate"]["survived_brakes"] == 1
+    r4_full = srv.tool_prism_packet(
+        {"paths": ["m4_dup.js"], "task": "audit", "sidechain_key_ids": ["m4_dup.js::foo"], "blind": True, "passthrough_below_tokens": 0, "budget_tokens": 500}
+    )
+    assert r4_full["ok"] is True and r4_full["stop_brake_gate"]["raw_brakes"] == 2 and r4_full["stop_brake_gate"]["survived_brakes"] == 2
+
+    # M5: multiline block comment containing `https://` or U+2028 before `fail_closed(x);` in blind mode -> 1/1
+    (tmp_path / "m5_url.js").write_text(
+        "function foo(x) {\n  /* see\n https://example.org */ fail_closed(x);\n" + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m5_ls.js").write_text(
+        "function foo(x) {\n  /* a\u2028b */ fail_closed(x);\n" + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    for fn, bud in (("m5_url.js", 500), ("m5_url.js", 128), ("m5_ls.js", 500)):
+        r5 = srv.tool_prism_packet(
+            {"paths": [fn], "task": "audit", "sidechain_key_ids": [f"{fn}::foo"], "blind": True, "passthrough_below_tokens": 0, "budget_tokens": bud}
+        )
+        assert r5["ok"] is True
+        g5 = r5["stop_brake_gate"]
+        assert g5["raw_brakes"] == 1 and g5["survived_brakes"] == 1 and g5["survival_pct"] == 100.0
+
+    # M6: multiline raw-passthrough & skeleton filename "a\nb.py" tags all header lines as framing
+    (tmp_path / "a\nb.py").write_text('X = "' + ("z" * 135) + '"\n', encoding="utf-8")
+    r6 = srv.tool_prism_packet(
+        {"paths": ["a\nb.py"], "task": "界" * 100, "passthrough_below_tokens": 1000, "include_event_ids": True, "budget_tokens": 128}
+    )
+    assert r6["ok"] is False and r6["min_budget_tokens"] > 128
+    mb6 = r6["min_budget_tokens"]
+    r6_ok = srv.tool_prism_packet(
+        {"paths": ["a\nb.py"], "task": "界" * 100, "passthrough_below_tokens": 1000, "include_event_ids": True, "budget_tokens": mb6}
+    )
+    assert r6_ok["ok"] is True and 'X = "' in r6_ok["packet"] and r6_ok["event_ids"] == ["a\nb.py::X"] and estimate_tokens(r6_ok["packet"]) <= mb6
+    assert srv.tool_prism_packet(
+        {"paths": ["a\nb.py"], "task": "界" * 100, "passthrough_below_tokens": 1000, "include_event_ids": True, "budget_tokens": mb6 - 1}
+    )["ok"] is False

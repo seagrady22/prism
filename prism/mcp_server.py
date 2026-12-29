@@ -1075,6 +1075,178 @@ def _stripped_blind_raw_lines(
     return stripped
 
 
+def _py_blind_comment_doc_edits(src_text: str) -> list[tuple[int, int, str]] | None:
+    """Return blind-mode Python comment & docstring span edits via stdlib ``tokenize``."""
+    import io
+    import tokenize
+
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(src_text).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None
+    lines_ke = src_text.splitlines(keepends=True)
+    line_offs: list[int] = []
+    acc = 0
+    for ln_k in lines_ke:
+        line_offs.append(acc)
+        acc += len(ln_k)
+
+    def _to_off(pos: tuple[int, int]) -> int:
+        r, c = pos
+        if r <= 0:
+            return 0
+        if r > len(line_offs):
+            return len(src_text)
+        return line_offs[r - 1] + c
+
+    doc_str_idxs: set[int] = set()
+    prev_sig = tokenize.INDENT
+    prev_str = ""
+    n_t = len(toks)
+    idx_t = 0
+    while idx_t < n_t:
+        tk = toks[idx_t]
+        tt, ts = tk.type, tk.string
+        if tt in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENCODING):
+            idx_t += 1
+            continue
+        at_doc = (prev_sig == tokenize.INDENT) or (prev_sig == tokenize.OP and prev_str == ":")
+        if at_doc and (tt == tokenize.STRING or (tt == tokenize.OP and ts == "(")):
+            j = idx_t
+            hits: list[int] = []
+            pdepth = 0
+            ok_doc = True
+            while j < n_t:
+                tj = toks[j]
+                if tj.type in (tokenize.NL, tokenize.COMMENT):
+                    j += 1
+                    continue
+                if tj.type == tokenize.STRING:
+                    hits.append(j)
+                    j += 1
+                    continue
+                if tj.type == tokenize.OP and tj.string == "(":
+                    pdepth += 1
+                    j += 1
+                    continue
+                if tj.type == tokenize.OP and tj.string == ")" and pdepth > 0:
+                    pdepth -= 1
+                    j += 1
+                    continue
+                if pdepth == 0 and tj.type in (tokenize.NEWLINE, tokenize.ENDMARKER, tokenize.DEDENT):
+                    break
+                ok_doc = False
+                break
+            if ok_doc and hits and pdepth == 0:
+                doc_str_idxs.update(hits)
+                prev_sig = tokenize.STRING
+                prev_str = ""
+                idx_t = j
+                continue
+        prev_sig = tt
+        prev_str = ts
+        idx_t += 1
+
+    edits_py: list[tuple[int, int, str]] = []
+    for idx_k, tk in enumerate(toks):
+        if tk.type == tokenize.COMMENT:
+            edits_py.append((_to_off(tk.start), _to_off(tk.end), ""))
+        elif idx_k in doc_str_idxs:
+            edits_py.append((_to_off(tk.start), _to_off(tk.end), '""'))
+    return edits_py
+
+
+def _generic_blind_comment_edits(src_text: str, path: str) -> list[tuple[int, int, str]]:
+    """Return blind-mode multiline comment span edits mirroring ``prism.blind_prime``."""
+    from prism._comments import comment_and_string
+    from prism.blind_prime import (
+        _GENERIC_LEX_RX,
+        _JS_LEX_RX,
+        _JS_LIKE_SUFFIXES,
+        _PROSE_LEX_RX,
+        _PROSE_SUFFIXES,
+        _other_lex_rx,
+        _with_other_letters,
+    )
+
+    ext = Path(path).suffix.lower() if path else ""
+    other = comment_and_string(path, src_text)
+    if other is not None:
+        lex_rx = _other_lex_rx(*other)
+    elif ext in _PROSE_SUFFIXES:
+        lex_rx = _PROSE_LEX_RX
+    elif ext in _JS_LIKE_SUFFIXES:
+        lex_rx = _JS_LEX_RX
+    else:
+        lex_rx = _GENERIC_LEX_RX
+    if not src_text.isascii():
+        lex_rx = _with_other_letters(lex_rx)
+    gen_edits: list[tuple[int, int, str]] = []
+    for m in lex_rx.finditer(src_text):
+        if m.lastgroup in ("block_comment", "line_comment"):
+            gen_edits.append((m.start(), m.end(), "\n" if "\n" in m.group(0) else ""))
+    return gen_edits
+
+
+def _strip_blind_comments_and_docstrings(
+    raw_lines: Sequence[str],
+    path: str,
+    *,
+    full_source: str | None = None,
+    start_line: int = 1,
+) -> list[str]:
+    """Strip blind-mode comments & docstrings across an entire event/file while keeping 1-to-1 line count."""
+    if not raw_lines:
+        return []
+    src = "\n".join(raw_lines)
+    ext = Path(path).suffix.lower() if path else ""
+
+    def _apply_preserve(src_text: str, edits: Sequence[tuple[int, int, str]]) -> list[str]:
+        if not edits:
+            return src_text.split("\n")
+        chunks: list[str] = []
+        cursor = 0
+        for s_off, e_off, _ in sorted(edits, key=lambda e: e[0]):
+            if s_off < cursor:
+                continue
+            chunks.append(src_text[cursor:s_off])
+            span = src_text[s_off:e_off]
+            kept_seps = "".join(ch for ch in span if ch in "\n\u2028\u2029")
+            chunks.append(f" {kept_seps} " if kept_seps else " ")
+            cursor = e_off
+        chunks.append(src_text[cursor:])
+        return "".join(chunks).split("\n")
+
+    if ext in (".py", ".pyi", ".pyw"):
+        import textwrap
+
+        ed = _py_blind_comment_doc_edits(src)
+        if ed is not None:
+            return _apply_preserve(src, ed)
+        ded = textwrap.dedent(src)
+        ed_d = _py_blind_comment_doc_edits(ded)
+        if ed_d is not None:
+            return _apply_preserve(ded, ed_d)
+        if full_source is not None:
+            ed_f = _py_blind_comment_doc_edits(full_source)
+            if ed_f is not None:
+                f_lns = _apply_preserve(full_source, ed_f)
+                base_o = max(0, start_line - 1)
+                sliced = f_lns[base_o : base_o + len(raw_lines)]
+                if len(sliced) == len(raw_lines):
+                    return sliced
+        from prism.blind_prime import _PY_FALLBACK_LEX_RX
+
+        fb_edits = [
+            (m.start(), m.end(), "")
+            for m in _PY_FALLBACK_LEX_RX.finditer(src)
+            if m.lastgroup in ("line_comment", "docstring")
+        ]
+        return _apply_preserve(src, fb_edits)
+
+    return _apply_preserve(src, _generic_blind_comment_edits(src, path))
+
+
 def _simulate_blind_line_map(
     raw_lines: Sequence[str],
     path: str,
@@ -1179,92 +1351,14 @@ def _simulate_blind_line_map(
         return collapsed
 
     if ext in (".py", ".pyi", ".pyw"):
-        import io
         import textwrap
-        import tokenize
-
-        def _py_edits(src_text: str) -> list[tuple[int, int, str]] | None:
-            try:
-                toks = list(tokenize.generate_tokens(io.StringIO(src_text).readline))
-            except (tokenize.TokenError, IndentationError, SyntaxError):
-                return None
-            lines_ke = src_text.splitlines(keepends=True)
-            line_offs: list[int] = []
-            acc = 0
-            for ln_k in lines_ke:
-                line_offs.append(acc)
-                acc += len(ln_k)
-
-            def _to_off(pos: tuple[int, int]) -> int:
-                r, c = pos
-                if r <= 0:
-                    return 0
-                if r > len(line_offs):
-                    return len(src_text)
-                return line_offs[r - 1] + c
-
-            doc_str_idxs: set[int] = set()
-            prev_sig = tokenize.INDENT
-            prev_str = ""
-            n_t = len(toks)
-            idx_t = 0
-            while idx_t < n_t:
-                tk = toks[idx_t]
-                tt, ts = tk.type, tk.string
-                if tt in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENCODING):
-                    idx_t += 1
-                    continue
-                at_doc = (prev_sig == tokenize.INDENT) or (prev_sig == tokenize.OP and prev_str == ":")
-                if at_doc and (tt == tokenize.STRING or (tt == tokenize.OP and ts == "(")):
-                    j = idx_t
-                    hits: list[int] = []
-                    pdepth = 0
-                    ok_doc = True
-                    while j < n_t:
-                        tj = toks[j]
-                        if tj.type in (tokenize.NL, tokenize.COMMENT):
-                            j += 1
-                            continue
-                        if tj.type == tokenize.STRING:
-                            hits.append(j)
-                            j += 1
-                            continue
-                        if tj.type == tokenize.OP and tj.string == "(":
-                            pdepth += 1
-                            j += 1
-                            continue
-                        if tj.type == tokenize.OP and tj.string == ")" and pdepth > 0:
-                            pdepth -= 1
-                            j += 1
-                            continue
-                        if pdepth == 0 and tj.type in (tokenize.NEWLINE, tokenize.ENDMARKER, tokenize.DEDENT):
-                            break
-                        ok_doc = False
-                        break
-                    if ok_doc and hits and pdepth == 0:
-                        doc_str_idxs.update(hits)
-                        prev_sig = tokenize.STRING
-                        prev_str = ""
-                        idx_t = j
-                        continue
-                prev_sig = tt
-                prev_str = ts
-                idx_t += 1
-
-            edits_py: list[tuple[int, int, str]] = []
-            for idx_k, tk in enumerate(toks):
-                if tk.type == tokenize.COMMENT:
-                    edits_py.append((_to_off(tk.start), _to_off(tk.end), ""))
-                elif idx_k in doc_str_idxs:
-                    edits_py.append((_to_off(tk.start), _to_off(tk.end), '""'))
-            return edits_py
 
         py_doc_only = py_stripped_lns if py_stripped_lns is not None else set()
-        ed = _py_edits(src)
+        ed = _py_blind_comment_doc_edits(src)
         if ed is not None:
             return _apply_edits_to_line_map(src, ed, py_doc_only)
         ded = textwrap.dedent(src)
-        ed_d = _py_edits(ded)
+        ed_d = _py_blind_comment_doc_edits(ded)
         if ed_d is not None:
             return _apply_edits_to_line_map(ded, ed_d, py_doc_only)
         from prism.blind_prime import _PY_FALLBACK_LEX_RX
@@ -1278,35 +1372,8 @@ def _simulate_blind_line_map(
                 fb_edits.append((m.start(), m.end(), '""'))
         return _apply_edits_to_line_map(src, fb_edits, set())
 
-    from prism._comments import comment_and_string
-    from prism.blind_prime import (
-        _GENERIC_LEX_RX,
-        _JS_LEX_RX,
-        _JS_LIKE_SUFFIXES,
-        _PROSE_LEX_RX,
-        _PROSE_SUFFIXES,
-        _other_lex_rx,
-        _with_other_letters,
-    )
-
-    other = comment_and_string(path, src)
-    if other is not None:
-        lex_rx = _other_lex_rx(*other)
-    elif ext in _PROSE_SUFFIXES:
-        lex_rx = _PROSE_LEX_RX
-    elif ext in _JS_LIKE_SUFFIXES:
-        lex_rx = _JS_LEX_RX
-    else:
-        lex_rx = _GENERIC_LEX_RX
-    if not src.isascii():
-        lex_rx = _with_other_letters(lex_rx)
-    gen_edits: list[tuple[int, int, str]] = []
-    for m in lex_rx.finditer(src):
-        k = m.lastgroup
-        if k in ("block_comment", "line_comment"):
-            gen_edits.append((m.start(), m.end(), "\n" if "\n" in m.group(0) else ""))
-    # All non-Python comments are stripped as explicit edits above, so any kept non-whitespace text is executable code
-    return _apply_edits_to_line_map(src, gen_edits, set())
+    # All non-Python comments are stripped as explicit edits, so any kept non-whitespace text is executable code
+    return _apply_edits_to_line_map(src, _generic_blind_comment_edits(src, path), set())
 
 
 def _map_blind_lines_to_raw(
@@ -1532,7 +1599,12 @@ def _build_tagged_skeleton_lines(
         if ev.event_id not in visible:
             continue
         if ev.path != last_path_nb:
-            tagged.append((f"## {ev.path}", "file_hdr", ev.path, 0, False))
+            hdr_f = f"## {ev.path}"
+            f_lns = split_source_lines(hdr_f)
+            if hdr_f.endswith(("\n", "\r")):
+                f_lns = (*f_lns, "")
+            for h_ln in f_lns:
+                tagged.append((h_ln, "file_hdr", ev.path, 0, False))
             last_path_nb = ev.path
         if ev.path not in led:
             led.add(ev.path)
@@ -1577,7 +1649,12 @@ def _build_tagged_skeleton_lines(
             tagged.append((m, "gap_marker", ev.path, 0, False))
     for p, markers in orphan:
         if p != last_path_nb:
-            tagged.append((f"## {p}", "file_hdr", p, 0, False))
+            hdr_p = f"## {p}"
+            p_lns = split_source_lines(hdr_p)
+            if hdr_p.endswith(("\n", "\r")):
+                p_lns = (*p_lns, "")
+            for h_ln in p_lns:
+                tagged.append((h_ln, "file_hdr", p, 0, False))
             last_path_nb = p
         for m in markers:
             tagged.append((m, "gap_marker", p, 0, False))
@@ -1597,8 +1674,10 @@ def _build_tagged_passthrough_lines(
         ev_lbl = event_labels.get(lbl, lbl)
         blk_lns = split_source_lines(blk)
         if blk_lns:
-            out.append((blk_lns[0], "passthrough_hdr", ev_lbl, 0, False))
-            for src_ln, txt in enumerate(blk_lns[1:], start=1):
+            hdr_h = min(len(blk_lns), len(split_source_lines(f"# PRISM RAW PASSTHROUGH: {ev_lbl} ()")))
+            for h_ln in blk_lns[:hdr_h]:
+                out.append((h_ln, "passthrough_hdr", ev_lbl, 0, False))
+            for src_ln, txt in enumerate(blk_lns[hdr_h:], start=1):
                 out.append((txt, "passthrough_body", ev_lbl, src_ln, False))
     return out
 
@@ -1661,10 +1740,10 @@ def _clip_tagged_to_token_budget(
 def _surviving_events_from_tagged(
     events: Sequence[CompressedEvent],
     kept_tagged: Sequence[_TaggedLine],
-) -> tuple[list[CompressedEvent], dict[str, str], dict[str, tuple[str, bool]], dict[str, dict[int, tuple[str, bool]]]]:
-    """Extract surviving events, text, header flags, and 1-based body line provenance from clipped tags."""
+) -> tuple[list[CompressedEvent], dict[str, str], dict[str, tuple[str, bool]], dict[str, dict[int, list[tuple[str, bool]]]]]:
+    """Extract surviving events, text, header flags, and 1-based body line fragment lists from clipped tags."""
     surv_hdr: dict[str, tuple[str, bool]] = {}
-    surv_body: dict[str, dict[int, tuple[str, bool]]] = {}
+    surv_body: dict[str, dict[int, list[tuple[str, bool]]]] = {}
     surv_body_nonempty: set[str] = set()
     surv_lines: dict[str, list[str]] = {}
     for txt, kind, owner, orig_ln, mid_clip in kept_tagged:
@@ -1673,12 +1752,7 @@ def _surviving_events_from_tagged(
             surv_lines.setdefault(owner, []).append(txt)
         elif kind == "event_body":
             if orig_ln > 0:
-                owner_body = surv_body.setdefault(owner, {})
-                prev_entry = owner_body.get(orig_ln)
-                if prev_entry is None:
-                    owner_body[orig_ln] = (txt, mid_clip)
-                else:
-                    owner_body[orig_ln] = (f"{prev_entry[0]} {txt}", prev_entry[1] or mid_clip)
+                surv_body.setdefault(owner, {}).setdefault(orig_ln, []).append((txt, mid_clip))
             if txt.strip():
                 surv_body_nonempty.add(owner)
             surv_lines.setdefault(owner, []).append(txt)
@@ -6485,7 +6559,7 @@ class PrismMCPServer:
         kept_tagged_final: list[_TaggedLine] = []
         orig_hdr_by_eid: dict[str, str] = {}
         surv_hdr_by_eid: dict[str, tuple[str, bool]] = {}
-        surv_body_by_eid: dict[str, dict[int, tuple[str, bool]]] = {}
+        surv_body_by_eid: dict[str, dict[int, list[tuple[str, bool]]]] = {}
         packet, pkt_tokens = _settle_packet(body, truncated)
         pre_clip_pkt_tokens = pkt_tokens
         if pkt_tokens > budget_tokens:
@@ -6689,7 +6763,7 @@ class PrismMCPServer:
                 header_tokens=hdr_tok_sum,
             )
 
-            # Recompute stop-brake survival honestly from exact line provenance (immune to blind alpha-renaming & docstrings!)
+            # Recompute stop-brake survival honestly from exact line & segment provenance (immune to blind alpha-renaming & multiline comments!)
             if "stop_brake_info" in locals() and stop_brake_info is not None:
                 from prism.bio_primitives import extract_stop_brakes
 
@@ -6698,67 +6772,44 @@ class PrismMCPServer:
                 _sb_raw = 0
                 _sb_surv = 0
                 _sb_dropped: list[dict[str, Any]] = []
-                def _strip_code_line_comments(raw_ln: str, path_s: str) -> str:
-                    """Strip `#` (Python/shell) or `//` / `/*...*/` (C-like) comments outside strings."""
-                    ext_c = Path(path_s).suffix.lower()
-                    is_hash_c = ext_c in (".py", ".pyi", ".pyw", ".rb", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".r")
-                    is_slash_c = ext_c in (
-                        ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".rs", ".c", ".h", ".cpp", ".cc", ".cxx",
-                        ".hpp", ".hh", ".go", ".java", ".sol", ".cs", ".swift", ".kt", ".kts", ".scala", ".zig",
-                    )
-                    if not is_hash_c and not is_slash_c:
-                        return raw_ln
-                    out_c: list[str] = []
-                    quote = ""
-                    i = 0
-                    n = len(raw_ln)
-                    while i < n:
-                        ch = raw_ln[i]
-                        if quote:
-                            out_c.append(ch)
-                            if ch == "\\" and i + 1 < n:
-                                i += 1
-                                out_c.append(raw_ln[i])
-                            elif ch == quote:
-                                quote = ""
-                            i += 1
-                            continue
-                        if ch in ("'", '"', "`"):
-                            quote = ch
-                            out_c.append(ch)
-                            i += 1
-                            continue
-                        if is_hash_c and ch == "#":
-                            break
-                        if is_slash_c and ch == "/" and i + 1 < n:
-                            nxt = raw_ln[i + 1]
-                            if nxt == "/":
-                                break
-                            if nxt == "*":
-                                end_b = raw_ln.find("*/", i + 2)
-                                if end_b < 0:
-                                    break
-                                i = end_b + 2
-                                out_c.append(" ")
-                                continue
-                        out_c.append(ch)
-                        i += 1
-                    return "".join(out_c)
+                _u_ls_rx = re.compile(r"[\u2028\u2029]")
 
-                def _is_exec_code_brake(raw_ev_lns: Sequence[str], doc_lns: set[int], b_rec: Mapping[str, Any], path_s: str) -> bool:
-                    ln_idx = int(b_rec.get("line", 0))
-                    if ln_idx <= 0 or ln_idx > len(raw_ev_lns) or ln_idx in doc_lns:
+                def _blind_brake_survives(
+                    raw_b: Mapping[str, Any],
+                    stripped_lns: Sequence[str],
+                    frags_by_ln: Mapping[int, Sequence[tuple[str, bool]]],
+                    brakes_on_ln: int,
+                ) -> bool:
+                    ln_no = int(raw_b.get("line", 0))
+                    seg_idx = int(raw_b.get("seg", 0))
+                    frags = frags_by_ln.get(ln_no)
+                    if not frags or ln_no <= 0 or ln_no > len(stripped_lns):
                         return False
-                    b_norm = str(b_rec.get("norm", "")).strip()
-                    if not b_norm or b_norm.startswith(("#", "//", "/*", "*")):
+                    s_segs = _u_ls_rx.split(stripped_lns[ln_no - 1])
+                    if seg_idx >= len(s_segs):
                         return False
-                    seg_code = _strip_code_line_comments(b_norm, path_s)
-                    seg_brakes = {sb["norm"].lower() for sb in extract_stop_brakes(seg_code, mode="code", dedup=False)}
-                    if not seg_brakes:
+                    seg_stripped = s_segs[seg_idx]
+                    f_start = sum(sum(1 for sub in prev.splitlines() if sub.rstrip()) for prev in s_segs[:seg_idx])
+                    f_exp = sum(1 for sub in seg_stripped.splitlines() if sub.rstrip())
+                    if f_exp == 0:
                         return False
-                    raw_code = _strip_code_line_comments(raw_ev_lns[ln_idx - 1], path_s)
-                    raw_brakes = {sb["norm"].lower() for sb in extract_stop_brakes(raw_code, mode="code", dedup=False)}
-                    return bool(seg_brakes & raw_brakes)
+                    seg_frags = frags[f_start : f_start + f_exp]
+                    if not seg_frags:
+                        return False
+                    if brakes_on_ln == 1 and len(frags) > f_exp and f_start == 0 and f_exp == 1 and len(s_segs) == 1:
+                        seg_frags = frags
+                    seg_txt = " ".join(t for t, _ in seg_frags)
+                    if not seg_txt.strip():
+                        return False
+                    seg_mid = any(mc for _, mc in seg_frags) or (len(seg_frags) < f_exp)
+                    if extract_stop_brakes(seg_txt, mode="code", dedup=False):
+                        return True
+                    if not seg_mid and bool(seg_txt.strip(" \t\r\n\"'(),;\\")):
+                        if extract_stop_brakes(seg_stripped, mode="code", dedup=False):
+                            return True
+                    if re.match(r"^if\b", str(raw_b.get("norm", "")), re.IGNORECASE):
+                        return bool(re.search(r"\bif\b.+\b(?:return|raise|throw|continue|break)\b", seg_txt, re.IGNORECASE))
+                    return False
 
                 for _ev in skel_events:
                     if _ev.kind not in ("func", "async_func", "method", "class", "block"):
@@ -6766,22 +6817,21 @@ class PrismMCPServer:
                     _slines = _sb_lines_c.get(_ev.path, ())
                     if not _slines:
                         continue
-                    _ebody = "\n".join(_slines[max(0, _ev.start_line - 1) : min(len(_slines), _ev.end_line)])
+                    _raw_ev_lns = _slines[max(0, _ev.start_line - 1) : min(len(_slines), _ev.end_line)]
+                    _ebody = "\n".join(_raw_ev_lns)
                     _brakes = extract_stop_brakes(_ebody, mode="code", dedup=False)
                     if not _brakes:
                         continue
                     _sb_raw += len(_brakes)
+                    _brakes_per_ln = Counter(int(b["line"]) for b in _brakes)
                     _ce = _sb_comp_map.get(_ev.event_id)
                     if _ce is not None and _ce.mode == "full":
                         if not was_hard_clipped:
                             if blind_mode:
                                 from prism.blind_prime import _symbol_leaf_name, alpha_normalize_source
 
-                                _raw_ev_lns = _slines[max(0, _ev.start_line - 1) : min(len(_slines), _ev.end_line)]
                                 _leaf_b = _symbol_leaf_name(_ev.event_id)
-                                _norm_b = alpha_normalize_source(
-                                    "\n".join(_raw_ev_lns), path=_ev.path, defined_names=(_leaf_b,)
-                                )
+                                _norm_b = alpha_normalize_source(_ebody, path=_ev.path, defined_names=(_leaf_b,))
                                 _bl_lns = split_source_lines(_norm_b.blind_source) if _norm_b.blind_source else ()
                                 _bl_map = _map_blind_lines_to_raw(
                                     _raw_ev_lns,
@@ -6792,30 +6842,15 @@ class PrismMCPServer:
                                     full_source=skel_sources.get(_ev.path),
                                     start_line=_ev.start_line,
                                 )
-                                _bl_by_ln: dict[int, str] = {}
+                                _bl_by_ln: dict[int, list[tuple[str, bool]]] = {}
                                 for bln, oln in zip(_bl_lns, _bl_map):
                                     if oln > 0:
-                                        _bl_by_ln[oln] = f"{_bl_by_ln[oln]} {bln}" if oln in _bl_by_ln else bln
-                                _doc_lns_b = _stripped_blind_raw_lines(_raw_ev_lns, _ev.path)
-
-                                def _blind_brake_kept(raw_b: Mapping[str, Any], bln_s: str) -> bool:
-                                    if not bln_s.strip():
-                                        return False
-                                    if extract_stop_brakes(bln_s, mode="code", dedup=False):
-                                        return True
-                                    if _is_exec_code_brake(_raw_ev_lns, _doc_lns_b, raw_b, _ev.path) and bool(
-                                        bln_s.strip(" \t\r\n\"'(),;\\")
-                                    ):
-                                        return True
-                                    if re.match(r"^if\b", str(raw_b.get("norm", "")), re.IGNORECASE):
-                                        return bool(
-                                            re.search(r"\bif\b.+\b(?:return|raise|throw|continue|break)\b", bln_s, re.IGNORECASE)
-                                        )
-                                    return False
-
+                                        _bl_by_ln.setdefault(oln, []).append((bln, False))
+                                _stripped_ev_lns = _strip_blind_comments_and_docstrings(
+                                    _raw_ev_lns, _ev.path, full_source=skel_sources.get(_ev.path), start_line=_ev.start_line
+                                )
                                 for _b in _brakes:
-                                    _bl_txt = _bl_by_ln.get(_b["line"], "")
-                                    if _blind_brake_kept(_b, _bl_txt):
+                                    if _blind_brake_survives(_b, _stripped_ev_lns, _bl_by_ln, _brakes_per_ln[int(_b["line"])]):
                                         _sb_surv += 1
                                     else:
                                         _sb_dropped.append(
@@ -6829,45 +6864,55 @@ class PrismMCPServer:
                                 _sb_surv += len(_brakes)
                         else:
                             _ev_surv_body = surv_body_by_eid.get(_ev.event_id, {})
-                            _raw_ev_lns_c = _slines[max(0, _ev.start_line - 1) : min(len(_slines), _ev.end_line)]
-                            _doc_lns_c = _stripped_blind_raw_lines(_raw_ev_lns_c, _ev.path) if blind_mode else set()
-                            for _b in _brakes:
-                                _ln_info = _ev_surv_body.get(_b["line"])
-                                if _ln_info is not None:
-                                    _ln_txt, _mid_c = _ln_info
-                                    if _ln_txt.strip() and (
-                                        (not blind_mode and not _mid_c)
-                                        or bool(extract_stop_brakes(_ln_txt, mode="code", dedup=False))
-                                        or (
-                                            blind_mode
-                                            and not _mid_c
-                                            and _is_exec_code_brake(_raw_ev_lns_c, _doc_lns_c, _b, _ev.path)
-                                            and bool(_ln_txt.strip(" \t\r\n\"'(),;\\"))
-                                        )
-                                        or (
-                                            blind_mode
-                                            and bool(re.match(r"^if\b", str(_b.get("norm", "")), re.IGNORECASE))
-                                            and bool(
-                                                re.search(
-                                                    r"\bif\b.+\b(?:return|raise|throw|continue|break)\b",
-                                                    _ln_txt,
-                                                    re.IGNORECASE,
-                                                )
-                                            )
-                                        )
-                                    ):
-                                        _sb_surv += 1
-                                        continue
-                                _sb_dropped.append(
-                                    {
-                                        "event_id": _ev.event_id,
-                                        "line": _ev.start_line + _b["line"] - 1,
-                                        "text": _b["text"][:100],
-                                    }
+                            if blind_mode:
+                                _stripped_ev_lns_c = _strip_blind_comments_and_docstrings(
+                                    _raw_ev_lns, _ev.path, full_source=skel_sources.get(_ev.path), start_line=_ev.start_line
                                 )
+                                for _b in _brakes:
+                                    if _blind_brake_survives(_b, _stripped_ev_lns_c, _ev_surv_body, _brakes_per_ln[int(_b["line"])]):
+                                        _sb_surv += 1
+                                    else:
+                                        _sb_dropped.append(
+                                            {
+                                                "event_id": _ev.event_id,
+                                                "line": _ev.start_line + _b["line"] - 1,
+                                                "text": _b["text"][:100],
+                                            }
+                                        )
+                            else:
+                                _mid_norms_cache: dict[int, Counter[str]] = {}
+                                for _b in _brakes:
+                                    _b_ln = int(_b["line"])
+                                    _frags_nb = _ev_surv_body.get(_b_ln)
+                                    if _frags_nb:
+                                        _nb_txt = " ".join(t for t, _ in _frags_nb)
+                                        _nb_mid = any(mc for _, mc in _frags_nb)
+                                        if _nb_txt.strip() and not _nb_mid:
+                                            _sb_surv += 1
+                                            continue
+                                        if _nb_txt.strip() and _nb_mid:
+                                            _c_nb = _mid_norms_cache.get(_b_ln)
+                                            if _c_nb is None:
+                                                _c_nb = Counter(
+                                                    sb["norm"].lower()
+                                                    for sb in extract_stop_brakes(_nb_txt, mode="code", dedup=False)
+                                                )
+                                                _mid_norms_cache[_b_ln] = _c_nb
+                                            _nk_nb = _b["norm"].lower()
+                                            if _c_nb[_nk_nb] > 0:
+                                                _c_nb[_nk_nb] -= 1
+                                                _sb_surv += 1
+                                                continue
+                                    _sb_dropped.append(
+                                        {
+                                            "event_id": _ev.event_id,
+                                            "line": _ev.start_line + _b["line"] - 1,
+                                            "text": _b["text"][:100],
+                                        }
+                                    )
                     elif _ce is not None and _ce.mode == "stub":
                         _hdr_info = surv_hdr_by_eid.get(_ev.event_id) if was_hard_clipped else ("", False)
-                        _first_raw_ln = _slines[max(0, _ev.start_line - 1)] if _slines else ""
+                        _strip_synth_ell = lambda s: s[:-4] if (_ev.end_line > _ev.start_line and s.endswith(" ...")) else s
                         if blind_mode:
                             if was_hard_clipped and _hdr_info is None:
                                 _blind_sig = ""
@@ -6883,21 +6928,35 @@ class PrismMCPServer:
                                 )
                             else:
                                 _blind_sig = ""
-                            _blind_sig_for_b = (
-                                re.sub(r"\s+\.\.\.$", "", _blind_sig)
-                                if (
-                                    _blind_sig
-                                    and (not was_hard_clipped or not _hdr_info[1])
-                                    and _blind_sig.endswith(" ...")
-                                    and not _first_raw_ln.rstrip().endswith("...")
-                                )
-                                else _blind_sig
-                            )
+                            _stub_unclipped = (not was_hard_clipped) or (_hdr_info is not None and not _hdr_info[1])
+                            _blind_sig_for_b = _strip_synth_ell(_blind_sig) if (_blind_sig and _stub_unclipped) else _blind_sig
                             _sig_brakes = extract_stop_brakes(_blind_sig_for_b, mode="code", dedup=False) if _blind_sig_for_b else []
                             _rem_sig = len(_sig_brakes)
+                            _raw_sig_exec_norms: Counter[str] = Counter()
+                            if _stub_unclipped and _ev.signature and bool(_blind_sig_for_b.strip(" \t\r\n\"'(),;\\")):
+                                _raw_sig_clean = _strip_synth_ell(_ev.signature)
+                                _raw_sig_stripped = _strip_blind_comments_and_docstrings([_raw_sig_clean], _ev.path)[0]
+                                if _raw_sig_stripped:
+                                    _raw_sig_exec_norms = Counter(
+                                        sb["norm"].lower()
+                                        for sb in extract_stop_brakes(_raw_sig_stripped, mode="code", dedup=False)
+                                    )
                             for _b in _brakes:
-                                if _rem_sig > 0:
+                                _matched_b = False
+                                if int(_b["line"]) == 1 and _raw_sig_exec_norms:
+                                    _b_stripped = _strip_blind_comments_and_docstrings([str(_b["norm"])], _ev.path)[0]
+                                    for _sb_ex in extract_stop_brakes(_b_stripped, mode="code", dedup=False):
+                                        _nk_ex = _sb_ex["norm"].lower()
+                                        if _raw_sig_exec_norms[_nk_ex] > 0:
+                                            _raw_sig_exec_norms[_nk_ex] -= 1
+                                            if _rem_sig > 0:
+                                                _rem_sig -= 1
+                                            _matched_b = True
+                                            break
+                                if not _matched_b and _rem_sig > 0:
                                     _rem_sig -= 1
+                                    _matched_b = True
+                                if _matched_b:
                                     _sb_surv += 1
                                 else:
                                     _sb_dropped.append(
@@ -6911,15 +6970,7 @@ class PrismMCPServer:
                             if was_hard_clipped and _hdr_info is None:
                                 _sig_brakes = []
                             elif not was_hard_clipped or not _hdr_info[1]:
-                                _sig_for_b = (
-                                    re.sub(r"\s+\.\.\.$", "", _ev.signature)
-                                    if (
-                                        _ev.signature
-                                        and _ev.signature.endswith(" ...")
-                                        and not _first_raw_ln.rstrip().endswith("...")
-                                    )
-                                    else (_ev.signature or "")
-                                )
+                                _sig_for_b = _strip_synth_ell(_ev.signature) if _ev.signature else ""
                                 _sig_brakes = extract_stop_brakes(_sig_for_b, mode="code", dedup=False) if _sig_for_b else []
                             else:
                                 _kept_h = _hdr_info[0]
