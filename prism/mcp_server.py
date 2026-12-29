@@ -5990,6 +5990,8 @@ class PrismMCPServer:
                 max_pin_tokens=200,
                 headroom_tokens=sb_headroom,
                 amortize_paths=amort_pkt,
+                blind=blind_mode,
+                strip_blind_fn=_strip_blind_comments_and_docstrings if blind_mode else None,
             )
 
             shared_bus_active = comp.sidechain_active and multi_file_bus_duck
@@ -7066,14 +7068,17 @@ class PrismMCPServer:
                             if _stub_unclipped and _ev.signature and bool(_blind_sig_clean.strip(" \t\r\n\"'(),;\\")):
                                 _raw_sig_c = _clean_stub_signature(_ev, _ev.signature)
                                 _stub_sig_for_match = _strip_blind_comments_and_docstrings([_raw_sig_c], _ev.path)[0]
+                                _sig_alpha_renamed = False
                             else:
                                 _stub_sig_for_match = _blind_sig_clean
+                                _sig_alpha_renamed = True
                             _stub_hits = _match_stub_header_brakes(
                                 _ev,
                                 _brakes,
                                 _raw_ev_lns,
                                 _stub_sig_for_match,
                                 is_blind=True,
+                                sig_is_alpha_renamed=_sig_alpha_renamed,
                                 strip_blind_fn=lambda lns, p: _strip_blind_comments_and_docstrings(
                                     lns, p, full_source=skel_sources.get(p), start_line=_ev.start_line
                                 ),

@@ -244,6 +244,7 @@ def _match_stub_header_brakes(
     sig_text: str,
     *,
     is_blind: bool = False,
+    sig_is_alpha_renamed: bool = False,
     strip_blind_fn: Any = None,
 ) -> list[bool]:
     """Return per-brake survival booleans for a rendered stub using ONE single-use trigger multiset."""
@@ -262,8 +263,16 @@ def _match_stub_header_brakes(
     is_py_ast_hdr = is_py_ast and raw_sig_clean.startswith(("def ", "async def ", "class ", "@"))
     eligible_lns: set[int] = set()
     hdr_line_range: tuple[int, int] | None = None
+    eff_raw_lns: list[str] = list(raw_ev_lns)
     if is_py_ast_hdr:
-        eligible_lns = set(range(1, _stub_hdr_max_line(ev, raw_ev_lns) + 1))
+        end_pos = _stub_hdr_end_pos(ev, raw_ev_lns)
+        if end_pos is not None:
+            hdr_row, hdr_col = end_pos
+            eligible_lns = set(range(1, hdr_row + 1))
+            if 1 <= hdr_row <= len(eff_raw_lns):
+                eff_raw_lns[hdr_row - 1] = eff_raw_lns[hdr_row - 1][: hdr_col + 1]
+        else:
+            eligible_lns = set(range(1, _stub_hdr_max_line(ev, raw_ev_lns) + 1))
     else:
         sig_prefix = raw_sig_clean[:-3] if raw_sig_clean.endswith("...") else raw_sig_clean
         sig_prefix_nw = "".join(sig_prefix.split())
@@ -296,19 +305,27 @@ def _match_stub_header_brakes(
             hdr_line_range = (1, 1)
             eligible_lns = {1}
 
-    # For non-AST stubs, map each `(ln_no, seg_i)` inside `hdr_line_range` to its span in the
-    # whitespace-normalized joined header so omitted trailing segments and mid-identifier clips
-    # can never steal or fabricate triggers.
+    stripped_lns: Sequence[str] | None = None
+    if comment_free:
+        if is_blind and strip_blind_fn is not None:
+            stripped_lns = strip_blind_fn(eff_raw_lns, ev.path)
+        elif is_py_ast:
+            stripped_lns = _strip_python_comments_lines(eff_raw_lns)
+
+    # For non-AST stubs, build segment spans on comment-stripped `base_lns` in blind mode (same domain
+    # as stripped signature) so stripped comments (`// default ...`, `/* fail_closed */`) can never
+    # widen `ret_len` or fabricate ghost triggers.
     non_ast_hdr_info: tuple[str, dict[tuple[int, int], tuple[int, int]], int] | None = None
     if not is_py_ast_hdr and hdr_line_range is not None:
+        base_lns: Sequence[str] = stripped_lns if (is_blind and stripped_lns is not None) else eff_raw_lns
         h_lo, h_hi = hdr_line_range
         seg_spans_map: dict[tuple[int, int], tuple[int, int]] = {}
         norm_parts: list[str] = []
         pos = 0
-        for ln_i in range(h_lo, min(h_hi, len(raw_ev_lns)) + 1):
-            raw_ln = raw_ev_lns[ln_i - 1]
-            for seg_k, raw_seg in enumerate(_UNICODE_LS_SPLIT_RX.split(raw_ln)):
-                ns = " ".join(raw_seg.split())
+        for ln_i in range(h_lo, min(h_hi, len(base_lns)) + 1):
+            base_ln = base_lns[ln_i - 1]
+            for seg_k, base_seg in enumerate(_UNICODE_LS_SPLIT_RX.split(base_ln)):
+                ns = " ".join(base_seg.split())
                 if not ns:
                     seg_spans_map[(ln_i, seg_k)] = (pos, pos)
                 else:
@@ -319,20 +336,17 @@ def _match_stub_header_brakes(
                     pos += len(ns)
         norm_raw = " ".join(norm_parts)
         if norm_raw:
-            sig_cap = _retained_prefix_end(norm_raw, raw_sig_clean) if raw_sig_clean else len(norm_raw)
-            if not is_blind:
+            if is_blind and strip_blind_fn is not None and raw_sig_clean:
+                raw_sig_cap_s = " ".join(strip_blind_fn([raw_sig_clean], ev.path)[0].split())
+            else:
+                raw_sig_cap_s = raw_sig_clean
+            sig_cap = _retained_prefix_end(norm_raw, raw_sig_cap_s) if raw_sig_cap_s else (0 if is_blind else len(norm_raw))
+            if not sig_is_alpha_renamed:
                 norm_sig = " ".join(sig_text.split())
                 ret_len = min(sig_cap, _retained_prefix_end(norm_raw, norm_sig)) if norm_sig else 0
             else:
                 ret_len = sig_cap
             non_ast_hdr_info = (norm_raw, seg_spans_map, ret_len)
-
-    stripped_lns: Sequence[str] | None = None
-    if comment_free:
-        if is_blind and strip_blind_fn is not None:
-            stripped_lns = strip_blind_fn(raw_ev_lns, ev.path)
-        elif is_py_ast:
-            stripped_lns = _strip_python_comments_lines(raw_ev_lns)
 
     out: list[bool] = []
     for b in brakes:
@@ -379,12 +393,11 @@ def _match_stub_header_brakes(
             if primary_tk in cand_trigs
             else cand_trigs
         )
-        matched = False
-        for tk in ordered_cands:
-            if sig_trigs[tk] > 0:
-                sig_trigs[tk] -= 1
-                matched = True
-                break
+        matched = any(sig_trigs[tk] > 0 for tk in ordered_cands)
+        if matched:
+            for tk in cand_trigs:
+                if sig_trigs[tk] > 0:
+                    sig_trigs[tk] -= 1
         out.append(matched)
     return out
 
@@ -405,29 +418,53 @@ def _clean_stub_signature(ev: SkeletonEvent, sig: str) -> str:
     return out
 
 
+def _stub_hdr_end_pos(ev: SkeletonEvent, raw_ev_lns: Sequence[str]) -> tuple[int, int] | None:
+    """Return 1-based `(row, col)` of the terminating `:` of a Python `def`/`class` header (or None)."""
+    if ev.kind not in ("func", "async_func", "method", "class") or not raw_ev_lns:
+        return None
+    if Path(ev.path).suffix.lower() not in (".py", ".pyi", ".pyw"):
+        return None
+    import textwrap
+
+    joined = "\n".join(raw_ev_lns)
+    ded = textwrap.dedent(joined)
+    ded_lns = ded.split("\n")
+    for src_s, is_ded in ((joined, False), (ded, True)):
+        try:
+            saw_kw = False
+            depth = 0
+            for tk in tokenize.generate_tokens(io.StringIO(src_s).readline):
+                if not saw_kw:
+                    if tk.type == tokenize.NAME and tk.string in ("def", "class"):
+                        saw_kw = True
+                    continue
+                if tk.type == tokenize.OP:
+                    if tk.string in ("(", "[", "{"):
+                        depth += 1
+                    elif tk.string in (")", "]", "}"):
+                        depth = max(0, depth - 1)
+                    elif tk.string == ":" and depth == 0:
+                        r_i = tk.start[0]
+                        shift = (
+                            len(raw_ev_lns[r_i - 1]) - len(ded_lns[r_i - 1])
+                            if (is_ded and 1 <= r_i <= len(raw_ev_lns) and len(ded_lns) == len(raw_ev_lns))
+                            else 0
+                        )
+                        return (r_i, tk.start[1] + shift)
+        except (tokenize.TokenError, IndentationError, SyntaxError):
+            continue
+    return None
+
+
 def _stub_hdr_max_line(ev: SkeletonEvent, raw_ev_lns: Sequence[str]) -> int:
     """Return max 1-based line inside `raw_ev_lns` covered by a stub signature (decorators + multiline def/class header)."""
+    end_pos = _stub_hdr_end_pos(ev, raw_ev_lns)
+    if end_pos is not None:
+        return end_pos[0]
     if ev.kind not in ("func", "async_func", "method", "class") or not raw_ev_lns:
         return 1
     if Path(ev.path).suffix.lower() not in (".py", ".pyi", ".pyw"):
         return 1
-    try:
-        saw_kw = False
-        depth = 0
-        for tk in tokenize.generate_tokens(io.StringIO("\n".join(raw_ev_lns)).readline):
-            if not saw_kw:
-                if tk.type == tokenize.NAME and tk.string in ("def", "class"):
-                    saw_kw = True
-                continue
-            if tk.type == tokenize.OP:
-                if tk.string in ("(", "[", "{"):
-                    depth += 1
-                elif tk.string in (")", "]", "}"):
-                    depth = max(0, depth - 1)
-                elif tk.string == ":" and depth == 0:
-                    return tk.start[0]
-    except (tokenize.TokenError, IndentationError, SyntaxError):
-        pass
     ln = 1
     for i, raw_ln in enumerate(raw_ev_lns, start=1):
         st = raw_ln.lstrip()
@@ -548,6 +585,8 @@ def apply_stop_brake_pinning(
     max_pin_tokens: int = 220,
     headroom_tokens: int | None = None,
     amortize_paths: bool = False,
+    blind: bool = False,
+    strip_blind_fn: Any = None,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
     """Promote brake-dense stubbed/addr code events (within headroom) & report brake survival.
 
@@ -588,8 +627,24 @@ def apply_stop_brake_pinning(
             # Count ONLY brakes whose trigger survives inside `ev.signature` (single-use trigger multiset)
             if ce.mode == "stub" and ev.signature:
                 raw_ev_lns = src_lines[max(0, ev.start_line - 1) : min(len(src_lines), ev.end_line)]
-                sig_for_brakes = _clean_stub_signature(ev, ev.signature)
-                sig_hits = sum(_match_stub_header_brakes(ev, brakes, raw_ev_lns, sig_for_brakes, is_blind=False))
+                raw_sig_c = _clean_stub_signature(ev, ev.signature)
+                if blind and strip_blind_fn is not None:
+                    sig_for_brakes = strip_blind_fn([raw_sig_c], ev.path)[0] if raw_sig_c else ""
+                    sig_hits = sum(
+                        _match_stub_header_brakes(
+                            ev,
+                            brakes,
+                            raw_ev_lns,
+                            sig_for_brakes,
+                            is_blind=True,
+                            sig_is_alpha_renamed=False,
+                            strip_blind_fn=lambda lns, p, _ev=ev: strip_blind_fn(
+                                lns, p, full_source=sources_by_path.get(p), start_line=_ev.start_line
+                            ),
+                        )
+                    )
+                else:
+                    sig_hits = sum(_match_stub_header_brakes(ev, brakes, raw_ev_lns, raw_sig_c, is_blind=False))
             else:
                 sig_hits = 0
             survived_brakes += sig_hits
