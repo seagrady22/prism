@@ -30,6 +30,7 @@ import argparse
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -38,6 +39,7 @@ import sys
 import tempfile
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import safe_read_regular_file
 from prism.bands import _POLES_12, _stdlib_assess_spectrum
 from prism.helix_spl import compute_spectral_spread
 from prism.psycho import compute_fisher_rao_distance
@@ -154,15 +156,19 @@ _PASSIVE_LENS_PATTERNS: dict[str, re.Pattern[str]] = {
         r"\b(measure\w*|metric\w*|telemetry|data|evidence|experiment\w*|empirical\w*|test(?:s|ed|ing)?|"
         r"verif\w*|histor\w*|log(?:s|ged)?|baseline\w*|benchmark\w*|hypothes\w*|observ\w*|"
         r"uncertaint\w*|error\s+bar\w*|check(?:s|ed|ing)?|prov\w+|signal|sample\w*|diagnos\w*|"
-        r"investigat\w*|instrument\w*|unknown\w*|premise\w*|assum\w+|real[- ]world|semver|impact|git\s+history)\b",
+        r"investigat\w*|instrument\w*|unknown\w*|premise\w*|assum\w+|real[- ]world|semver|impact|git\s+history|"
+        r"falsif\w*|shadow|p50|p99|spread|reproduc\w*|confirm\w*|count(?:s|ed|ing)?|how\s+often|how\s+many|"
+        r"try\s+it|actual(?:ly)?|compar\w+)\b",
         re.IGNORECASE,
     ),
     "craft": re.compile(
-        r"\b(ship\w*|slice|thin\s+slice|simplif\w*|simpler|simple|delete\w*|trim\w*|fast(?:er)?|quick(?:ly)?|"
+        r"\b(ship\w*|slice|thin\s+slice|simplif\w*|simpler|simple|delet\w*|trim\w*|fast(?:er)?|quick(?:ly)?|"
         r"reversible|pragmatic|draft|option(?:al|ally|s)?|opt[- ]in|flag|workaround|practical|"
         r"minimal|concrete|next\s+step|stranger|readable|prototyp\w*|iterat\w*|ergonomic\w*|usabilit\w*|"
-        r"cut|lightweight|tuck|button|clean(?:ly)?|deploy\w*|working|immediately|skip|bypass|patch|fix|direct(?:ly)?|"
-        r"shortcut|effortless|hands[- ]on|pick|trivial|short[- ]circuit|tiny|concise|snippet|drop|unblock|override|triage)\b",
+        r"cut|lightweight|tuck|button|clean(?:ly)?|deploy\w*|working|immediately|skip\w*|bypass\w*|patch\w*|fix(?:es|ed)?|direct(?:ly)?|"
+        r"shortcut|effortless|hands[- ]on|pick|trivial\w*|short[- ]circuit|tiny|concise|snippet|drop\w*|unblock|override|triage|"
+        r"smallest|small|one[- ]line|three[- ]line|one\s+loop|one\s+pass|one\s+commit|one\s+constant|first\s+pass|undo|revert\w*|replace\w*|"
+        r"start\s+with|keep\s+it|no\s+new|without\s+migrating|already\s+uses|as\s+it\s+is|for\s+now|hand[- ]off|right\s+away|monkeypatch\w*|hoist\w*)\b",
         re.IGNORECASE,
     ),
     "law": re.compile(
@@ -170,14 +176,22 @@ _PASSIVE_LENS_PATTERNS: dict[str, re.Pattern[str]] = {
         r"refus\w*|guard\w*|lock(?:s|ed|ing)?|breaking|backward[- ]compat\w*|consent|breach\w*|"
         r"liabilit\w*|irreversible|mandatory|binding|must|prohibit\w*|permission\w*|ratif\w*|"
         r"hold|freeze|quarantine\w*|enforc\w*|violation\w*|compliance|sign[- ]off|precondition\w*|"
-        r"bound(?:ed|ary|aries)|unasserted|explicit\s+guard|reject\w*|disallow\w*)\b",
+        r"bound(?:ed|ary|aries)|unasserted|explicit\s+guard|reject\w*|disallow\w*|"
+        r"allowlist|who\s+owns|who\s+gets\s+to|only\s+authority|unapproved|unverified|strict(?:ly)?|"
+        r"outside\s+the\s+rules|cannot\s+silently|fail[- ]open)\b",
         re.IGNORECASE,
     ),
     "art": re.compile(
         r"\b(metaphor\w*|analog\w*|stor(?:y|ies)|refram\w*|mental\s+model\w*|unif\w*|shape|"
         r"framing|perspective\w*|higher[- ]order|dissolv\w*|step\s+up|zoom\s+out|whole|"
         r"abstraction\w*|architecture\w*|stakeholder\w*|tree(?:s)?|lens(?:es)?|prism|spectrum|"
-        r"pattern\w*|paradigm\w*|narrative\w*|concept\w*|vision|tension\w*|root\s+cause|scaffold)\b",
+        r"pattern\w*|paradigm\w*|narrative\w*|concept\w*|vision|tension\w*|root\s+cause|scaffold|"
+        r"bigger\s+idea|bigger\s+picture|category\s+error|two\s+disguises|same\s+coin|two\s+sides|"
+        r"seen\s+that\s+way|become\s+one|follow\s+one|under\s+one|separate\s+the\s+two|two\s+jobs|"
+        r"rather\s+than|instead\s+of\s+treating|source\s+of\s+truth|time\s+bomb|hidden\s+input|"
+        r"first[- ]class|align(?:s|ed|ing)?|masquerad\w*|same\s+thing|both\s+groups|common\s+thread|"
+        r"equat(?:e|es|ing)|treat\w*\s+(?:a\s+|the\s+)?[a-z0-9_.-]+(?:\s+[a-z0-9_.-]+){0,3}\s+as\b|"
+        r"second\s+dimension|semantic\s+intent|structural\s+equivalence|special\s+case)\b",
         re.IGNORECASE,
     ),
 }
@@ -200,6 +214,12 @@ _STOPWORDS: frozenset[str] = frozenset({
     "needs", "still", "very", "want", "wants", "way",
 })
 
+# Technical 2-char identifiers preserved alongside >=3-char terms & Unicode/CJK words
+_TECH_SHORT_TERMS: frozenset[str] = frozenset({
+    "ac", "db", "ui", "ux", "io", "ci", "cd", "os", "id", "ip",
+    "js", "ts", "py", "go", "ml", "ai", "qa", "pr", "1d", "2d", "3d",
+})
+
 # Deterministic Valence-0 5W1H + authority/reversibility presence markers (for zero-.ac lifting)
 _VALENCE0_AXIS_PATTERNS: dict[str, tuple[str, re.Pattern[str]]] = {
     "who": (
@@ -207,31 +227,36 @@ _VALENCE0_AXIS_PATTERNS: dict[str, tuple[str, re.Pattern[str]]] = {
         re.compile(
             r"\b(user|users|customer|customers|maintainer|maintainers|owner|owners|team|"
             r"employee|worker|client|clients|caller|callers|enterprise|vendor|contributor|"
-            r"admin|operator|author|stakeholder|reviewer|on-call)\b",
+            r"admin|operator|author|stakeholder|reviewer|on-call|engineer|developer|reader|stranger)\b",
             re.IGNORECASE,
         ),
     ),
     "why": (
         "Goal / purpose / intent",
         re.compile(
-            r"\b(in order to|so that|because|goal|purpose|reason|why|to stop|to prevent|"
-            r"to avoid|to fix|to wash|to reduce|to speed|to enable|objective)\b",
+            r"\b(in order to|so that|because|goal|purpose|reason|to stop|to prevent|"
+            r"to avoid|to fix|to reduce|to speed|to enable|to ensure|to protect|to guarantee|"
+            r"objective|motivation|intent)\b",
             re.IGNORECASE,
         ),
     ),
     "when": (
         "Timing / deadline / lifecycle phase",
         re.compile(
-            r"\b(today|tomorrow|friday|monday|next week|deadline|before|after|release|"
-            r"major version|v\d+|pre-1\.0|semver|urgent|now|until|schedule|minute|min|second|sec|hour|day)\b",
+            r"(?:\b\d+(?:\.\d+)?[\s-]*(?:mins?|secs?|ms|hrs?)\b|"
+            r"\b(today|tomorrow|yesterday|friday|monday|tuesday|wednesday|thursday|saturday|sunday|"
+            r"next week|deadline|before|after|release|major version|pre-1\.0|semver|urgent|now|until|"
+            r"schedule|during|minute|minutes|second|seconds|hour|hours|day|days|week|weeks|month|months|"
+            r"quarter|cutover|cutoff)\b)",
             re.IGNORECASE,
         ),
     ),
     "where": (
         "Scope / environment / blast radius",
         re.compile(
-            r"\b(prod|production|staging|local|ui|frontend|backend|api|cli|library|repo|"
-            r"public|internal|downstream|upstream|browser|server|database|carwash|office|edge)\b",
+            r"\b(prod|production|staging|local|ui|frontend|backend|api|cli|library|repo|repository|"
+            r"public|internal|downstream|upstream|browser|server|database|office|edge|cloud|cluster|"
+            r"device|workstation|filesystem|network|container|sandbox)\b",
             re.IGNORECASE,
         ),
     ),
@@ -239,7 +264,7 @@ _VALENCE0_AXIS_PATTERNS: dict[str, tuple[str, re.Pattern[str]]] = {
         "Decision owner / jurisdiction / sign-off",
         re.compile(
             r"\b(approv\w*|sign[- ]off|authorit\w*|jurisdiction|maintainer|owner|permission|"
-            r"governance|policy|ratif\w*|decision[- ]maker|owns? the call|merge rights)\b",
+            r"governance|policy|ratif\w*|decision[- ]maker|owns? the call|merge rights|escalat\w*)\b",
             re.IGNORECASE,
         ),
     ),
@@ -247,11 +272,26 @@ _VALENCE0_AXIS_PATTERNS: dict[str, tuple[str, re.Pattern[str]]] = {
         "Reversibility / failure cost / rollback",
         re.compile(
             r"\b(reversib\w*|irreversib\w*|rollback|breaking|backward|delete|wipe|corrupt|"
-            r"data loss|blast radius|opt[- ]in|feature flag|canary|hang\w*|timeout|outage)\b",
+            r"data loss|blast radius|opt[- ]in|feature flag|canary|hang\w*|timeout|outage|"
+            r"migration|one[- ]way)\b",
             re.IGNORECASE,
         ),
     ),
 }
+
+_CONCRETE_CONSTRAINT_RE = re.compile(
+    r"(?:'[^']{1,40}'|\"[^\"]{1,40}\""
+    r"|\bv\d+(?:\.\d+){1,3}(?:-[A-Za-z0-9._-]+)?\b"
+    r"|(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?:/\d+)?"
+    r"(?:%"
+    r"|(?:ms|us|ns|sec|secs|min|mins|hr|hrs|px|pt|em|rem|kb|mb|gb|tb|kib|mib|gib|hz|khz|mhz|ghz|deg|fps|rps|qps|bps|c|f|k|b|s|x)\b"
+    r"|[\s-]+(?:ms|sec|secs|seconds?|min|mins|minutes?|hr|hrs|hours?|days?|weeks?|months?|years?|px|pt|kb|mb|gb|tb|kib|mib|gib|bytes?|tok|tokens?|hz|khz|mhz|ghz|usd)\b"
+    r"|(?!\w)))",
+    re.IGNORECASE,
+)
+_AC_DOMAIN_HEADER_RE = re.compile(r"^domain\s+[A-Za-z_]\w*$")
+_MAX_AC_SKELETON_BYTES = 262_144
+_AC_SUMMARY_CHAR_BUDGET = 3_400
 
 
 def _extract_sentences(text: str) -> list[str]:
@@ -262,12 +302,45 @@ def _extract_sentences(text: str) -> list[str]:
     return [p.strip() for p in parts if len(p.strip()) >= 12]
 
 
+def _iter_content_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
+    for m in re.finditer(r"[A-Za-z][A-Za-z0-9_-]*|[^\W\d_]{2,}", str(text or "")):
+        raw = m.group(0)
+        low = raw.lower()
+        if low.isascii():
+            if len(low) >= 3:
+                if low not in _STOPWORDS:
+                    tokens.append(low)
+            elif len(low) == 2 and low in _TECH_SHORT_TERMS:
+                tokens.append(low)
+        else:
+            if low not in _STOPWORDS:
+                tokens.append(low)
+    return tokens
+
+
 def _content_words(text: str) -> set[str]:
-    return {
-        w.lower()
-        for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", str(text or ""))
-        if w.lower() not in _STOPWORDS
-    }
+    return set(_iter_content_tokens(text))
+
+
+def _ranked_content_words(text: str, *, limit: int = 24) -> list[str]:
+    counts: dict[str, int] = {}
+    first_pos: dict[str, int] = {}
+    for idx, tok in enumerate(_iter_content_tokens(text)):
+        counts[tok] = counts.get(tok, 0) + 1
+        if tok not in first_pos:
+            first_pos[tok] = idx
+    ranked = sorted(counts, key=lambda w: (-counts[w], first_pos[w]))
+    return ranked[:limit]
+
+
+def _term_in_text(term: str, haystack_lower: str) -> bool:
+    tl = term.lower()
+    if not tl or not haystack_lower:
+        return False
+    if tl.isascii():
+        return bool(re.search(rf"(?<![a-z0-9_]){re.escape(tl)}(?![a-z0-9_])", haystack_lower))
+    return tl in haystack_lower
 
 
 # ---------------------------------------------------------------------------
@@ -293,6 +366,7 @@ class SpectralStamp:
     rework_risk_r: float
     bnd_pct: float
     raw_answers: dict[str, str]
+    signal_strength: str = "measured"
 
 
 def stamp_text(
@@ -309,19 +383,34 @@ def stamp_text(
     pole_raw = spec.get("pole_shares") or {}
     pole_dist = {p: round(float(pole_raw.get(p, 0.0)), 4) for p in _POLES_12}
 
-    non_ent_total = sum(float(pole_raw.get(p, 0.0)) for p in _POLES_12 if p != "ENT") or 1.0
+    # Normalize pole shares by each lens's pole count (art has 2 poles vs 3 for science/craft/law).
+    pole_means: dict[str, float] = {}
+    for k in LENS_ORDER:
+        poles_k = _POLE_TO_LENS[k]
+        pole_means[k] = sum(float(pole_raw.get(p, 0.0)) for p in poles_k) / max(1, len(poles_k))
+    pole_mean_total = sum(pole_means.values())
+
     lens_raw: dict[str, float] = {}
     cue_counts: dict[str, int] = {}
     for k in LENS_ORDER:
-        pole_share = sum(float(pole_raw.get(p, 0.0)) for p in _POLE_TO_LENS[k]) / non_ent_total
-        hits = len(_PASSIVE_LENS_PATTERNS[k].findall(body))
+        pole_share = (pole_means[k] / pole_mean_total) if pole_mean_total > 0.0 else 0.0
+        matches = _PASSIVE_LENS_PATTERNS[k].findall(body)
+        hits = len(matches)
+        uniq = len({m.lower() if isinstance(m, str) else " ".join(m).lower() for m in matches})
         cue_counts[k] = hits
-        lens_raw[k] = 0.15 + 1.2 * pole_share + 1.0 * float(hits)
+        # Diminishing returns (log1p) prevent a single repeated buzzword from steamrolling distinct cues.
+        cue_weight = 0.85 * math.log1p(hits) + 0.70 * math.log1p(uniq)
+        lens_raw[k] = 0.15 + 1.15 * pole_share + cue_weight
 
     total_w = sum(lens_raw.values()) or 1.0
     lens_dist = {k: round(lens_raw[k] / total_w, 4) for k in LENS_ORDER}
     dominant = max(LENS_ORDER, key=lambda k: (lens_dist[k], cue_counts[k], -LENS_ORDER.index(k)))
     purity = round(max(0.0, min(1.0, (lens_dist[dominant] - 0.25) / 0.75)), 3)
+    signal_strength = (
+        "unmeasured"
+        if (not body or (sum(cue_counts.values()) == 0 and pole_mean_total <= 0.0) or purity == 0.0)
+        else "measured"
+    )
 
     meta = LENSES[dominant]
     return SpectralStamp(
@@ -341,6 +430,7 @@ def stamp_text(
         rework_risk_r=float(spec.get("rework_risk_r", 0.0)),
         bnd_pct=float(spec.get("bnd_pct", 0.0)),
         raw_answers={"response": body},
+        signal_strength=signal_strength,
     )
 
 
@@ -371,85 +461,324 @@ def compare_stamps(a: SpectralStamp, b: SpectralStamp) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _is_explicit_ac_path_str(val: str) -> bool:
+    s = val.strip()
+    if not s or "\n" in s or "\r" in s or len(s) >= 260 or "\x00" in s:
+        return False
+    if s.startswith(("domain ", "law ", "#")):
+        return False
+    return s.lower().endswith(".ac")
+
+
+def _first_non_comment_line(text: str) -> str:
+    for ln in text.splitlines():
+        st = ln.strip()
+        if st and not st.startswith("#"):
+            return st
+    return ""
+
+
+def _fair_budget_ac_equations(dom_map: Mapping[str, str], char_budget: int) -> list[str]:
+    """Emit comment-free verbatim `.ac` equations fairly across all domains within *char_budget*."""
+    per_dom_lines: list[tuple[str, list[str]]] = []
+    for dname, dsrc in dom_map.items():
+        code_lines = [
+            ln.rstrip()
+            for ln in dsrc.splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")
+        ]
+        per_dom_lines.append((dname, code_lines))
+    if not per_dom_lines:
+        return []
+
+    full_lens = [sum(len(ln) + 3 for ln in lines) for _, lines in per_dom_lines]
+    if sum(full_lens) <= char_budget:
+        out: list[str] = []
+        for _, lines in per_dom_lines:
+            out.extend(lines)
+        return out
+
+    # Water-filling fair share across domains so short domains keep 100% and long domains share the rest.
+    n_dom = len(per_dom_lines)
+    alloc = [0] * n_dom
+    remaining = max(200, char_budget)
+    unresolved = list(range(n_dom))
+    while unresolved and remaining > 0:
+        share = max(1, remaining // len(unresolved))
+        next_unresolved: list[int] = []
+        progressed = False
+        for idx in unresolved:
+            need = full_lens[idx] - alloc[idx]
+            if need <= share:
+                alloc[idx] += need
+                remaining -= need
+                progressed = True
+            else:
+                next_unresolved.append(idx)
+        if not progressed:
+            for j, idx in enumerate(next_unresolved):
+                alloc[idx] += share + (1 if j < (remaining % len(next_unresolved)) else 0)
+            break
+        unresolved = next_unresolved
+
+    out = []
+    for (dname, lines), budget in zip(per_dom_lines, alloc):
+        if sum(len(ln) + 3 for ln in lines) <= budget:
+            out.extend(lines)
+            continue
+        # Prioritize domain/law/expect/where lines while keeping order, then fill remaining budget.
+        picked_idx: list[int] = []
+        used = 0
+        key_indices = [
+            i for i, ln in enumerate(lines)
+            if ln.lstrip().startswith(("domain ", "law ", "expect ", "where "))
+        ]
+        other_indices = [i for i in range(len(lines)) if i not in set(key_indices)]
+        for i in key_indices + other_indices:
+            cost = len(lines[i]) + 3
+            if used + cost <= budget or not picked_idx:
+                picked_idx.append(i)
+                used += cost
+        picked_idx.sort()
+        for i in picked_idx:
+            out.append(lines[i])
+        omitted = len(lines) - len(picked_idx)
+        if omitted > 0:
+            out.append(f"  # ... ({omitted} more lines in domain {dname})")
+    return out
+
+
 def extract_ac_skeleton(
     ac_source: str | Path,
     *,
     basis_answer: str = "",
+    allow_file_read: bool = True,
 ) -> dict[str, Any]:
-    """Extract an immutable AC domain skeleton (`.ac` law file/text via `prism.ac.parse`, or plain-English clauses)."""
+    """Extract an immutable AC domain skeleton (multi-domain `.ac` via `prism.ac.parse_domains`, or plain-English clauses)."""
     raw_text = ""
     source_label = "inline"
-    if isinstance(ac_source, Path) or (
+    if not allow_file_read:
+        if isinstance(ac_source, Path):
+            raise ValueError("File reading is disabled (allow_file_read=False); pass inline .ac text.")
+        raw_text = str(ac_source or "")
+    elif isinstance(ac_source, Path):
+        p = ac_source.expanduser()
+        if not p.exists():
+            raise FileNotFoundError(f"AC file not found: {ac_source}")
+        loaded, _, err = safe_read_regular_file(
+            p,
+            max_bytes=_MAX_AC_SKELETON_BYTES,
+            follow_symlink=True,
+            strict_utf8=False,
+        )
+        if loaded is None:
+            raise ValueError(err or f"Cannot read AC file: {ac_source}")
+        raw_text = loaded
+        source_label = str(p.name)
+    elif isinstance(ac_source, str) and _is_explicit_ac_path_str(ac_source):
+        p = Path(ac_source.strip()).expanduser()
+        if not p.exists():
+            raise FileNotFoundError(f"AC file not found: {ac_source.strip()}")
+        loaded, _, err = safe_read_regular_file(
+            p,
+            max_bytes=_MAX_AC_SKELETON_BYTES,
+            follow_symlink=True,
+            strict_utf8=False,
+        )
+        if loaded is None:
+            raise ValueError(err or f"Cannot read AC file: {ac_source.strip()}")
+        raw_text = loaded
+        source_label = str(p.name)
+    elif (
         isinstance(ac_source, str)
         and "\n" not in ac_source
+        and "\r" not in ac_source
         and len(ac_source) < 260
-        and Path(ac_source).expanduser().is_file()
+        and ac_source.strip()
+        and Path(ac_source.strip()).expanduser().is_file()
     ):
-        p = Path(ac_source).expanduser()
-        raw_text = p.read_text(encoding="utf-8")
+        p = Path(ac_source.strip()).expanduser()
+        loaded, _, err = safe_read_regular_file(
+            p,
+            max_bytes=_MAX_AC_SKELETON_BYTES,
+            follow_symlink=True,
+            strict_utf8=False,
+        )
+        if loaded is None:
+            raise ValueError(err or f"Cannot read contract file: {ac_source.strip()}")
+        raw_text = loaded
         source_label = str(p.name)
     else:
-        raw_text = str(ac_source or "").strip()
+        raw_text = str(ac_source or "")
 
+    raw_text = raw_text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
     basis_lower = str(basis_answer or "").lower()
     basis_sents = _extract_sentences(basis_answer) if basis_answer else []
     basis_claim = basis_sents[0] if basis_sents else ""
 
-    stripped = raw_text.lstrip()
-    if stripped.startswith(("domain ", "law ")):
+    first_code = _first_non_comment_line(raw_text)
+    if _AC_DOMAIN_HEADER_RE.fullmatch(first_code):
         from prism import ac as prism_ac
 
-        domain_name, laws = prism_ac.parse(raw_text)
+        diag = prism_ac.diagnose_ac(raw_text, probe_limit=4)
+        try:
+            dom_map = prism_ac.parse_domains(raw_text)
+        except ValueError:
+            first_dom = first_code.split()[1]
+            dom_map = {first_dom: raw_text}
+        domain_names = list(dom_map.keys())
+        domain_field = domain_names[0] if len(domain_names) == 1 else ", ".join(domain_names)
+
         law_summaries: list[dict[str, Any]] = []
-        vocab: set[str] = set()
-        for law in laws:
-            in_keys: set[str] = set()
-            exp_keys: set[str] = set()
-            in_samples: dict[str, list[str]] = {}
-            for inp, exp in law.cases:
-                for k, v in inp.items():
-                    in_keys.add(k)
-                    vocab.add(k)
-                    vals = in_samples.setdefault(k, [])
-                    sv = str(v)
-                    if sv not in vals and len(vals) < 6:
-                        vals.append(sv)
-                for k in exp:
-                    exp_keys.add(k)
-                    vocab.add(k)
-            sample_in, sample_exp = law.cases[0] if law.cases else ({}, {})
-            law_summaries.append({
-                "name": law.name,
-                "defaults": {k: str(v) for k, v in law.defaults.items()},
-                "case_count": len(law.cases),
-                "inputs": sorted(in_keys),
-                "input_samples": {k: in_samples[k] for k in sorted(in_samples)},
-                "expects": sorted(exp_keys),
-                "sample_case": {
-                    "in": {k: str(v) for k, v in sample_in.items()},
-                    "expect": {k: str(v) for k, v in sample_exp.items()},
-                },
+        domain_summaries: list[dict[str, Any]] = []
+        out_freq: dict[str, int] = {}
+        out_order: dict[str, int] = {}
+        in_freq: dict[str, int] = {}
+        in_order: dict[str, int] = {}
+        seen_idx = 0
+
+        for dname, dsrc in dom_map.items():
+            drep = (diag.get("domains") or {}).get(dname) or {}
+            d_inputs: list[str] = []
+            d_outputs: list[str] = []
+            try:
+                _, laws = prism_ac.parse(dsrc)
+            except ValueError:
+                laws = []
+            for law in laws:
+                in_keys: list[str] = []
+                exp_keys: list[str] = []
+                in_samples: dict[str, list[str]] = {}
+                for inp, exp in law.cases:
+                    for k, v in inp.items():
+                        if k not in in_keys:
+                            in_keys.append(k)
+                        if k not in d_inputs:
+                            d_inputs.append(k)
+                        in_freq[k] = in_freq.get(k, 0) + 1
+                        if k not in in_order:
+                            in_order[k] = seen_idx
+                            seen_idx += 1
+                        vals = in_samples.setdefault(k, [])
+                        sv = str(v)
+                        if sv not in vals and len(vals) < 6:
+                            vals.append(sv)
+                    for k in exp:
+                        if k not in exp_keys:
+                            exp_keys.append(k)
+                        if k not in d_outputs:
+                            d_outputs.append(k)
+                        out_freq[k] = out_freq.get(k, 0) + 1
+                        if k not in out_order:
+                            out_order[k] = seen_idx
+                            seen_idx += 1
+                sample_in, sample_exp = law.cases[0] if law.cases else ({}, {})
+                law_summaries.append({
+                    "domain": dname,
+                    "name": law.name,
+                    "defaults": {k: str(v) for k, v in law.defaults.items()},
+                    "case_count": len(law.cases),
+                    "inputs": sorted(in_keys),
+                    "input_samples": {k: in_samples[k] for k in sorted(in_samples)},
+                    "expects": sorted(exp_keys),
+                    "sample_case": {
+                        "in": {k: str(v) for k, v in sample_in.items()},
+                        "expect": {k: str(v) for k, v in sample_exp.items()},
+                    },
+                })
+            postures = sorted({
+                str(st.get("posture", ""))
+                for st in (drep.get("outputs") or {}).values()
+                if st.get("posture")
             })
-        covered = sorted(v for v in vocab if re.search(rf"\b{re.escape(v.lower())}\b", basis_lower))
-        untouched = sorted(v for v in vocab if v not in covered)
-        lines = [f"AC Domain: {domain_name} ({source_label})"]
-        for ls in law_summaries:
-            in_desc = ", ".join(f"{k}∈[{','.join(ls['input_samples'].get(k, []))}]" for k in ls["inputs"])
-            exp_desc = ", ".join(ls["expects"])
-            lines.append(f"  - law `{ls['name']}` ({ls['case_count']} cases): inputs({in_desc}) -> expect({exp_desc})")
-            if ls["defaults"]:
-                lines.append(f"    defaults: {ls['defaults']}")
-        raw_eq_lines = [ln.rstrip() for ln in raw_text.splitlines() if ln.strip()][:40]
+            dom_codes = sorted({
+                str(f["code"])
+                for f in (diag.get("findings") or [])
+                if f.get("domain") == dname and f.get("severity") in ("FAIL", "WARN")
+            })
+            domain_summaries.append({
+                "domain": dname,
+                "ok": bool(drep.get("ok", bool(laws))),
+                "laws": len(laws),
+                "records": int(drep.get("records", 0)),
+                "inputs": d_inputs,
+                "outputs": d_outputs,
+                "postures": postures,
+                "finding_codes": dom_codes,
+            })
+
+        # Structural + frequency/appearance-order vocabulary (outputs first, then inputs; no alpha clip).
+        ranked_outs = sorted(out_freq, key=lambda k: (-out_freq[k], out_order[k]))
+        ranked_ins = sorted(
+            (k for k in in_freq if k not in out_freq),
+            key=lambda k: (-in_freq[k], in_order[k]),
+        )
+        vocab = (ranked_outs + ranked_ins)[:64]
+        covered = [v for v in vocab if _term_in_text(v, basis_lower)]
+        untouched = [v for v in vocab if v not in covered]
+
+        sm = diag.get("summary") or {}
+        top_codes = sorted({
+            str(f["code"])
+            for f in (diag.get("findings") or [])
+            if f.get("severity") in ("FAIL", "WARN")
+        })
+        doctor_summary = {
+            "verdict": diag.get("verdict", "PASS"),
+            "domains": int(sm.get("domains", len(domain_names))),
+            "domains_ok": int(sm.get("domains_ok", len(domain_names))),
+            "domains_failed": int(sm.get("domains_failed", 0)),
+            "laws": int(sm.get("laws", len(law_summaries))),
+            "records": int(sm.get("records", 0)),
+            "holes": int(sm.get("holes", 0)),
+            "top_codes": top_codes,
+        }
+
+        header_bits = (
+            f"doctor={doctor_summary['verdict']}, "
+            f"domains={doctor_summary['domains']}, "
+            f"laws={doctor_summary['laws']}, "
+            f"records={doctor_summary['records']}"
+        )
+        if top_codes:
+            header_bits += f", codes={','.join(top_codes[:4])}"
+        lines = [f"AC Domain: {domain_field} ({source_label}) | {header_bits}"]
+        if len(law_summaries) <= 12:
+            for ls in law_summaries:
+                in_desc = ", ".join(
+                    f"{k}∈[{','.join(ls['input_samples'].get(k, [])[:4])}]"
+                    for k in ls["inputs"]
+                )
+                exp_desc = ", ".join(ls["expects"])
+                dom_pfx = f"{ls['domain']}." if len(domain_names) > 1 else ""
+                lines.append(f"  - law `{dom_pfx}{ls['name']}` ({ls['case_count']} cases): inputs({in_desc}) -> expect({exp_desc})")
+                if ls["defaults"]:
+                    lines.append(f"    defaults: {ls['defaults']}")
+        else:
+            for ds in domain_summaries:
+                in_s = ", ".join(ds["inputs"][:6]) + ("..." if len(ds["inputs"]) > 6 else "")
+                out_s = ", ".join(ds["outputs"][:4]) + ("..." if len(ds["outputs"]) > 4 else "")
+                lines.append(
+                    f"  - domain `{ds['domain']}` ({ds['laws']} laws, {ds['records']} recs): "
+                    f"inputs({in_s}) -> expect({out_s})"
+                )
+
+        used_chars = sum(len(ln) + 1 for ln in lines)
+        eq_budget = max(800, _AC_SUMMARY_CHAR_BUDGET - used_chars)
+        raw_eq_lines = _fair_budget_ac_equations(dom_map, eq_budget)
         if raw_eq_lines:
             lines.append("Exact AC Laws:")
             lines.extend(f"  {ln}" for ln in raw_eq_lines)
         return {
             "mode": "prism_ac",
             "source": source_label,
-            "domain": domain_name,
+            "domain": domain_field,
+            "domains": domain_names,
+            "domain_summaries": domain_summaries,
+            "doctor_summary": doctor_summary,
             "laws": law_summaries,
             "clauses": lines,
-            "vocab": sorted(vocab),
+            "vocab": vocab,
             "covered_vocab": covered,
             "untouched_vocab": untouched,
             "missing_axes": [],
@@ -458,14 +787,17 @@ def extract_ac_skeleton(
         }
 
     clauses = [ln.strip().lstrip("-*• ").strip() for ln in raw_text.splitlines() if ln.strip()]
-    vocab = sorted(_content_words(raw_text))[:24]
-    covered = sorted(v for v in vocab if re.search(rf"\b{re.escape(v)}\b", basis_lower))
-    untouched = sorted(v for v in vocab if v not in covered)
+    vocab = _ranked_content_words(raw_text, limit=24)
+    covered = [v for v in vocab if _term_in_text(v, basis_lower)]
+    untouched = [v for v in vocab if v not in covered]
     summary_lines = [f"AC Contract ({source_label}):"] + [f"  - {c}" for c in clauses]
     return {
         "mode": "prose_ac",
         "source": source_label,
         "domain": source_label,
+        "domains": [],
+        "domain_summaries": [],
+        "doctor_summary": None,
         "laws": [],
         "clauses": clauses,
         "vocab": vocab,
@@ -486,36 +818,44 @@ def extract_implicit_skeleton(
 
     When no `.ac` file is supplied, extracts stated facts/numbers/stakeholders from the bare
     question, detects which higher-order Valence-0 axes (`who / why / when / where / authority /
-    reversibility`) are UNSTATED, and flags thin boundary density (`BND`) in the basis answer
-    so O(1) modulation has explicit rails to push against instead of drifting into generic prose.
+    reversibility`) are UNSTATED (and which ones the basis silently assumed), and flags thin
+    boundary density (`BND`) in the basis answer so O(1) modulation has explicit rails.
     """
     q_text = str(question or "").strip()
     b_text = str(basis_answer or "").strip()
-    q_words = sorted(_content_words(q_text))[:24]
+    empty_input = (not q_text) or (not b_text)
+    q_words = _ranked_content_words(q_text, limit=24)
     b_lower = b_text.lower()
 
     stated_axes: dict[str, list[str]] = {}
     missing_axes: list[str] = []
     for axis, (_desc, pat) in _VALENCE0_AXIS_PATTERNS.items():
-        hits = sorted({m.group(0).lower() for m in pat.finditer(q_text)})
+        hits = sorted({m.group(0).strip().lower() for m in pat.finditer(q_text) if m.group(0).strip()})
         if hits:
             stated_axes[axis] = hits[:6]
         else:
             missing_axes.append(axis)
 
-    # Extract concrete numeric/quoted constraints stated in the question
-    concrete_constraints = sorted({
-        m.group(0).strip()
-        for m in re.finditer(
-            r"(?:'[^']{1,40}'|\"[^\"]{1,40}\"|\b\d+(?:\.\d+)?[\s-]*(?:%|s|sec|ms|min|minutes?|hr|hours?|days?|[a-zA-Z]+)?\b)",
-            q_text,
-            re.IGNORECASE,
-        )
-        if m.group(0).strip()
-    })[:12]
+    basis_assumed_axes: dict[str, list[str]] = {}
+    if b_text:
+        for axis in missing_axes:
+            _, pat = _VALENCE0_AXIS_PATTERNS[axis]
+            bhits = sorted({m.group(0).strip().lower() for m in pat.finditer(b_text) if m.group(0).strip()})
+            if bhits:
+                basis_assumed_axes[axis] = bhits[:6]
 
-    covered = sorted(w for w in q_words if re.search(rf"\b{re.escape(w)}\b", b_lower))
-    untouched = sorted(w for w in q_words if w not in covered)
+    # Extract concrete numeric/rational/semver/unit/quoted constraints stated in the question
+    seen_c: dict[str, None] = {}
+    for m in _CONCRETE_CONSTRAINT_RE.finditer(q_text):
+        tok = m.group(0).strip()
+        if tok and tok not in seen_c:
+            seen_c[tok] = None
+            if len(seen_c) >= 12:
+                break
+    concrete_constraints = list(seen_c.keys())
+
+    covered = [w for w in q_words if _term_in_text(w, b_lower)]
+    untouched = [w for w in q_words if w not in covered]
     basis_sents = _extract_sentences(b_text) if b_text else []
     basis_claim = basis_sents[0] if basis_sents else ""
 
@@ -526,14 +866,20 @@ def extract_implicit_skeleton(
 
     lines = [
         "Auto-Lifted Valence-0 Skeleton (zero-.ac mode — inferred from question + basis):",
-        f"  - Stated concrete constraints : {', '.join(concrete_constraints) or '(none numeric/quoted)'}",
     ]
+    if empty_input:
+        missing_parts = [p for p, v in (("question", q_text), ("basis_answer", b_text)) if not v]
+        lines.append(f"  - WARNING                     : empty input ({', '.join(missing_parts)})")
+    lines.append(f"  - Stated concrete constraints : {', '.join(concrete_constraints) or '(none numeric/quoted)'}")
     if stated_axes:
         axes_str = "; ".join(f"{ax}=[{', '.join(vals)}]" for ax, vals in stated_axes.items())
         lines.append(f"  - Stated Valence-0 axes       : {axes_str}")
     if missing_axes:
         miss_desc = ", ".join(f"{ax} ({_VALENCE0_AXIS_PATTERNS[ax][0]})" for ax in missing_axes)
         lines.append(f"  - UNSTATED Valence-0 axes     : {miss_desc}")
+    if basis_assumed_axes:
+        ass_str = "; ".join(f"{ax}=[{', '.join(vals)}]" for ax, vals in basis_assumed_axes.items())
+        lines.append(f"  - Basis silently assumed axes : {ass_str}")
     if b_text:
         bnd_flag = " [LOW BOUNDARY DENSITY -> Violet/Law must test silent assumptions!]" if basis_bnd_pct < 3.5 else ""
         lines.append(f"  - Basis boundary density (BND): {basis_bnd_pct:.1f}%{bnd_flag}")
@@ -542,6 +888,7 @@ def extract_implicit_skeleton(
         "mode": "implicit_valence0",
         "source": "auto-lifted",
         "domain": "implicit_valence0",
+        "empty_input": empty_input,
         "laws": [],
         "clauses": lines,
         "vocab": q_words,
@@ -549,6 +896,7 @@ def extract_implicit_skeleton(
         "untouched_vocab": untouched,
         "stated_axes": stated_axes,
         "missing_axes": missing_axes,
+        "basis_assumed_axes": basis_assumed_axes,
         "concrete_constraints": concrete_constraints,
         "basis_bnd_pct": basis_bnd_pct,
         "basis_claim": basis_claim,
@@ -621,27 +969,79 @@ def build_modulation_prompt(
 
 
 def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict[str, str]:
-    """Parse JSON returned by the O(1) modulator cleanly even if wrapped in fences."""
+    """Parse JSON returned by the O(1) modulator cleanly even with fences or trailing `{key}` prose."""
     txt = str(raw_text or "").strip()
+    if not txt:
+        return {}
+    wanted_keys = ("inferred_ac", *expected_lenses, "white_light")
+    decoder = json.JSONDecoder()
+
+    def _extract_fields(obj: Any) -> dict[str, str]:
+        if not isinstance(obj, dict):
+            return {}
+        out: dict[str, str] = {}
+        for k in wanted_keys:
+            if k in obj and obj[k] is not None:
+                val = obj[k]
+                if isinstance(val, list):
+                    s = "\n".join(str(x) for x in val).strip()
+                elif isinstance(val, dict):
+                    s = json.dumps(val, ensure_ascii=False).strip()
+                else:
+                    s = str(val).strip()
+                if s:
+                    out[k] = s
+        return out
+
+    best: dict[str, str] = {}
+    search_pools: list[str] = []
     if "```" in txt:
-        parts = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", txt, flags=re.DOTALL)
-        if parts:
-            txt = parts[0]
-    start = txt.find("{")
-    end = txt.rfind("}")
-    if start >= 0 and end > start:
-        try:
-            obj = json.loads(txt[start : end + 1])
-            if isinstance(obj, dict):
-                out: dict[str, str] = {}
-                for k in ("inferred_ac", *expected_lenses, "white_light"):
-                    if k in obj and str(obj[k]).strip():
-                        val = obj[k]
-                        out[k] = "\n".join(str(x) for x in val).strip() if isinstance(val, list) else str(val).strip()
-                return out
-        except json.JSONDecodeError:
-            pass
-    return {}
+        for blk in re.findall(r"```(?:json)?\s*(.*?)\s*```", txt, flags=re.DOTALL):
+            if "{" in blk:
+                search_pools.append(blk)
+    search_pools.append(txt)
+
+    for pool in search_pools:
+        pos = 0
+        n = len(pool)
+        while pos < n:
+            idx = pool.find("{", pos)
+            if idx == -1:
+                break
+            try:
+                obj, end_idx = decoder.raw_decode(pool, idx)
+            except json.JSONDecodeError:
+                pos = idx + 1
+                continue
+            cand = _extract_fields(obj)
+            if len(cand) > len(best):
+                best = cand
+            pos = max(idx + 1, end_idx)
+        if len(best) >= len(expected_lenses) + 1:
+            break
+    return best
+
+
+def _is_basis_copy(basis_text: str, mod_text: str) -> bool:
+    """Detect cosmetic/buzzword-prefixed copies of *basis_text* inside *mod_text*."""
+    b_norm = " ".join(str(basis_text or "").lower().split())
+    m_norm = " ".join(str(mod_text or "").lower().split())
+    if not b_norm or not m_norm:
+        return False
+    if len(b_norm) >= 24 and b_norm in m_norm:
+        return True
+    b_toks = _content_words(b_norm)
+    m_toks = _content_words(m_norm)
+    if len(b_toks) < 4 or not m_toks:
+        return False
+    overlap = len(b_toks & m_toks)
+    jaccard = overlap / max(1, len(b_toks | m_toks))
+    containment = overlap / max(1, len(b_toks))
+    if jaccard >= 0.72:
+        return True
+    if containment >= 0.85 and len(m_toks - b_toks) <= 4:
+        return True
+    return False
 
 
 def audit_modulated_spectrum(
@@ -670,6 +1070,8 @@ def audit_modulated_spectrum(
         }
     }
     all_fps: list[SpectralStamp] = [basis_fp]
+    swapped_bands: list[dict[str, str]] = []
+    basis_copy_flags: list[str] = []
     for target in missing_lenses:
         txt = str(parsed_mod.get(target, "") or "").strip()
         if not txt:
@@ -679,6 +1081,12 @@ def audit_modulated_spectrum(
         before_s = basis_fp.lens_distribution.get(target, 0.0)
         after_s = mfp.lens_distribution.get(target, 0.0)
         shift_dfr = compare_stamps(basis_fp, mfp)["lens_normalized_distance"]
+        is_copy = _is_basis_copy(basis_answer, txt)
+        if is_copy:
+            basis_copy_flags.append(target)
+        if mfp.dominant_lens != target:
+            swapped_bands.append({"requested": target, "landed": mfp.dominant_lens})
+        took_hold = (not is_copy) and (mfp.dominant_lens == target or (after_s - before_s) >= 0.20)
         bands[target] = {
             "role": "modulated",
             "target_lens": target,
@@ -688,7 +1096,8 @@ def audit_modulated_spectrum(
             "before_share": round(before_s, 3),
             "after_share": round(after_s, 3),
             "target_share_delta": round(after_s - before_s, 3),
-            "took_hold": mfp.dominant_lens == target or (after_s - before_s) >= 0.20,
+            "took_hold": took_hold,
+            "basis_copy": is_copy,
         }
 
     # Build pool spectrum audit via prism.helix_spl.compute_spectral_spread (single source of truth)
@@ -711,12 +1120,33 @@ def audit_modulated_spectrum(
         "pairs": pairs,
     }
 
+    requested_count = len(missing_lenses)
+    present_count = sum(1 for k in missing_lenses if k in bands)
+    took_hold_count = sum(1 for k in missing_lenses if k in bands and bands[k]["took_hold"])
+    took_hold_ratio = round(took_hold_count / requested_count, 4) if requested_count else 1.0
+    alignment = {
+        "took_hold_count": took_hold_count,
+        "requested_count": requested_count,
+        "present_count": present_count,
+        "took_hold_ratio": took_hold_ratio,
+        "swapped_bands": swapped_bands,
+        "basis_copy_flags": basis_copy_flags,
+        "verified_full_spectrum": (
+            pool_spectrum["verdict"] == "FULL_SPECTRUM"
+            and not blind_keys
+            and present_count == requested_count
+            and took_hold_ratio == 1.0
+            and not swapped_bands
+            and not basis_copy_flags
+        ),
+    }
+
     combined_all = "\n".join(b["text"] for b in bands.values()).lower()
     vocab = list(ac_skeleton.get("vocab") or [])
-    recovered = sorted(
+    recovered = [
         v for v in (ac_skeleton.get("untouched_vocab") or [])
-        if re.search(rf"\b{re.escape(v.lower())}\b", combined_all)
-    )
+        if _term_in_text(v, combined_all)
+    ]
 
     return {
         "question": question,
@@ -728,6 +1158,7 @@ def audit_modulated_spectrum(
         "modulator": f"{mod_agent}:{mod_model}",
         "bands": bands,
         "pool_spectrum": pool_spectrum,
+        "alignment": alignment,
         "ac_vocab_recovered": recovered,
         "ac_vocab_total": len(vocab),
         "white_light": str(parsed_mod.get("white_light", "") or "").strip(),
@@ -982,6 +1413,19 @@ def format_modulation_report(result: Mapping[str, Any]) -> str:
         f"  Mix    : {mix_str}",
         f"  Gaps   : {', '.join(audit['blind_spots']) or 'full 4-lens coverage'}",
     ]
+    align = result.get("alignment") or {}
+    if align:
+        warn_bits: list[str] = []
+        if align.get("swapped_bands"):
+            sw = ", ".join(f"{s['requested']}->{s['landed']}" for s in align["swapped_bands"])
+            warn_bits.append(f"swaps=[{sw}]")
+        if align.get("basis_copy_flags"):
+            warn_bits.append(f"basis_copies=[{', '.join(align['basis_copy_flags'])}]")
+        vtag = "VERIFIED" if align.get("verified_full_spectrum") else "UNVERIFIED"
+        extra = f" | WARNING: {'; '.join(warn_bits)}" if warn_bits else ""
+        lines.append(
+            f"  Align  : {vtag} ({align.get('took_hold_count', 0)}/{align.get('requested_count', 0)} took hold){extra}"
+        )
     if result.get("inferred_ac"):
         lines.extend(["", "=== AUTO-LIFTED IMPLICIT AC (ZERO-.AC MODE) ===", str(result["inferred_ac"])])
     lines.extend(["", "=== 4-BAND HARMONIC STACK (1 BASIS + 3 MODULATED) ==="])

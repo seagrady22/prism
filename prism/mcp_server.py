@@ -7522,7 +7522,164 @@ class PrismMCPServer:
             raise ValueError(f"ledger path is not a regular file: {label}")
         return label, real
 
+    def _collect_confined_ac_entries(
+        self,
+        raw_path: str,
+        *,
+        max_files: int = 256,
+    ) -> tuple[str, list[tuple[str, str]], list[str], bool]:
+        """Resolve a root-confined, symlink-free `.ac` file or directory into ``(label, [(rel, text)], unreadable, truncated)``."""
+        from prism._safe_io import safe_read_regular_file
+        from prism.ac.hindsight import _HARVEST_PACKAGE_DIRS, _HARVEST_SKIP_DIRS
+
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            raise ValueError("'path' must be a non-empty string without NUL bytes.")
+        label, real, matched_root = self._resolve_allowed_file_with_root(raw_path)
+
+        # Reject symlinks / reparse points on EVERY path component from matched_root to target.
+        cleaned = _drive_path(raw_path.strip()).rstrip("/\\")
+        expanded = os.path.expanduser(cleaned)
+        if os.path.isabs(expanded):
+            p_obj = Path(expanded)
+            parts = list(p_obj.parts)
+            matched_idx: int | None = None
+            prefix = ""
+            for idx, part in enumerate(parts):
+                prefix = part if idx == 0 else os.path.join(prefix, part)
+                if os.path.realpath(prefix) == matched_root:
+                    matched_idx = idx
+                    break
+            if matched_idx is None:
+                raise self._outside_roots_error()
+            try:
+                st_rm = os.lstat(prefix)
+            except OSError as exc:
+                raise FileNotFoundError(f"Unable to inspect path: {label}") from exc
+            if stat.S_ISLNK(st_rm.st_mode) or getattr(st_rm, "st_reparse_tag", 0) != 0:
+                raise SecurityError(f"Access denied: path must not traverse or target a symlink: {label}")
+            rel_parts = [p for p in parts[matched_idx + 1 :] if p not in ("", ".")]
+        else:
+            norm_rel = cleaned.replace("\\", "/")
+            if len(self.allowed_roots) > 1:
+                alias = self._root_aliases[matched_root]
+                if norm_rel.startswith(alias + "/"):
+                    alt_rel = norm_rel[len(alias) + 1 :]
+                    if os.path.lexists(os.path.join(matched_root, alt_rel)):
+                        norm_rel = alt_rel
+            rel_parts = [p for p in norm_rel.split("/") if p not in ("", ".")]
+
+        cur = matched_root
+        for part in rel_parts:
+            if part == "..":
+                cur = os.path.dirname(cur)
+                if not _is_within_root(cur, matched_root):
+                    raise self._outside_roots_error()
+                continue
+            cur = os.path.join(cur, part)
+            try:
+                st_c = os.lstat(cur)
+            except OSError as exc:
+                raise FileNotFoundError(f"Unable to inspect path: {label}") from exc
+            if stat.S_ISLNK(st_c.st_mode) or getattr(st_c, "st_reparse_tag", 0) != 0:
+                raise SecurityError(f"Access denied: path must not traverse or target a symlink: {label}")
+
+        try:
+            st_leaf = os.lstat(real)
+        except OSError as exc:
+            raise FileNotFoundError(f"Unable to inspect path: {label}") from exc
+        if stat.S_ISLNK(st_leaf.st_mode) or getattr(st_leaf, "st_reparse_tag", 0) != 0:
+            raise SecurityError(f"Access denied: path must not traverse or target a symlink: {label}")
+
+        if stat.S_ISREG(st_leaf.st_mode):
+            flbl, _, text, byte_len, _ = self._read_safe_file_meta(raw_path)
+            if byte_len > MAX_AC_INLINE_CHARS or len(text) > MAX_AC_INLINE_CHARS:
+                raise ValueError(f"File {flbl!r} exceeds {MAX_AC_INLINE_CHARS:,}-byte AC limit.")
+            norm = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+            return flbl, [(flbl, norm)], [], False
+
+        if not stat.S_ISDIR(st_leaf.st_mode):
+            raise ValueError(f"Path is not a regular file or directory: {label}")
+
+        kept: list[tuple[str, str]] = []
+        unreadable: list[str] = []
+        truncated = False
+        pending_dirs: list[str] = [real]
+        visited_inodes: set[tuple[int, int]] = set()
+        seen_file_inodes: set[tuple[int, int]] = set()
+        dirs_visited = 0
+        max_dirs = 4096
+
+        while pending_dirs and dirs_visited < max_dirs:
+            dpath = pending_dirs.pop(0)
+            try:
+                st_d = os.lstat(dpath)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st_d.st_mode) or getattr(st_d, "st_reparse_tag", 0) != 0 or not stat.S_ISDIR(st_d.st_mode):
+                continue
+            if st_d.st_ino:
+                dino = (st_d.st_dev, st_d.st_ino)
+                if dino in visited_inodes:
+                    continue
+                visited_inodes.add(dino)
+            dirs_visited += 1
+            try:
+                with os.scandir(dpath) as it:
+                    children = sorted(it, key=lambda e: e.name)
+            except OSError:
+                unreadable.append(self._canonical_label(dpath, matched_root))
+                continue
+
+            for entry in children:
+                try:
+                    if entry.is_symlink():
+                        continue
+                    st_e = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st_e.st_mode) or getattr(st_e, "st_reparse_tag", 0) != 0:
+                    continue
+                epath = entry.path
+                if _matches_deny_list(epath):
+                    continue
+                if stat.S_ISDIR(st_e.st_mode):
+                    nm_low = entry.name.casefold()
+                    if entry.name.startswith(".") or nm_low in _HARVEST_SKIP_DIRS or nm_low in _HARVEST_PACKAGE_DIRS:
+                        continue
+                    if os.path.lexists(os.path.join(epath, "pyvenv.cfg")) or os.path.lexists(os.path.join(epath, "conda-meta")):
+                        continue
+                    if len(pending_dirs) + dirs_visited < max_dirs:
+                        pending_dirs.append(epath)
+                    else:
+                        truncated = True
+                elif stat.S_ISREG(st_e.st_mode) and entry.name.lower().endswith(".ac"):
+                    ereal = os.path.realpath(epath)
+                    if not _is_within_root(ereal, matched_root) or _matches_deny_list(ereal):
+                        continue
+                    if len(kept) >= max_files:
+                        truncated = True
+                        continue
+                    body, open_ino, err = safe_read_regular_file(
+                        Path(epath),
+                        max_bytes=MAX_AC_INLINE_CHARS,
+                        follow_symlink=False,
+                        strict_utf8=True,
+                    )
+                    clbl = self._canonical_label(ereal, matched_root)
+                    if err is not None or body is None:
+                        unreadable.append(clbl)
+                        continue
+                    if open_ino is not None and open_ino[1]:
+                        if open_ino in seen_file_inodes:
+                            continue
+                        seen_file_inodes.add(open_ino)
+                    kept.append((clbl, body.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")))
+
+        kept.sort(key=lambda pair: pair[0])
+        return label, kept, sorted(dict.fromkeys(unreadable)), truncated
+
     def tool_prism_ac(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from dataclasses import asdict
         from prism.ac import (
             advise_ac,
             blueprint_from_python,
@@ -7530,8 +7687,14 @@ class PrismMCPServer:
             compile_release,
             diagnose_ac,
             diff_releases,
+            explain_term,
+            format_advise_spotlight,
             format_doctor_report,
+            format_doctor_spotlight,
+            format_explain,
+            format_map_report,
             formula,
+            map_ac,
             output_invariants,
             parse,
             parse_domains,
@@ -7556,6 +7719,17 @@ class PrismMCPServer:
             "limit",
             "max_tokens",
             "ledger_path",
+            "bin",
+            "expand",
+            "term",
+            "topic",
+            "spotlight",
+            "text",
+            "question",
+            "basis_answer",
+            "ac_path",
+            "ac_source",
+            "modulated_bands",
         })
         if not isinstance(arguments, dict):
             raise ValueError("'arguments' must be a JSON object.")
@@ -7564,16 +7738,24 @@ class PrismMCPServer:
             raise ValueError(f"Unknown prism_ac argument(s): {', '.join(extra)}.")
 
         op = arguments.get("op")
-        if not isinstance(op, str) or op not in ("advise", "doctor", "audit", "probe", "diff", "init"):
-            raise ValueError("'op' must be one of: advise, doctor, audit, probe, diff, init.")
+        valid_ops = (
+            "advise", "doctor", "audit", "probe", "diff", "init",
+            "map", "explain", "stamp", "modulate_prompt",
+        )
+        if not isinstance(op, str) or op not in valid_ops:
+            raise ValueError(f"'op' must be one of: {', '.join(valid_ops)}.")
 
         op_allowed_keys: dict[str, frozenset[str]] = {
-            "advise": frozenset({"op", "path", "source", "domain", "topology", "limit", "max_tokens", "ledger_path"}),
-            "doctor": frozenset({"op", "path", "source", "domain", "strict", "emit_stubs", "limit"}),
+            "advise": frozenset({"op", "path", "source", "domain", "topology", "limit", "max_tokens", "ledger_path", "spotlight"}),
+            "doctor": frozenset({"op", "path", "source", "domain", "strict", "emit_stubs", "limit", "spotlight"}),
             "audit": frozenset({"op", "path", "source", "domain", "limit"}),
             "probe": frozenset({"op", "path", "source", "domain", "limit"}),
             "diff": frozenset({"op", "path", "source", "revised_path", "revised_source", "domain", "limit"}),
             "init": frozenset({"op", "path", "source", "domain", "topology", "symbol", "axes", "ledger_path"}),
+            "map": frozenset({"op", "path", "source", "bin", "expand", "spotlight", "limit", "max_tokens"}),
+            "explain": frozenset({"op", "term", "topic"}),
+            "stamp": frozenset({"op", "text", "path"}),
+            "modulate_prompt": frozenset({"op", "question", "basis_answer", "ac_path", "ac_source", "modulated_bands"}),
         }
         bad_for_op = sorted(set(arguments) - op_allowed_keys[op])
         if bad_for_op:
@@ -7679,6 +7861,12 @@ class PrismMCPServer:
             return ValueError(msg)
 
         if op == "advise":
+            spotlight_flag = False
+            if "spotlight" in arguments:
+                raw_sp = arguments["spotlight"]
+                if type(raw_sp) is not bool:
+                    raise ValueError("'spotlight' must be a boolean for op='advise'.")
+                spotlight_flag = raw_sp
             src_text, lbl = _read_text_arg("path", "source", required=False)
             if domain is not None and src_text is None:
                 raise ValueError("'domain' requires 'path' or 'source'.")
@@ -7697,7 +7885,16 @@ class PrismMCPServer:
                 )
             except (ValueError, ArithmeticError, RecursionError) as exc:
                 raise _scrub_host_path(exc) from exc
-            out: dict[str, Any] = {"ok": True, "op": "advise", **rep}
+            if spotlight_flag:
+                out = {
+                    "ok": True,
+                    "op": "advise",
+                    "spotlight": True,
+                    "topology": rep.get("topology", adv_topology),
+                    "spotlight_text": format_advise_spotlight(rep),
+                }
+            else:
+                out = {"ok": True, "op": "advise", **rep}
             if lbl is not None:
                 out["path"] = lbl
             if ledger_label is not None:
@@ -7705,6 +7902,12 @@ class PrismMCPServer:
             return out
 
         if op == "doctor":
+            spotlight_flag = False
+            if "spotlight" in arguments:
+                raw_sp = arguments["spotlight"]
+                if type(raw_sp) is not bool:
+                    raise ValueError("'spotlight' must be a boolean for op='doctor'.")
+                spotlight_flag = raw_sp
             src_text, lbl = _read_text_arg("path", "source", required=True)
             assert src_text is not None
             try:
@@ -7713,21 +7916,199 @@ class PrismMCPServer:
                     domain=domain,
                     probe_limit=raw_limit if raw_limit is not None else 12,
                 )
-                report_text = format_doctor_report(rep, emit_stubs=emit_stubs)
                 rep_safe = _json_safe(rep)
             except (ValueError, ArithmeticError, RecursionError) as exc:
                 raise _scrub_host_path(exc) from exc
             passed = rep_safe["verdict"] == "PASS" or (not strict and rep_safe["verdict"] != "FAIL")
+            if spotlight_flag:
+                out = {
+                    "ok": True,
+                    "op": "doctor",
+                    "passed": passed,
+                    "strict": strict,
+                    "spotlight": True,
+                    "verdict": rep_safe["verdict"],
+                    "summary": rep_safe["summary"],
+                    "spotlight_text": format_doctor_spotlight(rep, source_label=lbl or "<inline>"),
+                }
+            else:
+                report_text = format_doctor_report(rep, emit_stubs=emit_stubs)
+                out = {
+                    "ok": True,
+                    "op": "doctor",
+                    "passed": passed,
+                    "strict": strict,
+                    **rep_safe,
+                    "report_text": report_text,
+                }
+            if lbl is not None:
+                out["path"] = lbl
+            return out
+
+        if op == "map":
+            bin_arg: str | None = None
+            if "bin" in arguments:
+                raw_b = arguments["bin"]
+                if type(raw_b) is not str or not raw_b.strip():
+                    raise ValueError("'bin' must be a non-empty string.")
+                bin_arg = raw_b
+            expand_arg: str | None = None
+            if "expand" in arguments:
+                raw_e = arguments["expand"]
+                if type(raw_e) is not str or not raw_e.strip():
+                    raise ValueError("'expand' must be a non-empty string.")
+                expand_arg = raw_e
+            spot_arg: str | None = None
+            if "spotlight" in arguments:
+                raw_sp = arguments["spotlight"]
+                if type(raw_sp) is not str or not raw_sp.strip():
+                    raise ValueError("'spotlight' must be a non-empty string for op='map'.")
+                spot_arg = raw_sp
+            has_p = "path" in arguments
+            has_s = "source" in arguments
+            if has_p and has_s:
+                raise ValueError("Specify only one of 'path' or 'source'.")
+            if not has_p and not has_s:
+                raise ValueError("'map' requires either 'path' or 'source'.")
+            lim = raw_limit if raw_limit is not None else 12
+            mtok = raw_max_tokens if raw_max_tokens is not None else 350
+            if has_s:
+                src_text, _ = _read_text_arg("path", "source", required=True)
+                assert src_text is not None
+                lbl = None
+                confined_entries = None
+                unreadable = []
+                truncated = False
+            else:
+                src_text = None
+                lbl, confined_entries, unreadable, truncated = self._collect_confined_ac_entries(arguments["path"])
+            try:
+                if src_text is not None:
+                    rep = map_ac(
+                        text=src_text,
+                        source_label="<inline>",
+                        bin_name=bin_arg,
+                        expand=expand_arg,
+                        spotlight=spot_arg,
+                        limit=lim,
+                        max_tokens=mtok,
+                    )
+                else:
+                    assert confined_entries is not None and lbl is not None
+                    rep = map_ac(
+                        entries=confined_entries,
+                        source_label=lbl,
+                        bin_name=bin_arg,
+                        expand=expand_arg,
+                        spotlight=spot_arg,
+                        limit=lim,
+                        max_tokens=mtok,
+                    )
+                    rep["unreadable"] = unreadable
+                    rep["truncated"] = truncated
+                map_text = format_map_report(rep, max_tokens=mtok)
+            except SecurityError:
+                raise
+            except (ValueError, ArithmeticError, RecursionError) as exc:
+                raise _scrub_host_path(exc) from exc
+            out = {"ok": True, "op": "map", **rep, "map_text": map_text}
+            if lbl is not None:
+                out["path"] = lbl
+            return out
+
+        if op == "explain":
+            has_term = "term" in arguments
+            has_topic = "topic" in arguments
+            if has_term and has_topic:
+                raise ValueError("Specify at most one of 'term' or 'topic'.")
+            raw_q = arguments["term"] if has_term else (arguments["topic"] if has_topic else None)
+            if raw_q is not None and type(raw_q) is not str:
+                raise ValueError("'term'/'topic' must be a string.")
+            rep = explain_term(raw_q)
+            return {**rep, "op": "explain", "explain_text": format_explain(rep)}
+
+        if op == "stamp":
+            from prism.spectrum_mod import format_stamp_card, stamp_text
+
+            body_text, lbl = _read_text_arg("path", "text", required=True)
+            assert body_text is not None
+            fp = stamp_text(body_text)
             out = {
                 "ok": True,
-                "op": "doctor",
-                "passed": passed,
-                "strict": strict,
-                **rep_safe,
-                "report_text": report_text,
+                "op": "stamp",
+                "stamp": asdict(fp),
+                "card_text": format_stamp_card(fp),
             }
             if lbl is not None:
                 out["path"] = lbl
+            return out
+
+        if op == "modulate_prompt":
+            from prism.spectrum_mod import (
+                _json_safe_result,
+                audit_modulated_spectrum,
+                build_modulation_prompt,
+                extract_ac_skeleton,
+                extract_implicit_skeleton,
+                format_modulation_report,
+                stamp_text,
+            )
+
+            raw_q = arguments.get("question")
+            if type(raw_q) is not str or not raw_q.strip() or "\x00" in raw_q:
+                raise ValueError("'question' must be a non-empty string without NUL bytes.")
+            if len(raw_q) > MAX_AC_INLINE_CHARS:
+                raise ValueError(f"'question' exceeds {MAX_AC_INLINE_CHARS:,}-char limit.")
+            raw_b = arguments.get("basis_answer")
+            if type(raw_b) is not str or not raw_b.strip() or "\x00" in raw_b:
+                raise ValueError("'basis_answer' must be a non-empty string without NUL bytes.")
+            if len(raw_b) > MAX_AC_INLINE_CHARS:
+                raise ValueError(f"'basis_answer' exceeds {MAX_AC_INLINE_CHARS:,}-char limit.")
+
+            ac_txt, ac_lbl = _read_text_arg("ac_path", "ac_source", required=False)
+            basis_fp = stamp_text(raw_b)
+            try:
+                if ac_txt is not None:
+                    skel = extract_ac_skeleton(ac_txt, basis_answer=raw_b, allow_file_read=False)
+                    if ac_lbl is not None:
+                        skel["source"] = ac_lbl
+                else:
+                    skel = extract_implicit_skeleton(raw_q, basis_answer=raw_b)
+                prompt_text, missing_lenses = build_modulation_prompt(raw_q, raw_b, basis_fp, skel)
+            except (ValueError, ArithmeticError, RecursionError) as exc:
+                raise _scrub_host_path(exc) from exc
+
+            out = {
+                "ok": True,
+                "op": "modulate_prompt",
+                "mode": skel["mode"],
+                "basis_stamp": asdict(basis_fp),
+                "missing_lenses": missing_lenses,
+                "skeleton": skel,
+                "prompt": prompt_text,
+            }
+            if ac_lbl is not None:
+                out["ac_path"] = ac_lbl
+
+            if "modulated_bands" in arguments:
+                raw_bands = arguments["modulated_bands"]
+                allowed_band_keys = frozenset({"science", "craft", "law", "art", "inferred_ac", "white_light"})
+                if (
+                    not isinstance(raw_bands, dict)
+                    or not all(
+                        type(k) is str and k in allowed_band_keys and type(v) is str and "\x00" not in v
+                        for k, v in raw_bands.items()
+                    )
+                ):
+                    raise ValueError(
+                        "'modulated_bands' must be an object mapping lens/white_light/inferred_ac keys to strings."
+                    )
+                if sum(len(v) for v in raw_bands.values()) > MAX_AC_INLINE_CHARS:
+                    raise ValueError(f"'modulated_bands' total length exceeds {MAX_AC_INLINE_CHARS:,}-char limit.")
+                aud = audit_modulated_spectrum(raw_q, raw_b, basis_fp, skel, raw_bands)
+                out["audit"] = _json_safe_result(aud)
+                out["alignment"] = aud["alignment"]
+                out["report_text"] = format_modulation_report(aud)
             return out
 
         if op == "audit":
@@ -8230,11 +8611,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 # so default 7-tool tools/list stays strictly under the 1,000-token CLM-02 wire budget).
 AC_TOOL_DEFINITION: dict[str, Any] = {
     "name": "prism_ac",
-    "description": "Read-only .ac advise, doctor, audit, probe, diff, init.",
+    "description": "Read-only .ac map, explain, advise, doctor, audit, probe, diff, init, stamp, modulate_prompt.",
     "inputSchema": {
         "type": "object",
         "properties": {
-            "op": {"type": "string", "enum": ["advise", "doctor", "audit", "probe", "diff", "init"]},
+            "op": {
+                "type": "string",
+                "enum": [
+                    "advise",
+                    "doctor",
+                    "audit",
+                    "probe",
+                    "diff",
+                    "init",
+                    "map",
+                    "explain",
+                    "stamp",
+                    "modulate_prompt",
+                ],
+            },
             "path": {"type": "string"},
             "source": {"type": "string"},
             "revised_path": {"type": "string"},
@@ -8248,6 +8643,20 @@ AC_TOOL_DEFINITION: dict[str, Any] = {
             "limit": {"type": "integer", "minimum": 1, "maximum": 64},
             "max_tokens": {"type": "integer", "minimum": 64, "maximum": 8192},
             "ledger_path": {"type": "string"},
+            "bin": {"type": "string"},
+            "expand": {"type": "string"},
+            "term": {"type": "string"},
+            "topic": {"type": "string"},
+            "spotlight": {"anyOf": [{"type": "boolean"}, {"type": "string"}]},
+            "text": {"type": "string"},
+            "question": {"type": "string"},
+            "basis_answer": {"type": "string"},
+            "ac_path": {"type": "string"},
+            "ac_source": {"type": "string"},
+            "modulated_bands": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+            },
         },
         "required": ["op"],
         "additionalProperties": False,

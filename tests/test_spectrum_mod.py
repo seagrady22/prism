@@ -138,3 +138,241 @@ def test_materialize_git_snapshot_scoped_paths_and_injection_guard(tmp_path: Pat
         materialize_git_snapshot(src, "WORKTREE", tmp_path / "bad1", paths=["--exec=evil"])
     with pytest.raises(SecurityError):
         materialize_git_snapshot(src, "WORKTREE", tmp_path / "bad2", paths=["../escape.py"])
+
+
+# ---------------------------------------------------------------------------
+# Slice 6 Track A — With-.ac, Zero-.ac, Stamper, Alignment & JSON Hardening
+# ---------------------------------------------------------------------------
+
+
+def test_extract_ac_skeleton_multi_domain_bom_comments_and_fail_closed(tmp_path: Path) -> None:
+    import pytest
+
+    multi = (
+        "\ufeff# Leading comment block\n"
+        "# Second comment line\n\n"
+        "domain first_check\n"
+        "  # inline domain comment\n"
+        "  law gate_a\n"
+        "    for alpha in [false, true]\n"
+        "    for beta in [false, true]\n"
+        "    expect status_a = alpha and beta\n\n"
+        "domain second_check\n"
+        "  law gate_b\n"
+        "    for delta in [1, 2, 3]\n"
+        "    for gamma in [1, 2]\n"
+        "    expect total_b = delta + gamma\n"
+    )
+    ac_file = tmp_path / "multi.ac"
+    ac_file.write_text(multi, encoding="utf-8")
+
+    skel = extract_ac_skeleton(ac_file, basis_answer="Check status_a and alpha.")
+    assert skel["mode"] == "prism_ac"
+    assert skel["domains"] == ["first_check", "second_check"]
+    assert skel["domain"] == "first_check, second_check"
+    assert len(skel["domain_summaries"]) == 2
+    assert skel["doctor_summary"]["domains"] == 2
+    assert "expect status_a = alpha and beta" in skel["summary_text"]
+    assert "expect total_b = delta + gamma" in skel["summary_text"]
+    assert "# Leading comment block" not in skel["summary_text"]
+    # Structural + frequency vocab priority puts outputs first (total_b=6 cases, status_a=4 cases)
+    assert skel["vocab"][:2] == ["total_b", "status_a"]
+    assert "alpha" in skel["covered_vocab"]
+    assert "gamma" in skel["untouched_vocab"]
+
+    # Fail closed on nonexistent explicit .ac paths (never silently degrade to prose_ac)
+    missing = tmp_path / "does_not_exist.ac"
+    with pytest.raises(FileNotFoundError):
+        extract_ac_skeleton(missing)
+    with pytest.raises(FileNotFoundError):
+        extract_ac_skeleton(str(missing))
+
+    # allow_file_read=False never touches disk (even for an existing .ac path string)
+    with pytest.raises(ValueError):
+        extract_ac_skeleton(ac_file, allow_file_read=False)
+    inline_only = extract_ac_skeleton(str(ac_file), allow_file_read=False)
+    assert inline_only["mode"] == "prose_ac"
+    assert "first_check" not in inline_only["summary_text"]
+
+    # Bare prose starting with 'law ' without 'domain ' stays prose_ac cleanly
+    prose = extract_ac_skeleton("law requires dual sign-off before deploying to prod.")
+    assert prose["mode"] == "prose_ac"
+
+
+def test_extract_implicit_skeleton_clean_axes_constraints_unicode_and_assumptions() -> None:
+    # Interrogative 'Why', min(a,b), and v0.26.0 must not falsely mark why/when stated
+    skel = extract_implicit_skeleton(
+        "Why does min(a, b) on v0.26.0 reject -40C, 9/2, 90%, 200ms, 1-minute, and 2 and 3 in Python 3.11 reject?",
+        basis_answer="Because enterprise customers in production need approval from the owner.",
+    )
+    assert skel["mode"] == "implicit_valence0"
+    assert skel["empty_input"] is False
+    assert "why" in skel["missing_axes"]
+    assert "who" in skel["missing_axes"]
+    assert "authority" in skel["missing_axes"]
+    # Basis silently assumed axes that the question left unstated
+    assert "who" in skel["basis_assumed_axes"]
+    assert "why" in skel["basis_assumed_axes"]
+    assert "authority" in skel["basis_assumed_axes"]
+    assert "Basis silently assumed axes" in skel["summary_text"]
+
+    cons = skel["concrete_constraints"]
+    for expected in ("v0.26.0", "-40C", "9/2", "90%", "200ms", "1-minute", "3.11"):
+        assert expected in cons, f"missing {expected!r} in {cons}"
+    assert all("3.11 reject" not in c and "2 and" not in c for c in cons)
+
+    # Unicode + 2-char technical terms ranked by frequency + first appearance
+    uni = extract_implicit_skeleton(
+        "Fix ac db ui io ci drift for 日本語テスト and ac db queries.",
+        basis_answer="Checked ac and 日本語テスト.",
+    )
+    for term in ("ac", "db", "ui", "io", "ci", "日本語テスト"):
+        assert term in uni["vocab"]
+    assert uni["vocab"][0] == "ac"
+    assert "ac" in uni["covered_vocab"]
+    assert "日本語テスト" in uni["covered_vocab"]
+    assert "ui" in uni["untouched_vocab"]
+
+    # Empty input explicitly flagged
+    emp = extract_implicit_skeleton("", basis_answer="")
+    assert emp["empty_input"] is True
+    assert "empty input" in emp["summary_text"].lower()
+
+
+def test_stamp_text_convey_plain_english_unmeasured_and_dogfood_replay() -> None:
+    convey_cases = {
+        "science": "Look at how many people actually try it and count how often it fails.",
+        "craft": "Start with one small change you can undo in five minutes.",
+        "law": "Write down who gets to say yes and stop anything outside the rules.",
+        "art": "Zoom out and see both problems as two sides of the same coin.",
+    }
+    for want, txt in convey_cases.items():
+        fp = stamp_text(txt)
+        assert fp.dominant_lens == want, (want, fp.dominant_lens, fp.lens_distribution)
+        assert fp.signal_strength == "measured"
+
+    blank = stamp_text("")
+    assert blank.purity == 0.0
+    assert blank.signal_strength == "unmeasured"
+
+    # Dogfood replay verification
+    dogfood_fp = Path(__file__).resolve().parents[1] / "notes" / "dogfood_replay_v026.json"
+    if dogfood_fp.is_file():
+        cases = json.loads(dogfood_fp.read_text(encoding="utf-8"))
+        hits = total = copy_fps = 0
+        for case in cases:
+            for k, b in case["bands"].items():
+                if b["role"] != "modulated":
+                    continue
+                total += 1
+                if stamp_text(b["text"]).dominant_lens == k:
+                    hits += 1
+            bfp = stamp_text(case["basis_text"])
+            mods = {k: b["text"] for k, b in case["bands"].items() if b["role"] == "modulated"}
+            aud = audit_modulated_spectrum(
+                case["case_id"],
+                case["basis_text"],
+                bfp,
+                extract_implicit_skeleton(case["case_id"], basis_answer=case["basis_text"]),
+                mods,
+            )
+            copy_fps += len(aud["alignment"]["basis_copy_flags"])
+        assert total == 18 and hits >= 17, f"expected >=17/18 dogfood accuracy, got {hits}/{total}"
+        assert copy_fps == 0
+
+
+def test_audit_modulated_spectrum_detects_copies_swaps_and_raw_decode_json() -> None:
+    from prism.spectrum_mod import parse_modulation_json
+
+    basis = "Measure real-world latency logs and verify empirical error bars across production endpoints before changing defaults."
+    bfp = stamp_text(basis)
+    assert bfp.dominant_lens == "science"
+    skel = extract_implicit_skeleton("Should we raise the cache TTL?", basis_answer=basis)
+
+    # Buzzword-prefixed copy of basis must be flagged and fail verified_full_spectrum
+    copy_audit = audit_modulated_spectrum(
+        "Should we raise the cache TTL?",
+        basis,
+        bfp,
+        skel,
+        {
+            "craft": "Quickly ship: " + basis,
+            "law": "Fail closed: enforce mandatory contract invariants, check owner authority, and refuse silent TTL assumptions.",
+            "art": "Zoom out to see TTL and invalidation as two sides of the same mental model.",
+        },
+    )
+    assert "craft" in copy_audit["alignment"]["basis_copy_flags"]
+    assert copy_audit["bands"]["craft"]["took_hold"] is False
+    assert copy_audit["alignment"]["verified_full_spectrum"] is False
+    assert "WARNING" in format_modulation_report(copy_audit)
+
+    # Swapped bands (law voice put under craft, craft voice put under law) must be flagged
+    swap_audit = audit_modulated_spectrum(
+        "Should we raise the cache TTL?",
+        basis,
+        bfp,
+        skel,
+        {
+            "craft": "Fail closed: enforce mandatory contract invariants, refuse silent assumptions, and check jurisdiction.",
+            "law": "Ship a tiny reversible one-line config flag right now that you can undo immediately.",
+            "art": "Step up one level to reframe the mental model and unify competing stakeholder trees.",
+        },
+    )
+    assert len(swap_audit["alignment"]["swapped_bands"]) >= 2
+    assert swap_audit["alignment"]["verified_full_spectrum"] is False
+
+    # Genuine orthogonal stack passes verified_full_spectrum
+    good_audit = audit_modulated_spectrum(
+        "Should we raise the cache TTL?",
+        basis,
+        bfp,
+        skel,
+        {
+            "craft": "Ship a tiny reversible one-line config flag right now that you can undo immediately.",
+            "law": "Fail closed: enforce mandatory contract invariants, refuse silent assumptions, and check owner authority.",
+            "art": "Step up one level to reframe the mental model and unify competing stakeholder trees.",
+        },
+    )
+    assert good_audit["alignment"]["verified_full_spectrum"] is True
+    assert good_audit["alignment"]["basis_copy_flags"] == []
+    assert good_audit["alignment"]["swapped_bands"] == []
+    assert "Align  : VERIFIED" in format_modulation_report(good_audit)
+
+    # parse_modulation_json survives leading {prose}, trailing {key} prose, and multiple blocks
+    messy = (
+        'Intro note mentioning {not json} and {"unrelated": 1}.\n'
+        '```json\n'
+        '{"craft": "Ship thin.", "law": "Fail closed.", "art": "Reframe whole.", "white_light": "Balanced."}\n'
+        '```\n'
+        'Trailing commentary mentioning {key} and {another_brace}.\n'
+    )
+    parsed = parse_modulation_json(messy, ["craft", "law", "art"])
+    assert parsed == {
+        "craft": "Ship thin.",
+        "law": "Fail closed.",
+        "art": "Reframe whole.",
+        "white_light": "Balanced.",
+    }
+
+
+def test_live_287_ac_corpus_all_parse_as_prism_ac_if_mounted() -> None:
+    import pytest
+
+    books_dir = Path("/Users/seangrady/prism-library/books")
+    schema_dir = Path("/Users/seangrady/prism-library/schema")
+    oss_dir = Path("/Users/seangrady/oss-prism-lab/ac_index")
+    if not (books_dir.is_dir() and schema_dir.is_dir() and oss_dir.is_dir()):
+        pytest.skip("external .ac corpora not mounted")
+
+    files = (
+        sorted(books_dir.glob("*/contract.ac"))
+        + [schema_dir / "visual_cortex.ac", schema_dir / "criteria_60.ac"]
+        + sorted(oss_dir.rglob("*.ac"))
+    )
+    assert len(files) >= 280
+    for fp in files:
+        sk = extract_ac_skeleton(fp)
+        assert sk["mode"] == "prism_ac", f"{fp} fell back to {sk['mode']}"
+        if fp.name == "visual_cortex.ac":
+            assert len(sk["summary_text"]) // 4 <= 900
+            assert len(sk["domains"]) == 6

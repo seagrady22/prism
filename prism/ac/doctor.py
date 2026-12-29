@@ -75,6 +75,8 @@ def _safe_field_name(name: str) -> str:
 def _ac_literal(v) -> str:
     if type(v) is Fraction:
         return str(v)
+    if isinstance(v, dict) and list(v.keys()) == ["$rational"] and isinstance(v["$rational"], str):
+        return v["$rational"]
     if type(v) is bool:
         return "true" if v else "false"
     if v is None:
@@ -82,6 +84,19 @@ def _ac_literal(v) -> str:
     if type(v) is int:
         return str(v)
     return json.dumps(v, ensure_ascii=False)
+
+
+def _json_safe_value(v: Any) -> Any:
+    """Convert exact ``Fraction`` scalars into JSON-native ``{"$rational": ...}`` tags."""
+    if type(v) is Fraction:
+        return {"$rational": str(v)}
+    if isinstance(v, dict):
+        return {k: _json_safe_value(val) for k, val in v.items()}
+    if isinstance(v, list):
+        return [_json_safe_value(item) for item in v]
+    if isinstance(v, tuple):
+        return [_json_safe_value(item) for item in v]
+    return v
 
 
 def _float_token_to_rational_hint(raw_token: str | None, fallback_val: float) -> tuple[str, str | None]:
@@ -1199,7 +1214,7 @@ def _build_hole_stubs(
             "domain": domain_name,
             "law_name": law_name,
             "kind": pr.get("kind", "probe"),
-            "inputs": probe_inputs,
+            "inputs": _json_safe_value(probe_inputs),
             "stub": "\n".join(lines) + "\n",
         })
     return stubs
@@ -1704,8 +1719,8 @@ def _lint_domain(
             "inputs": list(program.get("inputs") or ()),
             "outputs": outputs_summary,
             "axis_sensitivity": sens,
-            "invariants": invs,
-            "probes": probes,
+            "invariants": _json_safe_value(invs),
+            "probes": _json_safe_value(probes),
             "hole_stubs": hole_stubs,
         },
         findings,

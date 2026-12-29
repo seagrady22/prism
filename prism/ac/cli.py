@@ -29,12 +29,18 @@ from . import (
     diagnose_ac,
     diff_releases,
     emit_code,
+    explain_term,
+    format_advise_spotlight,
     format_doctor_report,
+    format_doctor_spotlight,
+    format_explain,
     format_harvest_report,
+    format_map_report,
     formula,
     harvest_patterns,
     learn,
     load_ledger,
+    map_ac,
     observations,
     output_invariants,
     parse,
@@ -182,6 +188,7 @@ def _parser():
         if command == "doctor":
             p.add_argument("--strict", action="store_true", help="exit 1 on WARN findings in addition to FAIL")
             p.add_argument("--emit-stubs", action="store_true", help="print copy-pasteable law stubs for empty-space probes")
+            p.add_argument("--spotlight", action="store_true", help="print compact 1-spotlight summary (<= 120 tokens)")
             p.add_argument("--limit", type=int, default=6, help="maximum empty-space probes per domain")
             p.add_argument("--json", action="store_true", help="emit machine-readable JSON doctor report")
         if command == "codegen":
@@ -221,6 +228,7 @@ def _parser():
     p_adv.add_argument("--ledger", type=Path, default=None, help="optional prism-ac-scar-v1 JSONL ledger path")
     p_adv.add_argument("--limit", type=int, default=7, help="maximum scars to include (default: 7)")
     p_adv.add_argument("--max-tokens", type=int, default=450, help="token budget ceiling for card_text (default: 450)")
+    p_adv.add_argument("--spotlight", action="store_true", help="print compact 1-spotlight card (<= 150 tokens)")
     p_adv.add_argument("--json", action="store_true", help="emit machine-readable JSON advice payload")
 
     p_hs = actions.add_parser("hindsight", help="verify, record, or harvest prism-ac-scar-v1 hindsight scars")
@@ -263,6 +271,20 @@ def _parser():
     p_init.add_argument("--ledger", type=Path, default=None, help="optional prism-ac-scar-v1 JSONL ledger for hindsight header rules")
     p_init.add_argument("--output", type=str, default=None, help="new .ac file path to write exclusively (never overwrites)")
     p_init.add_argument("--json", action="store_true", help="emit machine-readable JSON blueprint payload")
+
+    p_map = actions.add_parser("map", help="top-down root-first orientation over 1 .ac file or a folder fleet (<= 350 tokens)")
+    p_map.add_argument("paths", nargs="+", type=Path, help=".ac file(s) or directory tree(s) to map")
+    p_map.add_argument("--bin", dest="bin_name", default=None, help="unpack one health bin (broken, needs-fix, open-numeric, clean-rules) or shape bin (gates, tables, formulas, multi)")
+    p_map.add_argument("--expand", default=None, help="unpack one specific domain or file::domain")
+    p_map.add_argument("--spotlight", default=None, help="pin the Level-0 spotlight to a specific domain or doctor code")
+    p_map.add_argument("--max-files", type=int, default=256, help="maximum .ac files to scan (default: 256)")
+    p_map.add_argument("--limit", type=int, default=12, help="maximum rows to show in --bin mode (default: 12)")
+    p_map.add_argument("--max-tokens", type=int, default=350, help="token budget ceiling for Level-0 map (default: 350)")
+    p_map.add_argument("--json", action="store_true", help="emit machine-readable JSON atlas payload")
+
+    p_exp = actions.add_parser("explain", help="plain-English CONVEY glossary for .ac concepts, shapes, doctor checks, and 4-color spectrum")
+    p_exp.add_argument("term", nargs="?", default=None, help="optional category (basics, shapes, checks, workflow) or term/doctor code")
+    p_exp.add_argument("--json", action="store_true", help="emit machine-readable JSON explanation payload")
     return parser
 
 
@@ -511,6 +533,8 @@ def main(argv=None):
             report = diagnose_ac(text, domain=args.domain, probe_limit=args.limit)
             if args.json:
                 _emit(report)
+            elif args.spotlight:
+                _write_stdout(format_doctor_spotlight(report, source_label=str(args.source)))
             else:
                 sys.stdout.write(format_doctor_report(report, emit_stubs=args.emit_stubs))
             if report["verdict"] == "FAIL" or (args.strict and report["verdict"] == "WARN"):
@@ -749,6 +773,8 @@ def main(argv=None):
             )
             if args.json:
                 _emit(report)
+            elif args.spotlight:
+                _write_stdout(format_advise_spotlight(report))
             else:
                 _write_stdout(report["card_text"])
             return 0
@@ -845,6 +871,28 @@ def main(argv=None):
             else:
                 _write_stdout(rep["ac_text"])
             return 0
+        elif args.action == "map":
+            rep = map_ac(
+                args.paths,
+                bin_name=args.bin_name,
+                expand=args.expand,
+                spotlight=args.spotlight,
+                max_files=args.max_files,
+                limit=args.limit,
+                max_tokens=args.max_tokens,
+            )
+            if args.json:
+                _emit(rep)
+            else:
+                _write_stdout(format_map_report(rep, max_tokens=args.max_tokens))
+            return 0
+        elif args.action == "explain":
+            rep = explain_term(args.term)
+            if args.json:
+                _emit(rep)
+            else:
+                _write_stdout(format_explain(rep))
+            return 0 if rep.get("ok") else 1
         elif args.action == "learn":
             _learn(args)
         elif args.action == "compile":
