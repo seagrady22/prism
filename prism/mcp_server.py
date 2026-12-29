@@ -5432,9 +5432,10 @@ class PrismMCPServer:
         skel_sources: dict[str, str] = {event_labels[lbl]: sources_by_canonical[lbl] for lbl in skeleton_files}
 
         def _search_min_pkt_budget(floor_b: int, hi_hint: int) -> int | None:
-            """Find minimum passing budget in ``[floor_b, MAX_BUDGET_TOKENS]`` against the real pipeline, or ``None``."""
-            if not _allow_min_search or _pkt_retry_ok is None or floor_b > MAX_BUDGET_TOKENS:
+            """Find minimum passing budget in ``[budget_tokens + 1, MAX_BUDGET_TOKENS]`` against the real pipeline, or ``None``."""
+            if not _allow_min_search or _pkt_retry_ok is None or budget_tokens >= MAX_BUDGET_TOKENS:
                 return None
+            floor_b = min(MAX_BUDGET_TOKENS, max(budget_tokens + 1, floor_b))
             lo_b = max(budget_tokens, floor_b - 1)
             hi_b = min(MAX_BUDGET_TOKENS, max(floor_b, hi_hint))
             if _pkt_retry_ok(floor_b):
@@ -6313,17 +6314,10 @@ class PrismMCPServer:
                 active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
                 imd_info = measure_imd_crosstalk(active_evs, skel_sources)
 
-            # Tracktion `nodeID` delta against previous packet reads in this server (commit only once ok=True!)
-            curr_nids, _ = compute_node_ids(skel_events, skel_sources)
-            skel_path_prefixes = tuple(f"{p}::" for p in skel_sources)
+            # Tracktion `nodeID` delta against previous packet reads in this server (diff+commit atomically once ok=True!)
             if _allow_min_search:
-                with self._lock:
-                    prev_sub = {
-                        k: v
-                        for k, v in self._last_node_ids.items()
-                        if k.startswith(skel_path_prefixes) or k in curr_nids
-                    }
-                    node_delta_info = diff_node_states(prev_sub, curr_nids).to_dict() if prev_sub else None
+                curr_nids, _ = compute_node_ids(skel_events, skel_sources)
+                skel_path_prefixes = tuple(f"{p}::" for p in skel_sources)
                 pending_node_ids = (curr_nids, skel_path_prefixes)
 
             # Render with libembroidery / Audacity `-N` jump-run gap collapse when truncated or M/L corpus
@@ -6560,6 +6554,12 @@ class PrismMCPServer:
                         "packet header and footer", min_av_need, "Increase budget_tokens or shorten task/paths."
                     )
                 avail_bytes = max(0, avail_bytes - 4)
+            # Refuse unparsed/empty placeholder if clipping chopped the placeholder itself (e.g. "(No")
+            if not skel_events and not pt_text:
+                min_unp_need = _post_clip_min_budget(budget_tokens + 1)
+                return _pkt_budget_refusal(
+                    "unparsed file summary", min_unp_need, "Increase budget_tokens or shorten task/paths."
+                )
             # Refuse pure raw passthrough if clipping left zero non-whitespace source lines (only framing/blank lines)
             if not skel_events and pt_text:
                 kept_pt_body = [t for t in kept_tagged_final if t[1] == "passthrough_body"]
@@ -6868,8 +6868,15 @@ class PrismMCPServer:
         if _allow_min_search and pending_node_ids is not None:
             p_nids, p_prefixes = pending_node_ids
             with self._lock:
-                for k in [k for k in self._last_node_ids if k.startswith(p_prefixes) and k not in p_nids]:
-                    self._last_node_ids.pop(k, None)
+                prev_sub = {
+                    k: v
+                    for k, v in self._last_node_ids.items()
+                    if k.startswith(p_prefixes) or k in p_nids
+                }
+                node_delta_info = diff_node_states(prev_sub, p_nids).to_dict() if prev_sub else None
+                for k in list(prev_sub):
+                    if k not in p_nids:
+                        self._last_node_ids.pop(k, None)
                 self._last_node_ids.update(p_nids)
         if compact_response:
             out_cmp: dict[str, Any] = {

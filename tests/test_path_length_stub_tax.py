@@ -2098,3 +2098,84 @@ def test_r15_m1_to_m6_alt_retry_zero_demotion_utf8_granular_skel_pt_blind_hdr_an
     assert r6_ok["ok"] is True
     nd6 = r6_ok.get("node_delta")
     assert nd6 is not None and nd6["changed_count"] == 1 and nd6["warm_hit_ratio"] < 1.0
+
+
+def test_r16_m1_to_m5_atomic_node_delta_empty_grain_128k_floor_unparsed_clip_and_motif_meta(tmp_path: Path):
+    import threading
+    from prism.mcp_server import MAX_BUDGET_TOKENS
+    from prism.synth import granular_cloud
+
+    # M1: concurrent successful tool_prism_packet calls serialize node_delta atomically (no duplicate deltas)
+    srv1 = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    (tmp_path / "c1.py").write_text("def needle(x):\n    return x + 1\n\ndef removed():\n    return 0\n", encoding="utf-8")
+    assert srv1.tool_prism_packet({"paths": ["c1.py"], "task": "needle", "passthrough_below_tokens": 0, "budget_tokens": 4000})["ok"] is True
+    for trial in range(8):
+        (tmp_path / "c1.py").write_text(f"def needle(x):\n    return x + {trial + 10}\n", encoding="utf-8")
+        bar = threading.Barrier(2)
+        outs: list[dict | None] = [None, None]
+
+        def _worker(idx: int, bud: int) -> None:
+            bar.wait()
+            outs[idx] = srv1.tool_prism_packet({
+                "paths": ["c1.py"], "task": "needle", "passthrough_below_tokens": 0, "budget_tokens": bud,
+            })
+
+        t0 = threading.Thread(target=_worker, args=(0, 3000 + trial * 10))
+        t1 = threading.Thread(target=_worker, args=(1, 5000 + trial * 10))
+        t0.start()
+        t1.start()
+        t0.join()
+        t1.join()
+        assert outs[0] is not None and outs[1] is not None and outs[0]["ok"] and outs[1]["ok"]
+        deltas = sorted(
+            (o["node_delta"]["changed_count"], o["node_delta"]["removed_count"])
+            for o in (outs[0], outs[1])
+        )
+        assert deltas[0] == (0, 0) and deltas[1][0] == 1
+
+    # M2: whitespace-only clipped first grain is omitted instead of emitting a hollow ghost grain beside later grains
+    (tmp_path / "a.txt").write_text("\u3000" * 100 + "\nneedle=1\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("needle=2\n", encoding="utf-8")
+    srv2 = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    r2 = srv2.tool_prism_packet({"paths": ["a.txt", "b.txt"], "mode": "granular", "task": "needle", "budget_tokens": 128})
+    assert r2["ok"] is True and r2["grains_included"] == 1 and r2["files_hit"] == ["b.txt"]
+    assert "a.txt" not in r2["packet"] and "needle=2" in r2["packet"]
+    gc2 = granular_cloud({"a.txt": "\u3000" * 100 + "\nneedle=1\n", "b.txt": "needle=2\n"}, "needle", budget_tokens=128)
+    assert gc2["grains_included"] == 1 and gc2["omitted_grains"] == 1 and gc2["files_hit"] == ["b.txt"]
+    r2_only = srv2.tool_prism_packet({"paths": ["a.txt"], "mode": "granular", "task": "needle", "budget_tokens": 128})
+    assert r2_only["ok"] is False and r2_only["min_budget_tokens"] > 128
+    r2_only_ok = srv2.tool_prism_packet({"paths": ["a.txt"], "mode": "granular", "task": "needle", "budget_tokens": r2_only["min_budget_tokens"]})
+    assert r2_only_ok["ok"] is True and "needle=1" in r2_only_ok["packet"]
+
+    # M3: _search_min_pkt_budget probes MAX_BUDGET_TOKENS even when estimated floor_b > 128,000
+    (tmp_path / "a.py").write_text("def " + ("f" * 60) + "(x='" + ("x" * 511596) + "'): pass\n", encoding="utf-8")
+    r3 = PrismMCPServer(allowed_roots=[str(tmp_path)]).tool_prism_packet({
+        "paths": ["a.py"], "task": "audit", "passthrough_below_tokens": MAX_BUDGET_TOKENS, "budget_tokens": MAX_BUDGET_TOKENS - 1,
+    })
+    assert r3["ok"] is False and r3.get("min_budget_tokens") == MAX_BUDGET_TOKENS
+    r3_ok = PrismMCPServer(allowed_roots=[str(tmp_path)]).tool_prism_packet({
+        "paths": ["a.py"], "task": "audit", "passthrough_below_tokens": MAX_BUDGET_TOKENS, "budget_tokens": MAX_BUDGET_TOKENS,
+    })
+    assert r3_ok["ok"] is True and r3_ok["mode"] == "raw_passthrough" and r3_ok["packet_tokens"] <= MAX_BUDGET_TOKENS
+
+    # M4: unparsed placeholder is never accepted clipped mid-word (e.g. "(No")
+    dp4 = ("deep/" * 65) + "a.txt"
+    (tmp_path / dp4).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / dp4).write_text("opaque data\n" * 20, encoding="utf-8")
+    r4 = PrismMCPServer(allowed_roots=[str(tmp_path)]).tool_prism_packet({"paths": [dp4], "task": "audit", "budget_tokens": 128})
+    assert r4["ok"] is False and r4["min_budget_tokens"] > 128
+    mb4 = r4["min_budget_tokens"]
+    r4_ok = PrismMCPServer(allowed_roots=[str(tmp_path)]).tool_prism_packet({"paths": [dp4], "task": "audit", "budget_tokens": mb4})
+    assert r4_ok["ok"] is True and estimate_tokens(r4_ok["packet"]) <= mb4
+    assert "(No supported skeleton entries found in the provided files.)" in r4_ok["packet"] or r4_ok["mode"] == "raw_passthrough"
+    assert PrismMCPServer(allowed_roots=[str(tmp_path)]).tool_prism_packet({"paths": [dp4], "task": "audit", "budget_tokens": mb4 - 1})["ok"] is False
+
+    # M5: blind mid_side never counts Cross-Language Spectral & Motif Contrast metadata as substantive when code exists
+    (tmp_path / "m5_a.py").write_text("import os\ndef read(timeout):\n    return timeout\n", encoding="utf-8")
+    (tmp_path / "m5_b.py").write_text("import os\ndef write(timeout):\n    return timeout+1\n", encoding="utf-8")
+    r5 = srv2.tool_prism_skeleton({"paths": ["m5_a.py", "m5_b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": 64})
+    assert r5["ok"] is False and r5["min_budget_tokens"] > 64
+    mb5 = r5["min_budget_tokens"]
+    r5_ok = srv2.tool_prism_skeleton({"paths": ["m5_a.py", "m5_b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb5})
+    assert r5_ok["ok"] is True and "def " in r5_ok["packet"] and estimate_tokens(r5_ok["packet"]) <= mb5
+    assert srv2.tool_prism_skeleton({"paths": ["m5_a.py", "m5_b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb5 - 1})["ok"] is False

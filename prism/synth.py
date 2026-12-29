@@ -314,6 +314,7 @@ def granular_cloud(
         omit_b = 0
         clip_f = False
         clip_sfx = "\n... [clipped to budget]"
+        empty_first_fallback: dict[str, Any] | None = None
         for g in unique_grains:
             if len(sel_b) >= max_grains:
                 omit_b += 1
@@ -323,8 +324,19 @@ def granular_cloud(
                     # Strictly clip an oversized first grain by UTF-8 bytes so multi-byte lines never blow budget
                     max_b = max(64, (av_b - 16) * 4)
                     if len(g["body"].encode("utf-8")) > max_b:
+                        clipped_prefix = _clip_utf8_b(g["body"], max_b).rstrip()
+                        if not clipped_prefix.strip():
+                            # Skip hollow whitespace-only clip so later grains can still fit cleanly
+                            if empty_first_fallback is None:
+                                g_empty = dict(g)
+                                g_empty["body"] = clip_sfx.lstrip("\n")
+                                g_empty["tokens"] = estimate_tokens(g_empty["body"]) + 12
+                                empty_first_fallback = g_empty
+                            omit_b += 1
+                            clip_f = True
+                            continue
                         g = dict(g)
-                        g["body"] = _clip_utf8_b(g["body"], max_b).rstrip() + clip_sfx
+                        g["body"] = clipped_prefix + clip_sfx
                         g["tokens"] = estimate_tokens(g["body"]) + 12
                         clip_f = True
                     sel_b.append(g)
@@ -334,6 +346,9 @@ def granular_cloud(
                 continue
             sel_b.append(g)
             used_t += g["tokens"]
+        if not sel_b and empty_first_fallback is not None:
+            sel_b.append(empty_first_fallback)
+            omit_b = max(0, omit_b - 1)
         # Pass 4: Phaser Causal Sort — group by file's peak score, then ascending line order inside each file
         f_peak: dict[str, float] = {}
         for g in sel_b:
@@ -354,7 +369,8 @@ def granular_cloud(
             cur_b = len(base_b.encode("utf-8"))
             over_b = max(32, (c_tok - cand_b + 16) * 4 + (0 if has_sfx else len(clip_sfx)))
             if cur_b > over_b + 32:
-                g0["body"] = _clip_utf8_b(base_b, cur_b - over_b).rstrip() + clip_sfx
+                trimmed_prefix = _clip_utf8_b(base_b, cur_b - over_b).rstrip()
+                g0["body"] = (trimmed_prefix + clip_sfx) if trimmed_prefix.strip() else clip_sfx.lstrip("\n")
                 sel_b = [g0]
                 clip_f = True
                 c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)

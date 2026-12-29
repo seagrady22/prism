@@ -1660,6 +1660,7 @@ def mid_side_encode(
     hdr_ms_cnt = len(split_source_lines(header)) + 1  # f"{header}\n{body}" -> body starts at hdr_ms_cnt
     ms_spans: list[dict[str, Any]] = []
     ms_cur = hdr_ms_cnt
+    has_side_blocks = any(side_blocks_by_file.values())
     if emitted_mid:
         for m_i, m_blk in enumerate(emitted_mid):
             if m_i > 0:
@@ -1667,12 +1668,17 @@ def mid_side_encode(
             m_lns = split_source_lines(m_blk)
             c_idxs = [ms_cur + j for j in range(1, len(m_lns)) if m_lns[j].strip()]
             is_hdr_only = len(m_lns) == 1 and m_lns[0].lstrip().startswith(("## ", "### "))
+            is_meta_only = is_hdr_only or (
+                has_side_blocks
+                and bool(m_lns)
+                and m_lns[0].startswith("## MID · Cross-Language Spectral & Motif Contrast")
+            )
             ms_spans.append(
                 {
                     "channel": "mid",
                     "hdr_idx": ms_cur,
-                    "content_idxs": c_idxs if c_idxs else ([] if is_hdr_only else ([ms_cur] if len(m_lns) == 1 else [])),
-                    "is_single_line": len(m_lns) == 1 and not is_hdr_only,
+                    "content_idxs": [] if is_meta_only else (c_idxs if c_idxs else ([ms_cur] if len(m_lns) == 1 else [])),
+                    "is_single_line": len(m_lns) == 1 and not is_meta_only,
                     "start_idx": ms_cur,
                     "end_idx": ms_cur + len(m_lns),
                 }
