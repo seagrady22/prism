@@ -992,14 +992,20 @@ def test_slice6_r7_m1_to_m4_regressions() -> None:
     from prism.skeleton_types import estimate_tokens
     from prism.spectrum_mod import _is_basis_copy
 
-    # [M1] Genuine numeric negation (`No 30-day extensions...`, `No 5 retries...`, `No 200ms limit...`) is NOT a copy
-    assert (
-        _is_basis_copy(
-            "30-day extensions are permitted under the contract.",
-            "Blue Science: Measure, verify, test: No 30-day extensions are permitted under the contract.",
-        )
-        is False
-    )
+    # [M1] Genuine numeric negation (`No 30-day...`, `No 1.5%...`, `No 1:1...`, `No 3–5...`) is NOT a copy
+    for num_basis in (
+        "30-day extensions are permitted under the contract.",
+        "1.5% surcharges are permitted under the contract.",
+        "1:1 meetings are permitted under the contract.",
+        "3–5 day extensions are permitted under the contract.",
+    ):
+        assert (
+            _is_basis_copy(
+                num_basis,
+                "Blue Science: Measure, verify, test: No " + num_basis,
+            )
+            is False
+        ), num_basis
     assert _is_basis_copy("5 retries allowed.", "Violet Law: No 5 retries allowed.") is False
     assert _is_basis_copy("200ms limit applies.", "Violet Law: No 200ms limit applies.") is False
     # Explicit numbering (`No. 1`, `No #2`, AND delimiter-terminated `No 1:`, `No 2)`, `No 3 - `) STILL caught as copies
