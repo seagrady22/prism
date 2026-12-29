@@ -974,17 +974,87 @@ def test_slice6_r6_m1_to_m4_regressions() -> None:
         _, peak_b = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert peak_b < 2 * 1024 * 1024, f"quadratic memory regression: {peak_b} bytes"
+    assert peak_b < 1 * 1024 * 1024, f"quadratic memory regression: {peak_b} bytes"
     assert sum(len(ln.encode("utf-8")) + 3 for ln in eqs_m4) <= 3480
 
-    # Exact N-1 newline accounting: summary bytes NEVER exceed raw bytes even with no trailing newline
+    # Exact N-1 newline accounting: summary bytes NEVER exceed raw bytes (including tight ~2.1 KB multi-domain fixture)
     tight_multi = "\n".join(
         f'domain t_{i:02d}\nlaw l\n  for a in [false, true]\n  for b in [false, true]\n  expect res_{i:02d} = a and b'
-        for i in range(15)
+        for i in range(23)
     )
-    assert not tight_multi.endswith("\n")
+    assert not tight_multi.endswith("\n") and len(tight_multi.encode("utf-8")) >= 2000
     st_tight = extract_ac_skeleton(tight_multi, allow_file_read=False)["summary_text"]
     assert len(st_tight.encode("utf-8")) <= len(tight_multi.encode("utf-8"))
+
+
+def test_slice6_r7_m1_to_m4_regressions() -> None:
+    import time
+    from prism.skeleton_types import estimate_tokens
+    from prism.spectrum_mod import _is_basis_copy
+
+    # [M1] Genuine numeric negation (`No 30-day extensions...`) MUST NOT be flagged as a basis copy
+    assert (
+        _is_basis_copy(
+            "30-day extensions are permitted under the contract.",
+            "Blue Science: Measure, verify, test: No 30-day extensions are permitted under the contract.",
+        )
+        is False
+    )
+    assert _is_basis_copy("5 retries allowed.", "Violet Law: No 5 retries allowed.") is False
+    # Explicit numbering (`No. 1`, `No #2`) STILL caught as basis copy
+    assert (
+        _is_basis_copy(
+            "30-day extensions are permitted under the contract.",
+            "Blue Science No. 1: Measure, verify, test: 30-day extensions are permitted under the contract.",
+        )
+        is True
+    )
+
+    # [M2] Linear O(N) stripping on 8,000-space comment line (no quadratic ReDoS!)
+    wide_comment = "# a" + (" " * 8000) + "b\n"
+    redos_src = wide_comment + "domain fast_strip\nlaw l\n  for a in [false, true]\n  expect ok = a\n"
+    t0 = time.perf_counter()
+    sk_fast = extract_ac_skeleton(redos_src, allow_file_read=False)
+    elapsed = time.perf_counter() - t0
+    assert sk_fast["mode"] == "prism_ac"
+    assert elapsed < 0.25, f"stripping too slow ({elapsed:.3f}s)"
+
+    # [M3] Leading `\u2028` indentation on `where` matches `prism.ac.syntax` (preserves guards!) while keeping interior `\u2028` intact
+    def _u2028_indent_contract(op: str) -> str:
+        return "\n".join(
+            f"domain ls_dom_{i:02d}\n"
+            f"  law check_{i:02d}\n"
+            f"    for a in [false, true]\n"
+            f"    for b in [false, true]\n"
+            f'    for pad in ["lane_alpha_01", "lane_beta_02", "lane_gamma_03", "lane_delta_04", "lane_eps_05"]\n'
+            f"\u2028where a {op} b\n"
+            f'    expect ok_{i:02d} = "first\u2028second" if (a == b) else "no"\n'
+            for i in range(8)
+        )
+
+    s3a = extract_ac_skeleton(_u2028_indent_contract("and"), allow_file_read=False)["summary_text"]
+    s3b = extract_ac_skeleton(_u2028_indent_contract("or"), allow_file_read=False)["summary_text"]
+    assert "for pad in" not in s3a and s3a != s3b
+    assert s3a.count("where a and b => expect ok_") == 8
+    assert s3b.count("where a or b => expect ok_") == 8
+    assert '"first\u2028second"' in s3a
+
+    # [M4] Multi-guard first domain (`min_needed > per_eq_slot`) caps at `min_needed` and NEVER starves 11 subsequent domains!
+    big_guards = "\n".join(f'    where tag != "{"g" * 300}_{j:02d}"' for j in range(12))
+    m4_src = (
+        'domain first\n  law l\n    for a in [false, true]\n    for tag in ["ok", "no"]\n'
+        f"    where a\n{big_guards}\n    expect ok = a\n"
+        + "\n".join(
+            f"domain d_{i:02d}\n  law l\n    for a in [false, true]\n    expect ok_{i:02d} = a"
+            for i in range(11)
+        )
+    )
+    st4 = extract_ac_skeleton(m4_src, allow_file_read=False)["summary_text"]
+    assert estimate_tokens(st4) <= 900
+    assert "first: where (a) and " in st4 and "expect ok = a" in st4
+    for i in range(11):
+        assert f"expect ok_{i:02d} = a" in st4, f"domain d_{i:02d} starved!\n{st4}"
+
 
 
 

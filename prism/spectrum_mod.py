@@ -225,7 +225,7 @@ _LENS_LABEL_WORDS: frozenset[str] = frozenset({
     "modulated", "modulation", "channel", "voice", "spectrum",
 })
 _POLARITY_NEGATOR_RE = re.compile(
-    r"\b(not|never|no(?!\.\s*\d|\s*#\s*\d|\s+\d)|none|neither|nor|cannot|can't|won't|don't|doesn't|didn't|"
+    r"\b(not|never|no(?!\.\s*\d|\s*#\s*\d)|none|neither|nor|cannot|can't|won't|don't|doesn't|didn't|"
     r"shouldn't|mustn't|wouldn't|without|unless|avoid(?:s|ed|ing)?|"
     r"forbid(?:s|den|ding)?|forbade|prohibit(?:s|ed|ing)?|refus(?:e|es|ed|ing)|"
     r"stop(?:s|ped|ping)?|halt(?:s|ed|ing)?|block(?:s|ed|ing)?|"
@@ -233,12 +233,9 @@ _POLARITY_NEGATOR_RE = re.compile(
     re.IGNORECASE,
 )
 _LABEL_ORDINAL_RE = re.compile(
-    r"\b(?:no(?:\.\s*|\s*#\s*|\s+)\d+(?:st|nd|rd|th)?|\d+(?:st|nd|rd|th))\b",
+    r"\b(?:no(?:\.\s*|\s*#\s*)\d+(?:st|nd|rd|th)?|\d+(?:st|nd|rd|th))\b",
     re.IGNORECASE,
 )
-_AC_EDGE_WS_RE = re.compile(r"^[^\S\u2028\u2029]+|[^\S\u2028\u2029]+$")
-_AC_LEAD_WS_RE = re.compile(r"^[^\S\u2028\u2029]+")
-_AC_TRAIL_WS_RE = re.compile(r"[^\S\u2028\u2029]+$")
 
 # Technical 2-char identifiers preserved alongside >=3-char terms & Unicode/CJK words
 _TECH_SHORT_TERMS: frozenset[str] = frozenset({
@@ -595,22 +592,9 @@ def _build_unique_display_labels(names: Sequence[str], max_bytes: int = 32) -> d
     return resolved
 
 
-def _strip_ac_ws(text: str) -> str:
-    """Strip horizontal/Unicode whitespace (incl. ``\\u00a0``) identically to ``prism.ac.syntax``, preserving ``\\u2028``/``\\u2029``."""
-    return _AC_EDGE_WS_RE.sub("", text)
-
-
-def _lstrip_ac_ws(text: str) -> str:
-    return _AC_LEAD_WS_RE.sub("", text)
-
-
-def _rstrip_ac_ws(text: str) -> str:
-    return _AC_TRAIL_WS_RE.sub("", text)
-
-
 def _first_non_comment_line(text: str) -> str:
     for ln in split_source_lines(text):
-        st = _strip_ac_ws(ln)
+        st = ln.strip()
         if st and not st.startswith("#"):
             return st
     return ""
@@ -627,7 +611,7 @@ def _extract_domain_law_blocks(
     cur_expects: list[str] = []
     in_law = False
     for raw in lines:
-        st = _strip_ac_ws(raw)
+        st = raw.strip()
         if st.startswith("law "):
             if in_law:
                 blocks.append((cur_law, cur_givens, cur_wheres, cur_expects))
@@ -639,9 +623,9 @@ def _extract_domain_law_blocks(
             in_law = True
         elif in_law:
             if st.startswith("given "):
-                cur_givens.append(_strip_ac_ws(st[6:]))
+                cur_givens.append(st[6:].strip())
             elif st.startswith("where "):
-                cur_wheres.append(_strip_ac_ws(st[6:]))
+                cur_wheres.append(st[6:].strip())
             elif st.startswith("expect "):
                 cur_expects.append(st)
     if in_law:
@@ -791,8 +775,8 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
     """Emit comment-free `.ac` equations fairly across all domains strictly within *byte_budget* UTF-8 bytes.
 
     Guarantees:
-      1. Line splitting uses ``split_source_lines`` + Unicode-safe ``_strip_ac_ws`` (matching ``prism.ac.syntax``
-         for ``\\u00a0`` indentation while preserving ``\\u2028``/``\\u2029`` inside string literals and comments).
+      1. Line splitting uses ``split_source_lines`` + linear C-speed ``.strip()`` (matching ``prism.ac.syntax``
+         at line edges for ``\\u00a0``/``\\u2028`` indent while preserving ``\\u2028``/``\\u2029`` inside strings/comments).
       2. Guarded `expect` clauses stay atomically paired with all `given`/`where` clauses (any order, parenthesized).
       3. Distinct domains (and laws) get collision-free display labels.
       4. O(1)-budget preflight computes exact guard byte costs ONCE per law block (zero quadratic string duplication)
@@ -805,9 +789,9 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
     per_dom_lines: list[tuple[str, list[str]]] = []
     for dname, dsrc in dom_map.items():
         code_lines = [
-            _rstrip_ac_ws(ln)
+            ln.rstrip()
             for ln in split_source_lines(dsrc)
-            if _strip_ac_ws(ln) and not _lstrip_ac_ws(ln).startswith("#")
+            if ln.strip() and not ln.lstrip().startswith("#")
         ]
         per_dom_lines.append((dname, code_lines))
     if not per_dom_lines or byte_budget <= 0:
@@ -942,7 +926,7 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
                 skipped_overflow = True
             continue
         slot_cap = (
-            min(rem_budget, max(per_unit_guard_cap, exp_b + 160))
+            min(rem_budget, max(per_unit_guard_cap, exp_b + 160, min_needed))
             if guard_b > 0 and total_eqs > 1
             else rem_budget
         )
@@ -956,17 +940,6 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], byte_budget: int) -> l
             max_bytes=slot_cap,
             guard_stats=g_stats,
         )
-        if entry is None and slot_cap < rem_budget:
-            entry = _format_atomic_equation(
-                dlabel,
-                multi_law,
-                llabel,
-                givens,
-                wheres,
-                exp_line,
-                max_bytes=rem_budget,
-                guard_stats=g_stats,
-            )
         if entry is None:
             if len(skipped) < 32:
                 skipped.append(item)
@@ -1113,7 +1086,7 @@ def extract_ac_skeleton(
     else:
         raw_text = str(ac_source or "")
 
-    raw_text = _strip_ac_ws(raw_text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n"))
+    raw_text = raw_text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
     basis_lower = str(basis_answer or "").lower()
     basis_sents = _extract_sentences(basis_answer) if basis_answer else []
     basis_claim = basis_sents[0] if basis_sents else ""
@@ -1265,14 +1238,14 @@ def extract_ac_skeleton(
         header_line = _clip_utf8_prefix(f"AC Domain: {header_dom} ({source_disp}) | {header_bits}", 120)
 
         code_lines_raw = [
-            _rstrip_ac_ws(ln)
+            ln.rstrip()
             for ln in split_source_lines(raw_text)
-            if _strip_ac_ws(ln) and not _lstrip_ac_ws(ln).startswith("#")
+            if ln.strip() and not ln.lstrip().startswith("#")
         ]
         raw_code_bytes = sum(_utf8_bytes(ln) for ln in code_lines_raw) + max(0, len(code_lines_raw) - 1)
         # Strict <= 900-token (<= 3,600 UTF-8 byte) hard cap for BOTH single- and multi-domain contracts.
         total_cap = _AC_SUMMARY_BYTE_BUDGET
-        if len(domain_names) > 1 and raw_code_bytes > 1_200:
+        if len(domain_names) > 1 and raw_code_bytes >= 1_200:
             total_cap = min(total_cap, raw_code_bytes)
 
         # Step 1: Allocate guarded equations FIRST so optional index rows NEVER crowd out real equations!
