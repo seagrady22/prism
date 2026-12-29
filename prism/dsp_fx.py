@@ -1254,6 +1254,18 @@ def _blind_path_aliases(paths: Sequence[str]) -> tuple[dict[str, str], dict[str,
     return path_to_alias, alias_to_path
 
 
+_BLIND_DOC_PLACEHOLDERS: frozenset[str] = frozenset({'""', "''", '""""""', "''''''"})
+
+
+def _is_substantive_line(ln: str, *, blind: bool = False) -> bool:
+    s = ln.strip()
+    if not s:
+        return False
+    if blind and s in _BLIND_DOC_PLACEHOLDERS:
+        return False
+    return True
+
+
 def _exact_block_lines(text: str) -> list[str]:
     """Split lines like ``split_source_lines`` while preserving a trailing empty line after ``\\n``/``\\r``."""
     if not text:
@@ -1667,19 +1679,47 @@ def mid_side_encode(
     stereo_width = round(side_tokens / max(1, mid_tokens + side_tokens), 3)
 
     # Exact line-index provenance for substantive Mid/Side blocks inside final packet
+    def _side_blk_is_non_addr_sub(blk: str) -> bool:
+        b_lns = _exact_block_lines(blk)
+        hdr = b_lns[0] if b_lns else ""
+        if hdr.startswith("# ") and ("[SIDE full]" in hdr or "[SIDE stub]" in hdr):
+            return any(_is_substantive_line(ln, blind=blind) for ln in b_lns[1:])
+        if hdr.startswith("--- "):
+            return any(
+                _is_substantive_line(ln, blind=blind) and not ln.startswith(("--- ", "+++ ", "@@ "))
+                for ln in b_lns[1:]
+            )
+        if hdr.startswith("# ") and "[SIDE addr]" in hdr:
+            return False
+        return _is_substantive_line(hdr, blind=blind)
+
+    def _mid_blk_is_code_sub(blk: str) -> bool:
+        m_lns = _exact_block_lines(blk)
+        if not m_lns:
+            return False
+        if len(m_lns) == 1 and m_lns[0].lstrip().startswith(("## ", "### ")):
+            return False
+        if m_lns[0].startswith("## MID · Cross-Language Spectral & Motif Contrast"):
+            return False
+        return any(_is_substantive_line(ln, blind=blind) for ln in m_lns[1:])
+
+    has_non_addr_ms = bool(
+        any(_mid_blk_is_code_sub(mb) for mb in mid_blocks)
+        or any(_side_blk_is_non_addr_sub(blk) for blks in side_blocks_by_file.values() for _, blk in blks)
+    )
+    sub_blind_ms = blind and has_non_addr_ms
     hdr_ms_cnt = len(split_source_lines(header)) + 1  # f"{header}\n{body}" -> body starts at hdr_ms_cnt
     ms_spans: list[dict[str, Any]] = []
     ms_cur = hdr_ms_cnt
-    has_side_blocks = any(side_blocks_by_file.values())
     if emitted_mid:
         for m_i, m_blk in enumerate(emitted_mid):
             if m_i > 0:
                 ms_cur += 1
             m_lns = _exact_block_lines(m_blk)
-            c_idxs = [ms_cur + j for j in range(1, len(m_lns)) if m_lns[j].strip()]
+            c_idxs = [ms_cur + j for j in range(1, len(m_lns)) if _is_substantive_line(m_lns[j], blind=sub_blind_ms)]
             is_hdr_only = len(m_lns) == 1 and m_lns[0].lstrip().startswith(("## ", "### "))
             is_meta_only = is_hdr_only or (
-                has_side_blocks
+                has_non_addr_ms
                 and bool(m_lns)
                 and m_lns[0].startswith("## MID · Cross-Language Spectral & Motif Contrast")
             )
@@ -1720,7 +1760,11 @@ def mid_side_encode(
                     ):
                         break
                     end_p += 1
-                c_idxs = [sec_start + j for j in range(pos_s + 1, end_p) if sec_lns[j].strip()]
+                c_idxs = [
+                    sec_start + j
+                    for j in range(pos_s + 1, end_p)
+                    if _is_substantive_line(sec_lns[j], blind=sub_blind_ms)
+                ]
                 ms_spans.append(
                     {
                         "channel": "side",
@@ -1741,7 +1785,12 @@ def mid_side_encode(
                     if nxt_s.startswith("--- "):
                         break
                     end_p += 1
-                c_idxs = [sec_start + j for j in range(pos_s + 1, end_p) if sec_lns[j].strip()]
+                c_idxs = [
+                    sec_start + j
+                    for j in range(pos_s + 1, end_p)
+                    if _is_substantive_line(sec_lns[j], blind=sub_blind_ms)
+                    and not sec_lns[j].startswith(("--- ", "+++ ", "@@ "))
+                ]
                 ms_spans.append(
                     {
                         "channel": "side",
@@ -1759,33 +1808,16 @@ def mid_side_encode(
                     {
                         "channel": "side",
                         "hdr_idx": blk_start,
-                        "content_idxs": [blk_start],
-                        "is_single_line": True,
+                        "content_idxs": [] if (is_addr_only and has_non_addr_ms) else [blk_start],
+                        "is_single_line": not (is_addr_only and has_non_addr_ms),
                         "start_idx": blk_start,
                         "end_idx": blk_start + 1,
-                        "_is_addr_only": is_addr_only,
                     }
                 )
                 pos_s += 1
             else:
                 pos_s += 1
         ms_cur += len(sec_lns)
-    has_non_addr_ms = bool(
-        (shared_imports and not blind)
-        or shared_identical_count > 0
-        or shared_divergent_count > 0
-        or fuzzy_mid_clusters > 0
-        or any(
-            not (blk.startswith("# ") and "[SIDE addr]" in blk)
-            for blks in side_blocks_by_file.values()
-            for _, blk in blks
-        )
-    )
-    for sp in ms_spans:
-        is_ao = bool(sp.pop("_is_addr_only", False))
-        if is_ao and has_non_addr_ms:
-            sp["content_idxs"] = []
-            sp["is_single_line"] = False
 
     def _clip_body_to_budget(hdr: str, b_txt: str, ftr_est_tok: int, budget_tok: int) -> tuple[str, bool, bool, int, bool]:
         """Hard-enforce budget_tokens ceiling on rendered packet body when framing alone fits."""
@@ -1834,9 +1866,8 @@ def mid_side_encode(
         return pkt_m, pt_m
 
     has_substantive_ms_cands = bool(
-        (shared_imports and not blind)
-        or len(mid_blocks) > (1 if (shared_imports and blind) else 0)
-        or any(side_blocks_by_file.values())
+        has_non_addr_ms
+        or any(mb.startswith("## MID · Cross-Language Spectral & Motif Contrast") for mb in mid_blocks)
     )
     ms_placeholder_only = bool(
         has_substantive_ms_cands and not any(sp["is_single_line"] or sp["content_idxs"] for sp in ms_spans)
@@ -2315,7 +2346,7 @@ def vocoder_cross_synth(
         if promote_full:
             raw_body = _slice_event_body(ev, src)
             body = alpha_normalize_source(raw_body, path=ev.path, defined_names=(leaf_nm,)).blind_source if blind else raw_body
-            if body.strip():
+            if any(_is_substantive_line(ln, blind=blind) for ln in _exact_block_lines(body)):
                 has_substantive_voc_cand = True
             body_tok = estimate_tokens(body)
             if body_tok <= max_single_full_tok and (used + body_tok + 16 <= full_budget_cap or not blocks):
@@ -2347,11 +2378,11 @@ def vocoder_cross_synth(
         if exc >= 0.30:
             if blind:
                 bsig = alpha_normalize_signature(ev.signature, path=ev.path, symbol_name=leaf_nm)
-                if bsig.strip():
+                if _is_substantive_line(bsig, blind=True):
                     has_substantive_voc_cand = True
                 blk = f"# VOCODER [stub · exc={exc:.2f}] {b_addr} :: {bsig}" if bsig else f"# VOCODER [addr · exc={exc:.2f}] {b_addr}"
             else:
-                if ev.signature.strip():
+                if _is_substantive_line(ev.signature, blind=False):
                     has_substantive_voc_cand = True
                 blk = f"# VOCODER [stub · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}) :: {ev.signature}"
             t = estimate_tokens(blk) + 2
@@ -2407,12 +2438,13 @@ def vocoder_cross_synth(
     hdr_ln_cnt = len(split_source_lines(header)) + 1  # f"{header}\n{body_txt}" -> body starts at hdr_ln_cnt
     voc_spans: list[dict[str, Any]] = []
     b_cur = hdr_ln_cnt
+    sub_blind_voc = blind and has_substantive_voc_cand
     for b_i, (blk_s, (tier_s, r_idx)) in enumerate(zip(blocks, block_meta)):
         if b_i > 0:
             b_cur += 1
         blk_lns = _exact_block_lines(blk_s)
         hdr_i = b_cur
-        body_is = [b_cur + j for j in range(1, len(blk_lns)) if blk_lns[j].strip()]
+        body_is = [b_cur + j for j in range(1, len(blk_lns)) if _is_substantive_line(blk_lns[j], blind=sub_blind_voc)]
         b_cur += len(blk_lns)
         is_addr_v = tier_s == "stub" and blk_lns[0].startswith("# VOCODER [addr ")
         voc_spans.append({
@@ -2538,6 +2570,12 @@ def vocoder_cross_synth(
                     for sp in surv_spans
                 ]
                 if not surv_spans:
+                    voc_placeholder_only = True
+            elif not blocks and (len(kept_lns) < len(orig_lns_v) or voc_mid_clipped):
+                notice_intact = bool(
+                    kept_lns and kept_lns[0] == "(No carrier symbols excited by modulator.)" and not voc_mid_clipped
+                )
+                if not notice_intact:
                     voc_placeholder_only = True
         elif avail_voc_body <= 0:
             body_txt = "(Budget too tight for body; increase budget_tokens.)"
@@ -3326,6 +3364,20 @@ def ambisonic_bformat_encode(
         z_used += t
         emitted_ids.add(ev.event_id)
 
+    has_sub_amb = bool(
+        (shared_imports and not blind)
+        or div_formant_lines
+        or x_cands
+        or divergent_leaves
+        or y_cands
+        or z_cands
+        or any(
+            _is_substantive_line(ln, blind=blind)
+            for h in identical_hashes
+            for ln in _exact_block_lines(by_hash[h][0][2])
+        )
+    )
+    sub_blind_amb = blind and has_sub_amb
     sections: list[str] = []
     hdr_amb_cnt = len(split_source_lines(header)) + 1
     amb_spans: list[dict[str, Any]] = []
@@ -3347,7 +3399,13 @@ def ambisonic_bformat_encode(
             if b_idx > 0:
                 amb_cur += sep_blanks
             b_lns = _exact_block_lines(blk_s)
-            c_idxs = [amb_cur + j for j in range(1, len(b_lns)) if b_lns[j].strip()]
+            is_div_diff = bool(b_lns) and b_lns[0].startswith("### Y · Divergent ")
+            c_idxs = [
+                amb_cur + j
+                for j in range(1, len(b_lns))
+                if _is_substantive_line(b_lns[j], blind=sub_blind_amb)
+                and not (is_div_diff and b_lns[j].startswith(("--- ", "+++ ", "@@ ")))
+            ]
             is_hdr_only = len(b_lns) == 1 and b_lns[0].lstrip().startswith(("## ", "### "))
             amb_spans.append(
                 {

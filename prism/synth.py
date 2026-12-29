@@ -203,6 +203,10 @@ def granular_cloud(
             body = alpha_normalize_source(raw_body, path=p).blind_source if blind else raw_body
             if not body.strip():
                 continue
+            has_sub_ln = any(
+                ln.strip() and not (blind and ln.strip() in ('""', "''", '""""""', "''''''"))
+                for ln in split_source_lines(body)
+            )
             peak_sc = max(x[1] for x in cl)
             # Ch. 8 Eq. 8.2 (pp. 192-193) Hann window taper: damp edge sidelobes vs rectangular window
             win_len = max(2, e_ln - s_ln + 1)
@@ -227,6 +231,7 @@ def granular_cloud(
                     "body": body,
                     "norm_hash": norm_hash,
                     "dupes": [],
+                    "_has_substantive": has_sub_ln,
                 }
             )
 
@@ -242,6 +247,22 @@ def granular_cloud(
         else:
             by_hash[h] = g
             unique_grains.append(g)
+
+    has_any_sub_grain = any(g.get("_has_substantive") for g in unique_grains)
+    placeholder_omitted = 0
+    if blind and has_any_sub_grain:
+        filtered_grains = [g for g in unique_grains if g.get("_has_substantive")]
+        placeholder_omitted = len(unique_grains) - len(filtered_grains)
+        unique_grains = filtered_grains
+    sub_blind_gc = blind and has_any_sub_grain
+
+    def _is_sub_gc_line(ln: str) -> bool:
+        s = ln.strip()
+        if not s:
+            return False
+        if sub_blind_gc and s in ('""', "''", '""""""', "''''''"):
+            return False
+        return True
 
     # Pass 3: Select highest-density grains under strict budget_tokens
     safe_query = " ".join(query.split())[:160]
@@ -273,7 +294,7 @@ def granular_cloud(
             real_body_idxs = [
                 cur_ln + j
                 for j, bl in enumerate(g_body_lns)
-                if bl.strip() and not (has_clip_m and j == last_g_j and bl == "... [clipped to budget]")
+                if _is_sub_gc_line(bl) and not (has_clip_m and j == last_g_j and bl == "... [clipped to budget]")
             ]
             cur_ln += len(g_body_lns)
             spans.append(
@@ -322,7 +343,7 @@ def granular_cloud(
             sel_b: list[dict[str, Any]] = []
             sel_src_idxs: list[int] = []
             used_t = 0
-            omit_b = len(skipped_idxs)
+            omit_b = placeholder_omitted + len(skipped_idxs)
             clip_f = bool(skipped_idxs)
             for u_idx, g in enumerate(unique_grains):
                 if u_idx in skipped_idxs:
@@ -336,8 +357,8 @@ def granular_cloud(
                         max_b = max(64, (av_b - 16) * 4)
                         if len(g["body"].encode("utf-8")) > max_b:
                             clipped_prefix = _clip_utf8_b(g["body"], max_b).rstrip()
-                            if not clipped_prefix.strip():
-                                # Skip hollow whitespace-only clip so later grains can still fit cleanly
+                            if not any(_is_sub_gc_line(ln) for ln in split_source_lines(clipped_prefix)):
+                                # Skip hollow whitespace/placeholder-only clip so later grains can still fit cleanly
                                 if empty_first_fallback is None:
                                     g_empty = dict(g)
                                     g_empty["body"] = clip_sfx.lstrip("\n")
@@ -389,14 +410,30 @@ def granular_cloud(
                 omit_b += 1
                 c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
             if c_tok > cand_b and len(sel_b) == 1:
+                orig_single_state = (sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans)
                 g0 = dict(sel_b[0])
                 has_sfx = bool(g0.get("_has_clip_marker")) and g0["body"].endswith(clip_sfx)
                 base_b = g0["body"][: -len(clip_sfx)] if has_sfx else g0["body"]
                 cur_b = len(base_b.encode("utf-8"))
-                over_b = max(32, (c_tok - cand_b + 16) * 4 + (0 if has_sfx else len(clip_sfx)))
-                if cur_b > over_b + 32:
-                    trimmed_prefix = _clip_utf8_b(base_b, cur_b - over_b).rstrip()
-                    if not trimmed_prefix.strip():
+                target_b = cur_b - (c_tok - cand_b) * 4 - (0 if has_sfx else len(clip_sfx)) - 4
+                trimmed_ok = False
+                emptied_trim = False
+                while target_b > 0:
+                    trimmed_prefix = _clip_utf8_b(base_b, target_b).rstrip()
+                    if not any(_is_sub_gc_line(ln) for ln in split_source_lines(trimmed_prefix)):
+                        emptied_trim = True
+                        break
+                    g0["body"] = trimmed_prefix + clip_sfx
+                    g0["_has_clip_marker"] = True
+                    sel_b = [g0]
+                    clip_f = True
+                    c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
+                    if c_tok <= cand_b:
+                        trimmed_ok = True
+                        break
+                    target_b = min(target_b - 8, target_b - (c_tok - cand_b) * 4)
+                if not trimmed_ok:
+                    if emptied_trim:
                         if empty_first_fallback is None:
                             g_empty = dict(g0)
                             g_empty["body"] = clip_sfx.lstrip("\n")
@@ -408,17 +445,16 @@ def granular_cloud(
                             continue
                         g0["body"] = clip_sfx.lstrip("\n")
                         g0["_has_clip_marker"] = True
+                        sel_b = [g0]
+                        clip_f = True
+                        c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
                     else:
-                        g0["body"] = trimmed_prefix + clip_sfx
-                        g0["_has_clip_marker"] = True
-                    sel_b = [g0]
-                    clip_f = True
-                    c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
-                if c_tok > cand_b and sel_src_idxs and sel_src_idxs[0] not in skipped_idxs:
-                    if best_overflow is None:
-                        best_overflow = (sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans)
-                    skipped_idxs.add(sel_src_idxs[0])
-                    continue
+                        sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans = orig_single_state
+                        if sel_src_idxs and sel_src_idxs[0] not in skipped_idxs:
+                            if best_overflow is None:
+                                best_overflow = orig_single_state
+                            skipped_idxs.add(sel_src_idxs[0])
+                            continue
             return sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans
 
     selected, omitted, clipped_first, cloud, cloud_tok, files_hit, grain_spans = _pack_for_budget(budget_tokens)
