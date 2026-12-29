@@ -694,4 +694,189 @@ def test_slice6_r4_m1_to_m8_regressions() -> None:
     assert "expect ok = x" in st8
 
 
+def test_slice6_r5_c1_to_c9_regressions(tmp_path: Path) -> None:
+    import pytest
+    from prism import mcp_server
+    from prism.skeleton_types import estimate_tokens, split_source_lines
+    from prism.spectrum_mod import _is_basis_copy
+
+    # [#1] Filler word `only` in lens-label copy MUST still be caught in basis_copy_flags
+    only_mods = {
+        "science": "Blue Science only: Measure, verify, test: Drive.",
+        "craft": "Amber Craft only: Ship, simplify, fix: Drive.",
+        "art": "Magenta Art only: Reframe, unify, zoom out: Drive.",
+    }
+    for text in only_mods.values():
+        assert _is_basis_copy("Drive.", text) is True, text
+    aud1 = audit_modulated_spectrum(
+        "Walk or drive?",
+        "Drive.",
+        stamp_text("Fail closed: enforce mandatory owner authority."),
+        extract_implicit_skeleton("Walk or drive?", basis_answer="Drive."),
+        only_mods,
+    )
+    assert set(aud1["alignment"]["basis_copy_flags"]) == {"science", "craft", "art"}
+    assert aud1["alignment"]["verified_full_spectrum"] is False
+
+    # [#5] True polarity/negation shift returns False IMMEDIATELY even on longer bases (before substring/overlap)
+    assert _is_basis_copy("Ship red cars fast.", "Violet Law: Never: Ship red cars fast.") is False
+    assert _is_basis_copy("Send funds via wire.", "Violet Law: Do not: Send funds via wire.") is False
+    assert _is_basis_copy(
+        "Always deploy straight to production right now.",
+        "Violet Law: Never: Always deploy straight to production right now.",
+    ) is False
+    assert _is_basis_copy("Do not drive.", "Blue Science: Measure, verify, test: Do not drive.") is True
+    assert _is_basis_copy("Do not drive.", "Amber Craft: Ship, simplify, fix: Drive.") is False
+
+    # [#6] Empty / whitespace / comment-only explicit `.ac` files fail closed (inline + MCP)
+    for empty_ac in ("", "   \n\t\n", "# placeholder only\n"):
+        with pytest.raises(ValueError, match="Invalid .ac"):
+            extract_ac_skeleton(empty_ac, allow_file_read=False, source_name="draft.ac")
+    draft = tmp_path / "draft.ac"
+    draft.write_text("# placeholder only\n", encoding="utf-8")
+    srv = mcp_server.PrismMCPServer(allowed_roots=[str(tmp_path)], enable_ac_tool=True)
+    with pytest.raises(ValueError, match="Invalid .ac"):
+        srv.tool_prism_ac(
+            {"op": "modulate_prompt", "question": "Q?", "basis_answer": "A.", "ac_path": "draft.ac"}
+        )
+
+    # [#7] U+2028 inside string literals and comments is NEVER split/truncated (verbatim + compact)
+    u2028_small = (
+        "domain u2028_small\n"
+        "  # comment with \u2028 line separator\n"
+        "law l\n  for x in [false, true]\n"
+        '  expect msg = "first\u2028second"\n'
+    )
+    st7_small = extract_ac_skeleton(u2028_small, allow_file_read=False)["summary_text"]
+    assert '"first\u2028second"' in st7_small
+    assert "line separator" not in st7_small
+
+    big_axes = ", ".join(f'"padding_axis_value_item_{i:02d}"' for i in range(20))
+    u2028_compact = "\n".join(
+        f'domain u2028_dom_{d:02d}\nlaw l_{d:02d}\n  for pad in [{big_axes}]\n  expect msg_{d:02d} = "first\u2028second"\n'
+        for d in range(8)
+    )
+    st7_compact = extract_ac_skeleton(u2028_compact, allow_file_read=False)["summary_text"]
+    assert "for pad in" not in st7_compact
+    assert '"first\u2028second"' in st7_compact
+    assert estimate_tokens(st7_compact) <= 900
+
+    # [#9] UTF-8 CJK/Unicode strictly respects estimate_tokens <= 900 AND header <= 120 UTF-8 bytes
+    cjk_760 = "界" * 760  # 2,280 UTF-8 bytes each
+    cjk_where = "\n".join(
+        f'domain cjk_w_{i}\nlaw l\n  for a in ["alpha", "beta"]\n  where a != "{cjk_760}"\n  expect ok_{i} = a == "alpha"\n'
+        for i in range(4)
+    )
+    st9_w = extract_ac_skeleton(
+        cjk_where, allow_file_read=False, source_name=("契約_" + "界" * 20 + ".ac")
+    )["summary_text"]
+    assert len(st9_w.encode("utf-8")) <= 3600
+    assert estimate_tokens(st9_w) <= 900
+    assert len(split_source_lines(st9_w)[0].encode("utf-8")) <= 120
+    for i in range(4):
+        assert f'expect ok_{i} = a == "alpha"' in st9_w
+
+    cjk_exp = "domain cjk_e\n" + "\n".join(
+        f'law l_{i}\n  for a in [false, true]\n  expect msg_{i} = "{cjk_760}" if a else "no"\n'
+        for i in range(4)
+    )
+    st9_e = extract_ac_skeleton(cjk_exp, allow_file_read=False)["summary_text"]
+    assert len(st9_e.encode("utf-8")) <= 3600
+    assert estimate_tokens(st9_e) <= 900
+    assert "all 4 equation(s) shown" not in st9_e
+
+    # [#3] Long domain names differing at suffix OR only in middle get collision-free labels
+    pad_vals = ", ".join(f'"padding_long_value_{k:02d}"' for k in range(25))
+
+    def _dom_pair(d0: str, d1: str, flip: bool) -> str:
+        v0, v1 = ("true", "false") if not flip else ("false", "true")
+        return (
+            f"domain {d0}\n  law check\n    for x in [{pad_vals}]\n    for y in [{pad_vals}]\n    expect allow = {v0}\n"
+            f"domain {d1}\n  law check\n    for x in [{pad_vals}]\n    for y in [{pad_vals}]\n    expect allow = {v1}\n"
+        )
+
+    s3_sa = extract_ac_skeleton(
+        _dom_pair(
+            "regional_payments_organization_transfer_policy_0",
+            "regional_payments_organization_transfer_policy_1",
+            False,
+        ),
+        allow_file_read=False,
+    )["summary_text"]
+    s3_sb = extract_ac_skeleton(
+        _dom_pair(
+            "regional_payments_organization_transfer_policy_0",
+            "regional_payments_organization_transfer_policy_1",
+            True,
+        ),
+        allow_file_read=False,
+    )["summary_text"]
+    assert "for x in" not in s3_sa and s3_sa != s3_sb
+
+    s3_ma = extract_ac_skeleton(
+        _dom_pair("a" * 25 + "_alpha_" + "b" * 25, "a" * 25 + "_omega_" + "b" * 25, False),
+        allow_file_read=False,
+    )["summary_text"]
+    s3_mb = extract_ac_skeleton(
+        _dom_pair("a" * 25 + "_alpha_" + "b" * 25, "a" * 25 + "_omega_" + "b" * 25, True),
+        allow_file_read=False,
+    )["summary_text"]
+    assert "for x in" not in s3_ma and s3_ma != s3_mb
+
+    # [#2] Unclipped when all equations fit in budget + clause-preserving water-fill when over budget
+    pad20 = ", ".join(f'"padding_axis_val_{k:02d}"' for k in range(20))
+
+    def _m2_under(flip: bool) -> str:
+        g1, g2 = ("not a or b", "a or not b") if not flip else ("a or not b", "not a or b")
+        return (
+            f'domain pol_a\n  law l\n    for a in [false, true]\n    for b in [false, true]\n    for tier in ["ok", "no"]\n'
+            f'    for pad in [{pad20}]\n    where tier != "{"x" * 360}"\n    where {g1}\n    expect ok = true\n'
+            f'domain pol_b\n  law l\n    for a in [false, true]\n    for b in [false, true]\n    for tier in ["ok", "no"]\n'
+            f'    for pad in [{pad20}]\n    where tier != "{"y" * 360}"\n    where {g2}\n    expect ok = true\n'
+        )
+
+    s2_ua = extract_ac_skeleton(_m2_under(False), allow_file_read=False)["summary_text"]
+    s2_ub = extract_ac_skeleton(_m2_under(True), allow_file_read=False)["summary_text"]
+    assert "for pad in" not in s2_ua and s2_ua != s2_ub
+    assert f'where (tier != "{"x" * 360}") and (not a or b) => expect ok = true' in s2_ua
+
+    def _m2_over(flip: bool) -> str:
+        return "\n".join(
+            f'domain over_{d}\n  law l\n    for a in [false, true]\n    for b in [false, true]\n    for tier in ["ok", "no"]\n'
+            f'    where tier != "{"x" * 600}"\n    where {"not a or b" if ((d % 2 == 0) ^ flip) else "a or not b"}\n'
+            f"    expect ok_{d} = true\n"
+            for d in range(8)
+        )
+
+    s2_oa = extract_ac_skeleton(_m2_over(False), allow_file_read=False)["summary_text"]
+    s2_ob = extract_ac_skeleton(_m2_over(True), allow_file_read=False)["summary_text"]
+    assert estimate_tokens(s2_oa) <= 900 and s2_oa != s2_ob
+    assert "(not a or b) => expect ok_0 = true" in s2_oa
+    assert "(a or not b) => expect ok_0 = true" in s2_ob
+
+    # [#4] 16 domains fit ALL 16/16 equations without pessimistic omission-footer reservation dropping #16
+    dom16 = "\n".join(
+        f"domain d_{i:02d}\nlaw l\n  for a in [false, true]\n  for b in [false, true]\n  expect ok_{i:02d} = a and b"
+        for i in range(16)
+    )
+    s4 = extract_ac_skeleton(dom16, allow_file_read=False)["summary_text"]
+    assert len(s4.encode("utf-8")) <= len(dom16.encode("utf-8"))
+    for i in range(16):
+        assert f"expect ok_{i:02d} = a and b" in s4
+
+    # [#8] Omission footer counts EVERY domain missing >= 1 equation (53/53, not 1/53)
+    dom53 = "\n".join(
+        f"domain svc_{i:02d}\n"
+        f'  law read_{i:02d}\n    for role in ["guest", "admin"]\n    for active in [false, true]\n'
+        f'    expect allow_read_{i:02d} = role == "admin" and active\n'
+        f'  law write_{i:02d}\n    for role in ["guest", "admin"]\n    for active in [false, true]\n'
+        f'    expect allow_write_{i:02d} = role == "admin" and active\n'
+        for i in range(53)
+    )
+    s8 = extract_ac_skeleton(dom53, allow_file_read=False)["summary_text"]
+    assert estimate_tokens(s8) <= 900
+    assert "across 53 domain(s) omitted" in split_source_lines(s8)[-1]
+
+
+
 
