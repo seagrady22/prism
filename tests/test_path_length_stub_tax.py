@@ -2451,3 +2451,33 @@ def test_r21_m1_m2_diff_prefix_stripping_and_unicode_line_separator_blind_map(tm
         })
         assert r2["ok"] is True
         assert r2["stop_brake_gate"]["raw_brakes"] == 1 and r2["stop_brake_gate"]["survived_brakes"] == 1
+
+
+def test_r22_m1_m2_diff_truncation_notice_and_multiline_unicode_brake_accum(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: unprefixed unified-diff truncation notice "... (+N diff lines; hydrate ...)" is not substantive
+    words = " ".join(f"word{i}" for i in range(20))
+    (tmp_path / "a.py").write_text(
+        'import os\nif True:\n\n    (\n' + ('        "needle"\n' * 14) + '    )\n    msg = "' + words + ' 0"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "b.py").write_text('import os\nif True:\n\n    msg = "' + words + ' 1"\n', encoding="utf-8")
+    r1 = srv.tool_prism_skeleton({"paths": ["a.py", "b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": 64})
+    assert r1["ok"] is False and r1["min_budget_tokens"] > 64
+    mb1 = r1["min_budget_tokens"]
+    r1_ok = srv.tool_prism_skeleton({"paths": ["a.py", "b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb1})
+    assert r1_ok["ok"] is True and "= " in r1_ok["packet"] and estimate_tokens(r1_ok["packet"]) <= mb1
+    assert srv.tool_prism_skeleton({"paths": ["a.py", "b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb1 - 1})["ok"] is False
+
+    # M2: Unicode line-separator fragments on the same raw line accumulate instead of overwriting the brake
+    (tmp_path / "u_unclip.py").write_text('def foo():\n    assert False, "a\u2028b"\n', encoding="utf-8")
+    (tmp_path / "u_clip.py").write_text('def foo():\n    assert False, "a\u2028b"\n' + ("    pass\n" * 45), encoding="utf-8")
+    for fname, bud in (("u_unclip.py", 500), ("u_clip.py", 128), ("u_clip.py", 500)):
+        r2 = srv.tool_prism_packet({
+            "paths": [fname], "task": "audit", "blind": True,
+            "sidechain_key_ids": [f"{fname}::foo"], "passthrough_below_tokens": 0, "budget_tokens": bud,
+        })
+        assert r2["ok"] is True
+        g2 = r2["stop_brake_gate"]
+        assert g2["raw_brakes"] == 1 and g2["survived_brakes"] == 1 and g2["survival_pct"] == 100.0

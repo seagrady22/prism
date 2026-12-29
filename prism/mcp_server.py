@@ -1673,7 +1673,12 @@ def _surviving_events_from_tagged(
             surv_lines.setdefault(owner, []).append(txt)
         elif kind == "event_body":
             if orig_ln > 0:
-                surv_body.setdefault(owner, {})[orig_ln] = (txt, mid_clip)
+                owner_body = surv_body.setdefault(owner, {})
+                prev_entry = owner_body.get(orig_ln)
+                if prev_entry is None:
+                    owner_body[orig_ln] = (txt, mid_clip)
+                else:
+                    owner_body[orig_ln] = (f"{prev_entry[0]} {txt}", prev_entry[1] or mid_clip)
             if txt.strip():
                 surv_body_nonempty.add(owner)
             surv_lines.setdefault(owner, []).append(txt)
@@ -6725,7 +6730,10 @@ class PrismMCPServer:
                                     full_source=skel_sources.get(_ev.path),
                                     start_line=_ev.start_line,
                                 )
-                                _bl_by_ln = {oln: bln for bln, oln in zip(_bl_lns, _bl_map) if oln > 0}
+                                _bl_by_ln: dict[int, str] = {}
+                                for bln, oln in zip(_bl_lns, _bl_map):
+                                    if oln > 0:
+                                        _bl_by_ln[oln] = f"{_bl_by_ln[oln]} {bln}" if oln in _bl_by_ln else bln
                                 def _blind_brake_kept(raw_b: Mapping[str, Any], bln_s: str) -> bool:
                                     if not bln_s.strip():
                                         return False

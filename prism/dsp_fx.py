@@ -1263,10 +1263,9 @@ def _is_substantive_line(ln: str, *, blind: bool = False) -> bool:
 
 
 def _is_sub_diff_line(ln: str, *, blind: bool = False) -> bool:
-    if ln.startswith(("--- ", "+++ ", "@@ ")):
+    if ln.startswith(("--- ", "+++ ", "@@ ")) or ln[:1] not in ("-", "+", " "):
         return False
-    payload = ln[1:] if ln[:1] in ("-", "+", " ") else ln
-    return _is_substantive_line(payload, blind=blind)
+    return _is_substantive_line(ln[1:], blind=blind)
 
 
 def _exact_block_lines(text: str) -> list[str]:
