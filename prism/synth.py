@@ -248,38 +248,7 @@ def granular_cloud(
         header = f"# PRISM GRANULAR CLOUD (BLIND) | window=+/-{window}L | files_scanned={len(all_lines_by_path)} | blind=on\n"
     else:
         header = f"# PRISM GRANULAR CLOUD | query: {safe_query} | window=+/-{window}L | files_scanned={len(all_lines_by_path)}\n"
-    avail_budget = max(32, budget_tokens - estimate_tokens(header) - 52)
-    selected: list[dict[str, Any]] = []
-    used_tok = 0
-    omitted = 0
-    clipped_first = False
-    for g in unique_grains:
-        if len(selected) >= max_grains:
-            omitted += 1
-            continue
-        if used_tok + g["tokens"] > avail_budget:
-            if not selected:
-                # Strictly clip an oversized first grain to budget instead of blowing budget silently
-                max_chars = max(64, (avail_budget - 16) * 4)
-                if len(g["body"]) > max_chars:
-                    g = dict(g)
-                    g["body"] = g["body"][:max_chars].rstrip() + "\n... [clipped to budget]"
-                    g["tokens"] = estimate_tokens(g["body"]) + 12
-                    clipped_first = True
-                selected.append(g)
-                used_tok += g["tokens"]
-                continue
-            omitted += 1
-            continue
-        selected.append(g)
-        used_tok += g["tokens"]
-
-    # Pass 4: Phaser Causal Sort — group by file's peak score, then ascending line order inside each file
-    file_peak: dict[str, float] = {}
-    for g in selected:
-        if g["score"] > file_peak.get(g["path"], -1.0):
-            file_peak[g["path"]] = g["score"]
-    selected.sort(key=lambda g: (-file_peak[g["path"]], g["path"], g["start_line"]))
+    hdr_tok_gc = estimate_tokens(header)
 
     def _render_cloud(
         sel_grains: list[dict[str, Any]], omit_cnt: int
@@ -329,76 +298,112 @@ def granular_cloud(
             c_tok = counted
         return c_out, c_tok, f_hit, spans
 
-    cloud, cloud_tok, files_hit, grain_spans = _render_cloud(selected, omitted)
-    # Enforce hard final budget_tokens ceiling (drop lowest-scoring grains or trim final grain body)
-    while cloud_tok > budget_tokens and len(selected) > 1:
-        drop_idx = min(range(len(selected)), key=lambda idx: (selected[idx]["score"], -selected[idx]["tokens"]))
-        selected.pop(drop_idx)
-        omitted += 1
-        cloud, cloud_tok, files_hit, grain_spans = _render_cloud(selected, omitted)
-    if cloud_tok > budget_tokens and len(selected) == 1:
-        over_chars = max(32, (cloud_tok - budget_tokens + 16) * 4)
-        g0 = dict(selected[0])
-        if len(g0["body"]) > over_chars + 32:
-            g0["body"] = g0["body"][: len(g0["body"]) - over_chars].rstrip() + "\n... [clipped to budget]"
-            selected = [g0]
-            clipped_first = True
-            cloud, cloud_tok, files_hit, grain_spans = _render_cloud(selected, omitted)
+    def _pack_for_budget(
+        cand_b: int,
+    ) -> tuple[list[dict[str, Any]], int, bool, str, int, list[str], list[dict[str, Any]]]:
+        av_b = max(32, cand_b - hdr_tok_gc - 52)
+        sel_b: list[dict[str, Any]] = []
+        used_t = 0
+        omit_b = 0
+        clip_f = False
+        for g in unique_grains:
+            if len(sel_b) >= max_grains:
+                omit_b += 1
+                continue
+            if used_t + g["tokens"] > av_b:
+                if not sel_b:
+                    # Strictly clip an oversized first grain to budget instead of blowing budget silently
+                    mc_b = max(64, (av_b - 16) * 4)
+                    if len(g["body"]) > mc_b:
+                        g = dict(g)
+                        g["body"] = g["body"][:mc_b].rstrip() + "\n... [clipped to budget]"
+                        g["tokens"] = estimate_tokens(g["body"]) + 12
+                        clip_f = True
+                    sel_b.append(g)
+                    used_t += g["tokens"]
+                    continue
+                omit_b += 1
+                continue
+            sel_b.append(g)
+            used_t += g["tokens"]
+        # Pass 4: Phaser Causal Sort — group by file's peak score, then ascending line order inside each file
+        f_peak: dict[str, float] = {}
+        for g in sel_b:
+            if g["score"] > f_peak.get(g["path"], -1.0):
+                f_peak[g["path"]] = g["score"]
+        sel_b.sort(key=lambda g: (-f_peak[g["path"]], g["path"], g["start_line"]))
+        c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
+        # Enforce hard final budget_tokens ceiling (drop lowest-scoring grains or trim final grain body)
+        while c_tok > cand_b and len(sel_b) > 1:
+            drop_idx = min(range(len(sel_b)), key=lambda idx: (sel_b[idx]["score"], -sel_b[idx]["tokens"]))
+            sel_b.pop(drop_idx)
+            omit_b += 1
+            c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
+        if c_tok > cand_b and len(sel_b) == 1:
+            over_c = max(32, (c_tok - cand_b + 16) * 4)
+            g0 = dict(sel_b[0])
+            if len(g0["body"]) > over_c + 32:
+                g0["body"] = g0["body"][: len(g0["body"]) - over_c].rstrip() + "\n... [clipped to budget]"
+                sel_b = [g0]
+                clip_f = True
+                c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
+        return sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans
+
+    selected, omitted, clipped_first, cloud, cloud_tok, files_hit, grain_spans = _pack_for_budget(budget_tokens)
 
     min_req_gc = 0
     if _include_spans and (cloud_tok > budget_tokens or (selected and not any(sp["body_idxs"] for sp in grain_spans))):
-        if unique_grains:
-            g0_raw = unique_grains[0]
-            hdr_tok_gc = estimate_tokens(header)
-            omit_one = max(0, len(unique_grains) - 1)
-
-            def _first_grain_req(cand_b: int) -> int:
-                av_b = max(32, cand_b - hdr_tok_gc - 52)
-                g_sim = dict(g0_raw)
-                if g_sim["tokens"] > av_b:
-                    mc_b = max(64, (av_b - 16) * 4)
-                    if len(g_sim["body"]) > mc_b:
-                        g_sim["body"] = g_sim["body"][:mc_b].rstrip() + "\n... [clipped to budget]"
-                c_sim, c_tok_sim, _, sp_sim = _render_cloud([g_sim], omit_one)
-                if c_tok_sim > cand_b:
-                    over_c = max(32, (c_tok_sim - cand_b + 16) * 4)
-                    if len(g_sim["body"]) > over_c + 32:
-                        g_sim["body"] = g_sim["body"][: len(g_sim["body"]) - over_c].rstrip() + "\n... [clipped to budget]"
-                        c_sim, c_tok_sim, _, sp_sim = _render_cloud([g_sim], omit_one)
-                if not (sp_sim and sp_sim[0]["body_idxs"]):
-                    return max(cand_b + 1, c_tok_sim)
-                if c_tok_sim <= cand_b:
-                    return cand_b
-                sim_lns = split_source_lines(c_sim)
-                g_end = sp_sim[0]["body_idxs"][0] + 1
-                if g_end <= len(sim_lns):
-                    return min(c_tok_sim, estimate_tokens("\n".join(sim_lns[:g_end]) + "\n... [clipped to budget]\n"))
-                return c_tok_sim
-
-            req_b = max(budget_tokens + 1, _first_grain_req(budget_tokens))
-            converged = False
-            for _ in range(10):
-                nxt_b = _first_grain_req(req_b)
-                if nxt_b <= req_b:
-                    converged = True
-                    break
-                req_b = nxt_b
-            if not converged:
-                _, hi_tok, _, _ = _render_cloud([g0_raw], omit_one)
-                lo_b = req_b
-                hi_b = max(req_b, hi_tok)
-                for _ in range(14):
-                    if lo_b >= hi_b:
+        def _granular_budget_passes(cand_b: int) -> bool:
+            sel_c, _, _, c_out_c, c_tok_c, _, sp_c = _pack_for_budget(cand_b)
+            if not sel_c:
+                return c_tok_c <= cand_b
+            if not any(sp["body_idxs"] for sp in sp_c):
+                return False
+            if c_tok_c <= cand_b:
+                return True
+            # Mirror _enforce_packet_mode_budget's _clip_lines_to_token_budget survival check 1-to-1
+            c_lns = split_source_lines(c_out_c)
+            marker = "\n... [clipped to budget]\n"
+            max_tot_b = max(0, cand_b * 4 + (2 if (cand_b % 2 == 0) else 1))
+            m_b = len(marker.encode("utf-8"))
+            if max_tot_b <= m_b:
+                return False
+            body_cap = max_tot_b - m_b
+            while True:
+                kept_lns: list[str] = []
+                used_b = 0
+                for ln in c_lns:
+                    ln_b = len(ln.encode("utf-8"))
+                    sep_b = 1 if kept_lns else 0
+                    if used_b + sep_b + ln_b > body_cap:
                         break
-                    mid_b = (lo_b + hi_b) // 2
-                    if _first_grain_req(mid_b) <= mid_b:
-                        hi_b = mid_b
+                    kept_lns.append(ln)
+                    used_b += sep_b + ln_b
+                out_c = "\n".join(kept_lns) + marker
+                if estimate_tokens(out_c) <= cand_b or body_cap <= 0:
+                    kept_cnt = len(kept_lns)
+                    return any(
+                        sp["hdr_idx"] < kept_cnt and any(bi < kept_cnt for bi in sp["body_idxs"])
+                        for sp in sp_c
+                    )
+                body_cap = max(0, body_cap - 4)
+
+        if not _granular_budget_passes(budget_tokens):
+            lo_g = budget_tokens
+            hi_g = max(budget_tokens + 1, cloud_tok)
+            while hi_g < 128_000 and not _granular_budget_passes(hi_g):
+                lo_g = hi_g
+                hi_g = min(128_000, hi_g * 2)
+            if _granular_budget_passes(hi_g):
+                while lo_g + 1 < hi_g:
+                    mid_g = (lo_g + hi_g) // 2
+                    if _granular_budget_passes(mid_g):
+                        hi_g = mid_g
                     else:
-                        lo_b = mid_b + 1
-                req_b = hi_b
-            min_req_gc = req_b
-        else:
-            min_req_gc = cloud_tok
+                        lo_g = mid_g
+                min_req_gc = hi_g
+            else:
+                min_req_gc = max(budget_tokens + 1, hi_g)
 
     ratio = round(raw_total_tokens / max(1, cloud_tok), 2) if raw_total_tokens else 1.0
     saved = round(100.0 * (1.0 - cloud_tok / max(1, raw_total_tokens)), 1) if raw_total_tokens else 0.0
