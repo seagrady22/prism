@@ -1084,7 +1084,7 @@ def _py_blind_comment_doc_edits(src_text: str) -> list[tuple[int, int, str]] | N
         toks = list(tokenize.generate_tokens(io.StringIO(src_text).readline))
     except (tokenize.TokenError, IndentationError, SyntaxError):
         return None
-    lines_ke = src_text.splitlines(keepends=True)
+    lines_ke = io.StringIO(src_text).readlines()
     line_offs: list[int] = []
     acc = 0
     for ln_k in lines_ke:

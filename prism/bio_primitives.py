@@ -154,6 +154,37 @@ def _strip_python_line_comment(line: str) -> str:
     return s
 
 
+def _strip_python_comments_lines(raw_ev_lns: Sequence[str]) -> list[str]:
+    """Strip Python `# ...` comments across an entire event via `tokenize` (handles multiline strings & U+2028)."""
+    if not raw_ev_lns:
+        return []
+    joined = "\n".join(raw_ev_lns)
+    if "#" not in joined:
+        return list(raw_ev_lns)
+    import textwrap
+
+    def _tok_strip(src_s: str) -> list[str] | None:
+        try:
+            toks = list(tokenize.generate_tokens(io.StringIO(src_s).readline))
+        except (tokenize.TokenError, IndentationError, SyntaxError):
+            return None
+        lines = src_s.split("\n")
+        for tk in toks:
+            if tk.type == tokenize.COMMENT:
+                r = tk.start[0] - 1
+                if 0 <= r < len(lines):
+                    lines[r] = lines[r][: tk.start[1]].rstrip()
+        return lines
+
+    res = _tok_strip(joined)
+    if res is not None and len(res) == len(raw_ev_lns):
+        return res
+    res_d = _tok_strip(textwrap.dedent(joined))
+    if res_d is not None and len(res_d) == len(raw_ev_lns):
+        return res_d
+    return [_strip_python_line_comment(ln) for ln in raw_ev_lns]
+
+
 def _extract_code_triggers(text: str, *, allow_comment_lines: bool = False) -> list[str]:
     """Return ALL normalized `_CODE_BRAKE_RX` triggers across segments of `text` (not only first match)."""
     if not text:
@@ -168,7 +199,7 @@ def _extract_code_triggers(text: str, *, allow_comment_lines: bool = False) -> l
                 if not allow_comment_lines or not _PROSE_BRAKE_RX.search(st):
                     continue
             for m in _CODE_BRAKE_RX.finditer(st):
-                trigs.append(_norm_stub_brake_key(m.group(0).strip()[:40]))
+                trigs.append(_norm_stub_brake_key(m.group(0)))
     return trigs
 
 
@@ -194,25 +225,76 @@ def _match_stub_header_brakes(
         return [False] * len(brakes)
 
     raw_sig_clean = _clean_stub_signature(ev, ev.signature or "").strip()
+    is_py_ast_hdr = is_py_ast and raw_sig_clean.startswith(("def ", "async def ", "class ", "@"))
     eligible_lns: set[int] = set()
-    if is_py_ast and raw_sig_clean.startswith(("def ", "async def ", "class ", "@")):
+    if is_py_ast_hdr:
         eligible_lns = set(range(1, _stub_hdr_max_line(ev, raw_ev_lns) + 1))
     else:
-        sig_prefix = raw_sig_clean.rstrip(".").strip()
+        sig_prefix = raw_sig_clean[:-3] if raw_sig_clean.endswith("...") else raw_sig_clean
+        sig_prefix = sig_prefix.strip()
         for ln_i, raw_ln in enumerate(raw_ev_lns, start=1):
-            rst = raw_ln.strip()
-            if rst and (rst == raw_sig_clean or (sig_prefix and rst.startswith(sig_prefix))):
+            norm_rst = " ".join(raw_ln.split())
+            if norm_rst and (norm_rst == raw_sig_clean or (sig_prefix and norm_rst.startswith(sig_prefix))):
                 eligible_lns.add(ln_i)
                 break
         if not eligible_lns and not is_py_ast:
             eligible_lns = {1}
+
+    # For non-AST single-line stubs, map each Unicode line-separator segment to its span in
+    # `" ".join(raw_ln.split())` and intersect with the retained signature prefix length so omitted
+    # trailing segments can never steal triggers from earlier retained segments.
+    non_ast_seg_info: dict[int, tuple[str, list[tuple[int, int]], int]] = {}
+    if not is_py_ast_hdr:
+        for ln_i in eligible_lns:
+            if not (1 <= ln_i <= len(raw_ev_lns)):
+                continue
+            raw_ln = raw_ev_lns[ln_i - 1]
+            norm_segs = [" ".join(s.split()) for s in _UNICODE_LS_SPLIT_RX.split(raw_ln)]
+            seg_spans: list[tuple[int, int]] = []
+            pos = 0
+            for ns in norm_segs:
+                if not ns:
+                    seg_spans.append((pos, pos))
+                else:
+                    if pos > 0:
+                        pos += 1
+                    seg_spans.append((pos, pos + len(ns)))
+                    pos += len(ns)
+            norm_raw = " ".join(ns for ns in norm_segs if ns)
+            if not norm_raw:
+                continue
+            if raw_sig_clean == norm_raw:
+                sig_cap = len(norm_raw)
+            elif raw_sig_clean.endswith("...") and norm_raw.startswith(raw_sig_clean[:-3]):
+                sig_cap = len(raw_sig_clean) - 3
+            elif norm_raw.startswith(raw_sig_clean):
+                sig_cap = len(raw_sig_clean)
+            else:
+                lcp = 0
+                lim = min(len(norm_raw), len(raw_sig_clean))
+                while lcp < lim and norm_raw[lcp] == raw_sig_clean[lcp]:
+                    lcp += 1
+                sig_cap = lcp if lcp > 0 else len(norm_raw)
+            if not is_blind:
+                norm_sig = " ".join(sig_text.split())
+                if norm_sig == norm_raw:
+                    ret_len = len(norm_raw)
+                elif norm_sig.endswith("...") and norm_raw.startswith(norm_sig[:-3]):
+                    ret_len = len(norm_sig) - 3
+                elif norm_raw.startswith(norm_sig):
+                    ret_len = len(norm_sig)
+                else:
+                    ret_len = min(sig_cap, len(norm_sig))
+            else:
+                ret_len = sig_cap
+            non_ast_seg_info[ln_i] = (norm_raw, seg_spans, ret_len)
 
     stripped_lns: Sequence[str] | None = None
     if comment_free:
         if is_blind and strip_blind_fn is not None:
             stripped_lns = strip_blind_fn(raw_ev_lns, ev.path)
         elif is_py_ast:
-            stripped_lns = [_strip_python_line_comment(ln) for ln in raw_ev_lns]
+            stripped_lns = _strip_python_comments_lines(raw_ev_lns)
 
     out: list[bool] = []
     for b in brakes:
@@ -220,10 +302,23 @@ def _match_stub_header_brakes(
         if ln_no not in eligible_lns:
             out.append(False)
             continue
+        seg_i = int(b.get("seg", 0))
+        ret_slice: str | None = None
+        seg_info = non_ast_seg_info.get(ln_no)
+        if seg_info is not None:
+            norm_raw, seg_spans, ret_len = seg_info
+            if seg_i >= len(seg_spans):
+                out.append(False)
+                continue
+            s_start, s_end = seg_spans[seg_i]
+            if s_start >= ret_len:
+                out.append(False)
+                continue
+            if s_end > ret_len:
+                ret_slice = norm_raw[s_start:ret_len]
         if stripped_lns is not None and 1 <= ln_no <= len(stripped_lns):
             s_ln = stripped_lns[ln_no - 1]
             s_segs = _UNICODE_LS_SPLIT_RX.split(s_ln)
-            seg_i = int(b.get("seg", 0))
             if seg_i >= len(s_segs):
                 out.append(False)
                 continue
@@ -233,6 +328,9 @@ def _match_stub_header_brakes(
             raw_tk = _norm_stub_brake_key(str(b.get("trigger", "")))
             if raw_tk and raw_tk not in cand_trigs:
                 cand_trigs.insert(0, raw_tk)
+        if ret_slice is not None:
+            ret_allowed = set(_extract_code_triggers(ret_slice, allow_comment_lines=not comment_free))
+            cand_trigs = [t for t in cand_trigs if t in ret_allowed]
         if not cand_trigs:
             out.append(False)
             continue
@@ -332,7 +430,7 @@ def extract_stop_brakes(text: str, *, mode: str = "auto", dedup: bool = True) ->
                 {
                     "line": lineno,
                     "seg": seg_idx,
-                    "trigger": m.group(0).strip()[:40],
+                    "trigger": _STOP_NORM_WS_RX.sub(" ", m.group(0).strip())[:40],
                     "text": stripped[:160],
                     "norm": norm,
                 }
