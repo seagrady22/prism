@@ -102,6 +102,7 @@ def granular_cloud(
     max_grains: int = 48,
     blind: bool = False,
     _include_spans: bool = False,
+    _compute_min_req: bool = True,
 ) -> dict[str, Any]:
     """Granular Synthesis: slice multi-file corpora into Hanning-windowed micro-grains under budget."""
     exact_lits, stems = _extract_query_tokens(query)
@@ -298,6 +299,12 @@ def granular_cloud(
             c_tok = counted
         return c_out, c_tok, f_hit, spans
 
+    def _clip_utf8_b(text: str, max_b: int) -> str:
+        raw_b = text.encode("utf-8")
+        if len(raw_b) <= max_b:
+            return text
+        return raw_b[: max(0, max_b)].decode("utf-8", errors="ignore")
+
     def _pack_for_budget(
         cand_b: int,
     ) -> tuple[list[dict[str, Any]], int, bool, str, int, list[str], list[dict[str, Any]]]:
@@ -306,17 +313,18 @@ def granular_cloud(
         used_t = 0
         omit_b = 0
         clip_f = False
+        clip_sfx = "\n... [clipped to budget]"
         for g in unique_grains:
             if len(sel_b) >= max_grains:
                 omit_b += 1
                 continue
             if used_t + g["tokens"] > av_b:
                 if not sel_b:
-                    # Strictly clip an oversized first grain to budget instead of blowing budget silently
-                    mc_b = max(64, (av_b - 16) * 4)
-                    if len(g["body"]) > mc_b:
+                    # Strictly clip an oversized first grain by UTF-8 bytes so multi-byte lines never blow budget
+                    max_b = max(64, (av_b - 16) * 4)
+                    if len(g["body"].encode("utf-8")) > max_b:
                         g = dict(g)
-                        g["body"] = g["body"][:mc_b].rstrip() + "\n... [clipped to budget]"
+                        g["body"] = _clip_utf8_b(g["body"], max_b).rstrip() + clip_sfx
                         g["tokens"] = estimate_tokens(g["body"]) + 12
                         clip_f = True
                     sel_b.append(g)
@@ -333,17 +341,20 @@ def granular_cloud(
                 f_peak[g["path"]] = g["score"]
         sel_b.sort(key=lambda g: (-f_peak[g["path"]], g["path"], g["start_line"]))
         c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
-        # Enforce hard final budget_tokens ceiling (drop lowest-scoring grains or trim final grain body)
+        # Enforce hard final budget_tokens ceiling (drop lowest-scoring grains or trim final grain body by UTF-8 bytes)
         while c_tok > cand_b and len(sel_b) > 1:
             drop_idx = min(range(len(sel_b)), key=lambda idx: (sel_b[idx]["score"], -sel_b[idx]["tokens"]))
             sel_b.pop(drop_idx)
             omit_b += 1
             c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
         if c_tok > cand_b and len(sel_b) == 1:
-            over_c = max(32, (c_tok - cand_b + 16) * 4)
             g0 = dict(sel_b[0])
-            if len(g0["body"]) > over_c + 32:
-                g0["body"] = g0["body"][: len(g0["body"]) - over_c].rstrip() + "\n... [clipped to budget]"
+            has_sfx = g0["body"].endswith(clip_sfx)
+            base_b = g0["body"][: -len(clip_sfx)] if has_sfx else g0["body"]
+            cur_b = len(base_b.encode("utf-8"))
+            over_b = max(32, (c_tok - cand_b + 16) * 4 + (0 if has_sfx else len(clip_sfx)))
+            if cur_b > over_b + 32:
+                g0["body"] = _clip_utf8_b(base_b, cur_b - over_b).rstrip() + clip_sfx
                 sel_b = [g0]
                 clip_f = True
                 c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
@@ -352,7 +363,7 @@ def granular_cloud(
     selected, omitted, clipped_first, cloud, cloud_tok, files_hit, grain_spans = _pack_for_budget(budget_tokens)
 
     min_req_gc = 0
-    if _include_spans and (cloud_tok > budget_tokens or (selected and not any(sp["body_idxs"] for sp in grain_spans))):
+    if _include_spans and _compute_min_req and (cloud_tok > budget_tokens or (selected and not any(sp["body_idxs"] for sp in grain_spans))):
         def _granular_budget_passes(cand_b: int) -> bool:
             sel_c, _, _, c_out_c, c_tok_c, _, sp_c = _pack_for_budget(cand_b)
             if not sel_c:
@@ -390,7 +401,7 @@ def granular_cloud(
 
         if not _granular_budget_passes(budget_tokens):
             lo_g = budget_tokens
-            hi_g = max(budget_tokens + 1, cloud_tok)
+            hi_g = min(128_000, max(budget_tokens + 1, cloud_tok))
             while hi_g < 128_000 and not _granular_budget_passes(hi_g):
                 lo_g = hi_g
                 hi_g = min(128_000, hi_g * 2)

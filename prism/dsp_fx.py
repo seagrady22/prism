@@ -1666,12 +1666,13 @@ def mid_side_encode(
                 ms_cur += 1
             m_lns = split_source_lines(m_blk)
             c_idxs = [ms_cur + j for j in range(1, len(m_lns)) if m_lns[j].strip()]
+            is_hdr_only = len(m_lns) == 1 and m_lns[0].lstrip().startswith(("## ", "### "))
             ms_spans.append(
                 {
                     "channel": "mid",
                     "hdr_idx": ms_cur,
-                    "content_idxs": c_idxs if c_idxs else ([ms_cur] if len(m_lns) == 1 else []),
-                    "is_single_line": len(m_lns) == 1,
+                    "content_idxs": c_idxs if c_idxs else ([] if is_hdr_only else ([ms_cur] if len(m_lns) == 1 else [])),
+                    "is_single_line": len(m_lns) == 1 and not is_hdr_only,
                     "start_idx": ms_cur,
                     "end_idx": ms_cur + len(m_lns),
                 }
@@ -1798,14 +1799,21 @@ def mid_side_encode(
             pt_m = c_m
         return pkt_m, pt_m
 
-    ms_placeholder_only = False
+    has_substantive_ms_cands = bool(
+        (shared_imports and not blind)
+        or len(mid_blocks) > (1 if (shared_imports and blind) else 0)
+        or any(side_blocks_by_file.values())
+    )
+    ms_placeholder_only = bool(
+        has_substantive_ms_cands and not any(sp["is_single_line"] or sp["content_idxs"] for sp in ms_spans)
+    )
     orig_ms_truncated = truncated
     orig_ms_spans = list(ms_spans)
     orig_ms_body = body
     packet, pkt_tok = _settle_ms_packet(body, mid_tokens, side_tokens, stereo_width)
     unclipped_ms_tok = pkt_tok
     min_req_ms = 0
-    if _include_internal and pkt_tok > budget_tokens:
+    if _include_internal and (pkt_tok > budget_tokens or ms_placeholder_only):
         valid_ms_spans = [sp for sp in orig_ms_spans if sp["is_single_line"] or sp["content_idxs"]]
         if not valid_ms_spans:
             min_req_ms = unclipped_ms_tok
@@ -3277,12 +3285,13 @@ def ambisonic_bformat_encode(
                 amb_cur += sep_blanks
             b_lns = split_source_lines(blk_s)
             c_idxs = [amb_cur + j for j in range(1, len(b_lns)) if b_lns[j].strip()]
+            is_hdr_only = len(b_lns) == 1 and b_lns[0].lstrip().startswith(("## ", "### "))
             amb_spans.append(
                 {
                     "channel": ch,
                     "hdr_idx": amb_cur,
-                    "content_idxs": c_idxs if c_idxs else ([amb_cur] if len(b_lns) == 1 else []),
-                    "is_single_line": len(b_lns) == 1,
+                    "content_idxs": c_idxs if c_idxs else ([] if is_hdr_only else ([amb_cur] if len(b_lns) == 1 else [])),
+                    "is_single_line": len(b_lns) == 1 and not is_hdr_only,
                     "start_idx": amb_cur,
                     "end_idx": amb_cur + len(b_lns),
                 }
@@ -3296,9 +3305,17 @@ def ambisonic_bformat_encode(
 
     body_txt = "\n\n".join(sections) if sections else "(No Ambisonic B-format symbols extracted.)"
     has_eligible_amb = bool(
-        shared_imports or identical_hashes or div_formant_lines or x_cands or divergent_leaves or y_cands or z_cands
+        (shared_imports and not blind)
+        or identical_hashes
+        or div_formant_lines
+        or x_cands
+        or divergent_leaves
+        or y_cands
+        or z_cands
     )
-    amb_placeholder_only = bool(has_eligible_amb and not amb_spans)
+    amb_placeholder_only = bool(
+        has_eligible_amb and not any(sp["is_single_line"] or sp["content_idxs"] for sp in amb_spans)
+    )
 
     def _settle_amb_packet(b_txt: str, wu: int, xu: int, yu: int, zu: int) -> tuple[str, int]:
         pt_a = estimate_tokens(header + "\n" + b_txt) + 40

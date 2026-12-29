@@ -620,6 +620,8 @@ def _enforce_packet_mode_budget(
     budget_tokens: int,
     *,
     blind: bool = False,
+    retry_ok_fn: Callable[[int], bool] | None = None,
+    is_probe: bool = False,
 ) -> dict[str, Any]:
     """Enforce hard UTF-8 token ceiling ``estimate_tokens(out['packet']) <= budget_tokens`` on alternate modes."""
     grain_spans = out.pop("_grain_spans", None)
@@ -634,8 +636,45 @@ def _enforce_packet_mode_budget(
     safe_files = [f"@F{i}" for i in range(len(raw_files))] if blind else raw_files
 
     def _framing_err(min_needed: int) -> dict[str, Any]:
-        req_tok = max(budget_tokens + 1, min_req if min_req > 0 else min_needed)
-        infeasible = req_tok > MAX_BUDGET_TOKENS
+        if is_probe:
+            return {"ok": False}
+        raw_req = max(budget_tokens + 1, min_req if min_req > 0 else min_needed)
+        req_tok: int | None
+        if retry_ok_fn is not None:
+            req_tok = None
+            if budget_tokens < MAX_BUDGET_TOKENS:
+                hint = min(MAX_BUDGET_TOKENS, raw_req)
+                if retry_ok_fn(hint):
+                    if hint == budget_tokens + 1 or not retry_ok_fn(hint - 1):
+                        req_tok = hint
+                    else:
+                        lo_f, hi_f = budget_tokens, hint - 1
+                        while lo_f + 1 < hi_f:
+                            mid_f = (lo_f + hi_f) // 2
+                            if retry_ok_fn(mid_f):
+                                hi_f = mid_f
+                            else:
+                                lo_f = mid_f
+                        req_tok = hi_f
+                elif hint < MAX_BUDGET_TOKENS:
+                    lo_f = hint
+                    hi_f = min(MAX_BUDGET_TOKENS, hint * 2)
+                    hi_ok = retry_ok_fn(hi_f)
+                    while not hi_ok and hi_f < MAX_BUDGET_TOKENS:
+                        lo_f = hi_f
+                        hi_f = min(MAX_BUDGET_TOKENS, hi_f * 2)
+                        hi_ok = retry_ok_fn(hi_f)
+                    if hi_ok:
+                        while lo_f + 1 < hi_f:
+                            mid_f = (lo_f + hi_f) // 2
+                            if retry_ok_fn(mid_f):
+                                hi_f = mid_f
+                            else:
+                                lo_f = mid_f
+                        req_tok = hi_f
+        else:
+            req_tok = None if raw_req > MAX_BUDGET_TOKENS else raw_req
+        infeasible = req_tok is None
         err_m: dict[str, Any] = {
             "ok": False,
             "error": (
@@ -649,7 +688,7 @@ def _enforce_packet_mode_budget(
             "files": safe_files,
             "budget_tokens": budget_tokens,
         }
-        if not infeasible:
+        if req_tok is not None:
             err_m["min_budget_tokens"] = req_tok
         return err_m
 
@@ -3712,6 +3751,15 @@ class PrismMCPServer:
 
     @_says_what_it_left_out
     def tool_prism_skeleton(self, arguments: dict[str, Any], left_out: _LeftOut) -> dict[str, Any]:
+        return self._tool_prism_skeleton_impl(arguments, left_out, _allow_min_search=True)
+
+    def _tool_prism_skeleton_impl(
+        self,
+        arguments: dict[str, Any],
+        left_out: _LeftOut,
+        *,
+        _allow_min_search: bool = True,
+    ) -> dict[str, Any]:
         arguments = _strip_none_args(arguments)
         raw_paths = _coerce_paths_arg(arguments)
         task = arguments.get("task", "")
@@ -3808,10 +3856,28 @@ class PrismMCPServer:
                 **({"fallback_files": fallbacks} if packing == "lossless" else {}),
             }
 
+        _skel_retry_ok = (
+            (
+                lambda cb: bool(
+                    self._tool_prism_skeleton_impl(
+                        {**arguments, "max_tokens": cb}, _LeftOut(), _allow_min_search=False
+                    ).get("ok")
+                )
+            )
+            if _allow_min_search
+            else None
+        )
+
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under max_tokens
         if packet_mode == "granular":
             gc = granular_cloud(
-                sources_by_ev, task, window=window, budget_tokens=max_tokens, blind=blind_mode, _include_spans=True
+                sources_by_ev,
+                task,
+                window=window,
+                budget_tokens=max_tokens,
+                blind=blind_mode,
+                _include_spans=True,
+                _compute_min_req=_allow_min_search,
             )
             out_sgc: dict[str, Any] = {
                 "ok": True,
@@ -3836,7 +3902,9 @@ class PrismMCPServer:
             if blind_mode:
                 out_sgc["blind"] = True
                 out_sgc["blind_file_map"] = gc.get("blind_file_map", {})
-            res_sgc = _enforce_packet_mode_budget(out_sgc, max_tokens, blind=blind_mode)
+            res_sgc = _enforce_packet_mode_budget(
+                out_sgc, max_tokens, blind=blind_mode, retry_ok_fn=_skel_retry_ok, is_probe=not _allow_min_search
+            )
             return _scrub_blind_payload(res_sgc, files=files, event_labels=event_labels, all_events=all_events) if blind_mode else res_sgc
 
         # Ch. 9 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
@@ -3857,6 +3925,8 @@ class PrismMCPServer:
                 },
                 max_tokens,
                 blind=blind_mode,
+                retry_ok_fn=_skel_retry_ok,
+                is_probe=not _allow_min_search,
             )
             return _scrub_blind_payload(res_sms, files=files, event_labels=event_labels, all_events=all_events) if blind_mode else res_sms
 
@@ -3878,6 +3948,8 @@ class PrismMCPServer:
                 },
                 max_tokens,
                 blind=blind_mode,
+                retry_ok_fn=_skel_retry_ok,
+                is_probe=not _allow_min_search,
             )
             return _scrub_blind_payload(res_samb, files=files, event_labels=event_labels, all_events=all_events) if blind_mode else res_samb
 
@@ -3919,6 +3991,8 @@ class PrismMCPServer:
                 },
                 max_tokens,
                 blind=blind_mode,
+                retry_ok_fn=_skel_retry_ok,
+                is_probe=not _allow_min_search,
             )
             return _scrub_blind_payload(res_svoc, files=files, event_labels=event_labels, all_events=all_events) if blind_mode else res_svoc
 
@@ -4175,86 +4249,21 @@ class PrismMCPServer:
                 rendered = _clip_text_to_token_budget(rendered, max_tokens)
                 skel_tokens = estimate_tokens(rendered)
         if skel_events and not comp.events and not pt_has_surviving_body:
-            pt_nonempty_src = any(sources_by_canonical[lbl].strip() for lbl in passthrough_files)
-
-            def _skel_budget_passes(cand_max: int) -> bool:
-                c_bud = max(MIN_MAX_TOKENS, cand_max - pt_tokens)
-                c_d, _, c_trunc = _demote_compressed_to_budget(
-                    comp_before_demote,
-                    skel_sources,
-                    c_bud,
-                    task=task,
-                    blind=blind_mode,
-                    blind_path_order=blind_order_skel,
-                    call_edges=skel_directed_edges,
-                    all_events_by_path=ev_by_skel_lbl_s,
-                    position_independent=position_independent,
-                    amortize_paths=not blind_mode,
-                )
-                use_vb = (
-                    (not blind_mode)
-                    and (not raw_keys)
-                    and (not task.strip())
-                    and (not c_d.sidechain_active)
-                    and (band_gains is None)
-                    and (not c_trunc)
-                    and (not position_independent)
-                )
-                r_sk = render_skeleton(
-                    c_d,
-                    skel_sources,
-                    all_events_by_path=ev_by_skel_lbl_s,
-                    position_independent=position_independent,
-                    blind=blind_mode,
-                    blind_path_order=blind_order_skel,
-                    call_edges=skel_directed_edges,
-                    verbatim_on_bloat=use_vb,
-                )
-                if pt_text:
-                    is_vb_c = use_vb and not r_sk.startswith("# PRISM SKELETON: ")
-                    if is_vb_c:
-                        sep_c = "\n" if r_sk.endswith(("\n", "\r")) else "\n\n"
-                        r_all = f"{r_sk}{sep_c}{pt_text}\n"
-                    else:
-                        r_all = f"{r_sk.rstrip()}\n\n{pt_text}\n"
-                else:
-                    r_all = r_sk
-                if estimate_tokens(r_all) <= cand_max:
-                    return bool(c_d.events) or pt_nonempty_src
-                is_vb_clip = use_vb and not r_sk.startswith("# PRISM SKELETON")
-                if c_d.events and not is_vb_clip:
-                    tg_c = _build_tagged_skeleton_lines(
-                        c_d,
-                        skel_sources,
-                        r_sk,
-                        collapse_gaps=False,
-                        all_events_by_path=ev_by_skel_lbl_s,
-                        position_independent=position_independent,
-                        blind=blind_mode,
-                        blind_path_order=blind_order_skel,
-                        call_edges=skel_directed_edges,
-                    )
-                    if pt_text:
-                        tg_c.append(("", "sep", "", 0, False))
-                        tg_c.extend(_build_tagged_passthrough_lines(passthrough_files, passthrough_blocks, event_labels))
-                    _, kept_c = _clip_tagged_to_token_budget(tg_c, cand_max)
-                    if any(t[1] == "passthrough_body" and t[0].strip() for t in kept_c):
-                        return True
-                    surv_c, _, _, _ = _surviving_events_from_tagged(c_d.events, kept_c)
-                    return bool(surv_c)
-                return False
-
+            if not _allow_min_search:
+                return {"ok": False}
             lo_s = max_tokens
-            hi_s = min(MAX_BUDGET_TOKENS, max(max_tokens + 1, skel_tokens if skel_tokens > max_tokens else max_tokens * 2))
+            hi_s = min(MAX_BUDGET_TOKENS, max(max_tokens + 1, max_tokens * 2))
             min_s_need: int | None = None
-            if max_tokens < MAX_BUDGET_TOKENS:
-                while hi_s < MAX_BUDGET_TOKENS and not _skel_budget_passes(hi_s):
+            if max_tokens < MAX_BUDGET_TOKENS and _skel_retry_ok is not None:
+                hi_ok = _skel_retry_ok(hi_s)
+                while not hi_ok and hi_s < MAX_BUDGET_TOKENS:
                     lo_s = hi_s
                     hi_s = min(MAX_BUDGET_TOKENS, hi_s * 2)
-                if _skel_budget_passes(hi_s):
+                    hi_ok = _skel_retry_ok(hi_s)
+                if hi_ok:
                     while lo_s + 1 < hi_s:
                         mid_s = (lo_s + hi_s) // 2
-                        if _skel_budget_passes(mid_s):
+                        if _skel_retry_ok(mid_s):
                             hi_s = mid_s
                         else:
                             lo_s = mid_s
@@ -5217,10 +5226,28 @@ class PrismMCPServer:
 
         resolved_meta_pkt = {} if blind_mode else _resolved_path_fields(fingerprints, self.allowed_roots)
 
+        _pkt_retry_ok = (
+            (
+                lambda cb: bool(
+                    self._tool_prism_packet_impl(
+                        {**arguments, "budget_tokens": cb}, _LeftOut(), _allow_min_search=False
+                    ).get("ok")
+                )
+            )
+            if _allow_min_search
+            else None
+        )
+
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under budget_tokens
         if packet_mode == "granular":
             gc = granular_cloud(
-                sources_by_ev, task, window=window, budget_tokens=budget_tokens, blind=blind_mode, _include_spans=True
+                sources_by_ev,
+                task,
+                window=window,
+                budget_tokens=budget_tokens,
+                blind=blind_mode,
+                _include_spans=True,
+                _compute_min_req=_allow_min_search,
             )
             out_gc: dict[str, Any] = {
                 "ok": True,
@@ -5247,7 +5274,11 @@ class PrismMCPServer:
                 out_gc["blind_file_map"] = gc.get("blind_file_map", {})
             if lambdaphone_meta is not None:
                 out_gc["lambdaphone"] = lambdaphone_meta
-            return _scrub_early_blind(_enforce_packet_mode_budget(out_gc, budget_tokens, blind=blind_mode))
+            return _scrub_early_blind(
+                _enforce_packet_mode_budget(
+                    out_gc, budget_tokens, blind=blind_mode, retry_ok_fn=_pkt_retry_ok, is_probe=not _allow_min_search
+                )
+            )
 
         # Ch. 9 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
         if packet_mode == "mid_side":
@@ -5266,7 +5297,11 @@ class PrismMCPServer:
             }
             if lambdaphone_meta is not None:
                 out_ms["lambdaphone"] = lambdaphone_meta
-            return _scrub_early_blind(_enforce_packet_mode_budget(out_ms, budget_tokens, blind=blind_mode))
+            return _scrub_early_blind(
+                _enforce_packet_mode_budget(
+                    out_ms, budget_tokens, blind=blind_mode, retry_ok_fn=_pkt_retry_ok, is_probe=not _allow_min_search
+                )
+            )
 
         # Ch. 9 First-Order 3D Ambisonics B-Format (W, X, Y, Z) mode: N-file rotatable sound field
         if packet_mode == "ambisonic":
@@ -5285,7 +5320,11 @@ class PrismMCPServer:
             }
             if lambdaphone_meta is not None:
                 out_amb["lambdaphone"] = lambdaphone_meta
-            return _scrub_early_blind(_enforce_packet_mode_budget(out_amb, budget_tokens, blind=blind_mode))
+            return _scrub_early_blind(
+                _enforce_packet_mode_budget(
+                    out_amb, budget_tokens, blind=blind_mode, retry_ok_fn=_pkt_retry_ok, is_probe=not _allow_min_search
+                )
+            )
 
         # Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
         if packet_mode == "vocoder":
@@ -5324,7 +5363,11 @@ class PrismMCPServer:
             }
             if lambdaphone_meta is not None:
                 out_voc["lambdaphone"] = lambdaphone_meta
-            return _scrub_early_blind(_enforce_packet_mode_budget(out_voc, budget_tokens, blind=blind_mode))
+            return _scrub_early_blind(
+                _enforce_packet_mode_budget(
+                    out_voc, budget_tokens, blind=blind_mode, retry_ok_fn=_pkt_retry_ok, is_probe=not _allow_min_search
+                )
+            )
 
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
         raw_total = sum(per_file_raw_tok.values())
@@ -5390,27 +5433,30 @@ class PrismMCPServer:
 
         def _search_min_pkt_budget(floor_b: int, hi_hint: int) -> int | None:
             """Find minimum passing budget in ``[floor_b, MAX_BUDGET_TOKENS]`` against the real pipeline, or ``None``."""
-            if not _allow_min_search or floor_b > MAX_BUDGET_TOKENS:
+            if not _allow_min_search or _pkt_retry_ok is None or floor_b > MAX_BUDGET_TOKENS:
                 return None
-
-            def _pass(cb: int) -> bool:
-                return bool(
-                    self._tool_prism_packet_impl(
-                        {**arguments, "budget_tokens": cb}, _LeftOut(), _allow_min_search=False
-                    ).get("ok")
-                )
-
             lo_b = max(budget_tokens, floor_b - 1)
             hi_b = min(MAX_BUDGET_TOKENS, max(floor_b, hi_hint))
-            if _pass(floor_b):
-                return floor_b
-            while hi_b < MAX_BUDGET_TOKENS and not _pass(hi_b):
+            if _pkt_retry_ok(floor_b):
+                if floor_b <= budget_tokens + 1 or not _pkt_retry_ok(floor_b - 1):
+                    return floor_b
+                lo_d, hi_d = budget_tokens, floor_b - 1
+                while lo_d + 1 < hi_d:
+                    mid_d = (lo_d + hi_d) // 2
+                    if _pkt_retry_ok(mid_d):
+                        hi_d = mid_d
+                    else:
+                        lo_d = mid_d
+                return hi_d
+            hi_ok = _pkt_retry_ok(hi_b) if hi_b > floor_b else False
+            while not hi_ok and hi_b < MAX_BUDGET_TOKENS:
                 lo_b = hi_b
                 hi_b = min(MAX_BUDGET_TOKENS, hi_b * 2)
-            if _pass(hi_b):
+                hi_ok = _pkt_retry_ok(hi_b)
+            if hi_ok:
                 while lo_b + 1 < hi_b:
                     mid_b = (lo_b + hi_b) // 2
-                    if _pass(mid_b):
+                    if _pkt_retry_ok(mid_b):
                         hi_b = mid_b
                     else:
                         lo_b = mid_b
@@ -5525,6 +5571,7 @@ class PrismMCPServer:
         demand_info: dict[str, Any] | None = None
         gut_info: dict[str, Any] | None = None
         node_delta_info: dict[str, Any] | None = None
+        pending_node_ids: tuple[dict[str, Any], tuple[str, ...]] | None = None
         frame_stats: dict[str, Any] | None = None
         token_ledger: dict[str, Any] | None = None
         cost_passthrough_info: dict[str, Any] | None = None
@@ -6266,7 +6313,7 @@ class PrismMCPServer:
                 active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
                 imd_info = measure_imd_crosstalk(active_evs, skel_sources)
 
-            # Tracktion `nodeID` delta against previous packet reads in this server (file-scoped so removals appear!)
+            # Tracktion `nodeID` delta against previous packet reads in this server (commit only once ok=True!)
             curr_nids, _ = compute_node_ids(skel_events, skel_sources)
             skel_path_prefixes = tuple(f"{p}::" for p in skel_sources)
             if _allow_min_search:
@@ -6277,10 +6324,7 @@ class PrismMCPServer:
                         if k.startswith(skel_path_prefixes) or k in curr_nids
                     }
                     node_delta_info = diff_node_states(prev_sub, curr_nids).to_dict() if prev_sub else None
-                    for k in list(prev_sub):
-                        if k not in curr_nids:
-                            self._last_node_ids.pop(k, None)
-                    self._last_node_ids.update(curr_nids)
+                pending_node_ids = (curr_nids, skel_path_prefixes)
 
             # Render with libembroidery / Audacity `-N` jump-run gap collapse when truncated or M/L corpus
             # AND at least 1 stub/full event survives (never collapse an entire packet into gap markers).
@@ -6299,6 +6343,23 @@ class PrismMCPServer:
                 branch_guards=pkt_branch_guards,
             ).rstrip("\n")
             # Graceful post-reverb/post-phaser budget fit so call_edges/halo never trigger tail-chopping an entire file!
+            if estimate_tokens(skel_body) > skel_body_budget and use_gap_collapse and arguments.get("collapse_gaps") is None:
+                # Implicit gap markers can exceed a tight budget and cause demotion to spiral to 0 events
+                # (dropping an entry adds another gap marker); drop implicit gap markers first when cheaper.
+                skel_no_gap = render_skeleton(
+                    comp,
+                    skel_sources,
+                    collapse_gaps=False,
+                    all_events_by_path=ev_by_skel_lbl,
+                    position_independent=position_independent,
+                    blind=blind_mode,
+                    blind_path_order=display_files if blind_mode else None,
+                    call_edges=pkt_call_edges,
+                    branch_guards=pkt_branch_guards,
+                ).rstrip("\n")
+                if estimate_tokens(skel_no_gap) < estimate_tokens(skel_body):
+                    use_gap_collapse = False
+                    skel_body = skel_no_gap
             if estimate_tokens(skel_body) > skel_body_budget:
                 comp, post_omitted, post_trunc = _demote_compressed_to_budget(
                     comp,
@@ -6319,7 +6380,11 @@ class PrismMCPServer:
                     omitted_ids = [*omitted_ids, *post_omitted]
                 truncated = truncated or post_trunc
                 has_visible_sig = any(ce.mode in ("full", "stub") for ce in comp.events)
-                use_gap_collapse = bool(arguments.get("collapse_gaps", (truncated or preset_name in ("M", "L")) and has_visible_sig))
+                use_gap_collapse = (
+                    bool(arguments["collapse_gaps"])
+                    if "collapse_gaps" in arguments
+                    else (use_gap_collapse and (truncated or preset_name in ("M", "L")) and has_visible_sig)
+                )
                 skel_body = render_skeleton(
                     comp,
                     skel_sources,
@@ -6495,12 +6560,6 @@ class PrismMCPServer:
                         "packet header and footer", min_av_need, "Increase budget_tokens or shorten task/paths."
                     )
                 avail_bytes = max(0, avail_bytes - 4)
-            # Refuse clipped skeleton if clipping dropped every event and left zero non-whitespace source lines
-            if skel_events and not comp.events and not any(t[1] == "passthrough_body" and t[0].strip() for t in kept_tagged_final):
-                min_skel_need = _post_clip_min_budget(budget_tokens + 1)
-                return _pkt_budget_refusal(
-                    "any skeleton event", min_skel_need, "Increase budget_tokens or shorten task/paths."
-                )
             # Refuse pure raw passthrough if clipping left zero non-whitespace source lines (only framing/blank lines)
             if not skel_events and pt_text:
                 kept_pt_body = [t for t in kept_tagged_final if t[1] == "passthrough_body"]
@@ -6528,6 +6587,22 @@ class PrismMCPServer:
                     "erasure_ratio": round(max(0.0, min(1.0, 1.0 - adj_ret / 100.0)), 4),
                     "mean_entropy_bits": thermo_meta["mean_entropy_bits"],
                 }
+
+        # Refuse skeleton packet if demotion or clipping dropped every event and left zero non-whitespace source lines
+        if skel_events and not comp.events:
+            pt_has_surviving_body = (
+                any(t[1] == "passthrough_body" and t[0].strip() for t in kept_tagged_final)
+                if was_hard_clipped
+                else any(sources_by_canonical[lbl].strip() for lbl in passthrough_files)
+            )
+            if not pt_has_surviving_body:
+                min_skel_need = _search_min_pkt_budget(
+                    budget_tokens + 1,
+                    min(MAX_BUDGET_TOKENS, max(budget_tokens + 1, budget_tokens * 2)),
+                )
+                return _pkt_budget_refusal(
+                    "any skeleton event", min_skel_need, "Increase budget_tokens or shorten task/paths."
+                )
 
         if skel_events:
             # Exact header & gap token accounting from structured provenance (zero text re-parsing!)
@@ -6790,6 +6865,12 @@ class PrismMCPServer:
             "omitted_event_ids": omitted_ids[:50],
             "packet": packet,
         }
+        if _allow_min_search and pending_node_ids is not None:
+            p_nids, p_prefixes = pending_node_ids
+            with self._lock:
+                for k in [k for k in self._last_node_ids if k.startswith(p_prefixes) and k not in p_nids]:
+                    self._last_node_ids.pop(k, None)
+                self._last_node_ids.update(p_nids)
         if compact_response:
             out_cmp: dict[str, Any] = {
                 "ok": True,

@@ -2011,3 +2011,90 @@ def test_r14_m1_to_m4_auto_fm_cjk_512k_granular_cap_and_if_boundary(tmp_path: Pa
             "budget_tokens": b, "passthrough_below_tokens": 0, "blind": True,
         })
         assert r4["ok"] is True and r4["stop_brake_gate"]["raw_brakes"] == 1 and r4["stop_brake_gate"]["survived_brakes"] == 1
+
+
+def test_r15_m1_to_m6_alt_retry_zero_demotion_utf8_granular_skel_pt_blind_hdr_and_node_delta(tmp_path: Path):
+    from prism.mcp_server import MAX_BUDGET_TOKENS
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: ambisonic channel-eligibility jump recommends exact verified retry #1 budget (packet + skeleton)
+    imp = "import " + "a" * 1200 + "\n"
+    (tmp_path / "m1_a.py").write_text(imp + "def needle(x='" + ("界" * 130) + "'):\n    return x\n", encoding="utf-8")
+    (tmp_path / "m1_b.py").write_text(imp, encoding="utf-8")
+    for fn, bk in ((srv.tool_prism_packet, "budget_tokens"), (srv.tool_prism_skeleton, "max_tokens")):
+        r1 = fn({"paths": ["m1_a.py", "m1_b.py"], "mode": "ambisonic", "task": "needle", bk: 128})
+        assert r1["ok"] is False and 128 < r1["min_budget_tokens"] <= MAX_BUDGET_TOKENS
+        mb1 = r1["min_budget_tokens"]
+        r1_ok = fn({"paths": ["m1_a.py", "m1_b.py"], "mode": "ambisonic", "task": "needle", bk: mb1})
+        assert r1_ok["ok"] is True and r1_ok["packet_tokens"] <= mb1 and estimate_tokens(r1_ok["packet"]) <= mb1
+        assert fn({"paths": ["m1_a.py", "m1_b.py"], "mode": "ambisonic", "task": "needle", bk: mb1 - 1})["ok"] is False
+
+    # M2: ordinary demotion leaving 0 skeleton events is refused (not ok=True with included_events=0)
+    dp2 = ("deep/" * 30) + "a.py"
+    (tmp_path / dp2).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / dp2).write_text("def z(): pass\n#" + ("x" * 19) + "\ndef y(): pass\n", encoding="utf-8")
+    for pt_fl in (400, 0):
+        s2 = PrismMCPServer(allowed_roots=[str(tmp_path)])
+        args2 = {"paths": [dp2], "task": "needle", "budget_tokens": 128, "passthrough_below_tokens": pt_fl}
+        r2 = s2.tool_prism_packet(args2)
+        assert r2["ok"] is False and r2["min_budget_tokens"] > 128
+        mb2 = r2["min_budget_tokens"]
+        r2_ok = PrismMCPServer(allowed_roots=[str(tmp_path)]).tool_prism_packet({**args2, "budget_tokens": mb2})
+        assert r2_ok["ok"] is True and r2_ok["included_events"] >= 1 and estimate_tokens(r2_ok["packet"]) <= mb2
+        assert PrismMCPServer(allowed_roots=[str(tmp_path)]).tool_prism_packet({**args2, "budget_tokens": mb2 - 1})["ok"] is False
+
+    # M3: granular UTF-8 byte clipping handles oversized multi-byte grain cleanly at both 128 and 128,000
+    (tmp_path / "m3_cjk.py").write_text("needle=1 #" + ("界" * 150) + ("x" * 150) + ("界" * 260000) + "\n", encoding="utf-8")
+    r3_hi = srv.tool_prism_packet({"paths": ["m3_cjk.py"], "mode": "granular", "task": "needle", "budget_tokens": MAX_BUDGET_TOKENS})
+    assert r3_hi["ok"] is True and r3_hi["grains_included"] >= 1 and estimate_tokens(r3_hi["packet"]) <= MAX_BUDGET_TOKENS
+    r3_lo = srv.tool_prism_packet({"paths": ["m3_cjk.py"], "mode": "granular", "task": "needle", "budget_tokens": 128})
+    if r3_lo["ok"]:
+        assert r3_lo["grains_included"] >= 1 and estimate_tokens(r3_lo["packet"]) <= 128
+    else:
+        mb3 = r3_lo["min_budget_tokens"]
+        assert 128 < mb3 <= MAX_BUDGET_TOKENS
+        r3_ok = srv.tool_prism_packet({"paths": ["m3_cjk.py"], "mode": "granular", "task": "needle", "budget_tokens": mb3})
+        assert r3_ok["ok"] is True and r3_ok["grains_included"] >= 1 and estimate_tokens(r3_ok["packet"]) <= mb3
+
+    # M4: prism_skeleton mixed-passthrough eligibility jump recommends exact passing max_tokens
+    dp4 = ("deep/" * 100) + "a.py"
+    (tmp_path / dp4).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / dp4).write_text("def alpha():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "e.py").write_text("", encoding="utf-8")
+    r4 = srv.tool_prism_skeleton({"paths": [dp4, "e.py"], "passthrough_below_tokens": 2, "max_tokens": 64})
+    assert r4["ok"] is False and r4["min_budget_tokens"] > 64
+    mb4 = r4["min_budget_tokens"]
+    r4_ok = srv.tool_prism_skeleton({"paths": [dp4, "e.py"], "passthrough_below_tokens": 2, "max_tokens": mb4})
+    assert r4_ok["ok"] is True and r4_ok["events_summary"]["total"] >= 1 and estimate_tokens(r4_ok["skeleton"]) <= mb4
+    assert srv.tool_prism_skeleton({"paths": [dp4, "e.py"], "passthrough_below_tokens": 2, "max_tokens": mb4 - 1})["ok"] is False
+
+    # M5: blind 1-line Shared Imports headings never count as substantive content in mid_side or ambisonic
+    (tmp_path / "m5_a.py").write_text("import os\ndef f():\n    return '" + ("z" * 400) + "'\n", encoding="utf-8")
+    (tmp_path / "m5_b.py").write_text("import os\ndef g():\n    return '" + ("w" * 400) + "'\n", encoding="utf-8")
+    (tmp_path / "m5_sa.py").write_text("import os\ndef same_big(a, b):\n    return '" + ("q" * 900) + "'\n", encoding="utf-8")
+    (tmp_path / "m5_sb.py").write_text("import os\ndef same_big(a, b):\n    return '" + ("q" * 900) + "'\n", encoding="utf-8")
+    for pair in (["m5_a.py", "m5_b.py"], ["m5_sa.py", "m5_sb.py"]):
+        for md in ("mid_side", "ambisonic"):
+            r5 = srv.tool_prism_skeleton({"paths": pair, "mode": md, "blind": True, "task": "audit", "max_tokens": 64})
+            assert r5["ok"] is False and r5["min_budget_tokens"] > 64
+            mb5 = r5["min_budget_tokens"]
+            r5_ok = srv.tool_prism_skeleton({"paths": pair, "mode": md, "blind": True, "task": "audit", "max_tokens": mb5})
+            assert r5_ok["ok"] is True and "def " in r5_ok["packet"] and estimate_tokens(r5_ok["packet"]) <= mb5
+            assert srv.tool_prism_skeleton({"paths": pair, "mode": md, "blind": True, "task": "audit", "max_tokens": mb5 - 1})["ok"] is False
+    # Truly imports-only blind files still succeed when unclipped
+    (tmp_path / "imp_only_a.py").write_text("import os\n", encoding="utf-8")
+    (tmp_path / "imp_only_b.py").write_text("import os\n", encoding="utf-8")
+    for md in ("mid_side", "ambisonic"):
+        assert srv.tool_prism_packet({"paths": ["imp_only_a.py", "imp_only_b.py"], "mode": md, "blind": True, "task": "audit", "budget_tokens": 4000})["ok"] is True
+
+    # M6: refused prism_packet (even post-node_id demotion refusal) never mutates _last_node_ids before retry
+    srv6 = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    assert srv6.tool_prism_packet({"paths": [dp2], "task": "needle", "passthrough_below_tokens": 0, "budget_tokens": 4000})["ok"] is True
+    (tmp_path / dp2).write_text("def z(): pass\n#" + ("x" * 19) + "\ndef y(): return 42\n", encoding="utf-8")
+    r6_ref = srv6.tool_prism_packet({"paths": [dp2], "task": "needle", "passthrough_below_tokens": 0, "budget_tokens": 160})
+    assert r6_ref["ok"] is False and "any skeleton event" in r6_ref["error"]
+    r6_ok = srv6.tool_prism_packet({"paths": [dp2], "task": "needle", "passthrough_below_tokens": 0, "budget_tokens": r6_ref["min_budget_tokens"]})
+    assert r6_ok["ok"] is True
+    nd6 = r6_ok.get("node_delta")
+    assert nd6 is not None and nd6["changed_count"] == 1 and nd6["warm_hit_ratio"] < 1.0
