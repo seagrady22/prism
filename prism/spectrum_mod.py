@@ -1,6 +1,7 @@
-"""O(1) Zero-LLM Passive Spectral Stamper & Single-Band -> Full-Spectrum Modulator.
+"""O(1) Lost-Wax Reasoning (LWR): Zero-LLM Passive Spectral Stamper & Single-Band -> Full-Spectrum Modulator.
 
-Collapses multi-agent epistemic calibration and full-spectrum synthesis to O(1):
+Let the data center inflate once, catch it locally in `<1 ms`, freeze the AC / Valence-0 inverse mold,
+and pour strictly into the missing complementary pathways (`prism reason` / `prism lwr`):
   1. **Passive O(1) Stamp (`stamp_text`, `<1 ms`, 0 LLM calls):**
      Scores any single response text directly via Prism's 12-pole spectroscopy (`prism.bands`)
      + epistemic posture cues into the 4 coarse Perspective Colors:
@@ -1019,12 +1020,14 @@ def _json_safe_result(res: Mapping[str, Any]) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None, *, default_subcmd: str | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in ("reason", "lwr"):
+        raw[0] = "modulate"
     if default_subcmd and (not raw or raw[0] not in ("stamp", "modulate", "-h", "--help")):
         raw = [default_subcmd, *raw]
 
     parser = argparse.ArgumentParser(
-        prog="prism modulate",
-        description="O(1) Zero-LLM Spectral Stamper & Single-Band -> Full-Spectrum Modulator",
+        prog="prism reason",
+        description="O(1) Lost-Wax Reasoning (prism reason / prism lwr): Zero-LLM Stamper & Inverse-Mold Modulator",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 

@@ -231,9 +231,9 @@ Every hypothesis below sits on one recurring axis:
 
 ---
 
-### H-19 — Inverse Mold Casting, Private Source-History Tree Climbing & Toggleable Independence Controls
+### H-19 — Lost-Wax Reasoning (`prism reason` / `prism lwr`), Private Tree Climbing & Toggleable Independence Controls
 
-**Sean's framing (2026-12-28).** Do not compete with data centers at inflating conceptual trees — frontier models are commoditized, always-incomplete inflation engines. Let the data center inflate once, catch that expansion locally in `<1 ms` CPU (zero external deps), take the **Inverse Mold** (`Space \ Filled`: missing colors, untouched `.ac` cells, missing `5W1H` axes, unhydrated spans), and cast straight into the negative pathways (`prism stamp` + `prism modulate` + Reverse-Prism `hydrate_spans`).
+**Sean's framing (2026-12-28).** Do not compete with data centers at inflating conceptual trees — frontier models are commoditized, always-incomplete inflation engines. Let the data center inflate the wax once, catch that expansion locally in `<1 ms` CPU (zero external deps, zero C++ `cast` namespace collision), freeze the **Inverse Mold** (`Space \ Filled`: missing colors, untouched `.ac` cells, missing `5W1H` axes, unhydrated spans), burn out silent assumptions, and pour straight into the negative pathways (`prism stamp` + `prism reason` / `prism lwr` + Reverse-Prism `hydrate_spans`).
 
 **Private OSS Zero-Debugging Tree Climber ([`lab/tree_climb.py`](../lab/tree_climb.py)) & Empirical Results (2026-12-28):**
 - **Default mode (executable Test-AC + Reverse-Prism `hydrate_spans` + $O(1)$ Modulation, `0` debug retries) on `seagrady22/parsedatetime` (`52eb845a4^1` → `3a3905c`, random seed `20261228`):**

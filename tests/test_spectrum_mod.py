@@ -107,6 +107,14 @@ def test_prism_cli_stamp_json_smoke(capsys) -> None:
     assert out["dominant_lens"] == "law"
     assert out["color"] == "Violet"
 
+    for alias in ("reason", "lwr"):
+        try:
+            prism_cli.main([alias, "--help"])
+        except SystemExit as exc:
+            assert exc.code == 0
+        help_out = capsys.readouterr().out
+        assert "Lost-Wax Reasoning" in help_out or "--ac" in help_out
+
 
 def test_materialize_git_snapshot_scoped_paths_and_injection_guard(tmp_path: Path) -> None:
     import pytest

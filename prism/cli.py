@@ -1924,7 +1924,7 @@ def _print_help() -> None:
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism jury <cmd>         Prism Voir Dire behavioral micro-probes & orthogonal jury selection\n"
         "  prism stamp <text|path>  O(1) zero-LLM passive 4-color spectral stamp on any response\n"
-        "  prism modulate <q>       O(1) Single-Band -> Full-Spectrum modulator (with --ac OR zero-.ac Valence-0 lift)\n"
+        "  prism reason <q>         O(1) Lost-Wax Reasoning (alias: lwr, modulate): inflate once, invert mold, cast missing bands\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
         "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server (--audit-log PATH)\n"
         "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / VS Code / Antigravity\n"
@@ -2016,7 +2016,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if cmd == "stamp":
         from prism.spectrum_mod import main as spec_mod_main
         return spec_mod_main(rest, default_subcmd="stamp")
-    if cmd == "modulate":
+    if cmd in ("reason", "lwr", "modulate"):
         from prism.spectrum_mod import main as spec_mod_main
         return spec_mod_main(rest, default_subcmd="modulate")
     if cmd == "mcp-config":
