@@ -25,8 +25,9 @@ flowchart LR
 ```
 
 - **Received an earlier open-source PR from our retired program?** Start with [**Past Open Source Contributions & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) — records the retired external-submission program, 10-second local scanner reproduction, and Crystal Center + Hydrated Peripherals design.
+- **Want the latest releases (`v0.22.0–v0.25.0`: C++20/WASM native wheels, 5-wave agent ergonomics, `# guards: L...`, Prism Voir Dire)?** Read [**Prism 0.25.0 Release Notes**](release-0.25.0.md) (and [`0.24.0`](release-0.24.0.md), [`0.23.0`](release-0.23.0.md), [`0.22.0`](release-0.22.0.md)).
+- **Want the unified `v0.25.0` architecture, math & empirical paper?** Read the [**Prism Technical Whitepaper (`v0.25.0`)**](WHITEPAPER.md) and [**Claims, Challenges & Refutations Ledger**](CLAIMS_AND_CHALLENGES.md).
 - **Want to verify behavior with exact-rational acceptance criteria (`.ac`)?** Read the [**Acceptance Criteria Guide**](acceptance-criteria.md) and [**Prism 0.21.0 Release Notes**](release-0.21.0.md).
-- **Want the unified `v0.17.0` architecture, math & empirical paper?** Read the [**Prism Technical Whitepaper**](WHITEPAPER.md).
 - **Want the 5-minute intuition first?** Start with [**How Prism Works**](how-prism-works.md), then scan the [**Glossary**](glossary.md).
 - **Want to run Prism on your repo right now?** Go straight to [**Running & Working With Prism**](running-and-working-with-prism.md).
 - **Connecting Claude Code, Antigravity, local brokers, or MCP?** Read [**Architecture Between Agents and MCP**](agents-and-mcp-architecture.md).
@@ -44,6 +45,12 @@ flowchart LR
 |---|---|---|
 | [**Past Open Source Contributions & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) | Historical record of the retired external OSS submission program, 10-second local scanner guide, and the Crystal Center + Hydrated Peripherals architecture. | OSS maintainers & newcomers |
 | [**Acceptance Criteria Guide (`.ac`)**](acceptance-criteria.md) | Exact-rational `.ac` language, `verified` vs. `predicted` vs. `unknown` evidence reporting, two-source reversed-reading walkthrough, and release-matrix checks. | Engineers & auditors |
+| [**Prism 0.25.0 Release Notes**](release-0.25.0.md) | AST `# guards: L...` fallback digest (`5.8×` internal `cli.py` accuracy jump), **Prism Voir Dire** (`prism/jury.py`, high-effort 4-family with-the-grain spin `21/21 = 100%` / `0.933` F1 + honest falsifications), canonical `measure_model_shot_angle`, and Tier B PyPI wheels. | Everyone |
+| [**Prism 0.24.0 Release Notes**](release-0.24.0.md) | Cross-file `file::sym@Lstart` AST call edges (`100.0%` core 13-sym accuracy), `prism_hydrate` `expand_symbol=True` + `resolved_path` echo (`27/27` Claude anchors), and SPL proxy/verdict security hardening. | Everyone |
+| [**Prism 0.23.0 Release Notes**](release-0.23.0.md) | Zero-swallow `[MODEL:addr]` packets, AST-scoped call edges, guess-proof `<1k`-tok MCP coercion + `line_numbers=True`, native `agy` Helix & fingerprint telemetry (Waves 1–3). | Everyone |
+| [**Prism 0.22.0 Release Notes**](release-0.22.0.md) | Libc-only C++20 native engine + 0-import standalone `.wasm` (`4.98×–11.09×` speedup), 100% pure-Python fallback parity (`PRISM_DISABLE_NATIVE=1`), and Tier B prebuilt PyPI wheels (`dependencies = []`). | Everyone |
+| [**Technical Whitepaper (`v0.25.0`)**](WHITEPAPER.md) | Unified 6-pillar architecture (`v0.1.0`–`v0.25.0`): 12-band EQ, Tier-C spectroscopy & Periodic Primes, `.ac`/Glue/SPL Helix, libc-only C++20/WASM engine, 5-wave multi-model empirical lift, Prism Voir Dire with-the-grain juries, and honest falsifications. | Everyone / Researchers |
+| [**Claims, Challenges & Refutations Ledger**](CLAIMS_AND_CHALLENGES.md) | Tier A / B / C core-vs-experimental boundary, verified claims register (`CLM-01`–`CLM-11`), open gaps, and honest falsification log (`CHG-01`–`CHG-11`) with reproducers. | Skeptics, auditors & contributors |
 | [**Prism 0.21.0 Release Notes**](release-0.21.0.md) | Unified stable `0.21.0` summary: `.ac` evidence hardening & multi-domain parsing, 6-language codegen, capped Height-2 [Glue](glue.md) (`step`, `traps`, `probe_boundaries`, `scaffold`, plus `21b`–`21j` planners), 17 advisory Python AST boundary checks, and cross-platform Linux & Windows qualification. | Everyone |
 | [**Prism 0.21.0b11 · 21z2**](release-0.21.0b11.md) | Multi-domain `.ac` parsing (`parse_domains`), single-call `memory()`, adversarial `probe_boundaries()`, and AC → guard/`pytest`/`RED_CALL_ADMIN` `scaffold()`. | Everyone |
 | [**Prism 0.21.0b10 · 21z**](release-0.21.0b10.md) | Capped Height-2 [Glue](glue.md) envelope (`step`), Assumption Ledger, and AC Trap Registry (`traps`). | Everyone |
@@ -56,7 +63,6 @@ flowchart LR
 | [**Prism 0.21.0b3 · 21d**](release-0.21.0b3.md) | [Glue](glue.md) measures memory requirements and routes questions to peer agents. | Everyone |
 | [**Prism 0.21.0b2 · 21c**](release-0.21.0b2.md) | [Glue](glue.md) checks whether item counts hide a difference between outcomes. | Everyone |
 | [**Prism 0.21.0b1**](release-0.21.0b1.md) | [Glue](glue.md) plans questions and measurements for competing acceptance criteria. | Everyone |
-| [**Technical Whitepaper (`v0.17.0`)**](WHITEPAPER.md) | Unified architecture, exact mathematical foundations (`v0.1.0`–`v0.17.0`), Density-Paged Suspect Primes & IUPAC Periodic Atomic Table compression (`prism/primes.py`), Crystal Core refactor, cross-family skeptic verification, and reproducible benchmarks. | Everyone / Researchers |
 | [**How Prism Works**](how-prism-works.md) | Visual, plain-English walkthrough of Token Skeletons, 12-Band Multiband Compression, Sidechain Ducking, Frozen KV Prefixes, and signal-processing intuition. | Everyone |
 | [**Running & Working With Prism**](running-and-working-with-prism.md) | Complete operator runbook: install, `python3 -m prism` CLI, `FrozenPrefixSession` Python API, `prism.hub` Control Deck, `lab.knobs` leaderboards, `lab.fluid`, `lab.cpp_study`, and troubleshooting. | Operators & developers |
 | [**Architecture Between Agents & MCP**](agents-and-mcp-architecture.md) | Core vs. Lab split, Blue-Team hardened local HTTP broker (`prism.hub`), `/prism` skill & adapters, cross-family swarm + `libticket` DAGs, and the **Planned** stdlib `prism-mcp` slim-profile & lazy-proxy architecture (`LEARN-03`, `LEARN-12`, `PRISM-003`). | Agent & tool integrators |
@@ -75,10 +81,13 @@ flowchart LR
 
 ---
 
-## Shipped (`v0.21.0`) vs. Planned Roadmap (At a Glance)
+## Shipped (`v0.25.0`) vs. Planned Roadmap (At a Glance)
 
 | Capability | Status | Exact Module / Ticket |
 |---|---|---|
+| AST `# guards: L...` fallback digest, canonical order-invariant `measure_model_shot_angle`, and **Prism Voir Dire** (`prism jury`: behavioral probes, `ENT`-free 11-pole orthogonal selection, with-the-grain spin seat matching — experimental) | **Shipped (`v0.25.0`)** | [`prism/skeleton.py`](../prism/skeleton.py), [`prism/jury.py`](../prism/jury.py), [`prism/helix.py`](../prism/helix.py), [`docs/release-0.25.0.md`](release-0.25.0.md) |
+| Cross-file `file::sym@Lstart` AST call edges, `prism_hydrate` `expand_symbol=True` + `line_numbers=True` + `resolved_path` echo, zero-swallow packets, and SPL proxy/verdict security hardening | **Shipped (`v0.23.0–v0.24.0`)** | [`prism/mcp_server.py`](../prism/mcp_server.py), [`prism/spl_agent.py`](../prism/spl_agent.py), [`prism/helix_spl.py`](../prism/helix_spl.py), [`docs/release-0.24.0.md`](release-0.24.0.md) |
+| Libc-only C++20 native engine + 0-import standalone `.wasm` (`4.98×–11.09×` speedup), 100% pure-Python stdlib fallback (`PRISM_DISABLE_NATIVE=1`), and Tier B PyPI wheels (`dependencies = []`) | **Shipped (`v0.22.0`)** | [`native/`](../native/), [`prism/_native_loader.py`](../prism/_native_loader.py), [`docs/release-0.22.0.md`](release-0.22.0.md), [`docs/cpp-and-benchmarks.md`](cpp-and-benchmarks.md) |
 | Exact-rational `.ac` evidence, multi-domain parsing (`parse_domains`), 6-language codegen (`prism ac codegen`), capped Height-2 Glue planner (`step`, `traps`, `probe_boundaries`, `scaffold`, `21b`–`21j`), and 17 advisory Python AST boundary checks | **Shipped (`v0.21.0`)** | [`prism/ac/`](../prism/ac/), [`prism/glue/`](../prism/glue/), [`prism/defects.py`](../prism/defects.py), [`docs/release-0.21.0.md`](release-0.21.0.md) |
 | Density-Paged Suspect Prime Engine & IUPAC Periodic Atomic Table compression (`P = (D << 8) \| L`, `D=0` = 54 primes `H..Xe`, unlabeled composite formulas, scale-jumping condense/fission, Baillie-PSW & Brent-Pollard rho) | **Shipped (`v0.17.0`)** | [`prism/primes.py`](../prism/primes.py), [`docs/WHITEPAPER.md`](WHITEPAPER.md) |
 | Acoustic-Focused Thermodynamic Contention Furnace (`prism furnace`: 8-opcode VM, Gor'kov focusing, Bjorklund `CLASH`, Wien radiation, Feynman–Smoluchowski ratchet, Pfann zone refine, Gibbs quench) | **Shipped (`v0.16.0`)** | [`prism/furnace.py`](../prism/furnace.py) |

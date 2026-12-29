@@ -10,25 +10,24 @@
 
 **Give your coding agent the whole repo without paying for the whole repo.**
 
+[![PyPI](https://img.shields.io/pypi/v/prism-tokens.svg)](https://pypi.org/project/prism-tokens/)
 [![Website](https://img.shields.io/badge/Website-prismhz.dev-00E5FF.svg)](https://prismhz.dev)
-[![Whitepaper](https://img.shields.io/badge/Whitepaper-v0.17.0-0969da.svg)](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md)
+[![Whitepaper](https://img.shields.io/badge/Whitepaper-v0.25.0-0969da.svg)](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/seagrady22/prism/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://github.com/seagrady22/prism/blob/main/pyproject.toml)
-[![Zero Core Deps](https://img.shields.io/badge/Core-Pure%20Python%20Stdlib-2ea44f.svg)](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py)
+[![Zero Core Deps](https://img.shields.io/badge/Core-Pure%20Python%20Stdlib%20%2B%20Optional%20C%2B%2B20-2ea44f.svg)](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py)
 [![MCP Schema](https://img.shields.io/badge/MCP%20Tools-7%20Tools%20%3C1k%20Tokens-6f42c1.svg)](https://github.com/seagrady22/prism/blob/main/prism/mcp_server.py)
 [![SPL Execution](https://img.shields.io/badge/Companion-SPL%20Dual--Kernel%20Sandbox-orange.svg)](https://github.com/seagrady22/prism/blob/main/docs/SPL_INTEGRATION.md)
 [![ORCID](https://img.shields.io/badge/ORCID-0009--0002--3117--3978-A6CE39.svg)](https://orcid.org/0009-0002-3117-3978)
 
-Prism gives your agent 4-8x smaller code maps with 100% byte-exact source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs. It runs locally on CPU, with no dependencies and no LLM calls. Every change is tested on Linux and Windows.
+Prism gives your agent 4-8x smaller code maps with 100% exact source hydration on demand (`prism_hydrate` preserves CRLF bytes verbatim; `hydrate_spans` returns exact LF-normalized line spans). The map leaves out function bodies — while preserving cross-file `file::sym@Lstart` call edges and `# guards: L...` early-return/fallback digests — and the agent fetches exact lines only when needed. It runs locally on CPU with **zero runtime dependencies** (`dependencies = []`), prebuilt libc-only **C++20 native wheels** on macOS ARM64 & Linux `manylinux_2_28` (`4.98×–11.09×` faster, plus a 0-import standalone `.wasm`), and a **100% pure-Python stdlib fallback** (`PRISM_DISABLE_NATIVE=1`). Every change is tested on Linux, macOS ARM64, and Windows across Python 3.10–3.15.
 
 ```bash
-uvx --from git+https://github.com/seagrady22/prism prism xray .     # try it without installing
-pip install git+https://github.com/seagrady22/prism                 # or install it
+pip install prism-tokens                         # PyPI release (prebuilt native wheels + stdlib fallback)
+uvx --from prism-tokens prism xray .             # try it without installing
 ```
 
-These lines install the newest version from GitHub and need Git. Without Git: `pip install https://github.com/seagrady22/prism/archive/main.zip`. On Windows, write `py -m pip` if `pip` is not found.
-
-To update, close your editor and run the `pip` line with `--force-reinstall`. Without it, pip keeps the copy you have while the version number is the same.
+On Windows, write `py -m pip` if `pip` is not found (Windows installs the pure-Python `py3-none-any` wheel cleanly). To install unreleased commits directly from GitHub: `pip install git+https://github.com/seagrady22/prism` (or `--force-reinstall` when refreshing an identical dev version).
 
 Real output on [`allenai/dolma`](https://github.com/allenai/dolma) (commit `669f534`, trimmed):
 
@@ -52,9 +51,9 @@ Expect seconds on CPU, depending on repo size: 5.6 s here (Apple M1 Max, default
 
 ```bash
 # Claude Code
-claude mcp add prism -- uvx --from git+https://github.com/seagrady22/prism prism-mcp --root "$(pwd)"
+claude mcp add prism -- uvx --from prism-tokens prism-mcp --root "$(pwd)"
 # Codex
-codex mcp add prism -- uvx --from git+https://github.com/seagrady22/prism prism-mcp --root "$(pwd)"
+codex mcp add prism -- uvx --from prism-tokens prism-mcp --root "$(pwd)"
 # Cursor: prints JSON for .cursor/mcp.json
 prism mcp-config --client cursor --root .
 # VS Code with Copilot: prints JSON for .mcp.json
@@ -82,7 +81,15 @@ prism mcp-config --client codex --root ./app --root ./library --root "./test fix
 | Turn 2: map + 5 functions hydrated (+4,057) | 107,607 | 16,966 | 84.2% (6.34x) |
 | **Both turns, total input** | **215,214** | **29,875** | **86.1% (7.20x)** |
 
-Tokens are estimated as characters / 4, and prompt-cache discounts are excluded. [Reproduce it](#python-api-and-benchmark). Savings shrink as the agent hydrates more, and small files gain little. Results also vary by language: in our [21-repo audit](https://github.com/seagrady22/prism/blob/main/docs/LLM_TRIAD_AUDIT.md), Python averaged 2.28x and C 8.23x. These figures measure tokens, not agent success rate.
+Tokens are estimated as characters / 4, and prompt-cache discounts are excluded. [Reproduce it](#python-api-and-benchmark). Savings shrink as the agent hydrates more, and small files gain little. Results also vary by language: in our [21-repo audit](https://github.com/seagrady22/prism/blob/main/docs/LLM_TRIAD_AUDIT.md), Python averaged 2.28x and C 8.23x.
+
+**Beyond token counts — measured live multi-model accuracy & recall (`v0.23.0–v0.25.0`):**
+
+| Live Multi-Model Experiment | Baseline / Prior Wave | Prism `v0.25.0` | Honest Scope & Notes |
+|---|---|---|---|
+| **5-Wave Packet Accuracy** (4 frontier models: Claude Sonnet 5.5, Gemini Neon, Helium, Carbon) | `42.3%` core 13-sym accuracy (Wave 1); raw Claude crashed `0/3` (`989k–1.37M` cache) | **`100.0%` (`31/31`)** core 13-sym, **`98.6%` (`69/70`)** expanded 39-sym; Claude `19.7s` (`-76%` wall, `-92%` cache) | Zero-swallow `[MODEL:addr]` + AST `file::sym@Lstart` + `expand_symbol=True` ([0.23](https://github.com/seagrady22/prism/blob/main/docs/release-0.23.0.md)–[0.24](https://github.com/seagrady22/prism/blob/main/docs/release-0.24.0.md)). |
+| **AST `# guards: L...` Fallback Digest** (Wave 5, 3 models on `cli.py`) | `10.3%` (`3/29`) internal line accuracy | **`59.4%` (`19/32`, `5.8×`)**; **`97.0%` (`32/33`, `0.03L` err)** on guard-anchored lines | Helium hit `7/7 (0.00L)` (`9/10` excitement); Claude `-21.1%` input / `-59.5%` cache ([0.25.0](https://github.com/seagrady22/prism/blob/main/docs/release-0.25.0.md)). |
+| **Prism Voir Dire With-the-Grain Spin** (57 live runs, unseen 3-file corpus, 21 verified defects) | `17/21` (`81.0%`, `0.810` F1) for `4× claude-sonnet-5-5-high + Spin`; `11/21` (`52.4%`) unforced | **`21/21` (`100.0%`, `0.933` F1, `0.473` Jaccard)** for 4-family high-effort with-the-grain spin | **Experimental (`N=1` corpus).** Dropping forced spin was **falsified**; see [`CLAIMS_AND_CHALLENGES.md`](https://github.com/seagrady22/prism/blob/main/docs/CLAIMS_AND_CHALLENGES.md) & [`WHITEPAPER.md`](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md). |
 
 ---
 
@@ -103,6 +110,7 @@ Tokens are estimated as characters / 4, and prompt-cache discounts are excluded.
 | `prism glue memory experiment.json` | Find out if a decision needs memory. [Glue guide](https://github.com/seagrady22/prism/blob/main/docs/glue.md) also shows how to consult peer agents. |
 | `prism glue refine experiment.json` | Find an example where equal item counts hide different outcomes, then ask which measurement fits. [Glue guide](https://github.com/seagrady22/prism/blob/main/docs/glue.md) |
 | `prism glue witness 1` | Find a shortest example that separates two interpretations of duration. [Glue guide](https://github.com/seagrady22/prism/blob/main/docs/glue.md) also plans questions for finite policy tables. |
+| `prism jury {probe,select,persistence}` | **Prism Voir Dire (`v0.25.0`, experimental):** behavioral micro-probes, `ENT`-free 11-pole spectral agent fingerprints, competence/effort-gated `max det(G_S)` orthogonal jury selection, with-the-grain spin seat matching, and Monte Carlo permutation persistence tests. See [0.25.0 release notes](https://github.com/seagrady22/prism/blob/main/docs/release-0.25.0.md). |
 | `prism ac audit <file.ac>` | Exact-rational symbolic discovery (`v0.21.0`): compiles 9 symbolic engines, proves 6 minimal-basis conservation classes, probes empty space (`prism ac run --explain` / `--verified-only`), diffs releases (`prism ac diff`), and synthesizes 6-language modules (`prism ac codegen`). See [0.21.0 release notes](https://github.com/seagrady22/prism/blob/main/docs/release-0.21.0.md). |
 | `prism double-helix recurse .` | Self-healing & retrograde 4-agent `90°`-offset Double Helix + SPL with `.git`-free `t-1` causal cones and `.ac` conservation Lyapunov barriers. |
 | `prism snapshot . --out ../checks` | Generates [contract unit tests and metest goals](https://github.com/seagrady22/prism/blob/main/docs/release-snapshots.md) from Python source. |
@@ -130,9 +138,9 @@ All 7 tool schemas fit under 1,000 tokens, and [CI](https://github.com/seagrady2
 | MCP tool | What it gives your agent |
 |---|---|
 | `prism_skeleton` | Address-tagged code map (supports `blind=True` address-only mode); files of 400 tokens or fewer pass through unchanged |
-| `prism_hydrate` | Exact source lines by `event_ids`, line ranges (`["10-45"]`), or constants |
+| `prism_hydrate` | Exact source lines by `event_ids`, line ranges (`["10-45"]`), or constants; supports `line_numbers=True`, `expand_symbol=True`, mid-symbol warnings, and `resolved_path` echo |
 | `prism_session` | Byte-frozen prompt prefix, with hydrated spans appended at the tail |
-| `prism_packet` | Budget-capped task packet (5 modes + `blind=True`) that protects call-graph neighbors |
+| `prism_packet` | Budget-capped task packet (5 modes + `blind=True`) with AST cross-file `file::sym@Lstart` edges and `# guards: L...` early-return/fallback digests |
 | `prism_spectrum` | Token and risk profile, plus `audit="xray"`, `audit="llm"`, and `audit="phase_delta"` scanners |
 | `prism_log` | Shorter `pytest`, compiler, `git diff`, and bash logs that keep the errors |
 | `prism_binary` | Inspection of `.wasm`, `.dylib`, `.so`, and `.o` files |
@@ -171,7 +179,7 @@ Cursor, VS Code with Copilot, Antigravity, Windsurf, and Claude Desktop use this
   "mcpServers": {
     "prism": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/seagrady22/prism", "prism-mcp", "--root", "/path/to/your/repo"]
+      "args": ["--from", "prism-tokens", "prism-mcp", "--root", "/path/to/your/repo"]
     }
   }
 }
@@ -292,9 +300,10 @@ Older whole-repo and cache-cost measurements are in [Why C++ & Benchmarks](https
 
 | Directory | Runtime Dependencies | What Lives Here |
 |---|---|---|
-| [`prism/`](https://github.com/seagrady22/prism/blob/main/prism/) | **None (Python 3.10+ stdlib only)** | Crystallized **Crystal Center + Hydrated Peripherals** production core (`v0.17.0`, `0` import cycles): 6-file spine (`skeleton.py`, `skeleton_types.py`, `bands.py`, `_numeric.py`, `_safe_io.py`, `_lang_common.py`), modular analyzers (`defects.py` + `_defects_*`, `tag_team.py` + `_tag_team_*`, `mcp_server.py`, `security_gate.py`, `cli.py`, `hub.py`, `prompt_lint.py`, `watchdog.py`, `replay.py`, `timelapse.py`, `llm_anatomy.py`, `log_filter.py`, `binary_xray.py`, `blind_prime.py`), 12 scientific lenses (`primes.py`, `furnace.py`, `fluor.py`, `resonance.py`, `psycho.py`, `stoich.py`, `kinetics.py`, `isomers.py`, `thermo.py`, `harmonics.py`, `func_chem.py`, `radiation.py`, `platonic_hz.py`, `eidophone.py`, `lambdaphone.py`, `dsp_fx.py`), and lazy O(1) polyglot peripherals (`lang_builtin.py`, `lang_registry.py`, `skeleton.pyi`, `lang_tier*.py`). Enforced by [`tests/test_zero_deps.py`](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py). |
+| [`prism/`](https://github.com/seagrady22/prism/blob/main/prism/) | **None (Python 3.10+ stdlib only)** | Crystallized **Crystal Center + Hydrated Peripherals** production core (`v0.25.0`, `363` `.py` files = `119` core/ac/glue/jury/lens + `244` lazy `lang_tier*`, `0` import cycles): 6-file spine (`skeleton.py`, `skeleton_types.py`, `bands.py`, `_numeric.py`, `_safe_io.py`, `_lang_common.py`), native loader (`_native_loader.py` with `PRISM_DISABLE_NATIVE=1` fallback), verified Tier-A analyzers (`defects.py` + `_defects_*`, `mcp_server.py`, `security_gate.py`, `cli.py`, `hub.py`, `prompt_lint.py`, `watchdog.py`, `replay.py`, `helix.py`, `helix_spl.py`, `spl_agent.py`, `tag_team.py` + `_tag_team_*`, `fingerprints.py`, `ac/`, `log_filter.py`, `binary_xray.py`, `blind_prime.py`), experimental suites (`jury.py`, `glue/`, plus 12 Tier-C physics/chemistry/signal lenses), and lazy O(1) polyglot peripherals (`lang_builtin.py`, `lang_registry.py`, `skeleton.pyi`, `lang_tier*.py`). Enforced by [`tests/test_zero_deps.py`](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py). |
+| [`native/`](https://github.com/seagrady22/prism/blob/main/native/) | **Optional libc-only C++20 / `.wasm`** | Single-source libc-only C++20 engine (`-fno-exceptions -fno-rtti -ffp-contract=off`, `4.98×–11.09×` speedup, `0` parity diffs vs. pure Python): Python 3.10–3.15 AST lexer/parser, single-pass defect/scar scanners, Python & polyglot skeletonizers, graph import scanners, Tarjan SCC, Householder+QL `eigh`, plus `1.43 MiB` 0-import standalone `.wasm`. Shipped prebuilt in Tier B PyPI wheels (`macosx_11_0_arm64`, `manylinux_2_28_{x86_64,aarch64}`). |
 | [`scripts/`](https://github.com/seagrady22/prism/blob/main/scripts/) | Optional (`pypdf` for PDF ingest) | Open-access corpus crawlers & reproducible benchmark runners (`llm_corpus_ingest.py`, `run_llm_anatomy_audit.py`, `oss_corpus_crawler.py`). |
-| [`docs/`](https://github.com/seagrady22/prism/blob/main/docs/) | — | [**Past Open Source Contributions & Crystal Architecture (`OSS_CONTRIBUTION_WORKFLOW.md`)**](https://github.com/seagrady22/prism/blob/main/docs/OSS_CONTRIBUTION_WORKFLOW.md) · [**Technical Whitepaper (`WHITEPAPER.md`)**](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md) · [**Full Docs Hub (`docs/README.md`)**](https://github.com/seagrady22/prism/blob/main/docs/README.md): [**SPL Dual-Kernel Integration (`SPL_INTEGRATION.md`)**](https://github.com/seagrady22/prism/blob/main/docs/SPL_INTEGRATION.md), [Operator Runbook](https://github.com/seagrady22/prism/blob/main/docs/running-and-working-with-prism.md), [Math & Binning](https://github.com/seagrady22/prism/blob/main/docs/binning-and-mathematics.md), [Why C++ & Benchmarks](https://github.com/seagrady22/prism/blob/main/docs/cpp-and-benchmarks.md), [Hypotheses Ledger (`H-01`..`H-15`)](https://github.com/seagrady22/prism/blob/main/docs/hypotheses-ledger.md), [`DEFENSIVE_PRIMITIVES.md`](https://github.com/seagrady22/prism/blob/main/docs/DEFENSIVE_PRIMITIVES.md), [`LLM_TRIAD_AUDIT.md`](https://github.com/seagrady22/prism/blob/main/docs/LLM_TRIAD_AUDIT.md), [`open-prompt-and-trajectory-benchmarks.md`](https://github.com/seagrady22/prism/blob/main/docs/open-prompt-and-trajectory-benchmarks.md), [`how-prism-works.md`](https://github.com/seagrady22/prism/blob/main/docs/how-prism-works.md), [`ROADMAP.md`](https://github.com/seagrady22/prism/blob/main/docs/ROADMAP.md). |
+| [`docs/`](https://github.com/seagrady22/prism/blob/main/docs/) | — | [**Technical Whitepaper (`WHITEPAPER.md` `v0.25.0`)**](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md) · [**Claims & Challenges (`CLAIMS_AND_CHALLENGES.md`)**](https://github.com/seagrady22/prism/blob/main/docs/CLAIMS_AND_CHALLENGES.md) · [**Full Docs Hub (`docs/README.md`)**](https://github.com/seagrady22/prism/blob/main/docs/README.md) · **Releases:** [`0.25.0`](https://github.com/seagrady22/prism/blob/main/docs/release-0.25.0.md) · [`0.24.0`](https://github.com/seagrady22/prism/blob/main/docs/release-0.24.0.md) · [`0.23.0`](https://github.com/seagrady22/prism/blob/main/docs/release-0.23.0.md) · [`0.22.0`](https://github.com/seagrady22/prism/blob/main/docs/release-0.22.0.md) · [`0.21.0`](https://github.com/seagrady22/prism/blob/main/docs/release-0.21.0.md) · [**SPL Dual-Kernel Integration (`SPL_INTEGRATION.md`)**](https://github.com/seagrady22/prism/blob/main/docs/SPL_INTEGRATION.md) · [Why C++20 & Benchmarks](https://github.com/seagrady22/prism/blob/main/docs/cpp-and-benchmarks.md) · [Past OSS Contributions](https://github.com/seagrady22/prism/blob/main/docs/OSS_CONTRIBUTION_WORKFLOW.md) · [`LLM_TRIAD_AUDIT.md`](https://github.com/seagrady22/prism/blob/main/docs/LLM_TRIAD_AUDIT.md) · [`ROADMAP.md`](https://github.com/seagrady22/prism/blob/main/docs/ROADMAP.md). |
 | [`lab/`](https://github.com/seagrady22/prism/blob/main/lab/) | Optional (`pip install -e ".[lab]"`) | Experimental NumPy / WordNet research sandbox: FFT spectroscopy, soft-saturation envelopes, rework-risk knob simulator, ASCII fluid visualizer, C++ 3-Space & 6-Domain studies, `libticket`, `libagreement` ([`lab/README.md`](https://github.com/seagrady22/prism/blob/main/lab/README.md)). |
 | [`notes/`](https://github.com/seagrady22/prism/blob/main/notes/) | — | Chronological engineering notes, honest negative results, and falsification experiments ([`notes/README.md`](https://github.com/seagrady22/prism/blob/main/notes/README.md)). |
 

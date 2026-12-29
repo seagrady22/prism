@@ -26,9 +26,9 @@ Agents handed this repository frequently conflate the lean core tooling with exp
 
 | Tier | Modules / Features | Evidence Standard |
 |---|---|---|
-| **Tier A — Mechanically Verified Core** | `skeleton.py`, `skeleton_types.py`, `mcp_server.py`, `log_filter.py`, `binary_xray.py`, `id_codec.py`, `_safe_io.py`, `_numeric.py`, `_lang_common.py`, `prompt_lint.py`, `watchdog.py`, `replay.py`, `defects.py` (Python AST defect rules only), `ac/` | Zero runtime deps (`tests/test_zero_deps.py`), 0-cycle 6-file spine, `<1k`-token CI-enforced 7-tool MCP schema, `100.0%` byte-exact hydration verified per run, deterministic regression tests under `tests/`. |
-| **Tier B — Core Extractors vs. Lightweight Tiers** | **8 structural extractors** (Python AST, TS/JS, Rust, Go, Zig, C/C++/CUDA, SQL, Markdown) vs. **244 `lang_tier*.py` files** | The 8 core extractors parse declarations structurally. The 244 `lang_tier*.py` files are shallow pattern-based regex extractors (`75.8%` of `prism/*.py` by file count); treat suffix counts as coverage breadth, not parser depth. |
-| **Tier C — Experimental / Uncalibrated Lenses** | `assess_security_posture` ("White-Light" `A-F` grade), `bands.py` 12-pole word-bag risk score (`R`), and 12 physics/chemistry/biology/music metaphor modules (`furnace.py`, `primes.py`, `func_chem.py`, `isomers.py`, `thermo.py`, `fluor.py`, `stoich.py`, `kinetics.py`, `psycho.py`, `resonance.py`, `platonic_hz.py`, `radiation.py` — ~18.3k LOC) | Exploratory heuristics and metaphorical encodings. **Not** calibrated against ground-truth CVE/defect corpora; do not treat the White-Light letter grade as a security certification or equate physics terminology with proven superiority over plain algorithms. |
+| **Tier A — Mechanically Verified Core** | `skeleton.py` (incl. `extract_branch_guards`), `skeleton_types.py`, `mcp_server.py`, `_native_loader.py` + `native/` (C++20/WASM, 100% parity with `PRISM_DISABLE_NATIVE=1`), `log_filter.py`, `binary_xray.py`, `id_codec.py`, `_safe_io.py`, `_numeric.py`, `_lang_common.py`, `prompt_lint.py`, `watchdog.py`, `replay.py`, `defects.py` (Python AST defect rules only), `ac/`, `helix.py` / `helix_spl.py` / `spl_agent.py` | Zero runtime deps (`tests/test_zero_deps.py`), 0-cycle 6-file spine, `<1k`-token CI-enforced 7-tool MCP schema (`3,898 B` = `974.5` tok wire), 100% dual-mode native/pure-Python parity across Tier B PyPI wheels, deterministic regression tests under `tests/`. |
+| **Tier B — Core Extractors vs. Lightweight Tiers** | **8 structural extractors** (Python AST, TS/JS, Rust, Go, Zig, C/C++/CUDA, SQL, Markdown) vs. **244 `lang_tier*.py` files** | The 8 core extractors parse declarations structurally. The 244 `lang_tier*.py` files are shallow pattern-based regex extractors (`244/363 = 67.2%` of `prism/**/*.py` by file count); treat suffix counts as coverage breadth, not parser depth. |
+| **Tier C — Experimental / Uncalibrated Lenses** | `assess_security_posture` ("White-Light" `A-F` grade), `bands.py` 12-pole word-bag risk score (`R`), `jury.py` (Prism Voir Dire, `v0.25.0`), `glue/` (Height-2 planner), and 12 physics/chemistry/biology/music metaphor modules (`furnace.py`, `primes.py`, `func_chem.py`, `isomers.py`, `thermo.py`, `fluor.py`, `stoich.py`, `kinetics.py`, `psycho.py`, `resonance.py`, `platonic_hz.py`, `radiation.py` — ~18.3k LOC) | Exploratory heuristics, experimental multi-agent protocols, and metaphorical encodings. **Not** calibrated against ground-truth CVE/defect corpora; do not treat the White-Light letter grade as a security certification or extrapolate single-corpus Voir Dire pilots (`N=1`) as universal laws. |
 
 ---
 
@@ -36,14 +36,17 @@ Agents handed this repository frequently conflate the lean core tooling with exp
 
 | ID | Stated Claim | Where Stated | Verification Command | Status | Last Checked SHA |
 |---|---|---|---|---|---|
-| **CLM-01** | `prism/` has zero third-party runtime dependencies (Python 3.10+ stdlib only) | `README.md:17`, `AGENTS.md:5`, `CONTRIBUTING.md:22` | `pytest -q tests/test_zero_deps.py` | **VERIFIED** | `2bbcd44` / `a5caff1` |
-| **CLM-02** | All 7 MCP tool schemas fit under 1,000 tokens | `README.md:18,99` | `pytest -q tests/test_mcp_server.py -k schema` | **VERIFIED** | `2bbcd44` |
-| **CLM-03** | Skeleton hydration is "100% byte-exact source hydration" | `README.md:22,37` | `python3 -c "from prism.skeleton import extract_skeleton, hydrate_spans; s='def f():\r\n    return 1\r\n'; evs=extract_skeleton(s,'a.py'); print(repr(hydrate_spans(evs,{'a.py':s},[evs[0].event_id])[0].source))"` | **OVERCLAIMED (LINE-EXACT, NOT BYTE-EXACT ON CRLF)** — `hydrate_spans` normalizes CRLF to LF and strips the trailing newline (see `CHG-10`); line content matches 100% | `2bbcd44` / `a5caff1` |
-| **CLM-04** | Core 6-file spine has 0 import cycles | `AGENTS.md:6`, `CONTRIBUTING.md:24` | `python3 -m prism.cli xray .` (`prism/` core cycles = 0) | **VERIFIED** (1 cycle exists in `lab/cartography/gaps/` on dirty local `main`) | `2bbcd44` / `a5caff1` |
-| **CLM-05** | `prism xray .` White-Light Security Posture (`A-F` grade) measures repo security posture | `prism/defects.py:538`, `prism/cli.py:624` | `python3 -c "from prism.defects import assess_security_posture as a; print(a({'a.py':'def f(x): return x'})['white_light_grade'], a({'a.py':'def f(i): return i'})['white_light_grade'])"` | **BROKEN / UNCALIBRATED** (`A` vs `F` from renaming `x` to `i`) | `2bbcd44` / `a5caff1` |
-| **CLM-06** | `prism_spectrum` maps true file/symbol dependency hubs and cycles | `README.md:107` | `pytest -q tests/test_spectrum_follows_imports.py` | **BROKEN on `origin/main` (`1b11e08`), PARTIALLY FIXED on `fix/spectrum-real-links` (`2bbcd44`)** (open edge cases in CHG-03) | `2bbcd44` |
-| **CLM-07** | "1,247 lightweight extractors / 5,900 recognized suffixes" | `README.md:94-95` | `python3 -c "import prism.lang_registry as r; print(len(r._LAZY_DISPATCH))"` | **OVERCLAIMED / DRIFTED** (`lang_registry.py` docstring says `1,246` extractors / `5,901` suffixes vs README `1,247` / `5,900`; per-extractor depth unmeasured; 244 `lang_tier*.py` files swamp X-Ray) | `2bbcd44` |
-| **CLM-08** | 12 scientific lenses (`furnace`, `fluor`, `primes`, `psycho`, etc.) are production analyzers with verified benchmarks | `README.md:82-85` | Inspect `prism/*.py` vs `tests/` | **OVERCLAIMED (EXPERIMENTAL)** — deterministic code exists with unit tests, but physics/chemistry framing lacks comparative baselines showing advantage over plain graph/token algorithms | `a5caff1` |
+| **CLM-01** | `prism/` has zero third-party runtime dependencies (Python 3.10+ stdlib only) | `README.md`, `AGENTS.md:5`, `CONTRIBUTING.md:22` | `pytest -q tests/test_zero_deps.py` | **VERIFIED** | `3bb0952` (`v0.25.0`) |
+| **CLM-02** | All 7 MCP tool schemas fit under 1,000 tokens | `README.md`, `prism/mcp_server.py` | `pytest -q tests/test_mcp_server.py -k schema` | **VERIFIED** (`3,898 B` = `974.5` tok compact wire JSON) | `3bb0952` (`v0.25.0`) |
+| **CLM-03** | Skeleton hydration is exact source hydration | `README.md`, `prism/mcp_server.py`, `prism/skeleton.py` | `pytest -q tests/test_mcp_server.py -k crlf` & `CHG-10` reproducer | **SPLIT / SCOPED** — `prism_hydrate` (MCP) & `pack="lossless"` preserve CRLF bytes verbatim; low-level `hydrate_spans` returns 100% exact LF-normalized line spans (see `CHG-10`, README narrowed in `v0.25.0`) | `3bb0952` (`v0.25.0`) |
+| **CLM-04** | Core 6-file spine and `prism/` package have 0 import cycles | `AGENTS.md:6`, `CONTRIBUTING.md:24` | `python3 -m prism.cli xray prism/` (`prism/` cycles = 0) | **VERIFIED** (`0` cycles across all `363` `prism/**/*.py` files) | `3bb0952` (`v0.25.0`) |
+| **CLM-05** | `prism xray .` White-Light Security Posture (`A-F` grade) measures repo security posture | `prism/defects.py`, `prism/cli.py` | `python3 -c "from prism.defects import assess_security_posture as a; print(a({'a.py':'def f(x): return x'})['white_light_grade'], a({'a.py':'def f(i): return i'})['white_light_grade'])"` | **BROKEN / UNCALIBRATED (OPEN)** (`A (92)` vs `F (41)` from renaming `x` to `i`) | `3bb0952` (`v0.25.0`) |
+| **CLM-06** | `prism_spectrum` maps true file/symbol dependency hubs and cycles | `README.md`, `prism/eidophone.py` | `pytest -q tests/test_eidophone.py` | **PARTIALLY FIXED / SCOPED** (Python `prism_packet` switched to AST-scoped `file::sym@Lstart` edges in `v0.23.0–v0.24.0`; remaining `eidophone.py` edge cases tracked in `CHG-03`) | `3bb0952` (`v0.25.0`) |
+| **CLM-07** | "8 core structural extractors / 1,246 lightweight extractors / 5,901 recognized file suffixes" | `README.md`, `pyproject.toml`, `tests/test_cli_and_release.py` | `pytest -q tests/test_cli_and_release.py -k coverage_claims` | **COUNTS VERIFIED; DEPTH CAVEAT OPEN** — count drift fixed and CI-enforced (`8 / 1,246 / 5,901`), while per-extractor depth on the 244 `lang_tier*.py` files remains shallow regex | `3bb0952` (`v0.25.0`) |
+| **CLM-08** | 12 scientific lenses (`furnace`, `fluor`, `primes`, `psycho`, etc.) are production analyzers with verified benchmarks | `docs/WHITEPAPER.md` §3–4 | Inspect `prism/*.py` vs `tests/` | **EXPERIMENTAL (TIER C)** — deterministic code exists with unit tests, explicitly labeled Tier-C experimental in `AGENTS.md` and `WHITEPAPER.md` pending head-to-head baselines | `3bb0952` (`v0.25.0`) |
+| **CLM-09** | Libc-only C++20 native engine + 0-import `.wasm` accelerates X-Ray `4.98×–11.09×` with 100% pure-Python parity | `README.md`, `docs/WHITEPAPER.md` §6 & §8.1, `docs/cpp-and-benchmarks.md` | `PRISM_REQUIRE_NATIVE=1 pytest -q tests/test_native_stage3_parity.py` vs `PRISM_DISABLE_NATIVE=1` | **VERIFIED** (`14/14` CI green, 5 Tier B PyPI artifacts live, `0` parity diffs across Py3.10/Py3.15, `3,353` injected OOMs `0` leaks) | `3bb0952` (`v0.25.0`) |
+| **CLM-10** | 5-wave packet ergonomics (`file::sym@Lstart`, `expand_symbol=True`, `# guards: L...`) lift live multi-model line accuracy | `README.md`, `docs/WHITEPAPER.md` §7.1, `docs/release-0.25.0.md` | `pytest -q tests/test_skeleton.py -k branch_guards && pytest -q tests/test_mcp_server.py -k branch_guards` | **VERIFIED (4-MODEL BENCHMARK)** — `42.3% → 100.0%` core 13-sym accuracy; `cli.py` internal accuracy `5.8×` (`10.3% → 59.4%`, `32/33 = 97.0%` on guard lines); scoped to code-navigation/audit tasks | `3bb0952` (`v0.25.0`) |
+| **CLM-11** | Prism Voir Dire (`prism/jury.py`) improves multi-agent code-audit recall via spectral orthogonal jury selection | `README.md`, `docs/WHITEPAPER.md` §7.2, `docs/release-0.25.0.md` | `pytest -q tests/test_jury.py` | **SPLIT / EXPERIMENTAL (`N=1` CORPUS)** — dropping forced spin **FALSIFIED** (`11/21`, `0.718` Jaccard); CLR **FALSIFIED** (`rho=-0.075`); high-effort 4-family **with-the-grain spin** achieved `21/21 (100%)` / `0.933` F1 (open probe caveats in `CHG-11`) | `3bb0952` (`v0.25.0`) |
 
 ---
 
@@ -121,15 +124,15 @@ Agents handed this repository frequently conflate the lean core tooling with exp
   - Zero external deps: `pytest -q tests/test_zero_deps.py` passes (blocks NumPy/SciPy and verifies stdlib-only imports).
   - Byte-exact hydration: `python3 -m prism.cli xray .` verifies `100.0%` exact line-span round-trip on live sampled symbols (`5.25x-6.30x` stub / `10.79x-11.31x` multiband on Prism itself; `README.md:63` explicitly caveats that tokens are `chars/4`, savings shrink with hydration, and token reduction is not agent resolve rate).
   - `<1k`-token MCP schema: enforced in CI (`.github/workflows/ci.yml`) across all 7 tools.
-  - Real upstream bug catches: deterministic Python AST rules in `prism/_defects_*.py` have produced verified fixes documented with exact reproducers in [`docs/LESSONS_LEARNED.md`](LESSONS_LEARNED.md) and [`docs/proof_points/UPSTREAM_BUG_BRIEFS.md`](proof_points/UPSTREAM_BUG_BRIEFS.md).
+  - Real upstream bug catches: deterministic Python AST rules in `prism/_defects_*.py` have produced verified fixes documented with exact reproducers in [`docs/OSS_CONTRIBUTION_WORKFLOW.md`](OSS_CONTRIBUTION_WORKFLOW.md) and [`docs/proof_points/UPSTREAM_BUG_BRIEFS.md`](proof_points/UPSTREAM_BUG_BRIEFS.md).
 
 ### CHG-08 — "Docs, issue templates, version badges, and local branches contradict each other"
 - **Source:** 2026-12-21 Triad Sprint.
-- **Verdict:** **`CONFIRMED GAP` (partially fixed)**.
+- **Verdict:** **`RESOLVED`** (on `origin/main` `v0.22.0–v0.25.0`).
 - **Receipts:**
   - `.github/ISSUE_TEMPLATE/proposal.yml:21` stated `(core stays stdlib + NumPy)` while `AGENTS.md` and `tests/test_zero_deps.py` enforce zero external deps — **FIXED** in `.github/ISSUE_TEMPLATE/proposal.yml`.
-  - `README.md` still references `v0.17.0` badges/sections while `pyproject.toml`, `prism/__init__.py`, and `server.json` are `0.19.0` — **OPEN**.
-  - Local `main` (`a5caff1`, `feat/native-engine`) diverged (`ahead 32, behind 91` vs `origin/main` `1b11e08`) with 40+ modified tracked files and 26 worktrees — **OPEN** (always pin clean commit SHAs when benchmarking or auditing).
+  - `README.md`, `docs/WHITEPAPER.md`, `docs/README.md`, `docs/cpp-and-benchmarks.md`, and `docs/release-0.22.0.md`–`release-0.25.0.md` updated to `v0.25.0` — **FIXED**.
+  - Native engine (`feat/native-engine` `a5caff1`) rebased, ported, verified across 14/14 CI jobs, and merged to `origin/main` starting in `v0.22.0` (`b6a0912` through `v0.25.0` `3bb0952`) — **FIXED**.
 
 ### CHG-09 — "Real dependency cycle in `lab/cartography/gaps/` on local `main`"
 - **Source:** `prism xray .` on local `main` (`a5caff1` dirty working tree).
@@ -137,12 +140,26 @@ Agents handed this repository frequently conflate the lean core tooling with exp
 - **Receipt:** `lab/cartography/gaps/audit.py <-> lab/cartography/gaps/experiment.py` (2-file cycle reported by `python3 -m prism.cli xray .`).
 
 ### CHG-10 — "`hydrate_spans` claims '100% byte-exact source hydration' but converts CRLF to LF and drops trailing newline"
-- **Source:** 2026-12-21 Triad Sprint (GPT-6.3 Astra adversarial check on `CLM-03`, mechanically verified by Gemini Neon XHigh).
-- **Pinned SHAs:** `2bbcd44` and `a5caff1`.
-- **Verdict:** **`OVERCLAIMED (REAL CORE)`** — line-exact match holds, byte-exact claim fails on CRLF / final newline.
-- **Reproducer:**
-  ```bash
-  python3 -c "from prism.skeleton import extract_skeleton, hydrate_spans; s='def f():\r\n    return 1\r\n'; evs=extract_skeleton(s,'a.py'); h=hydrate_spans(evs,{'a.py':s},[evs[0].event_id])[0].source; print(repr(s), '->', repr(h), h == s)"
-  # Observed: 'def f():\r\n    return 1\r\n' -> 'def f():\n    return 1' False
-  ```
-- **Honest Action (Open):** Either preserve original line endings in `hydrate_spans` (using `split_source_lines(..., keepends=True)`) or narrow `README.md:22` from "100% byte-exact" to "100% exact line-span match (LF-normalized)".
+- **Source:** 2026-12-21 Triad Sprint (GPT-6.3 Astra adversarial check on `CLM-03`, mechanically verified by Gemini Neon XHigh; re-checked on `v0.25.0` `3bb0952`).
+- **Pinned SHAs:** `2bbcd44`, `a5caff1`, `3bb0952`.
+- **Verdict:** **`OVERCLAIMED (REAL CORE)` — SCOPED IN DOCS, HELPER STILL LF-NORMALIZED**.
+- **Receipts:**
+  - `prism_hydrate` (MCP server, tested in `tests/test_mcp_server.py` CRLF suite) and `pack="lossless"` preserve exact CRLF bytes.
+  - Low-level `prism.skeleton.hydrate_spans` still normalizes CRLF to LF and strips the trailing newline:
+    ```bash
+    python3 -c "from prism.skeleton import extract_skeleton, hydrate_spans; s='def f():\r\n    return 1\r\n'; evs=extract_skeleton(s,'a.py'); h=hydrate_spans(evs,{'a.py':s},[evs[0].event_id])[0].source; print(repr(s), '->', repr(h), h == s)"
+    # Observed on 3bb0952: 'def f():\r\n    return 1\r\n' -> 'def f():\n    return 1' False
+    ```
+- **Honest Action:** Narrowed `README.md` and `docs/WHITEPAPER.md` to state the exact distinction (`prism_hydrate` CRLF-exact vs. `hydrate_spans` LF-normalized line-exact); preserving raw CRLF in `hydrate_spans` remains an open minor cleanup.
+
+### CHG-11 — "Prism Voir Dire (`prism/jury.py`) falsifications, probe saturation, and single-corpus caveats"
+- **Source:** Phases 2 & 3 live Voir Dire experiments (`57` live runs across 6 model families, `v0.25.0` `3bb0952`).
+- **Verdict:** **`SPLIT VERDICT`** — **FALSIFIED** for unforced jurors (`Arm 3`) and `CLR` normalization; **VERIFIED (PILOT)** for high-effort 4-family with-the-grain spin (`Arm 2-High`: `21/21 = 100%`, `0.933` F1, `0.473` Jaccard); **OPEN CAVEATS** on probe calibration and sample size.
+- **Receipts:**
+  1. **Unforced diverse jurors (`Arm 3`) — FALSIFIED:** Dropping forced Helix spin collapsed recall to `11/21` (`52.4%`), spiked Jaccard overlap to `0.718`, and collapsed all 4 lead shot angles to `351.0° × 4` (high precision `0.917`, low coverage).
+  2. **Centered Log-Ratio (`CLR`) normalization — FALSIFIED:** `Mantel rho = -0.0749 (p = 0.6847)` because log-scaling sparse zero poles amplifies single-word noise; `spectrum_11_vec` (dropping `ENT`, which absorbed `97.5%–99.5%` of short-prose L2 norm) achieved `rho = +0.2564 (p = 0.0480)` exploratory.
+  3. **Open calibration caveats (`OPEN` for `v0.25.1`):**
+     - Recalibrated `VOIR_DIRE_PROBE_A` (`sync_tags`) leaned `6/6 STATE_INVARIANT` on Q3 (`det = 0.2319 < 0.25`, triggering the built-in diversity warning).
+     - `VOIR_DIRE_PROBE_B` selected `4/4` Gemini models under `max_per_family=1` because distinct Gemini element codenames (`neon`, `carbon`, `helium`, `hydrogen`) are treated as separate families.
+     - Full `n = 6` high-effort persistence (`rho = +0.3500, p = 0.1509`) exhibits single-model leverage from Carbon-high (`rho = +0.8788, p = 0.0075` LOO without Carbon).
+     - The `21/21` blind code-audit result comes from a single 3-file unseen corpus (`N = 1`); multi-corpus replication is required before promoting `prism/jury.py` from Tier C to Tier A.

@@ -59,7 +59,25 @@ Our very first pilot (`libkern_rates`) proved an essential architectural lesson:
 
 ## Part II — Complete Verified Benchmark Suite
 
-Every figure below comes directly from reproducible local runs across Prism and private production pilot benchmarks. Nothing is extrapolated or synthetic-marketing fluff; caveats are listed beside every table.
+Every figure below comes directly from reproducible local runs across Prism (`v0.22.0`–`v0.25.0` shipped native engine plus earlier foundation and pilot studies). Nothing is extrapolated or synthetic-marketing fluff; caveats are listed beside every table.
+
+### 0. Shipped Prism Native C++20 + 0-Import `.wasm` Engine (`v0.22.0–v0.25.0`, `native/`)
+
+Shipped live inside Tier B PyPI wheels (`prism-tokens`: `macosx_11_0_arm64` linking strictly `/usr/lib/libSystem.B.dylib`; `manylinux_2_28_{x86_64,aarch64}` linking strictly `GLIBC <= 2.28`; plus 100% pure-Python `py3-none-any` fallback and `1,502,656 B` / `1.43 MiB` 0-import standalone `.wasm`).
+
+Unprofiled 3-run median wall times (`0` parity diffs vs. `PRISM_DISABLE_NATIVE=1` across Python 3.10 and Python 3.15; `3,353` unique injected OOM sites / `6,706` Release + ASan+UBSan checks with `0` leaks):
+
+| Target | Pre-Opt Baseline | Opt-A Pure-Py (`P`) | Native C++20 (`libprism_native`) | Speedup vs. `P` | Speedup vs. Baseline |
+|---|---:|---:|---:|---:|---:|
+| **`prism-30f`** (`30` files) | `13,722.7 ms` | `1,199.1 ms` | **`105.6 ms`** | **`11.09×`** | **`~130×`** |
+| **`prism-full`** (`319` files) | `~77,731 ms` *(485f)* | `4,825.9 ms` | **`531.0 ms`** | **`9.31×`** | — |
+| **`pip-200f`** (`200` files) | — | `1,521.5 ms` | **`248.4 ms`** | **`5.96×`** | — |
+| **`pip-700f`** (`700` files) | — | `4,433.7 ms` | **`634.7 ms`** | **`6.89×`** | — |
+| **`fmt-5f`** (C++20, `103` total) | `3,895.3 ms` | `561.8 ms` | **`107.9 ms`** | **`4.98×`** | **`~36×`** |
+
+*Controls:* `PRISM_DISABLE_NATIVE=1` forces 100% pure-Python stdlib execution; `PRISM_REQUIRE_NATIVE=1` fails closed if no native shared library loads. See [`docs/release-0.22.0.md`](release-0.22.0.md) and [`docs/WHITEPAPER.md`](WHITEPAPER.md) §6 for full C++20 module inventory.
+
+---
 
 ### 1. Prism Core on Its Own Unified Repository
 

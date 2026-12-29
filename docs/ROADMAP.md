@@ -85,6 +85,6 @@ Self-contained research tickets promoted from [**Sean's Hypotheses Ledger (`docs
 
 ---
 
-## Companion Track — Native C++20 & Standalone WASM Pilots
+## Companion Track — Native C++20 & Standalone WASM (Shipped in `v0.22.0` / `v0.25.0`)
 
-Validated end-to-end across 5 production kernels (rates/unit conversion, shift/DST intervals, geofence indexing, batch AP matching, and polyline thinning — ASan/UBSan/TSan + 0-import standalone `.wasm` green) plus the standalone algebraic ticket & governance libraries (`lab/libticket.py`, `lab/libagreement.py`). See [**Why C++20 & Complete Benchmarks**](cpp-and-benchmarks.md) for full methodology, profiling gates, and numbers.
+**Shipped:** Prism's libc-only C++20 native engine + `1.43 MiB` 0-import standalone `.wasm` (`native/`, `prism/_native_loader.py`) now ships prebuilt on PyPI (`prism-tokens`: `macosx_11_0_arm64`, `manylinux_2_28_{x86_64,aarch64}`, plus 100% pure-Python `py3-none-any` fallback via `PRISM_DISABLE_NATIVE=1`), delivering `4.98×–11.09×` unprofiled speedups with `0` parity diffs across Python 3.10–3.15 (`3,353` injected OOMs, `0` leaks). Prior research pilots (rates/unit conversion, shift/DST intervals, geofence indexing, batch AP matching, polyline thinning) and standalone algebraic ticket/governance libraries (`lab/libticket.py`, `lab/libagreement.py`) remain documented alongside the shipped engine in [**Why C++20 & Complete Benchmarks**](cpp-and-benchmarks.md) and [**Prism 0.22.0 Release Notes**](release-0.22.0.md).
