@@ -552,26 +552,29 @@ def test_slice6_r2_m9_to_m12_regressions(tmp_path: Path) -> None:
     assert "empty-space" in txt_code.lower()
     assert "prism ac explain empty-space-holes" in txt_code
 
-    # [M11 + F6] Isolated mixed numeric + discrete domain (ZERO INERT_AXIS, sole WARN = EMPTY_SPACE_HOLES)
-    # where >6 higher-priority numeric probes push cartesian_swap past probe_limit=6 MUST still classify as needs-fix!
-    mixed_hole = (
-        "domain mixed_dom\n"
-        "law gate\n"
-        "  for a in [false, true]\n"
-        "  for b in [false, true]\n"
-        "  given n = 10\n"
-        "  where a or b\n"
-        "  expect both = a and b\n"
-        "law intervals\n"
-        "  given a = true\n"
-        "  given b = true\n"
-        "  for n in [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]\n"
-        '  expect bucket = "b0" if n < 12 else ("b1" if n < 14 else ("b2" if n < 16 else ("b3" if n < 18 else ("b4" if n < 20 else "b5"))))\n'
-    )
+    # [M11 + F6] Isolated mixed numeric + discrete domain (ZERO INERT_AXIS, ZERO DISJOINT_GRAB_BAG, sole WARN = EMPTY_SPACE_HOLES)
+    # where >6 higher-priority `interval_wall` probes push `cartesian_swap` completely past `probe_limit=6`
+    # MUST STILL classify as `needs-fix` (not `open-numeric`) in both `map_ac` and `format_doctor_spotlight`!
+    mixed_hole = "\n".join(
+        [
+            "domain mixed_dom",
+            "  law gate",
+            "    for a in [false, true]",
+            "    for b in [false, true]",
+            "    given n = 0",
+            "    where a or b",
+            "    expect both = a and b",
+            "  law intervals",
+            "    for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]",
+        ]
+        + [f"    expect t{i} = n >= {i} and n <= {i + 2}" for i in range(11, 19)]
+    ) + "\n"
     d6 = diagnose_ac(mixed_hole, probe_limit=6)
     d30 = diagnose_ac(mixed_hole, probe_limit=30)
     warn_codes6 = [f["code"] for f in d6["findings"] if f["severity"] in ("FAIL", "WARN")]
     assert warn_codes6 == ["EMPTY_SPACE_HOLES"], warn_codes6
+    trunc_kinds6 = [p["kind"] for p in d6["domains"]["mixed_dom"]["probes"]]
+    assert "cartesian_swap" not in trunc_kinds6, f"expected cartesian_swap pushed past limit=6, got {trunc_kinds6}"
     assert "cartesian_swap" in d6["domains"]["mixed_dom"]["probe_kinds_all"]
     m_mix = map_ac(text=mixed_hole, source_label="mixed.ac")
     assert m_mix["health_bins"]["needs-fix"] == 1
@@ -592,4 +595,35 @@ def test_slice6_r2_m9_to_m12_regressions(tmp_path: Path) -> None:
         assert res["ok"] is True and res["mode"] == "term", f"missing posture: {posture}"
         assert _tok(format_explain(res)) <= 160
     assert _tok(format_explain(explain_term(None))) <= 200
+
+
+def test_slice6_r4_m6_and_m9_regressions(tmp_path: Path) -> None:
+    # [M6] MCP `op="modulate_prompt"` with `ac_path="draft.ac"` containing malformed `.ac` fails closed (never `prose_ac`)
+    bad_ac = tmp_path / "draft.ac"
+    bad_ac.write_text("domian payroll\nlaw gate\n  expect ok = true\n", encoding="utf-8")
+    srv = mcp_server.PrismMCPServer(allowed_roots=[str(tmp_path)], enable_ac_tool=True)
+    with pytest.raises(ValueError, match="Invalid .ac"):
+        srv.tool_prism_ac(
+            {
+                "op": "modulate_prompt",
+                "question": "Should payroll run?",
+                "basis_answer": "Run payroll.",
+                "ac_path": "draft.ac",
+            }
+        )
+
+    # [M9] `probe_limit <= 0` (or bool) fails closed consistently across Python API, CLI `--limit 0`, and MCP
+    valid_ac = tmp_path / "valid.ac"
+    valid_ac.write_text(
+        "domain gate\nlaw l\n  for a in [false, true]\n  for b in [false, true]\n  where a or b\n  expect ok = a and b\n",
+        encoding="utf-8",
+    )
+    for bad_lim in (0, -1, True, False):
+        with pytest.raises(ValueError, match="positive integer"):
+            diagnose_ac(valid_ac.read_text(encoding="utf-8"), probe_limit=bad_lim)  # type: ignore[arg-type]
+
+    assert ac_cli.main(["doctor", str(valid_ac), "--spotlight", "--strict", "--limit", "0"]) == 1
+    with pytest.raises(ValueError, match="limit"):
+        srv.tool_prism_ac({"op": "doctor", "path": "valid.ac", "limit": 0})
+
 

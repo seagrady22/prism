@@ -1255,7 +1255,7 @@ def _lint_domain(
 
     comp = rule_compression(program, laws)
     invs = output_invariants(program, laws)
-    all_probes = probe_empty_space(program, laws, limit=max(256, probe_limit)) if probe_limit > 0 else []
+    all_probes = probe_empty_space(program, laws, limit=max(256, probe_limit))
     probes = all_probes[:probe_limit]
     probe_kinds_all = sorted({str(pr.get("kind") or "") for pr in all_probes if pr.get("kind")})
     sens = axis_sensitivity(laws)
@@ -1740,8 +1740,8 @@ def diagnose_ac(text: str, *, domain: str | None = None, probe_limit: int = 6) -
     """
     if not isinstance(text, str):
         raise ValueError("expected .ac source text")
-    if probe_limit < 0:
-        raise ValueError("probe_limit must be non-negative")
+    if type(probe_limit) is not int or probe_limit < 1:
+        raise ValueError("probe_limit must be a positive integer")
 
     clean_text = text.removeprefix("\ufeff")
     sha16 = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()[:16]

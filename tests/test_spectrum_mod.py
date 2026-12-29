@@ -547,3 +547,151 @@ def test_slice6_r3_f1_to_f5_regressions() -> None:
     assert "equation(s)" in last_ln and "auxiliary" not in last_ln
 
 
+def test_slice6_r4_m1_to_m8_regressions() -> None:
+    import pytest
+    from prism.spectrum_mod import _is_basis_copy
+
+    # [M1] `where` placed AFTER `expect` stays atomically bound to its law (compact path)
+    def _after_where_contract(op: str) -> str:
+        return "\n".join(
+            f"domain access_gate_policy_{i:02d}\n"
+            f"  law allow_request_{i:02d}\n"
+            f"    for a in [false, true]\n"
+            f"    for b in [false, true]\n"
+            f'    for mode in ["standard_lane", "priority_lane", "audit_lane", "emergency_lane", "maintenance_lane"]\n'
+            f"    expect ok = a == b\n"
+            f"    where a {op} b\n"
+            f"  law deny_request_{i:02d}\n"
+            f"    for a in [false, true]\n"
+            f"    for b in [false, true]\n"
+            f'    for mode in ["standard_lane", "priority_lane", "audit_lane", "emergency_lane", "maintenance_lane"]\n'
+            f"    expect ok = false\n"
+            f"    where not (a {op} b)\n"
+            for i in range(8)
+        )
+
+    s1_and = extract_ac_skeleton(_after_where_contract("and"), allow_file_read=False)["summary_text"]
+    s1_or = extract_ac_skeleton(_after_where_contract("or"), allow_file_read=False)["summary_text"]
+    assert "for mode in" not in s1_and
+    assert s1_and != s1_or
+    assert "where a and b => expect ok = a == b" in s1_and
+    assert "where a or b => expect ok = a == b" in s1_or
+
+    # [M2] Multiple `where` clauses are parenthesized to preserve exact operator precedence
+    m2_src = "\n".join(
+        ["domain precedence_gate"]
+        + [
+            f"  law rule_{i:02d}\n"
+            f"    for a in [false, true]\n"
+            f"    for b in [false, true]\n"
+            f"    for c in [false, true]\n"
+            f'    for tag in ["alpha_sector", "beta_sector", "gamma_sector", "delta_sector"]\n'
+            f"    where a or b\n"
+            f"    where c\n"
+            f"    expect ok_{i:02d} = a and c\n"
+            for i in range(18)
+        ]
+    )
+    s2 = extract_ac_skeleton(m2_src, allow_file_read=False)["summary_text"]
+    assert "for tag in" not in s2
+    assert "where (a or b) and (c) => expect ok_00 = a and c" in s2
+
+    # [M3] `given` bindings stay attached to atomic equation units in compact summaries
+    tiers = ", ".join(f'"tier_level_alpha_beta_{j:02d}"' for j in range(10))
+
+    def _role_contract(flip: bool) -> str:
+        return "\n".join(
+            ["domain role_matrix"]
+            + [
+                f"  law role_law_{i:02d}\n"
+                f'    given role = "r{i}"\n'
+                f"    for x in [false, true]\n"
+                f"    for tier in [{tiers}]\n"
+                f'    expect allow = {"x" if ((i % 2 == 0) ^ flip) else "not x"}\n'
+                for i in range(14)
+            ]
+        )
+
+    s3a = extract_ac_skeleton(_role_contract(False), allow_file_read=False)["summary_text"]
+    s3b = extract_ac_skeleton(_role_contract(True), allow_file_read=False)["summary_text"]
+    assert "for tier in" not in s3a
+    assert s3a != s3b
+    assert 'given role = "r0" => expect allow = x' in s3a
+    assert 'given role = "r0" => expect allow = not x' in s3b
+
+    # [M4] Hyphenated lens labels (`Blue-Science:`, `Amber-Craft:`, `Magenta-Art:`) are caught as basis copies
+    for lbl_copy in (
+        "Blue-Science: Measure, verify, test: Drive.",
+        "Amber-Craft: Ship, simplify, fix: Drive.",
+        "Magenta-Art: Reframe, unify, zoom out: Drive.",
+    ):
+        assert _is_basis_copy("Drive.", lbl_copy) is True, lbl_copy
+    hyph_aud = audit_modulated_spectrum(
+        "Walk or drive?",
+        "Drive.",
+        stamp_text("Fail closed: enforce mandatory owner authority."),
+        extract_implicit_skeleton("Walk or drive?", basis_answer="Drive."),
+        {
+            "science": "Blue-Science: Measure, verify, test: Drive.",
+            "craft": "Amber-Craft: Ship, simplify, fix: Drive.",
+            "art": "Magenta-Art: Reframe, unify, zoom out: Drive.",
+        },
+    )
+    assert set(hyph_aud["alignment"]["basis_copy_flags"]) == {"science", "craft", "art"}
+    assert hyph_aud["alignment"]["verified_full_spectrum"] is False
+
+    # [M5] Label-prefixed negations are NOT falsely flagged as basis copies
+    assert _is_basis_copy("Drive.", "Violet Law: Do not: Drive.") is False
+    assert _is_basis_copy("Test.", "Violet Law: Never: Test.") is False
+    assert _is_basis_copy("Drive.", "Violet Law: Drive.") is True
+
+    # [M6] Explicit `source_name="*.ac"` enforces `.ac` contract intent and fails closed on typos
+    with pytest.raises(ValueError, match="Invalid .ac"):
+        extract_ac_skeleton(
+            "domian payroll\nlaw gate\n  expect ok = true\n",
+            allow_file_read=False,
+            source_name="draft.ac",
+        )
+
+    # [M7A] `conversion.ac` retains ALL 3/3 equations (including incompatible-unit `expect result = null`)
+    conv_path = Path(__file__).resolve().parents[1] / "lab" / "cartography" / "seven" / "conversion.ac"
+    conv_sk = extract_ac_skeleton(conv_path)
+    assert conv_sk["mode"] == "prism_ac"
+    conv_txt = conv_sk["summary_text"]
+    assert "expect result = amount" in conv_txt
+    assert "expect result = amount * 100" in conv_txt
+    assert "expect result = null" in conv_txt
+
+    # [M7B] Giant guards clip ONLY the guard middle, keep complete `expect`, share across domains, and count honestly
+    m7b_multi = "\n".join(
+        f'domain dom{d}\n  law g{d}\n    for a in ["alpha", "beta"]\n'
+        f'    where a != "{"q" * 600}"\n    expect ok_{d} = a == "alpha"\n'
+        for d in range(8)
+    )
+    st7b = extract_ac_skeleton(m7b_multi, allow_file_read=False)["summary_text"]
+    assert len(st7b) <= 3600
+    for d in range(8):
+        assert f'expect ok_{d} = a == "alpha"' in st7b, f"missing dom{d} expect in:\n{st7b}"
+
+    m7b_huge_exp = "\n".join(
+        ["domain hugeexp"]
+        + [
+            f'  law g{i}\n    for a in ["alpha", "beta"]\n'
+            f'    expect ok_{i} = "{"e" * 900}" if a == "alpha" else "no"\n'
+            for i in range(5)
+        ]
+    )
+    st7be = extract_ac_skeleton(m7b_huge_exp, allow_file_read=False)["summary_text"]
+    assert len(st7be) <= 3600
+    assert "all 5 equation(s) shown" not in st7be
+    assert "omitted" in st7be.splitlines()[-1]
+
+    # [M8] Unbounded 3,700-char domain name stays <= 900 tok with <= 120-char header AND `expect ok = x` intact
+    m8_src = "domain " + ("a" * 3700) + "\nlaw l\n  for x in [false, true]\n  expect ok = x\n"
+    st8 = extract_ac_skeleton(m8_src, allow_file_read=False)["summary_text"]
+    assert len(st8) <= 3600
+    assert len(st8.splitlines()[0]) <= 120
+    assert "expect ok = x" in st8
+
+
+

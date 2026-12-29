@@ -8069,7 +8069,12 @@ class PrismMCPServer:
             basis_fp = stamp_text(raw_b)
             try:
                 if ac_txt is not None:
-                    skel = extract_ac_skeleton(ac_txt, basis_answer=raw_b, allow_file_read=False)
+                    skel = extract_ac_skeleton(
+                        ac_txt,
+                        basis_answer=raw_b,
+                        allow_file_read=False,
+                        source_name=ac_lbl,
+                    )
                     if ac_lbl is not None:
                         skel["source"] = ac_lbl
                 else:
