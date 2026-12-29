@@ -148,6 +148,12 @@ def parse(text):
             if s.strip() and not s.lstrip().startswith("#")]
     if not rows or not re.fullmatch(rf"domain +{_NAME}", rows[0][1]):
         raise ValueError("expected domain name")
+    for ln, txt in rows[1:]:
+        if re.fullmatch(rf"domain +{_NAME}", txt):
+            raise ValueError(
+                f"multiple domain blocks found on line {ln}; "
+                "use prism.ac.parse_domains() for multi-domain .ac files"
+            )
     domain = rows[0][1].split()[1]
     laws, seen = [], set()
     total = 0

@@ -102,7 +102,17 @@ def extract_eda_pdc_ibis_skeleton(source: str, path: str, *, band: str | None = 
 
 # 4. Geospatial WKT / PRJ / QGIS / OSM (.wkt, .prj, .qgs, .osm)
 _WKT_RE = re.compile(r"^\s*(PROJCS|GEOGCS|PROJCRS|GEOGCRS|COMPD_CS|DATUM|SPHEROID|POLYGON|MULTIPOLYGON|LINESTRING|POINT|GEOMETRYCOLLECTION)\s*[\[(]", re.I)
+_WKT_NAME_RE = re.compile(r'[\[(]\s*"([^"]{1,36})"')
 _QGS_TAG_RE = re.compile(r"<\s*(qgis|projectlayers|maplayer|layer-tree-group|osm|bounds|way|relation)\b", re.I)
+
+
+def _compact_wkt_sig(kw: str, line: str) -> str:
+    """Summarize a WKT/PRJ CRS or geometry declaration concisely without bloating short 1-line files."""
+    st = line.strip()
+    m_nm = _WKT_NAME_RE.search(st[len(kw) :])
+    if m_nm:
+        return f'{kw}["{m_nm.group(1)}"]'
+    return st if len(st) <= 44 else st[:41] + "..."
 
 
 def extract_geo_wkt_qgs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -113,7 +123,8 @@ def extract_geo_wkt_qgs_skeleton(source: str, path: str, *, band: str | None = N
         for idx, ln in enumerate(lines):
             m = _WKT_RE.match(ln)
             if m and len(anchors) < 80:
-                anchors.append((idx + 1, "class", f"wkt:{m.group(1).upper()}", ln.strip()))
+                kw = m.group(1).upper()
+                anchors.append((idx + 1, "class", f"wkt:{kw}", _compact_wkt_sig(kw, ln)))
     else:
         for idx, ln in enumerate(lines):
             m = _QGS_TAG_RE.search(ln)

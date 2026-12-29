@@ -281,9 +281,23 @@ assert_zero_real_keys_in_env({'SPL_UNIT_DUMMY_KEY': DUMMY_KEY_PREFIX + 'S0'})
 assert validate_proxy_frame({'v': 1, 'provider': 'anthropic', 'method': 'POST', 'path': '/v1/messages', 'headers': {'x-api-key': DUMMY_KEY_PREFIX + 'S0'}})[0] == 'anthropic'
 assert '-chardev' in build_virtio_qemu_args('/tmp/test.sock')
 from prism.jury import JurySelectionReport, get_voir_dire_probe
+from prism.helix_spl import compute_spectral_spread
 from prism.skeleton import extract_branch_guards
+from prism.spectrum_mod import (
+    audit_modulated_spectrum,
+    build_modulation_prompt,
+    extract_implicit_skeleton,
+    stamp_text,
+)
 assert len(get_voir_dire_probe('A')) > 500 and callable(JurySelectionReport)
 assert extract_branch_guards('def g(x):\\n    if x is None:\\n        return None\\n    return x\\n', extract_skeleton('def g(x):\\n    if x is None:\\n        return None\\n    return x\\n', 'g.py'))
+_bs = stamp_text('Measure real-world latency and check empirical error bars.')
+assert _bs.dominant_lens == 'science' and compute_spectral_spread([_bs.lens_distribution])['verdict'] == 'ECHO_CHAMBER'
+_isk = extract_implicit_skeleton('1-min walk or 10-min drive to the carwash?', basis_answer='Drive your car.')
+assert _isk['mode'] == 'implicit_valence0' and 'who' in _isk['missing_axes']
+_mp, _ml = build_modulation_prompt('Walk or drive?', 'Drive.', _bs, _isk)
+assert 'inferred_ac' in _mp and len(_ml) == 3
+assert audit_modulated_spectrum('Walk or drive?', 'Drive.', _bs, _isk, {'craft': 'Ship fast.', 'law': 'Fail closed: refuse silent assumptions and check jurisdiction.', 'art': 'Reframe the mental model and unify the whole perspective.'})['pool_spectrum']['count'] == 4
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

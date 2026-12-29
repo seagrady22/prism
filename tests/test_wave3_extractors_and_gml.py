@@ -30,8 +30,9 @@ def test_gml_collision_ogc_xml_fails_closed_and_gamemaker_preserved():
         "<!DOCTYPE FeatureCollection>\n<custom xmlns:gml='http://www.opengis.net/gml'/>\n",
     ]
     for src in ogc_xml_cases:
-        assert resolve_extractor_name("map/world.gml", src) is None, f"OGC XML hijacked: {src[:60]!r}"
-        assert extract_skeleton(src, "map/world.gml") == ()
+        assert resolve_extractor_name("map/world.gml", src) == "extract_kml_gpx_geojson_skeleton", f"OGC XML hijacked: {src[:60]!r}"
+        evs = extract_skeleton(src, "map/world.gml")
+        assert evs and not any("script_main" in e.event_id for e in evs)
 
     gamemaker_cases = [
         "function move_player(dx, dy) {\n    if (a < b) {\n        x += dx;\n    }\n}\n",
@@ -142,7 +143,7 @@ def test_minified_and_compact_multiline_geojson_and_topojson():
     evs = extract_kml_gpx_geojson_skeleton(min_geojson, "geo/cities.geojson")
     assert len(evs) == 1
     assert evs[0].event_id.endswith("::geo:FeatureCollection")
-    assert "GeoJSON FeatureCollection: 12 features" in evs[0].signature
+    assert "GeoJSON FeatureCollection: 12 feats" in evs[0].signature
     assert 'name="world_cities"' in evs[0].signature
     assert "bbox" in evs[0].signature
 
@@ -201,12 +202,11 @@ def test_geojsonl_strided_full_coverage_and_feature_name_signatures():
     ]
     src = "\n".join(lines) + "\n"
     evs = extract_geojsonl_spatial_skeleton(src, "geo/places.geojsonl")
-    assert len(evs) == 96
+    assert 15 <= len(evs) <= 30
     assert evs[0].start_line == 1
     assert evs[-1].end_line == 180
-    assert evs[-1].start_line == 180
-    assert 'Feature "City_000" (Point)' == evs[0].signature
-    assert 'Feature "City_179" (Point)' == evs[-1].signature
+    assert "City_000" in evs[0].signature
+    assert "City_179" in evs[-1].signature
 
     # Numeric/string id fallback when name is absent
     id_src = '{"type":"Feature","id":"US-WA","properties":{},"geometry":{"type":"Polygon","coordinates":[]}}\n'
@@ -224,12 +224,14 @@ def test_live_prism_library_wave3_six_targets_if_mounted():
     if not lib_books.is_dir():
         pytest.skip("external prism-library corpus not mounted")
 
-    # 1. Collision #13: OGC GML XML -> None (zero GameMaker hijack)
+    # 1. Collision #13: OGC GML XML -> geospatial XML extractor (zero GameMaker hijack)
     gml_fp = lib_books / "072-geodesy-wgs84-912/dataset/gdal_arcgis_world_wfs.gml"
     if gml_fp.is_file():
         gml_src = gml_fp.read_text(encoding="utf-8", errors="replace")
-        assert resolve_extractor_name("books/072/dataset/gdal_arcgis_world_wfs.gml", gml_src) is None
-        assert extract_skeleton(gml_src, "books/072/dataset/gdal_arcgis_world_wfs.gml") == ()
+        assert resolve_extractor_name("books/072/dataset/gdal_arcgis_world_wfs.gml", gml_src) == "extract_kml_gpx_geojson_skeleton"
+        gml_evs = extract_skeleton(gml_src, "books/072/dataset/gdal_arcgis_world_wfs.gml")
+        assert gml_evs and any("gml:FeatureCollection" in e.event_id for e in gml_evs)
+        assert not any("script_main" in e.event_id for e in gml_evs)
 
     # 2. Vasa .jsonld -> zero `'},'` stubs, spans full 7,355 lines
     jsonld_fp = lib_books / "069-vasa-ship/sources/vasa_museum_soch_sample50.jsonld"
@@ -250,12 +252,12 @@ def test_live_prism_library_wave3_six_targets_if_mounted():
         assert max(e.start_line for e in evs) >= n_lines - 5
         assert evs[-1].end_line == n_lines
 
-    # 4. Populated places .geojsonl -> 96 strided anchors spanning L1..L243 with city names
+    # 4. Populated places .geojsonl -> balanced windows spanning L1..L243 with city names
     geojsonl_fp = lib_books / "072-geodesy-wgs84-912/dataset/ne_110m_populated_places_simple.geojsonl"
     if geojsonl_fp.is_file():
         src = geojsonl_fp.read_text(encoding="utf-8", errors="replace")
         evs = extract_skeleton(src, "books/072/dataset/ne_110m_populated_places_simple.geojsonl")
-        assert len(evs) == 96
+        assert 15 <= len(evs) <= 30
         assert "Vatican City" in evs[0].signature
         assert "Hong Kong" in evs[-1].signature
         assert evs[-1].end_line == 243
@@ -293,15 +295,15 @@ def test_slice5a_r2_xml_pis_doctype_and_rejected_collision_filename_fallthrough(
     pi_export_gml = "<?export?><FeatureCollection/>\n"
     doctype_gml = '<!DOCTYPE FeatureCollection [ <!ENTITY x ">"> <!-- ]> --> ]><FeatureCollection/>\n'
     pi_mm = '<?xml-stylesheet type="text/xsl" href="a.xsl"?>\n<map version="1.0.1"/>\n'
-    assert resolve_extractor_name("a.gml", pi_gml) is None
-    assert resolve_extractor_name("b.gml", pi_export_gml) is None
-    assert resolve_extractor_name("c.gml", doctype_gml) is None
+    assert resolve_extractor_name("a.gml", pi_gml) == "extract_kml_gpx_geojson_skeleton"
+    assert resolve_extractor_name("b.gml", pi_export_gml) == "extract_kml_gpx_geojson_skeleton"
+    assert resolve_extractor_name("c.gml", doctype_gml) == "extract_kml_gpx_geojson_skeleton"
     assert resolve_extractor_name("d.mm", pi_mm) is None
 
-    # [M2] Rejected colliding suffix MUST NOT fall through to Kconfig.* / config-* filename rules
+    # [M2] Colliding XML suffix MUST NOT fall through to Kconfig.* / config-* filename rules
     ogc = '<gml:Point xmlns:gml="http://www.opengis.net/gml"/>\n'
-    assert resolve_extractor_name("Kconfig.gml", ogc) is None
-    assert resolve_extractor_name("config-test.gml", ogc) is None
+    assert resolve_extractor_name("Kconfig.gml", ogc) == "extract_kml_gpx_geojson_skeleton"
+    assert resolve_extractor_name("config-test.gml", ogc) == "extract_kml_gpx_geojson_skeleton"
     assert resolve_extractor_name("Kconfig.mm", pi_mm) is None
 
 
@@ -389,7 +391,7 @@ def test_slice5a_r2_tier91_geojson_root_counts_multiline_comments_and_blanks():
     evs_fc = extract_kml_gpx_geojson_skeleton(src_fc, "fc.geojson")
     assert len(evs_fc) == 1
     assert evs_fc[0].event_id.endswith("::geo:FeatureCollection")
-    assert "GeoJSON FeatureCollection: 1 features" in evs_fc[0].signature
+    assert "GeoJSON FeatureCollection: 1 feats" in evs_fc[0].signature
     assert f'name="{long_name[:36]}"' in evs_fc[0].signature
 
     # [M8] 2 conventional JSON header keys do not suppress multiline feature probe
@@ -503,7 +505,7 @@ def test_slice5a_r3_kconfig_doctype_pis_non_geo_fallback_and_soa_priority():
     # [#199 #5 MEDIUM] Valid Kconfig.list / config-test.dat preserved; DOCTYPE internal subset PIs handled
     assert resolve_extractor_name("Kconfig.list", 'config TEST\n\tbool "Test"\n') == "extract_kconfig_skeleton"
     assert resolve_extractor_name("config-test.dat", "CONFIG_TEST=y\n") == "extract_kernel_config_skeleton"
-    assert resolve_extractor_name("a.gml", "<!DOCTYPE FeatureCollection [<?p [?>]><FeatureCollection/>\n") is None
+    assert resolve_extractor_name("a.gml", "<!DOCTYPE FeatureCollection [<?p [?>]><FeatureCollection/>\n") == "extract_kml_gpx_geojson_skeleton"
     assert resolve_extractor_name("b.mm", "<!DOCTYPE map [<?p ]?>]><map/>\n") is None
 
     # [#199 #6 MEDIUM] Non-GeoJSON dict must not fall through to nested Feature; >32KiB line prefers Feature over geometry Point

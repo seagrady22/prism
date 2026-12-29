@@ -8,7 +8,7 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.25.0"
+__version__ = "0.26.0"
 
 import os as _os
 import sys as _sys
@@ -998,6 +998,7 @@ _HELIX_SPL_EXPORTS = frozenset({
     "materialize_git_snapshot",
     "build_per_agent_spl_specs",
     "run_per_agent_spl_pool",
+    "compute_spectral_spread",
     "reconcile_helix_verdicts",
 })
 
@@ -1044,6 +1045,24 @@ _SPL_AGENT_EXPORTS = frozenset({
     "assert_zero_real_keys_in_env",
     "validate_proxy_frame",
     "build_virtio_qemu_args",
+})
+
+_SPECTRUM_MOD_EXPORTS = frozenset({
+    "STAMP_VERSION",
+    "LENSES",
+    "LENS_ORDER",
+    "LENS_STEERING_FRAMES",
+    "SpectralStamp",
+    "stamp_text",
+    "compare_stamps",
+    "extract_ac_skeleton",
+    "extract_implicit_skeleton",
+    "build_modulation_prompt",
+    "parse_modulation_json",
+    "audit_modulated_spectrum",
+    "modulate_from_basis",
+    "format_stamp_card",
+    "format_modulation_report",
 })
 
 
@@ -1144,4 +1163,7 @@ def __getattr__(name: str):
     if name in _SPL_AGENT_EXPORTS:
         from prism import spl_agent
         return getattr(spl_agent, name)
+    if name in _SPECTRUM_MOD_EXPORTS:
+        from prism import spectrum_mod
+        return getattr(spectrum_mod, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

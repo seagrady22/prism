@@ -350,6 +350,36 @@ def _serial_inputs(inp: dict) -> dict:
     return out
 
 
+def _is_degenerate_1d_string_checklist(laws) -> bool:
+    """Return True if every law in a domain varies at most one string-valued input axis."""
+    if not laws:
+        return False
+    saw_str_1d = False
+    for law in laws:
+        cases = getattr(law, "cases", None) or ()
+        if not cases:
+            continue
+        keys = list(cases[0][0].keys())
+        varying: dict[str, list] = {}
+        for k in keys:
+            vals = []
+            for inp, _ in cases:
+                v = inp.get(k)
+                if v not in vals:
+                    vals.append(v)
+            if len(vals) > 1:
+                varying[k] = vals
+        if len(varying) > 1:
+            return False
+        if len(varying) == 1:
+            vals = next(iter(varying.values()))
+            if all(isinstance(v, str) for v in vals):
+                saw_str_1d = True
+            else:
+                return False
+    return saw_str_1d
+
+
 def traps(request: dict) -> dict:
     """Compile a static AC -> Requirements Trap Registry lighting up every jump branch.
 
@@ -367,13 +397,29 @@ def traps(request: dict) -> dict:
         "unsettled": [],
         "admin_owner": "admin",
         "probe_limit": 12,
+        "reject_degenerate_checklists": False,
         **request,
     }
-    _fields(req, ("family", "revision", "contracts", "escalation_outputs", "unsettled", "admin_owner", "probe_limit"))
+    _fields(
+        req,
+        (
+            "family",
+            "revision",
+            "contracts",
+            "escalation_outputs",
+            "unsettled",
+            "admin_owner",
+            "probe_limit",
+            "reject_degenerate_checklists",
+        ),
+    )
     family = _label(req["family"])
     revision = _label(req["revision"])
     admin_owner = _label(req["admin_owner"])
     probe_limit = req["probe_limit"]
+    reject_degenerate = req["reject_degenerate_checklists"]
+    if type(reject_degenerate) is not bool:
+        raise ValueError("reject_degenerate_checklists must be a boolean")
     if type(probe_limit) is not int or not 1 <= probe_limit <= 32:
         raise ValueError("probe_limit must be an integer from 1 to 32")
 
@@ -434,6 +480,7 @@ def traps(request: dict) -> dict:
     empty_space_traps = 0
     contradiction_guards = 0
     named_escalations = 0
+    degenerate_checklist_domains = []
 
     for cname, src in clean_contracts.items():
         dom, laws = ac.parse(src)
@@ -441,6 +488,27 @@ def traps(request: dict) -> dict:
         _, rows = ac.combine(laws)
         verified_records += len(rows)
         probes = ac.probe_empty_space(prog, laws, limit=probe_limit)
+
+        if _is_degenerate_1d_string_checklist(laws):
+            degenerate_checklist_domains.append(dom)
+            entries.append({
+                "trap_id": f"{dom}::degenerate_checklist_ac",
+                "category": "degenerate_checklist_ac",
+                "banner": "RED_CALL_ADMIN" if reject_degenerate else "AMBER_AC_QUALITY",
+                "contract": cname,
+                "domain": dom,
+                "owner": admin_owner,
+                "trigger": {"condition": "single_axis_string_enum_checklist"},
+                "why": (
+                    f"Domain {dom} varies at most one string-enum axis across all laws "
+                    "(zero multi-dimensional Cartesian interaction coverage)."
+                ),
+                "exit_condition": (
+                    "Refactor into multi-dimensional closed Boolean ([false, true]) or relational axes "
+                    "so interaction cells are explicitly verified."
+                ),
+                "diagnostic_fields": list(_DIAGNOSTIC_FIELDS),
+            })
 
         # 1. Empty-space probes -> RED_CALL_ADMIN unsettled_ac_stub
         for idx, pr in enumerate(probes, 1):
@@ -515,6 +583,7 @@ def traps(request: dict) -> dict:
         })
 
     unsettled_total = empty_space_traps + declared_open_traps
+    degenerate_blocked = bool(reject_degenerate and degenerate_checklist_domains)
     return {
         "family": family,
         "revision": revision,
@@ -528,7 +597,9 @@ def traps(request: dict) -> dict:
             "declared_open_traps": declared_open_traps,
             "contradiction_guards": contradiction_guards,
             "named_escalations": named_escalations,
-            "release_ready_for_codegen": unsettled_total == 0,
+            "degenerate_checklist_warnings": len(degenerate_checklist_domains),
+            "degenerate_checklist_domains": degenerate_checklist_domains,
+            "release_ready_for_codegen": (unsettled_total == 0) and not degenerate_blocked,
         },
         "traps": entries,
     }

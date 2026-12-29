@@ -2860,7 +2860,14 @@ _GML_XML_ROOT_TAGS: tuple[str, ...] = (
     "<topocomplex",
     "<dictionary",
 )
-_GML_XML_NS_MARKERS: tuple[str, ...] = ("xmlns:gml", "opengis.net/gml")
+_GML_XML_NS_MARKERS: tuple[str, ...] = (
+    "xmlns:gml",
+    "opengis.net/gml",
+    "opengis.net/wfs",
+    "<gml:",
+    "<wfs:",
+    "gml:id=",
+)
 
 
 def _has_xml_prologue(
@@ -3021,7 +3028,9 @@ def _sniff_colliding_suffix(suf: str, body: str) -> tuple[int, str] | None:
     if suf == ".mm":
         return None if (_has_xml_prologue(body, root_tags=("<map",)) or _is_metamath(body)) else default_hit
     if suf == ".gml":
-        return None if _has_xml_prologue(body, root_tags=_GML_XML_ROOT_TAGS, ns_markers=_GML_XML_NS_MARKERS) else default_hit
+        if _has_xml_prologue(body, root_tags=_GML_XML_ROOT_TAGS, ns_markers=_GML_XML_NS_MARKERS):
+            return (_SUFFIX_RANK[".kml"], "extract_kml_gpx_geojson_skeleton")
+        return default_hit
     raw_head = body[:_SNIFF_PREFIX_CHARS].replace("\r\n", "\n").replace("\r", "\n")
     code_head = _extract_code_head(body, suf)
     if suf == ".prt":

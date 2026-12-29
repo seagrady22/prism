@@ -55,40 +55,64 @@ ESAC_CHORD_MUSIC_SUFFIXES: frozenset[str] = frozenset({
 })
 
 
-_CANVAS_WIKI_RX = re.compile(
-    r"^\s*(?:"
-    r"\"(nodes|edges|id|type|file|text|fromNode|toNode)\"\s*:\s*(.{0,60})"
-    r"|(\*{1,6}\s+.{1,80})"
-    r"|(={2,6}\s*[^=]{1,80}={2,6})"
-    r"|(---\+*\s*.{1,80})"
-    r"|(title|tags|created|modified|type)\s*:\s*(.{0,70})"
-    r")",
+_CANVAS_JSON_RX = re.compile(
+    r'^\s*"(nodes|edges|id|type|file|text|fromNode|toNode)"\s*:\s*(.{0,60})',
     re.I,
 )
+_ORG_ARCHIVE_RX = re.compile(r"^\s*(\*{1,6}\s+.{1,80})")
+_WIKITEXT_HEAD_RX = re.compile(r"^\s*(={2,6})\s*([^=\n]{1,100}?)\s*={2,6}\s*$")
+_FOSWIKI_HEAD_RX = re.compile(r"^\s*(---\+*\s*.{1,80})")
+_TIDDLER_META_RX = re.compile(r"^\s*(title|tags|created|modified|type)\s*:\s*(.{0,70})", re.I)
 
 
 def extract_canvas_wiki_archive_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     lines = split_source_lines(source)
+    ext = os.path.splitext(path)[1].lower()
     anchors: list[tuple[int, str, str, str]] = []
+    if ext == ".wikitext":
+        for idx, line in enumerate(lines, start=1):
+            m = _WIKITEXT_HEAD_RX.match(line)
+            if m:
+                heading = m.group(2).strip()
+                anchors.append((idx, "section", _slug(heading[:36], f"wiki_{idx}"), line.strip()))
+        return _anchors_to_events(lines, path, "wiki", anchors, band)
     for idx, line in enumerate(lines, start=1):
         st = line.strip()
         if not st:
             continue
-        m = _CANVAS_WIKI_RX.match(line)
-        if not m:
-            continue
-        if m.group(1):
+        if ext == ".canvas":
+            m = _CANVAS_JSON_RX.match(line)
+            if not m:
+                continue
             k = m.group(1).lower()
             kind = "section" if k in ("nodes", "edges") else "const"
             nm = _slug(f"{k}_{m.group(2)[:24]}", f"c_{idx}")
-        elif m.group(3):
-            kind, nm = "section", _slug(m.group(3)[:36], f"org_{idx}")
-        elif m.group(4):
-            kind, nm = "section", _slug(m.group(4).strip("= ")[:36], f"wiki_{idx}")
-        elif m.group(5):
-            kind, nm = "section", _slug(m.group(5)[:36], f"fos_{idx}")
+        elif ext == ".org_archive":
+            m = _ORG_ARCHIVE_RX.match(line)
+            if not m:
+                continue
+            kind, nm = "section", _slug(m.group(1)[:36], f"org_{idx}")
+        elif ext == ".foswiki":
+            m = _FOSWIKI_HEAD_RX.match(line)
+            if not m:
+                continue
+            kind, nm = "section", _slug(m.group(1)[:36], f"fos_{idx}")
+        elif ext == ".tiddler":
+            m = _TIDDLER_META_RX.match(line)
+            if not m:
+                continue
+            kind, nm = "const", _slug(f"{m.group(1)}_{m.group(2)[:24]}", f"tid_{idx}")
         else:
-            kind, nm = "const", _slug(f"{m.group(6)}_{m.group(7)[:24]}", f"tid_{idx}")
+            m = (
+                _CANVAS_JSON_RX.match(line)
+                or _ORG_ARCHIVE_RX.match(line)
+                or _WIKITEXT_HEAD_RX.match(line)
+                or _FOSWIKI_HEAD_RX.match(line)
+                or _TIDDLER_META_RX.match(line)
+            )
+            if not m:
+                continue
+            kind, nm = "section", _slug(st[:36], f"cnv_{idx}")
         _append_anchor(anchors, idx, kind, nm, st)
     return _anchors_to_events(lines, path, "cnv", anchors, band)
 
@@ -418,7 +442,7 @@ def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | Non
     n_lines = len(lines)
     if n_lines == 0:
         return ()
-    ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
+    ext = os.path.splitext(path)[1].lower()
     is_geojsonl = ext in (".geojsonl", ".ndgeojson")
     if is_geojsonl and n_lines > _GEOJSONL_MAX_SCAN_LINES:
         pre_end = min(n_lines, _GEOJSONL_PREAMBLE_LINES)
@@ -442,6 +466,8 @@ def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | Non
                 ftype, sig = parsed
                 raw_anchors.append((idx, "section", _slug(f"{ftype.lower()}_{idx}", f"geo_{idx}"), sig))
             continue
+        if is_geojsonl:
+            continue
         m = _GEOJSONL_RX.match(st)
         if not m:
             continue
@@ -451,7 +477,28 @@ def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | Non
             raw_anchors.append((idx, "const", _slug(m.group(4), f"gh_{idx}"), st[:110]))
     if not raw_anchors:
         return _chunk_fallback(lines, path, "geo", band)
-    if len(raw_anchors) > _GEOJSONL_ANCHOR_CAP:
+    if is_geojsonl:
+        if len(raw_anchors) <= 45:
+            anchors = raw_anchors
+        else:
+            # Partition large streams into balanced windows (divmod avoids a 1-line orphan tail or cap-45 cliff).
+            target_windows = min(24, max(1, len(raw_anchors) // 4))
+            base_sz, rem = divmod(len(raw_anchors), target_windows)
+            anchors = []
+            pos = 0
+            for w in range(target_windows):
+                sz = base_sz + (1 if w < rem else 0)
+                chunk = raw_anchors[pos : pos + sz]
+                pos += sz
+                s_ln, _, _, first_lbl = chunk[0]
+                e_ln, _, _, last_lbl = chunk[-1]
+                sig = (
+                    f"{len(chunk)} features (L{s_ln}-L{e_ln}): {first_lbl} .. {last_lbl}"
+                    if len(chunk) > 1
+                    else first_lbl
+                )
+                anchors.append((s_ln, "section", f"batch_L{s_ln}", sig))
+    elif len(raw_anchors) > _GEOJSONL_ANCHOR_CAP:
         n_raw = len(raw_anchors)
         sampled: list[tuple[int, str, str, str]] = []
         seen_idx: set[int] = set()

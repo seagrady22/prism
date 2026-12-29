@@ -43,6 +43,7 @@ import time
 from typing import Any, Mapping, Sequence
 import unicodedata
 
+from prism.psycho import compute_fisher_rao_distance
 from prism.security_gate import SecurityError, _matches_deny_list
 from prism.spl_agent import DUMMY_KEY_PREFIX, VIRTIO_PORT_NAME, build_virtio_qemu_args
 
@@ -55,6 +56,7 @@ __all__ = [
     "materialize_git_snapshot",
     "build_per_agent_spl_specs",
     "run_per_agent_spl_pool",
+    "compute_spectral_spread",
     "reconcile_helix_verdicts",
 ]
 
@@ -63,7 +65,7 @@ SPL_BACKENDS: tuple[str, ...] = ("auto", "native-hvf", "native-kvm", "native-tcg
 
 _MAX_ARCHIVE_FILE_BYTES = 8 * 1024 * 1024  # 8 MiB per extracted file
 _MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024  # 64 MiB total snapshot cap
-_MAX_ARCHIVE_FILES = 4096
+_MAX_ARCHIVE_FILES = 16384
 _MAX_EXTRA_COPY_FILES = 64
 _MAX_EXTRA_COPY_FILE_BYTES = _MAX_ARCHIVE_FILE_BYTES  # 8 MiB per extra-copied file
 _MAX_EXTRA_COPY_TOTAL_BYTES = 16 * 1024 * 1024  # 16 MiB total extra-copy cap per slot
@@ -441,6 +443,7 @@ def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str
     extracted_files = 0
     extracted_bytes = 0
     skipped: list[str] = []
+    cap_hit = False
 
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
         for member in tf.getmembers():
@@ -471,6 +474,7 @@ def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str
                 continue
             if member.isdir():
                 if extracted_files >= _MAX_ARCHIVE_FILES:
+                    cap_hit = True
                     skipped.append(raw_name)
                     continue
                 target.mkdir(parents=True, exist_ok=True)
@@ -488,6 +492,8 @@ def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str
                 or extracted_bytes + member.size > _MAX_ARCHIVE_TOTAL_BYTES
                 or extracted_files >= _MAX_ARCHIVE_FILES
             ):
+                if extracted_bytes + max(0, member.size) > _MAX_ARCHIVE_TOTAL_BYTES or extracted_files >= _MAX_ARCHIVE_FILES:
+                    cap_hit = True
                 skipped.append(raw_name)
                 continue
             f_obj = tf.extractfile(member)
@@ -496,6 +502,8 @@ def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str
             with f_obj:
                 data = f_obj.read(min(member.size, _MAX_ARCHIVE_FILE_BYTES) + 1)
             if len(data) > _MAX_ARCHIVE_FILE_BYTES or extracted_bytes + len(data) > _MAX_ARCHIVE_TOTAL_BYTES:
+                if extracted_bytes + len(data) > _MAX_ARCHIVE_TOTAL_BYTES:
+                    cap_hit = True
                 skipped.append(raw_name)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -503,7 +511,14 @@ def extract_tar_bytes_safely(tar_bytes: bytes, out_root: str | Path) -> dict[str
             extracted_files += 1
             extracted_bytes += len(data)
 
-    return {"ok": True, "dest": str(dest), "files": extracted_files, "bytes": extracted_bytes, "skipped": skipped}
+    return {
+        "ok": True,
+        "dest": str(dest),
+        "files": extracted_files,
+        "bytes": extracted_bytes,
+        "skipped": skipped,
+        "truncated": cap_hit,
+    }
 
 
 def _norm_platform_path(path: Path) -> str:
@@ -551,16 +566,45 @@ def _validate_safe_path_token(raw: str, label: str) -> str:
     return tok
 
 
+def _validate_snapshot_paths(paths: Sequence[str] | None) -> list[str]:
+    if not paths:
+        return []
+    cleaned: list[str] = []
+    for raw in paths:
+        rel = _strip_curdir_prefix(str(raw or "").strip()).rstrip("/")
+        if (
+            not rel
+            or rel.startswith("-")
+            or rel.startswith("/")
+            or "\x00" in rel
+            or any(ord(c) < 32 for c in rel)
+            or Path(rel).is_absolute()
+            or (len(rel) >= 2 and rel[1] == ":" and rel[0].isalpha())
+            or ".." in Path(rel).parts
+            or _matches_deny_list(rel)
+        ):
+            raise SecurityError(f"Unsafe snapshot path rejected: {raw!r}")
+        if rel not in cleaned:
+            cleaned.append(rel)
+    return cleaned
+
+
 def materialize_git_snapshot(
     repo_dir: str | Path,
     rev: str,
     dest_dir: str | Path,
     *,
     overwrite: bool = False,
+    paths: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Safely export a git revision (or WORKTREE) into an isolated staging directory (TarSlip-proof)."""
+    """Safely export a git revision (or WORKTREE) into an isolated staging directory (TarSlip-proof).
+
+    Optional `paths` scopes export to specific relative files/directories so large repositories
+    (>4k files) materialize cleanly without hitting archive file caps.
+    """
     src_root = Path(os.path.realpath(str(repo_dir)))
     out_root = Path(os.path.realpath(str(dest_dir)))
+    clean_paths = _validate_snapshot_paths(paths)
     if out_root == out_root.parent:
         raise SecurityError(f"Refusing to materialize snapshot at filesystem root: {out_root}")
     if _paths_overlap_or_enclose(src_root, out_root):
@@ -599,6 +643,7 @@ def materialize_git_snapshot(
         extracted_files = 0
         extracted_bytes = 0
         skipped: list[str] = []
+        cap_hit = False
         skip_dirs = {
             ".git",
             ".venv",
@@ -626,6 +671,8 @@ def materialize_git_snapshot(
                     skipped.append(fn)
                     continue
                 rel = fp.relative_to(src_root).as_posix()
+                if clean_paths and not any(rel == p or rel.startswith(p + "/") for p in clean_paths):
+                    continue
                 if _matches_deny_list(rel):
                     skipped.append(rel)
                     continue
@@ -635,6 +682,8 @@ def materialize_git_snapshot(
                     or extracted_bytes + sz > _MAX_ARCHIVE_TOTAL_BYTES
                     or extracted_files >= _MAX_ARCHIVE_FILES
                 ):
+                    if extracted_bytes + sz > _MAX_ARCHIVE_TOTAL_BYTES or extracted_files >= _MAX_ARCHIVE_FILES:
+                        cap_hit = True
                     skipped.append(rel)
                     continue
                 target = (out_root / rel).resolve()
@@ -656,10 +705,14 @@ def materialize_git_snapshot(
             "files": extracted_files,
             "bytes": extracted_bytes,
             "skipped": skipped,
+            "truncated": cap_hit,
         }
 
+    archive_argv = ["git", "-C", str(src_root), "archive", "--format=tar", resolved_sha]
+    if clean_paths:
+        archive_argv.extend(["--", *clean_paths])
     proc = subprocess.run(
-        ["git", "-C", str(src_root), "archive", "--format=tar", resolved_sha],
+        archive_argv,
         capture_output=True,
         env=env,
         timeout=60,
@@ -1022,6 +1075,68 @@ def _angular_sep_180(a_deg: float, b_deg: float) -> float:
     return min(diff, 360.0 - diff)
 
 
+_SPECTRAL_LENS_ORDER: tuple[str, ...] = ("science", "craft", "law", "art")
+_SPECTRAL_LENS_COLOR: dict[str, str] = {
+    "science": "Blue",
+    "craft": "Amber",
+    "law": "Violet",
+    "art": "Magenta",
+}
+
+
+def compute_spectral_spread(
+    flavor_distributions: Sequence[Mapping[str, float]],
+    *,
+    blind_spot_threshold: float = 0.14,
+) -> dict[str, Any]:
+    """Compute Fisher-Rao spectral spread and underrepresented flavor blind spots across DHSPL slots."""
+    valid = [d for d in flavor_distributions if isinstance(d, Mapping) and any(float(d.get(k, 0.0)) > 0 for k in _SPECTRAL_LENS_ORDER)]
+    if not valid:
+        return {
+            "count": 0,
+            "verdict": "UNMEASURED",
+            "dominant_colors": [],
+            "mean_lens_dfr": 0.0,
+            "pool_mix": {},
+            "blind_spots": [],
+            "spectral_echo_chamber": False,
+        }
+
+    vecs = [[max(1e-6, float(d.get(k, 0.0))) for k in _SPECTRAL_LENS_ORDER] for d in valid]
+    doms = sorted({
+        f"{_SPECTRAL_LENS_COLOR[k]}:{k}"
+        for d in valid
+        for k in [max(_SPECTRAL_LENS_ORDER, key=lambda x: float(d.get(x, 0.0)))]
+    })
+    dists: list[float] = []
+    for i in range(len(vecs)):
+        for j in range(i + 1, len(vecs)):
+            dists.append(compute_fisher_rao_distance(vecs[i], vecs[j]).normalized_distance)
+    mean_dfr = sum(dists) / len(dists) if dists else 0.0
+    pool_mix = {
+        k: round(sum(float(d.get(k, 0.0)) for d in valid) / len(valid), 3)
+        for k in _SPECTRAL_LENS_ORDER
+    }
+    blind_spots = [k for k in _SPECTRAL_LENS_ORDER if pool_mix[k] < blind_spot_threshold]
+
+    if len(doms) >= 3 or (len(doms) >= 2 and mean_dfr >= 0.16 and len(blind_spots) <= 1):
+        verdict = "FULL_SPECTRUM"
+    elif len(doms) >= 2 or mean_dfr >= 0.08:
+        verdict = "PARTIAL_SPECTRUM"
+    else:
+        verdict = "ECHO_CHAMBER"
+
+    return {
+        "count": len(valid),
+        "verdict": verdict,
+        "dominant_colors": doms,
+        "mean_lens_dfr": round(mean_dfr, 4),
+        "pool_mix": pool_mix,
+        "blind_spots": blind_spots,
+        "spectral_echo_chamber": verdict == "ECHO_CHAMBER",
+    }
+
+
 def reconcile_helix_verdicts(
     slot_verdicts: Sequence[Mapping[str, Any]],
     *,
@@ -1115,6 +1230,13 @@ def reconcile_helix_verdicts(
             "Refine: add distinguishing AC case"
         )
 
+    flavor_dists = [
+        v["flavor_distribution"]
+        for v in slot_verdicts
+        if isinstance(v.get("flavor_distribution"), Mapping)
+    ]
+    spectral_spread = compute_spectral_spread(flavor_dists) if flavor_dists else None
+
     return {
         "consensus": consensus,
         "ok": consensus == "UNANIMOUS_HOLDS",
@@ -1126,5 +1248,6 @@ def reconcile_helix_verdicts(
         "has_drift": has_drift,
         "temporal_regression": temporal_regression,
         "strand_divergence": divergent,
+        "spectral_spread": spectral_spread,
         "escalation_card": escalation_card,
     }
