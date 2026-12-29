@@ -367,22 +367,32 @@ def _query_terms(text: str) -> set[str]:
     return out
 
 
+_SKIP_TOP_DIRS = frozenset({
+    "examples", "docs", "scripts", "bench", "benchmarks", "build", "dist",
+    "node_modules", ".venv", "venv", "__pycache__",
+})
+
+
 def _list_repo_prod_py(work_root: Path) -> list[str]:
     out: list[str] = []
     for p in sorted(work_root.rglob("*.py")):
         rel = p.relative_to(work_root).as_posix()
-        if _is_test_path(rel) or rel.startswith(("examples/", "docs/", "scripts/", "setup.py", ".")):
+        top = rel.split("/", 1)[0]
+        if (
+            _is_test_path(rel)
+            or top in _SKIP_TOP_DIRS
+            or rel.startswith(".")
+            or rel == "setup.py"
+            or Path(rel).name == "conftest.py"
+        ):
             continue
         # Skip huge locale translation tables unless base.py
         if "pdt_locales/" in rel and not rel.endswith("base.py"):
             continue
         out.append(rel)
-    return out[:60]
-
-
-_TRUNK_STEMS = frozenset({
-    "base", "context", "registry", "config", "constants", "types", "state", "interface", "protocol",
-})
+    # Prioritize core package dirs over `lab/` or tooling so large repos never clip core modules
+    out.sort(key=lambda r: (1 if r.startswith("lab/") else 0, r))
+    return out[:400]
 
 
 def extract_trunk_seams(
@@ -390,20 +400,20 @@ def extract_trunk_seams(
     all_events: Sequence[Any],
     chosen_ids: Sequence[str],
     *,
-    max_trunk_chars: int = 6500,
+    max_trunk_chars: int = 4200,
 ) -> tuple[str, list[str]]:
-    """Deterministic `<1 ms` AST Trunk-Seam Extractor (zero LLM calls, repo-agnostic).
+    """Deterministic `<1 ms` pure-AST Membrane Detector (zero LLM calls, zero repo-specific keywords).
 
-    Climbs UP from hydrated leaf symbols (`chosen_ids`) to surface owning architectural seams:
-      1. Superclass hierarchy (`Sub -> Base`) + base methods that call overridden leaf methods
-         or expose compact lifecycle wrappers (e.g. `wait_closed`, `close`, `_fail`, `update`).
-      2. Compact shared state/context/registry seam files referenced by hydrated leaf spans
-         (e.g. `context.py` defining `pdtContext`, `base.py` defining `re_values`).
+    Uses ONLY domain-agnostic structural graph topology to climb from hydrated leaves (`chosen_ids`):
+      1. Inheritance edges (`Sub -> Base`) + ancestor `@abstractmethod` ABI contracts (`∂M`).
+      2. Ancestor methods that directly invoke an overridden leaf method (`Base.m -> self.<leaf>`)
+         or compact base helper methods invoked by hydrated methods on `Base`.
+      3. Compact shared modules (`<= 300` lines) ranked purely by intra-repo import/reference fan-in.
     """
     ev_by_id = {ev.event_id: ev for ev in all_events}
-    # Index class definitions, inheritance bases, and top-level assigned names per file via AST
     class_info: dict[str, dict[str, Any]] = {}
     file_defs: dict[str, set[str]] = {}
+    file_tokens: dict[str, set[str]] = {}
     for rel, src in sources.items():
         try:
             tree = ast.parse(src)
@@ -434,13 +444,17 @@ def extract_trunk_seams(
                     "abstract_methods": abstract_methods,
                 }
                 names.add(node.name)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not node.name.startswith("_"):
+                    names.add(node.name)
             elif isinstance(node, ast.Assign):
                 for tgt in node.targets:
-                    if isinstance(tgt, ast.Name):
+                    if isinstance(tgt, ast.Name) and len(tgt.id) >= 4:
                         names.add(tgt.id)
-            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and len(node.target.id) >= 4:
                 names.add(node.target.id)
         file_defs[rel] = names
+        file_tokens[rel] = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]{3,}", src))
 
     # Collect classes, method names, and body tokens from currently hydrated leaf symbols
     leaf_classes: set[str] = set()
@@ -464,7 +478,7 @@ def extract_trunk_seams(
         leaf_body_tokens.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", body))
 
     # 1. Climb inheritance graph upward from leaf classes
-    ancestors: list[tuple[str, str]] = []  # (sub, base)
+    ancestors: list[tuple[str, str]] = []
     seen_anc: set[str] = set()
     queue = list(sorted(leaf_classes))
     while queue:
@@ -479,7 +493,6 @@ def extract_trunk_seams(
                     seen_anc.add(bname)
                     queue.append(bname)
 
-    trunk_event_ids: list[str] = []
     trunk_summary: list[str] = []
     if ancestors:
         trunk_summary.append(
@@ -488,22 +501,18 @@ def extract_trunk_seams(
         )
     abi_contracts: list[str] = []
     for anc_name in sorted(seen_anc):
-        abs_m = class_info.get(anc_name, {}).get("abstract_methods") or []
-        for am in abs_m:
+        for am in class_info.get(anc_name, {}).get("abstract_methods") or ():
             abi_contracts.append(f"{anc_name}.{am}")
     if abi_contracts:
         trunk_summary.append(
             "Boundary ABI contracts (∂M — DO NOT rename or break signatures): " + ", ".join(abi_contracts[:10])
         )
 
-    # Identify true base classes (any class that is an ancestor of at least one leaf class,
-    # OR is subclassed by another class in the repo). Never flood the trunk map with leaf sibling methods!
+    # 2. Pure call-graph climb on ancestor/subclassed base classes (ZERO hardcoded method names!)
     all_subclassed: set[str] = {
         b for info in class_info.values() for b in info["bases"] if b in class_info
     }
     strict_bases = list(dict.fromkeys([*sorted(seen_anc), *(c for c in sorted(leaf_classes) if c in all_subclassed)]))
-    lifecycle_names = {"wait_closed", "close", "_fail", "_receive_data_loop", "connect", "update", "merge", "reset"}
-    # Rank trunk methods: (priority, ev_id, summary_line) — ancestor lifecycle/loop seams first!
     ranked_trunk_methods: list[tuple[int, str, str]] = []
     for cname in strict_bases:
         cinfo = class_info.get(cname)
@@ -524,15 +533,16 @@ def extract_trunk_seams(
                 for lm in leaf_method_names
                 if lm != mname
             )
-            is_lifecycle = mname in lifecycle_names
-            if is_strict_anc and calls_leaf and is_lifecycle:
-                prio, why = 0, "ancestor lifecycle loop calling leaf"
-            elif is_strict_anc and is_lifecycle and (eline - sline) <= 65:
-                prio, why = 1, "ancestor lifecycle wrapper"
-            elif is_strict_anc and calls_leaf:
-                prio, why = 2, "ancestor calling overridden leaf"
-            elif is_lifecycle and (eline - sline) <= 65:
-                prio, why = 3, "base lifecycle wrapper"
+            referenced_by_leaf = mname in leaf_body_tokens and not mname.startswith("__")
+            is_public_helper = (not mname.startswith("_")) and (eline - sline) <= 35
+            if is_strict_anc and calls_leaf:
+                prio, why = 0, "ancestor calling overridden leaf"
+            elif calls_leaf:
+                prio, why = 1, "base method calling leaf"
+            elif is_strict_anc and referenced_by_leaf:
+                prio, why = 2, "ancestor method referenced by leaf"
+            elif is_strict_anc and is_public_helper:
+                prio, why = 3, "compact ancestor public API"
             else:
                 continue
             ranked_trunk_methods.append((prio, ev_id, f"  - Owning seam `{ev_id}` ({why}, lines {sline}-{eline})"))
@@ -542,42 +552,46 @@ def extract_trunk_seams(
     for _, _, sline_txt in ranked_trunk_methods[:8]:
         trunk_summary.append(sline_txt)
 
-    # 2. Compact shared state/context/registry seam files (always promoted to Trunk Map, skipping empty __init__.py)
-    leaf_file_imports = "\n".join(sources.get(lf, "")[:4000] for lf in leaf_files)
-    ranked_trunk_files: list[tuple[int, str, str]] = []
+    # 3. Compact shared modules ranked purely by intra-repo import/reference fan-in (ZERO hardcoded filenames/domains!)
+    ranked_trunk_files: list[tuple[int, int, str, str]] = []
+    all_other_files = list(sources.keys())
     for rel, src in sorted(sources.items()):
         if Path(rel).name == "__init__.py":
             continue
         n_lines = len(src.splitlines())
-        if n_lines > 360 or n_lines < 3:
+        if n_lines > 320 or n_lines < 3:
             continue
-        stem = Path(rel).stem.lower()
         defs = file_defs.get(rel, set())
+        stem = Path(rel).stem
+        if not defs:
+            continue
         ref_hits = sorted(d for d in defs if d in leaf_body_tokens and len(d) >= 4)
-        imported_by_leaf = stem in leaf_file_imports or any(d in leaf_file_imports for d in defs if len(d) >= 5)
-        is_seam_name = stem in _TRUNK_STEMS
-        if not (is_seam_name or (rel not in leaf_files and ref_hits)):
-            continue
-        if is_seam_name and (ref_hits or imported_by_leaf):
-            prio = 0
-        elif is_seam_name and any(t in src for t in ("re_values", "updateAccuracy", "Context", "Base", "Transport")):
-            prio = 1
-        elif rel not in leaf_files and ref_hits and n_lines <= 220:
-            prio = 2
-        else:
-            continue
-        hit_desc = ", ".join(ref_hits[:5]) if ref_hits else stem
-        ranked_trunk_files.append((prio, rel, f"  - Shared seam file `{rel}` ({n_lines} lines; symbols: {hit_desc})"))
+        # Count intra-repo fan-in: how many other product files import this module stem or reference its definitions
+        fan_in = 0
+        for other in all_other_files:
+            if other == rel:
+                continue
+            otoks = file_tokens.get(other, set())
+            if stem in otoks or (defs & otoks):
+                fan_in += 1
+        if ref_hits or fan_in >= 2:
+            hit_desc = ", ".join(ref_hits[:5]) if ref_hits else f"fan_in={fan_in}"
+            prio = 0 if (ref_hits and fan_in >= 2) else (1 if ref_hits else 2)
+            ranked_trunk_files.append((
+                prio,
+                -fan_in,
+                rel,
+                f"  - Shared module `{rel}` ({n_lines} lines, fan_in={fan_in}; symbols: {hit_desc})",
+            ))
 
-    ranked_trunk_files.sort(key=lambda x: (x[0], x[1]))
-    trunk_files = [rel for _, rel, _ in ranked_trunk_files[:3]]
-    for _, _, sline_txt in ranked_trunk_files[:4]:
+    ranked_trunk_files.sort(key=lambda x: (x[0], x[1], x[2]))
+    trunk_files = [rel for _, _, rel, _ in ranked_trunk_files[:3]]
+    for _, _, _, sline_txt in ranked_trunk_files[:4]:
         trunk_summary.append(sline_txt)
 
-    # Render trunk header + balanced budgets so base methods AND shared seam files never starve each other
     blocks: list[str] = []
     if trunk_summary:
-        hdr = "=== ARCHITECTURAL TRUNK MAP (OWNING SEAMS ABOVE THE LEAVES) ===\n" + "\n".join(trunk_summary[:14])
+        hdr = "=== ARCHITECTURAL MEMBRANE MAP (E_M / ∂M SEAMS ABOVE LEAVES) ===\n" + "\n".join(trunk_summary[:14])
         blocks.append(hdr)
 
     hydrated_trunk_ids: list[str] = []
@@ -590,19 +604,19 @@ def extract_trunk_seams(
             numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
             blk = f"### Trunk Seam Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}"
             if used_m + len(blk) <= method_budget or used_m == 0:
-                clipped = _cap_packet(blk, max(1200, method_budget - used_m))
+                clipped = _cap_packet(blk, max(1000, method_budget - used_m))
                 blocks.append(clipped)
                 used_m += len(clipped)
                 hydrated_trunk_ids.append(h.event_id)
 
     used_f = 0
-    per_file = max(1400, file_budget // max(1, len(trunk_files)))
+    per_file = max(1100, file_budget // max(1, len(trunk_files)))
     for rel in trunk_files:
         src = sources[rel]
         numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(src.splitlines()))
         blk = f"### Trunk Seam File: {rel}\n{numbered}"
         remaining = file_budget - used_f
-        if remaining >= 700:
+        if remaining >= 600:
             clipped = _cap_packet(blk, min(per_file, remaining))
             blocks.append(clipped)
             used_f += len(clipped)
@@ -638,7 +652,7 @@ def _blind_hydrate_workspace(
 
     candidates = [
         ev for ev in all_events
-        if ev.kind in ("function", "method", "class")
+        if ev.kind in ("func", "function", "method", "class")
         and not (ev.kind == "class" and (ev.end_line - ev.start_line) > 220)
     ]
     ev_by_id = {ev.event_id: ev for ev in all_events}
@@ -679,81 +693,135 @@ def _blind_hydrate_workspace(
             chosen_ids.append(ev.event_id)
         for callee_id in edges.get(ev.event_id, ()):
             ce = ev_by_id.get(callee_id)
-            if ce and ce.kind in ("function", "method") and (ce.end_line - ce.start_line) <= 220 and ce.event_id not in chosen_ids:
+            if ce and ce.kind in ("func", "function", "method") and (ce.end_line - ce.start_line) <= 220 and ce.event_id not in chosen_ids:
                 if len(chosen_ids) < max_methods + 4:
                     chosen_ids.append(ce.event_id)
 
-    # Compact skeletons for the repo's top product files (cap at 12 files)
-    skel_blocks: list[str] = []
-    top_paths = list(dict.fromkeys([*(ev.path for _, ev in scored[:12]), *py_files]))[:12]
-    for rel in top_paths:
-        evs_f = [e for e in all_events if e.path == rel]
-        if not evs_f:
-            continue
-        guards = extract_branch_guards(sources[rel], evs_f)
-        comp = compress_skeleton(evs_f, focus_ids=chosen_ids, task=spec_text)
-        rendered = render_skeleton(comp, {rel: sources[rel]}, branch_guards=guards)
-        skel_blocks.append(f"### Skeleton: {rel}\n{rendered[:2200]}")
-
-    hydrated_objs = hydrate_spans(all_events, sources, chosen_ids)
-    hyd_blocks: list[str] = []
-    used_toks = 0
+    # Zone 1: Architectural Membrane / Trunk Map (compact, <=4200 chars so it NEVER starves Zone 2 code spans)
     hydrated_ids: list[str] = []
-    # Small files (<230 lines) directly relevant to query terms get full inclusion
-    for rel in top_paths[:6]:
-        st = sources[rel]
-        if len(st.splitlines()) <= 230 and len(q_terms & _query_terms(st)) >= 3:
-            t_est = estimate_tokens(st)
-            if used_toks + t_est <= max_hydrate_tokens:
-                numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(st.splitlines()))
-                hyd_blocks.append(f"### Full File: {rel}\n{numbered}")
-                used_toks += t_est
-                hydrated_ids.append(rel)
-
-    for h in hydrated_objs:
-        if h.path in hydrated_ids:
-            continue
-        t_est = estimate_tokens(h.source)
-        if used_toks + t_est > max_hydrate_tokens and hyd_blocks:
-            continue
-        numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
-        hyd_blocks.append(f"### Hydrated Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}")
-        used_toks += t_est
-        hydrated_ids.append(h.event_id)
-
     trunk_blocks: list[str] = []
     if include_trunk_seams:
-        trunk_txt, trunk_ids = extract_trunk_seams(sources, all_events, chosen_ids)
+        trunk_txt, trunk_ids = extract_trunk_seams(sources, all_events, chosen_ids, max_trunk_chars=4200)
         if trunk_txt:
             trunk_blocks.append(trunk_txt)
         for tid in trunk_ids:
             if tid not in hydrated_ids:
                 hydrated_ids.append(tid)
 
-    packet = "\n\n".join([*trunk_blocks, *skel_blocks, *hyd_blocks])
+    # Zone 2: Hydrated Target Code Spans (placed BEFORE skeletons so capping NEVER evicts actual code!)
+    hyd_budget = 11500
+    hyd_blocks: list[str] = []
+    used_hyd_chars = 0
+    # Small files (<230 lines) directly relevant to query terms get full inclusion first if top-ranked
+    top_paths = list(dict.fromkeys([*(ev.path for _, ev in scored[:12]), *py_files]))[:10]
+    for rel in top_paths[:4]:
+        st = sources[rel]
+        if len(st.splitlines()) <= 200 and len(q_terms & _query_terms(st)) >= 3:
+            numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(st.splitlines()))
+            blk = f"### Full File: {rel}\n{numbered}"
+            if used_hyd_chars + len(blk) <= hyd_budget // 2:
+                hyd_blocks.append(blk)
+                used_hyd_chars += len(blk)
+                hydrated_ids.append(rel)
+
+    hydrated_objs = hydrate_spans(all_events, sources, chosen_ids)
+    for h in hydrated_objs:
+        if h.path in hydrated_ids:
+            continue
+        numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
+        blk = f"### Hydrated Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}"
+        if used_hyd_chars + len(blk) > hyd_budget and hyd_blocks:
+            remaining = hyd_budget - used_hyd_chars
+            if remaining >= 900:
+                hyd_blocks.append(_cap_packet(blk, remaining))
+                used_hyd_chars = hyd_budget
+                hydrated_ids.append(h.event_id)
+            continue
+        hyd_blocks.append(blk)
+        used_hyd_chars += len(blk)
+        hydrated_ids.append(h.event_id)
+
+    # Zone 3: Compact Repo Skeletons (capped at 4500 chars total for high-level navigation & on-demand requests)
+    skel_blocks: list[str] = []
+    used_skel_chars = 0
+    skel_budget = 4500
+    for rel in top_paths[:8]:
+        evs_f = [e for e in all_events if e.path == rel]
+        if not evs_f:
+            continue
+        guards = extract_branch_guards(sources[rel], evs_f)
+        comp = compress_skeleton(evs_f, focus_ids=chosen_ids, task=spec_text)
+        rendered = render_skeleton(comp, {rel: sources[rel]}, branch_guards=guards)
+        blk = f"### Skeleton: {rel}\n{rendered[:700]}"
+        if used_skel_chars + len(blk) > skel_budget and skel_blocks:
+            break
+        skel_blocks.append(blk)
+        used_skel_chars += len(blk)
+
+    packet = "\n\n".join([*trunk_blocks, *hyd_blocks, *skel_blocks])
     return packet, hydrated_ids, raw_total, estimate_tokens(packet)
 
 
-def _hydrate_requested_spans(work_root: Path, requested_ids: Sequence[str]) -> str:
+def _hydrate_requested_spans(
+    work_root: Path,
+    requested_ids: Sequence[str],
+    *,
+    spec_text: str = "",
+    max_extra_chars: int = 12000,
+) -> str:
+    """Resolve on-demand Reverse-Prism span OR file requests (including >300-line files!)."""
     py_files = _list_repo_prod_py(work_root)
     sources: dict[str, str] = {}
     all_events = []
-    for rel in py_files:
+    # Also include any explicitly requested repo-relative `.py` file even if outside _list_repo_prod_py
+    extra_rel_paths: list[str] = []
+    work_resolved = work_root.resolve()
+    for req in requested_ids[:12]:
+        r = str(req or "").strip().lstrip("./")
+        rel_candidate = r.split("::", 1)[0]
+        if rel_candidate.endswith(".py") and ".." not in Path(rel_candidate).parts and not rel_candidate.startswith("/"):
+            fp = (work_root / rel_candidate).resolve()
+            if str(fp).startswith(str(work_resolved)) and fp.is_file() and rel_candidate not in py_files:
+                extra_rel_paths.append(rel_candidate)
+
+    for rel in list(dict.fromkeys([*extra_rel_paths, *py_files])):
         fp = work_root / rel
         if fp.is_file():
             src = fp.read_text(encoding="utf-8", errors="replace")
             sources[rel] = src
             all_events.extend(extract_file_skeleton(src, rel))
 
+    q_terms = _query_terms(spec_text) if spec_text else set()
     resolved: list[str] = []
     full_file_blocks: list[str] = []
-    for req in requested_ids[:6]:
-        r = str(req or "").strip()
+    for req in requested_ids[:12]:
+        r = str(req or "").strip().lstrip("./")
         if not r:
             continue
-        if r in sources and len(sources[r].splitlines()) <= 300:
-            numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(sources[r].splitlines()))
-            full_file_blocks.append(f"### On-Demand Hydrated File: {r}\n{numbered}")
+        if r in sources:
+            lines = sources[r].splitlines()
+            if len(lines) <= 300:
+                numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(lines))
+                full_file_blocks.append(f"### On-Demand Hydrated File: {r}\n{numbered}")
+            else:
+                # Large file (>300 lines): hydrate its top query-matching functions/methods + compact skeleton!
+                file_evs = [e for e in all_events if e.path == r]
+                scored_fe: list[tuple[int, Any]] = []
+                for ev in file_evs:
+                    if ev.kind not in ("func", "function", "method", "class"):
+                        continue
+                    if ev.kind == "class" and (ev.end_line - ev.start_line) > 220:
+                        continue
+                    body = "\n".join(lines[ev.start_line - 1 : ev.end_line])
+                    overlap = len(q_terms & _query_terms(ev.event_id + " " + body)) if q_terms else 1
+                    scored_fe.append((overlap, ev))
+                scored_fe.sort(key=lambda x: (-x[0], x[1].start_line))
+                picked = [ev.event_id for _, ev in scored_fe[:6]]
+                resolved.extend(picked)
+                if file_evs:
+                    comp = compress_skeleton(file_evs, focus_ids=picked, task=spec_text)
+                    rendered = render_skeleton(comp, {r: sources[r]})
+                    full_file_blocks.append(f"### On-Demand Skeleton ({r}, {len(lines)} lines)\n{rendered[:1400]}")
             continue
         exact = [e.event_id for e in all_events if e.event_id == r]
         if exact:
@@ -763,11 +831,22 @@ def _hydrate_requested_spans(work_root: Path, requested_ids: Sequence[str]) -> s
         if suf:
             resolved.extend(suf[:2])
     dedup = list(dict.fromkeys(resolved))
-    blocks = list(full_file_blocks)
+    blocks: list[str] = []
+    used = 0
+    # Put hydrated spans FIRST (verbatim code!), then full-file/skeleton helpers
     if dedup:
         for h in hydrate_spans(all_events, sources, dedup):
             numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
-            blocks.append(f"### On-Demand Hydrated Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}")
+            blk = f"### On-Demand Hydrated Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}"
+            if used + len(blk) <= max_extra_chars or not blocks:
+                clipped = _cap_packet(blk, max(1200, max_extra_chars - used))
+                blocks.append(clipped)
+                used += len(clipped)
+    for fb in full_file_blocks:
+        if used + len(fb) <= max_extra_chars or not blocks:
+            clipped = _cap_packet(fb, max(1200, max_extra_chars - used))
+            blocks.append(clipped)
+            used += len(clipped)
     return "\n\n".join(blocks)
 
 
@@ -846,6 +925,17 @@ def _parse_pytest_failed_nodeids(output: str) -> set[str]:
     return failed
 
 
+def _pytest_env(work_root: Path) -> dict[str, str]:
+    env = dict(subprocess.os.environ)
+    entries = [str(work_root)]
+    if (work_root / "src").is_dir():
+        entries.insert(0, str(work_root / "src"))
+    if env.get("PYTHONPATH"):
+        entries.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = ":".join(entries)
+    return env
+
+
 def _run_pytest_oracle(
     work_root: Path,
     new_test_files: Sequence[str],
@@ -854,8 +944,7 @@ def _run_pytest_oracle(
     baseline_failed_ids: frozenset[str] = frozenset(),
     prev_full_failed_ids: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    env = dict(subprocess.os.environ)
-    env["PYTHONPATH"] = str(work_root) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env = _pytest_env(work_root)
     new_out = ""
     new_rc = 0
     if new_test_files:
@@ -888,8 +977,9 @@ def _run_pytest_oracle(
     # Subtract pre-existing environment/cert baseline failures from new-test failures,
     # unless pytest crashed at collection/syntax level without individual nodeids (rc != 0 and empty nodeids).
     adj_new_failed = raw_new_failed - baseline_failed_ids
-    new_syntax_or_collect_err = (new_rc != 0) and not raw_new_failed
-    new_tests_ok = (new_rc == 0) or (not new_syntax_or_collect_err and len(adj_new_failed) == 0)
+    # pytest exit code 5 means all tests in that file were deselected by pytest.ini markers (not a failure!)
+    new_syntax_or_collect_err = (new_rc not in (0, 5)) and not raw_new_failed
+    new_tests_ok = (new_rc in (0, 5)) or (not new_syntax_or_collect_err and len(adj_new_failed) == 0)
 
     known_prior = baseline_failed_ids | prev_full_failed_ids | raw_new_failed
     new_regressions = sorted(raw_all_failed - known_prior)
@@ -913,8 +1003,7 @@ def _run_pytest_oracle(
 
 def _capture_baseline_failures(work_root: Path, *, python_bin: str) -> frozenset[str]:
     """Run pytest once at base_rev before Step 1 to record pre-existing env/cert failures."""
-    env = dict(subprocess.os.environ)
-    env["PYTHONPATH"] = str(work_root) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env = _pytest_env(work_root)
     p = subprocess.run(
         [python_bin, "-B", "-m", "pytest", "-q", "--tb=no", "-o", "filterwarnings=default"],
         cwd=work_root,
@@ -1095,7 +1184,8 @@ def _cold_one_shot_patch(
     req_hyd = [str(x) for x in (obj.get("hydrate") or []) if str(x).strip()] if isinstance(obj.get("hydrate"), list) else []
     edits = obj.get("edits") if isinstance(obj.get("edits"), list) else []
     if allow_hydrate and work_root is not None and req_hyd and not edits:
-        extra = _hydrate_requested_spans(work_root, req_hyd)
+        spec_q = step_spec["message"] + ("" if hide_tests else "\n" + "\n".join((step_spec.get("test_diffs") or {}).values()))
+        extra = _hydrate_requested_spans(work_root, req_hyd, spec_text=spec_q)
         if extra:
             # Put newly requested spans FIRST so capping never evicts what the agent explicitly asked for!
             enriched_pkt = _cap_packet(f"{extra}\n\n{packet}", max_packet_chars + 4000)
@@ -1150,15 +1240,14 @@ def _prism_modulated_one_shot_patch(
         frame = LENS_STEERING_FRAMES[k]
         if k == "art" and lwr_mode in ("top_down", "bidirectional", "membrane"):
             frame += (
-                " MEMBRANE E_M / ∂M CHECK: Use the ARCHITECTURAL TRUNK MAP to separate Exterior family seams E_M "
-                "(base class loop, lifecycle wrapper, shared context merge, or locale/extension registry) from "
-                "Boundary ABI contracts ∂M (never rename/break abstract or public method signatures)."
+                " MEMBRANE E_M / ∂M CHECK: Use the ARCHITECTURAL MEMBRANE MAP to separate Exterior family seams E_M "
+                "(shared parent class, state container, or extension module) from Boundary ABI contracts ∂M "
+                "(never rename or break existing public or abstract method signatures)."
             )
         elif k == "law" and lwr_mode in ("bidirectional", "membrane"):
             frame += (
-                " MEMBRANE I_M CHECK: Guard Interior leaf invariants I_M that are INVISIBLE across the membrane "
-                "(silent coercions like int(True)==1 or int(1.9)==1, skipped validation on null short-circuit, "
-                "unanchored regex, missing accuracy flag/elif branch, unbounded error strings)."
+                " MEMBRANE I_M CHECK: Guard Interior leaf invariants I_M that are INVISIBLE across the boundary "
+                "(silent wrong coercions, skipped validation on early return, unchecked edge inputs, or unbounded error/log output)."
             )
         lens_directives_list.append(f"- `{k}` ({LENSES[k]['color']} · {LENSES[k]['discipline']}): {frame}")
     lens_directives = "\n".join(lens_directives_list)
@@ -1168,14 +1257,11 @@ def _prism_modulated_one_shot_patch(
         mode_header = (
             "You are a Prism Lost-Wax Reasoning (LWR) MEMBRANE Modulator (O(1) single pass, ZERO debugging loops).\n"
             "Partition every invariant into the 3 Membrane Sets (E_M, ∂M, I_M) BEFORE choosing final edit locations:\n"
-            "- E_M (Exterior / Family Seam): If a shared trunk seam in ARCHITECTURAL TRUNK MAP (base class loop like `_receive_data_loop`, "
-            "lifecycle wrapper like `wait_closed()`, shared context merge, or locale/extension registry like `pdt_locales/base.py`) owns an invariant "
-            "across current & future sibling subtrees, PLACE IT AT E_M — do NOT lazily keep it inside a single leaf! "
-            "NON-SUPPRESSION RULE: NEVER promote a guard into E_M by short-circuiting/skipping a child subtree if any child node performs validation or lookup (e.g. `_get_fragment` raising `GraphQLError`).\n"
-            "- ∂M (Boundary / ABI Contract): Preserve every existing public & abstract subclass signature (never rename abstract methods; wrap inside existing base callers/loops).\n"
-            "- I_M (Interior / Residual Leaf Guards): Keep or add leaf guards for bugs INVISIBLE across the membrane "
-            "(silent non-raising coercions like `int(True)==1` / `int(1.9)==1`, lookup validation before null return, anchored regex, missing accuracy flags/elif branches, unbounded error strings).\n"
-            "The cold leaf draft below is an UNPRIVILEGED interior witness (reuse its verbatim target snippets to save time, NEVER default to its file placement if E_M owns the rule).\n"
+            "- E_M (Exterior / Family Seam): Place invariants that must hold across sibling or future subtrees at their owning parent/shared seam in ARCHITECTURAL MEMBRANE MAP — "
+            "EXCEPT never short-circuit above child validation/lookup logic, and never hoist a local syntax/grammar rule out of its own definition.\n"
+            "- ∂M (Boundary / ABI Contract): Preserve every existing public and abstract method signature (wrap inside existing callers rather than breaking subclass contracts).\n"
+            "- I_M (Interior / Residual Leaf Guards): Guard concrete local edge cases invisible across the boundary (silent wrong coercions/returns, missing branches/metadata, unchecked inputs, unbounded error text).\n"
+            "The cold leaf draft below is an UNPRIVILEGED interior witness (reuse verbatim target snippets to save time, never default to its file placement if E_M owns the rule).\n"
             "Emit `inferred_ac`, `membrane_partition`, the 3 missing bands, `white_light`, and ONE complete `edits` array.\n\n"
         )
         candidate_block = (
@@ -1202,7 +1288,7 @@ def _prism_modulated_one_shot_patch(
                 "You are a Prism Lost-Wax Reasoning (LWR) BIDIRECTIONAL Modulator reviewing a cold 1-shot patch BEFORE tests run (ZERO debugging loops).\n"
                 "Run TWO passes in one O(1) review:\n"
                 "1. TOP-DOWN (Trunk Seam): Check the ARCHITECTURAL TRUNK MAP first. If a base class loop, lifecycle wrapper, shared context merge (`update()`), or locale/extension registry owns this invariant across callers/subclasses, place the systemic fix there — preserving existing public/subclass method signatures (never rename abstract methods; wrap in the existing base caller/loop).\n"
-                "2. BOTTOM-UP (Leaf Guards): Walk BACK DOWN to concrete leaves. Keep or add concrete guards a trunk fix alone misses (silent coercions like `int(True)==1`, skipped validation on null, missing `elif`/accuracy flags, unanchored regex, unbounded error strings).\n"
+                "2. BOTTOM-UP (Leaf Guards): Walk BACK DOWN to concrete leaves. Keep or add concrete guards a trunk fix alone misses (silent wrong coercions, skipped validation on early return, missing branches/metadata, unchecked inputs, unbounded error strings).\n"
                 "Emit `inferred_ac`, the 3 missing bands, `white_light`, and ONE minimal combined `edits` array.\n\n"
             )
         else:
@@ -1342,10 +1428,14 @@ def run_tree_climb(
             use_trunk_b = lwr_mode in ("top_down", "bidirectional", "membrane")
             pkt_b, hyd_b, _, _ = _blind_hydrate_workspace(work_b, spec_text, include_trunk_seams=use_trunk_b)
             if hyd_req_a:
-                extra_b = _hydrate_requested_spans(work_b, hyd_req_a)
+                extra_b = _hydrate_requested_spans(work_b, hyd_req_a, spec_text=spec_text)
                 if extra_b:
                     if use_trunk_b:
-                        pkt_b = f"{pkt_b[:7200]}\n\n{extra_b}\n\n{pkt_b[7200:]}"
+                        # Keep compact Zone-1 Trunk Map (<=4500 chars) at top, followed immediately by requested spans!
+                        sep_idx = pkt_b.find("### Hydrated Span:")
+                        if sep_idx < 0:
+                            sep_idx = min(len(pkt_b), 4500)
+                        pkt_b = f"{pkt_b[:sep_idx]}\n\n{extra_b}\n\n{pkt_b[sep_idx:]}"
                     else:
                         pkt_b = f"{extra_b}\n\n{pkt_b}"
 

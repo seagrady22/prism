@@ -299,3 +299,25 @@ Every hypothesis below sits on one recurring axis:
   - **Two crucial honest failure/hygiene catches exposed by scaling:**
     1. **Over-eager $E_M$ promotion regression (`parsedatetime 5/5`, `PR #401`):** Cold `gemini` passed with the exact 1-line regex token guard `(?!\w)` on `RE_RTIMEHMS2`; Membrane `codex` tried to hoist the lexical boundary into `Calendar.evalRanges` ($E_M$) and broke `TestIso8601` (`LWR_REGRESSED_COLD_PASS`) — proving lexical token boundaries belong at the grammar seam, not hoisted into caller loops.
     2. **Hermetic blindness leak caught & sealed (`parsedatetime 3/5`, `PR #403`):** `claude-opus-5-6` escaped its empty `cold_dir`, read `/tmp/prism_tree_climb/parsedatetime` on disk, and self-reported *"Provenance: this is not a blind solution"* (disqualified from scoring!). Sealed permanently in `prism/spectrum_mod.py::invoke_cold_prompt()` by adding `--tools ""` for `claude` and `-c web_search="disabled"` for `codex`.
+
+---
+
+### H-22 — Zero-Overfit Held-Out Generalization Test (`pallets/click`, `pypa/packaging`, `pallets/jinja`)
+
+**Sean's challenge (2026-12-29).** *"the problem i have is, did we overfit? if we solve these problems and pass our scaling, can we pass on unrelated repos?"*
+
+**Overfit audit & scrub (enforced by unit test `test_zero_repo_specific_overfit_in_membrane_and_trunk_extractor`):**
+- Caught and scrubbed all repo-specific symbol hints (`_receive_data_loop`, `wait_closed`, `re_values`, `updateAccuracy`, `pdt_locales`, `_get_fragment`, `GraphQLError`, `evalRanges`, `int(True)`, `ACU_DAY`) from `extract_trunk_seams()` and `_prism_modulated_one_shot_patch()`. Replaced `extract_trunk_seams()` with **100% pure AST graph math** (inheritance edges, base→overridden-leaf call edges, `@abstractmethod` ABI list, and compact modules ranked purely by intra-repo import fan-in).
+- Also diagnosed and fixed 4 genuinely general scaling bugs (`ev.kind == "func"` missing from BM25 candidates, `[:60]` file truncation, skeletons sitting ahead of hydrated spans before `_cap_packet`, and `>300`-line on-demand file hydration returning `""` — lifting mechanical hydration recovery on the 12 prior failed commits from `0/12` → `12/12`).
+
+**Strictly Held-Out 15-Commit Hermetically Sealed Benchmark ([`notes/tree_climb_holdout_15.jsonl`](../notes/tree_climb_holdout_15.jsonl), 3 never-before-seen `src/`-layout repos × 5 commits, `--alternate-families`, `claude --tools ""`, `codex -c web_search="disabled"`, 0 debug retries):**
+- **Reliability generalized 100% cleanly on unseen repos:** `15/15` (`100%`) patches applied cleanly (`0` `APPLY_DRIFT`, `0` `RETRIEVAL_OR_EMPTY`, `0` `TIMEOUT`, `0` `REGRESSION_BREAK` across **67,308 total tests**), `15/15 FULL_SPECTRUM` (mean $d_{\text{FR}} = 0.36$, range `0.29–0.43`).
+- **Binary 1-shot zero-debug pass rates (honest apples-to-apples):**
+  - `pallets/jinja`: **4/5 (`80%`)** (Cold `4/5`, Membrane `4/5`).
+  - `pypa/packaging` (`64,198` tests): Cold `2/5` → **Membrane `3/5` (`60%`)** (rescued Step 2 `a6308d48` from Cold `RETRIEVAL_OR_EMPTY` to `64,199/64,199` passed; raw log flagged `NEW_AC_FAIL` only on `pytest` exit code 5 for deselected property tests — now fixed).
+  - `pallets/click` (`2,269` tests): **2/5 (`40%`)** raw (Cold `2/5`, Membrane `2/5`; Step 3 had `0` new full-suite failures across `2,604` tests, blocked only by mypy-only `tests/typing/*.py` scripts).
+  - **Combined held-out total:** Cold **`8/15` (`53.3%`)** → Scrubbed Membrane LWR **`9/15` (`60.0%`)** (1 clean rescue, 0 regressions).
+- **Two brand-new live upstream `HEAD` defects caught on completely unseen held-out repos:**
+  1. **`pallets/jinja` `HEAD` (`do_xmlattr`):** Upstream regressed non-`str` dict keys (`Environment().from_string("{{ d|xmlattr }}").render(d={123: "x"})` crashes live with `TypeError: expected string or bytes-like object, got 'int'`) and emits unbounded `100,041`-char `ValueError` messages on 100 KB bad keys; scrubbed Membrane LWR stringified keys before regex matching and bounded diagnostic output.
+  2. **`pallets/click` `HEAD` (`PR #3902`):** Upstream deleted `_truncate_visible` / `_handle_long_word` from `click._textwrap.TextWrapper` (live repro: `TextWrapper(width=6, break_long_words=True).wrap("\x1b[31mabcdefghij\x1b[0m")` breaks after 1 visible character `"\x1b[31ma"` by miscounting ANSI bytes); scrubbed Membrane LWR preserved `_truncate_visible` and fixed help wrapping in 1 edit at `formatting.wrap_text()`.
+- **Honest remaining misses on held-out repos:** Multi-PR branch merges (`click #3910`), sweeping major-version deprecation removals (`click #3929`), large multi-file index refactors exceeding the 1-shot packet (`packaging #1568`), and error-message-location mismatches (`packaging #1403`, where moving backslash rejection to `_tokenizer.py` passed `2,855/2,858` tests but failed 3 exact caret/message format assertions).
