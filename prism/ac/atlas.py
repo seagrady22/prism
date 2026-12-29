@@ -568,7 +568,37 @@ _CONCEPT_LIST: tuple[dict[str, Any], ...] = (
         "A `MEMORIZING_CHAIN` posture means the compiler had to memorize rows one by one instead of finding a compact formula.",
         "For numeric domains this warns you may be missing a clean equation or mixing unrelated cases; for complete finite enum tables, doctor calibrates it to `CLOSED_FINITE_TABLE`.",
         try_cmd="prism ac audit <file.ac>",
-        see_also=("closed-finite-table", "posture-calibration", "numeric-law", "disjoint-grab-bag-domain"),
+        see_also=("closed-finite-table", "posture-calibration", "compressing-law", "underdetermined"),
+    ),
+    _concept(
+        "compressing-law",
+        "checks",
+        "Posture: Examples collapsed into a compact general rule or formula",
+        "COMPRESSING_LAW",
+        "A `COMPRESSING_LAW` posture means Prism compressed your examples into a rule far smaller than the raw table.",
+        "High compression (`records >> nodes`) is the ideal outcome: your examples express a crisp underlying law rather than an ad-hoc list.",
+        try_cmd="prism ac audit <file.ac>",
+        see_also=("boundary-rule", "closed-finite-table", "memorizing-chain", "conservation"),
+    ),
+    _concept(
+        "boundary-rule",
+        "checks",
+        "Posture: Compact decision rule that splits inputs across thresholds or flags",
+        "BOUNDARY_RULE",
+        "A `BOUNDARY_RULE` posture means the compiled rule cleanly partitions inputs across explicit cutoffs or guards without memorizing rows.",
+        "Check that each threshold has examples on both sides of the boundary so the cutoff stays pinned cleanly.",
+        try_cmd="prism ac audit <file.ac>",
+        see_also=("boundary", "compressing-law", "closed-finite-table", "empty-space"),
+    ),
+    _concept(
+        "underdetermined",
+        "checks",
+        "Posture: Too few examples to pin down a unique algebraic formula yet",
+        "UNDERDETERMINED",
+        "An `UNDERDETERMINED` posture means multiple different formulas still fit your current numeric examples.",
+        "Add a few more non-collinear numeric examples (run `prism ac probe` for rank-raising probes) until the formula is uniquely pinned.",
+        try_cmd="prism ac probe <file.ac>",
+        see_also=("compressing-law", "numeric-law", "empty-space", "memorizing-chain"),
     ),
     # --- Category 4: workflow (including full-spectrum concepts) ---
     _concept(
@@ -708,6 +738,9 @@ _EXPLAIN_ALIASES: dict[str, str] = {
     "clean-rules": "closed-finite-table",
     "broken": "syntax-fix",
     "needs-fix": "inert-axis",
+    "compressing": "compressing-law",
+    "boundary-posture": "boundary-rule",
+    "underdetermined-law": "underdetermined",
 }
 
 
@@ -855,6 +888,23 @@ def format_explain(report: Mapping[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
+_NUMERIC_OPEN_PROBE_KINDS: frozenset[str] = frozenset({
+    "interior_gap",
+    "interior_midpoint",
+    "frontier_low",
+    "frontier_high",
+    "threshold_gap",
+    "origin_gap",
+    "hinge_knee",
+    "guard_knee",
+    "interval_wall",
+    "rational_pole",
+    "mod_pole",
+    "hyperplane_witness",
+    "tolerance_wall",
+})
+
+
 def _domain_has_numeric_axis(dsrc: str, drep: Mapping[str, Any]) -> bool:
     """True when the domain has numeric (Fraction) inputs or algebraic numeric outputs."""
     outs = drep.get("outputs") or {}
@@ -878,6 +928,16 @@ def _domain_has_numeric_axis(dsrc: str, drep: Mapping[str, Any]) -> bool:
     return False
 
 
+def _is_purely_numeric_open_space(dsrc: str, drep: Mapping[str, Any]) -> bool:
+    """True iff all empty-space probes are strictly numeric open-line probes (zero discrete ``cartesian_swap`` holes)."""
+    if not _domain_has_numeric_axis(dsrc, drep):
+        return False
+    probes = drep.get("probes") or ()
+    if not probes:
+        return True
+    return all(str(pr.get("kind") or "") in _NUMERIC_OPEN_PROBE_KINDS for pr in probes)
+
+
 def classify_domain_health(
     dsrc: str,
     drep: Mapping[str, Any],
@@ -889,7 +949,7 @@ def classify_domain_health(
     warn_codes = {str(f.get("code", "")) for f in dom_findings if f.get("severity") == "WARN"}
     if not warn_codes:
         return "clean-rules"
-    if warn_codes == {"EMPTY_SPACE_HOLES"} and _domain_has_numeric_axis(dsrc, drep):
+    if warn_codes == {"EMPTY_SPACE_HOLES"} and _is_purely_numeric_open_space(dsrc, drep):
         return "open-numeric"
     return "needs-fix"
 
@@ -971,6 +1031,15 @@ def _short_file_label(path_str: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _index_findings_by_code(findings: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    by_code: dict[str, dict[str, Any]] = {}
+    for f in findings:
+        code = str(f.get("code") or "").upper()
+        if code and code not in by_code:
+            by_code[code] = dict(f)
+    return by_code
+
+
 def _analyze_ac_entry(
     file_label: str,
     text: str,
@@ -987,6 +1056,7 @@ def _analyze_ac_entry(
         top_f = _top_finding_for(diag["findings"])
         top_code = str(top_f["code"]) if top_f else "SYNTAX_FIX"
         lens = _spotlight_lens("broken", top_code)
+        f_by_code = _index_findings_by_code(diag["findings"])
         records.append({
             "file": file_label,
             "short_file": _short_file_label(file_label),
@@ -1009,6 +1079,8 @@ def _analyze_ac_entry(
             "top_message": str(top_f["message"]) if top_f else "Contract failed to parse.",
             "top_fix": str(top_f["fix"]) if top_f else "Fix syntax errors before compiling.",
             "lens": lens,
+            "finding_codes": sorted(f_by_code.keys()),
+            "findings_by_code": f_by_code,
             "findings": list(diag["findings"][:6]),
         })
         return records, 0, 0
@@ -1038,6 +1110,7 @@ def _analyze_ac_entry(
         }
         fail_c = sum(1 for f in dom_findings if f.get("severity") == "FAIL")
         warn_c = sum(1 for f in dom_findings if f.get("severity") == "WARN")
+        f_by_code = _index_findings_by_code(dom_findings)
         records.append({
             "file": file_label,
             "short_file": _short_file_label(file_label),
@@ -1062,6 +1135,8 @@ def _analyze_ac_entry(
             ),
             "top_fix": str(top_f["fix"]) if top_f else "No fixes needed.",
             "lens": lens,
+            "finding_codes": sorted(f_by_code.keys()),
+            "findings_by_code": f_by_code,
             "findings": list(dom_findings[:6]),
         })
     return records, int(diag["summary"]["laws"]), int(diag["summary"]["records"])
@@ -1082,28 +1157,72 @@ def _select_spotlight(
     domains: Sequence[dict[str, Any]],
     spotlight: str | None = None,
 ) -> dict[str, Any] | None:
+    if spotlight is None:
+        return min(domains, key=_domain_sort_key) if domains else None
+    needle = spotlight.strip()
+    if not needle:
+        raise ValueError("--spotlight target must be non-empty")
     if not domains:
-        return None
-    if spotlight is not None and spotlight.strip():
-        needle = spotlight.strip()
-        needle_low = needle.lower()
-        needle_code = needle.upper().replace("-", "_")
-        exact_dom = [d for d in domains if d["domain"].lower() == needle_low or d["key"].lower() == needle_low]
-        if exact_dom:
-            return min(exact_dom, key=_domain_sort_key)
-        code_hits = [
-            d for d in domains
-            if (d.get("top_code") or "").upper() == needle_code
-            or any(str(f.get("code", "")).upper() == needle_code for f in d.get("findings") or ())
-        ]
-        if code_hits:
-            return min(code_hits, key=_domain_sort_key)
-        avail = sorted({d["domain"] for d in domains})[:12]
+        raise ValueError(f"spotlight target {spotlight!r} did not match any domain or finding code (0 domains loaded)")
+
+    needle_low = needle.lower()
+    needle_code = needle.upper().replace("-", "_")
+
+    # 1. Exact `file::domain` or `short_file::domain`
+    exact_key = [
+        d for d in domains
+        if d["key"].lower() == needle_low or f"{d['file']}::{d['domain']}".lower() == needle_low
+    ]
+    if len(exact_key) == 1:
+        return exact_key[0]
+    if len(exact_key) > 1:
+        cands = ", ".join(d["key"] for d in exact_key[:8])
+        raise ValueError(f"ambiguous --spotlight target {spotlight!r}; candidates: {cands}")
+
+    # 2. Exact domain name (fail closed on ambiguity, matching --expand)
+    exact_dom = [d for d in domains if d["domain"].lower() == needle_low]
+    if len(exact_dom) == 1:
+        return exact_dom[0]
+    if len(exact_dom) > 1:
+        cands = ", ".join(d["key"] for d in exact_dom[:8])
         raise ValueError(
-            f"spotlight target {spotlight!r} did not match any domain or finding code "
-            f"(available domains: {', '.join(avail)})"
+            f"ambiguous --spotlight domain {spotlight!r} (found in {len(exact_dom)} files); pass one of: {cands}"
         )
-    return min(domains, key=_domain_sort_key)
+
+    # 3. Doctor finding code (match against full non-truncated finding_codes and surface THAT finding!)
+    code_hits = [
+        d for d in domains
+        if needle_code in (d.get("finding_codes") or ())
+        or (d.get("top_code") or "").upper() == needle_code
+    ]
+    if code_hits:
+        chosen = dict(min(code_hits, key=_domain_sort_key))
+        matched_f = (chosen.get("findings_by_code") or {}).get(needle_code)
+        if matched_f is not None:
+            chosen["top_code"] = needle_code
+            chosen["top_slug"] = _code_to_slug(needle_code)
+            chosen["top_message"] = str(matched_f.get("message") or chosen["top_message"])
+            chosen["top_fix"] = str(matched_f.get("fix") or chosen["top_fix"])
+            chosen["lens"] = _spotlight_lens(str(chosen["health_bin"]), needle_code)
+        return chosen
+
+    # 4. Unique filename / short_file / file stem
+    stem_hits = [
+        d for d in domains
+        if d["short_file"].lower() == needle_low
+        or Path(d["file"]).name.lower() == needle_low
+        or Path(d["file"]).stem.lower() == needle_low
+    ]
+    if len(stem_hits) == 1:
+        return stem_hits[0]
+    if len(stem_hits) > 1:
+        cands = ", ".join(d["key"] for d in stem_hits[:8])
+        raise ValueError(f"ambiguous --spotlight target {spotlight!r} ({len(stem_hits)} domains); pass one of: {cands}")
+
+    avail = sorted({d["domain"] for d in domains} | {d["key"] for d in domains})
+    close = difflib.get_close_matches(needle, avail, n=4, cutoff=0.45)
+    hint = f" (did you mean: {', '.join(close)})" if close else f" (available domains: {', '.join(avail[:8])})"
+    raise ValueError(f"spotlight target {spotlight!r} did not match any domain or finding code{hint}")
 
 
 def _resolve_expand_target(domains: Sequence[dict[str, Any]], target: str) -> dict[str, Any]:
@@ -1432,7 +1551,7 @@ def format_doctor_spotlight(
         if not warn_codes:
             hbin = "clean-rules"
         elif warn_codes == {"EMPTY_SPACE_HOLES"} and hole_doms and all(
-            _domain_has_numeric_axis("", domains[dn])
+            _is_purely_numeric_open_space("", domains[dn])
             for dn in hole_doms
             if dn in domains
         ):

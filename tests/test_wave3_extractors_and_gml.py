@@ -719,6 +719,32 @@ def test_slice5a_r7_truncated_json_missing_outer_brace_never_promotes_nested():
     assert _geo_json_summary_anchor(trunc5, ".geojson") is None
 
 
+# ---------------------------------------------------------------------------
+# 13. Slice 6 R2 Regressions (#326 M1 & M2 — GeoJSONL sampling label & GML open tag)
+# ---------------------------------------------------------------------------
+
+def test_slice6_r2_m1_geojsonl_sampled_count_provenance_and_m2_gml_open_tag_only():
+    # [M1] >50,000-line GeoJSONL labels sampled window counts honestly instead of claiming exact counts
+    line = '{"type":"Feature","properties":{"name":"Pt"},"geometry":null}'
+    big_src = "\n".join([line] * 50_020) + "\n"
+    evs = extract_geojsonl_spatial_skeleton(big_src, "huge.geojsonl")
+    assert evs
+    assert "sampled features" in evs[0].signature
+    assert "from 50020L" in evs[0].signature
+
+    # [M2] Single-line GML must not steal child element's gml:id for the parent FeatureCollection
+    gml_line = (
+        '<gml:FeatureCollection xmlns:gml="http://www.opengis.net/gml">'
+        '<gml:featureMember><city gml:id="p1"/></gml:featureMember>'
+        "</gml:FeatureCollection>\n"
+    )
+    gml_evs = extract_kml_gpx_geojson_skeleton(gml_line, "x.gml")
+    assert len(gml_evs) == 1
+    assert gml_evs[0].event_id == "x.gml::gml:FeatureCollection"
+    assert "id=p1" not in gml_evs[0].signature
+
+
+
 
 
 

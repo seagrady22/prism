@@ -376,3 +376,96 @@ def test_live_287_ac_corpus_all_parse_as_prism_ac_if_mounted() -> None:
         if fp.name == "visual_cortex.ac":
             assert len(sk["summary_text"]) // 4 <= 900
             assert len(sk["domains"]) == 6
+
+
+def test_slice6_r2_m3_to_m8_regressions() -> None:
+    import pytest
+    from prism.spectrum_mod import parse_modulation_json
+
+    # [M3] Unmeasured basis must NEVER pass verified_full_spectrum=True
+    unm_basis = "..."
+    unm_fp = stamp_text(unm_basis)
+    assert unm_fp.signal_strength == "unmeasured"
+    unm_audit = audit_modulated_spectrum(
+        "Q?",
+        unm_basis,
+        unm_fp,
+        extract_implicit_skeleton("Q?", basis_answer=unm_basis),
+        {
+            "craft": "Ship a tiny reversible one-line fix right now.",
+            "law": "Fail closed: enforce mandatory contract invariants and check owner authority.",
+            "art": "Zoom out and reframe both sides under one mental model.",
+        },
+    )
+    assert unm_fp.dominant_lens in unm_audit["alignment"]["unmeasured_bands"]
+    assert unm_audit["alignment"]["verified_full_spectrum"] is False
+    assert "unmeasured=" in format_modulation_report(unm_audit)
+
+    # [M4] Short verbatim basis copy prefixed only with lens buzzwords must be caught
+    short_basis = "Drive."
+    short_fp = stamp_text(short_basis)
+    short_audit = audit_modulated_spectrum(
+        "Walk or drive?",
+        short_basis,
+        short_fp,
+        extract_implicit_skeleton("Walk or drive?", basis_answer=short_basis),
+        {
+            "science": "Measure, verify, test: Drive.",
+            "craft": "Ship, simplify, fix: Drive.",
+            "law": "Fail closed, contract, authority: Drive.",
+            "art": "Reframe, unify, zoom out: Drive.",
+        },
+    )
+    for k in short_audit["missing_lenses"]:
+        assert k in short_audit["alignment"]["basis_copy_flags"], (k, short_audit["alignment"])
+    assert short_audit["alignment"]["verified_full_spectrum"] is False
+
+    # Legitimate short substantive modulation that mentions "drive" is NOT falsely flagged
+    legit_audit = audit_modulated_spectrum(
+        "Walk or drive?",
+        short_basis,
+        stamp_text("Fail closed: refuse silent assumptions and check jurisdiction."),
+        extract_implicit_skeleton("Walk or drive?", basis_answer=short_basis),
+        {
+            "science": "Measure whether the car itself needs washing before deciding to drive or walk.",
+            "craft": "Walk 1 minute if you only need your body there; drive only if bringing the vehicle.",
+            "art": "Zoom out: the role (customer vs employee) decides drive vs walk, not distance.",
+        },
+    )
+    assert legit_audit["alignment"]["basis_copy_flags"] == []
+
+    # [M5] Malformed .ac declarations fail closed instead of silently becoming prose_ac
+    with pytest.raises(ValueError, match="Invalid .ac"):
+        extract_ac_skeleton("domain bad-name\nlaw x\n  for a in [false, true]\n  expect y = a\n")
+    with pytest.raises(ValueError, match="Invalid .ac"):
+        extract_ac_skeleton("law orphan\n  for a in [false, true]\n  expect y = a\n")
+    with pytest.raises(ValueError, match="Invalid .ac"):
+        extract_ac_skeleton("domain bad_float\nlaw x\n  for a in [0.5, 1]\n  expect y = a\n")
+
+    # [M6] 50 small domains stay <= 900 tok, never bloat past raw contract, and retain expect equations
+    many_doms = "\n\n".join(
+        f"domain d_{i}\nlaw l_{i}\n  for a in [false, true]\n  for b in [false, true]\n  expect allowed = a and b"
+        for i in range(50)
+    )
+    sk50 = extract_ac_skeleton(many_doms, allow_file_read=False)
+    assert sk50["mode"] == "prism_ac"
+    assert len(sk50["summary_text"]) <= len(many_doms)
+    assert len(sk50["summary_text"]) // 4 <= 900
+    assert sk50["summary_text"].count("expect allowed = a and b") == 50
+
+    # [M7] parse_modulation_json prefers complete requested lenses over earlier draft with inferred_ac
+    draft_and_final = (
+        '{"inferred_ac":"x","craft":"draft","law":"draft","white_light":"draft"}\n'
+        '{"craft":"final craft","law":"final law","art":"final art","white_light":"final wl"}\n'
+    )
+    parsed = parse_modulation_json(draft_and_final, ["craft", "law", "art"])
+    assert parsed["art"] == "final art"
+    assert parsed["craft"] == "final craft"
+    assert parsed["white_light"] == "final wl"
+
+    # [M8] Unicode accented words & digit-leading 2D/3D tech terms stay intact in vocab
+    uni = extract_implicit_skeleton("café résumé 2D 3D", basis_answer="café résumé 2D 3D")
+    assert uni["vocab"] == ["café", "résumé", "2d", "3d"]
+    assert uni["covered_vocab"] == ["café", "résumé", "2d", "3d"]
+    assert uni["untouched_vocab"] == []
+

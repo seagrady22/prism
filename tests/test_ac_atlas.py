@@ -506,3 +506,78 @@ def test_live_corpora_top_down_budgets_if_mounted() -> None:
     assert _tok(format_map_report(m_oss)) <= 350
     assert m_oss["shape_bins"]["multi"] < m_oss["domains_total"]
     assert m_oss["shape_bins"]["tables"] > 0 and m_oss["shape_bins"]["gates"] > 0
+
+
+# ---------------------------------------------------------------------------
+# 8. Slice 6 R2 Regressions (#326 M9, M10, M11, M12)
+# ---------------------------------------------------------------------------
+
+
+def test_slice6_r2_m9_to_m12_regressions(tmp_path: Path) -> None:
+    # [M9] Ambiguous or empty-corpus --spotlight fails closed (matching --expand)
+    (tmp_path / "a.ac").write_text(
+        "domain sensors\nlaw g1\n  for a in [false, true]\n  for b in [false, true]\n  expect y = a and b\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "b.ac").write_text(
+        "domain sensors\nlaw g2\n  for a in [false, true]\n  for b in [false, true]\n  expect y = a or b\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="ambiguous --spotlight"):
+        map_ac([tmp_path], spotlight="sensors")
+    assert map_ac([tmp_path], spotlight="a.ac::sensors")["spotlight"]["short_file"] == "a.ac"
+
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    with pytest.raises(ValueError, match="0 domains loaded"):
+        map_ac([empty_dir], spotlight="sensors")
+
+    # [M10] Doctor-code --spotlight matches past 6 findings AND displays the requested finding
+    many_inert = (
+        "domain crowded\nlaw big\n"
+        "  for live in [false, true]\n"
+        "  for dead1 in [false, true]\n"
+        "  for dead2 in [false, true]\n"
+        "  for dead3 in [false, true]\n"
+        "  for dead4 in [false, true]\n"
+        "  for dead5 in [false, true]\n"
+        "  for dead6 in [false, true]\n"
+        "  where live or dead1\n"
+        "  expect ok = live\n"
+    )
+    m_code = map_ac(text=many_inert, source_label="crowded.ac", spotlight="EMPTY_SPACE_HOLES")
+    assert m_code["spotlight"]["top_code"] == "EMPTY_SPACE_HOLES"
+    assert m_code["spotlight"]["top_slug"] == "empty-space-holes"
+    txt_code = format_map_report(m_code)
+    assert "empty-space" in txt_code.lower()
+    assert "prism ac explain empty-space-holes" in txt_code
+
+    # [M11] Mixed numeric + discrete domain with missing finite combo (cartesian_swap) -> needs-fix, NOT open-numeric
+    mixed_hole = (
+        "domain mixed_dom\nlaw gate\n"
+        "  for a in [false, true]\n"
+        "  for b in [false, true]\n"
+        "  for n in [3, 10, 20]\n"
+        "  where a or b\n"
+        "  expect ok = (a and n >= 10) or b\n"
+    )
+    m_mix = map_ac(text=mixed_hole, source_label="mixed.ac")
+    assert m_mix["health_bins"]["needs-fix"] == 1
+    assert m_mix["health_bins"]["open-numeric"] == 0
+    spot_mix = format_doctor_spotlight(diagnose_ac(mixed_hole), source_label="mixed.ac")
+    assert "BIN: needs-fix" in spot_mix
+
+    # [M12] ALL 5 postures emitted by evidence.py / doctor.py resolve in explain_term with compact cards
+    all_postures = (
+        "UNDERDETERMINED",
+        "MEMORIZING_CHAIN",
+        "COMPRESSING_LAW",
+        "BOUNDARY_RULE",
+        "CLOSED_FINITE_TABLE",
+    )
+    for posture in all_postures:
+        res = explain_term(posture)
+        assert res["ok"] is True and res["mode"] == "term", f"missing posture: {posture}"
+        assert _tok(format_explain(res)) <= 160
+    assert _tok(format_explain(explain_term(None))) <= 200
+

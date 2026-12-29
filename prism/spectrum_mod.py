@@ -290,8 +290,11 @@ _CONCRETE_CONSTRAINT_RE = re.compile(
     re.IGNORECASE,
 )
 _AC_DOMAIN_HEADER_RE = re.compile(r"^domain\s+[A-Za-z_]\w*$")
+_AC_DOMAIN_INTENT_RE = re.compile(r"^domain\s+\S+$")
+_AC_CLAUSE_LINE_RE = re.compile(r"^\s*(?:law|for|given|default|where|expect)\s+\S+", re.MULTILINE)
+_AC_LAW_HEADER_RE = re.compile(r"^law\s+\S+$")
 _MAX_AC_SKELETON_BYTES = 262_144
-_AC_SUMMARY_CHAR_BUDGET = 3_400
+_AC_SUMMARY_CHAR_BUDGET = 3_560
 
 
 def _extract_sentences(text: str) -> list[str]:
@@ -304,17 +307,20 @@ def _extract_sentences(text: str) -> list[str]:
 
 def _iter_content_tokens(text: str) -> list[str]:
     tokens: list[str] = []
-    for m in re.finditer(r"[A-Za-z][A-Za-z0-9_-]*|[^\W\d_]{2,}", str(text or "")):
-        raw = m.group(0)
-        low = raw.lower()
+    for m in re.finditer(r"[^\W_]+(?:[_-][^\W_]+)*", str(text or "")):
+        low = m.group(0).lower()
+        if low in _STOPWORDS:
+            continue
+        if low in _TECH_SHORT_TERMS:
+            tokens.append(low)
+            continue
+        if not any(ch.isalpha() for ch in low):
+            continue
         if low.isascii():
             if len(low) >= 3:
-                if low not in _STOPWORDS:
-                    tokens.append(low)
-            elif len(low) == 2 and low in _TECH_SHORT_TERMS:
                 tokens.append(low)
         else:
-            if low not in _STOPWORDS:
+            if len(low) >= 2:
                 tokens.append(low)
     return tokens
 
@@ -334,13 +340,23 @@ def _ranked_content_words(text: str, *, limit: int = 24) -> list[str]:
     return ranked[:limit]
 
 
+def _is_cjk_char(ch: str) -> bool:
+    o = ord(ch)
+    return (
+        0x3040 <= o <= 0x30FF
+        or 0x3400 <= o <= 0x9FFF
+        or 0xAC00 <= o <= 0xD7AF
+        or 0xF900 <= o <= 0xFAFF
+    )
+
+
 def _term_in_text(term: str, haystack_lower: str) -> bool:
     tl = term.lower()
     if not tl or not haystack_lower:
         return False
-    if tl.isascii():
-        return bool(re.search(rf"(?<![a-z0-9_]){re.escape(tl)}(?![a-z0-9_])", haystack_lower))
-    return tl in haystack_lower
+    if any(_is_cjk_char(ch) for ch in tl):
+        return tl in haystack_lower
+    return bool(re.search(rf"(?<!\w){re.escape(tl)}(?!\w)", haystack_lower))
 
 
 # ---------------------------------------------------------------------------
@@ -479,7 +495,7 @@ def _first_non_comment_line(text: str) -> str:
 
 
 def _fair_budget_ac_equations(dom_map: Mapping[str, str], char_budget: int) -> list[str]:
-    """Emit comment-free verbatim `.ac` equations fairly across all domains within *char_budget*."""
+    """Emit comment-free verbatim `.ac` equations fairly across all domains strictly within *char_budget*."""
     per_dom_lines: list[tuple[str, list[str]]] = []
     for dname, dsrc in dom_map.items():
         code_lines = [
@@ -488,7 +504,7 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], char_budget: int) -> l
             if ln.strip() and not ln.lstrip().startswith("#")
         ]
         per_dom_lines.append((dname, code_lines))
-    if not per_dom_lines:
+    if not per_dom_lines or char_budget <= 0:
         return []
 
     full_lens = [sum(len(ln) + 3 for ln in lines) for _, lines in per_dom_lines]
@@ -498,10 +514,48 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], char_budget: int) -> l
             out.extend(lines)
         return out
 
-    # Water-filling fair share across domains so short domains keep 100% and long domains share the rest.
+    # Reserve room for a single aggregate omission footer so notices never overflow char_budget.
+    footer_reserve = 72
+    eq_cap = max(120, char_budget - footer_reserve)
+
+    # Compact 1-line-per-expect round-robin mode when many domains compete for a tight budget
+    # so every domain gets its actual `expect` equation(s) ahead of repetitive boilerplate.
     n_dom = len(per_dom_lines)
+    if n_dom >= 8 or (eq_cap // max(1, n_dom)) < 140:
+        per_dom_expects: list[tuple[str, list[str]]] = []
+        for dname, lines in per_dom_lines:
+            exps = [ln.strip() for ln in lines if ln.lstrip().startswith("expect ")]
+            if not exps:
+                exps = [ln.strip() for ln in lines[1:2]]
+            per_dom_expects.append((dname, exps))
+
+        out = []
+        used = 0
+        included_lines = 0
+        total_lines = sum(len(lines) for _, lines in per_dom_lines)
+        # Round-robin pass 0..max_exps so every domain gets its first expect equation before any gets a 2nd.
+        max_rounds = max((len(exps) for _, exps in per_dom_expects), default=0)
+        for rnd in range(max_rounds):
+            for dname, exps in per_dom_expects:
+                if rnd >= len(exps):
+                    continue
+                entry = f"{dname}: {exps[rnd]}"
+                cost = len(entry) + 3
+                if used + cost > eq_cap:
+                    continue
+                out.append(entry)
+                used += cost
+                included_lines += 1
+        omitted = max(0, total_lines - included_lines)
+        if omitted > 0:
+            footer = f"# ... ({omitted} auxiliary lines omitted across {n_dom} domains)"
+            if used + len(footer) + 3 <= char_budget:
+                out.append(footer)
+        return out
+
+    # Water-filling fair share across a modest number of domains (< 8), strictly bounded by eq_cap.
     alloc = [0] * n_dom
-    remaining = max(200, char_budget)
+    remaining = eq_cap
     unresolved = list(range(n_dom))
     while unresolved and remaining > 0:
         share = max(1, remaining // len(unresolved))
@@ -522,30 +576,58 @@ def _fair_budget_ac_equations(dom_map: Mapping[str, str], char_budget: int) -> l
         unresolved = next_unresolved
 
     out = []
+    used_total = 0
+    total_omitted = 0
+    omitted_doms = 0
     for (dname, lines), budget in zip(per_dom_lines, alloc):
-        if sum(len(ln) + 3 for ln in lines) <= budget:
+        if sum(len(ln) + 3 for ln in lines) <= budget and used_total + sum(len(ln) + 3 for ln in lines) <= eq_cap:
             out.extend(lines)
+            used_total += sum(len(ln) + 3 for ln in lines)
             continue
-        # Prioritize domain/law/expect/where lines while keeping order, then fill remaining budget.
+        # Prioritize expect/domain/law/where lines (expect BEFORE other clauses) while keeping source order.
         picked_idx: list[int] = []
         used = 0
-        key_indices = [
-            i for i, ln in enumerate(lines)
-            if ln.lstrip().startswith(("domain ", "law ", "expect ", "where "))
-        ]
-        other_indices = [i for i in range(len(lines)) if i not in set(key_indices)]
-        for i in key_indices + other_indices:
+        expect_indices = [i for i, ln in enumerate(lines) if ln.lstrip().startswith("expect ")]
+        header_indices = [i for i, ln in enumerate(lines) if ln.lstrip().startswith(("domain ", "law ", "where "))]
+        key_set = set(expect_indices) | set(header_indices)
+        other_indices = [i for i in range(len(lines)) if i not in key_set]
+        for i in expect_indices + header_indices + other_indices:
             cost = len(lines[i]) + 3
-            if used + cost <= budget or not picked_idx:
+            if used + cost <= budget and used_total + cost <= eq_cap:
                 picked_idx.append(i)
                 used += cost
+                used_total += cost
         picked_idx.sort()
         for i in picked_idx:
             out.append(lines[i])
         omitted = len(lines) - len(picked_idx)
         if omitted > 0:
-            out.append(f"  # ... ({omitted} more lines in domain {dname})")
+            total_omitted += omitted
+            omitted_doms += 1
+    if total_omitted > 0:
+        footer = f"# ... ({total_omitted} more lines omitted across {omitted_doms} domain(s))"
+        if used_total + len(footer) + 3 <= char_budget:
+            out.append(footer)
     return out
+
+
+def _has_ac_contract_intent(raw_text: str, first_code: str, source_label: str) -> bool:
+    """Detect whether *raw_text* is intended as a Prism `.ac` contract (even if its header has a syntax error)."""
+    if not first_code:
+        return False
+    if _AC_DOMAIN_HEADER_RE.fullmatch(first_code):
+        return True
+    if _AC_DOMAIN_INTENT_RE.fullmatch(first_code):
+        return True
+    if source_label.lower().endswith(".ac"):
+        return True
+    if first_code.startswith("domain ") and _AC_CLAUSE_LINE_RE.search(raw_text):
+        return True
+    if _AC_LAW_HEADER_RE.fullmatch(first_code) and re.search(
+        r"^\s*(?:for|given|default|where|expect)\s+\S+", raw_text, re.MULTILINE
+    ):
+        return True
+    return False
 
 
 def extract_ac_skeleton(
@@ -617,15 +699,16 @@ def extract_ac_skeleton(
     basis_claim = basis_sents[0] if basis_sents else ""
 
     first_code = _first_non_comment_line(raw_text)
-    if _AC_DOMAIN_HEADER_RE.fullmatch(first_code):
+    if _has_ac_contract_intent(raw_text, first_code, source_label):
         from prism import ac as prism_ac
 
         diag = prism_ac.diagnose_ac(raw_text, probe_limit=4)
         try:
             dom_map = prism_ac.parse_domains(raw_text)
-        except ValueError:
-            first_dom = first_code.split()[1]
-            dom_map = {first_dom: raw_text}
+        except ValueError as exc:
+            first_f = (diag.get("findings") or [None])[0]
+            hint = f" ({first_f['message']} Fix: {first_f['fix']})" if first_f else ""
+            raise ValueError(f"Invalid .ac contract ({source_label}): {exc}{hint}") from exc
         domain_names = list(dom_map.keys())
         domain_field = domain_names[0] if len(domain_names) == 1 else ", ".join(domain_names)
 
@@ -643,8 +726,13 @@ def extract_ac_skeleton(
             d_outputs: list[str] = []
             try:
                 _, laws = prism_ac.parse(dsrc)
-            except ValueError:
-                laws = []
+            except ValueError as exc:
+                dom_f = next(
+                    (f for f in (diag.get("findings") or []) if f.get("domain") == dname and f.get("severity") == "FAIL"),
+                    None,
+                )
+                hint = f" ({dom_f['message']} Fix: {dom_f['fix']})" if dom_f else ""
+                raise ValueError(f"Invalid .ac domain {dname!r} ({source_label}): {exc}{hint}") from exc
             for law in laws:
                 in_keys: list[str] = []
                 exp_keys: list[str] = []
@@ -742,8 +830,24 @@ def extract_ac_skeleton(
         )
         if top_codes:
             header_bits += f", codes={','.join(top_codes[:4])}"
-        lines = [f"AC Domain: {domain_field} ({source_label}) | {header_bits}"]
+        header_dom = (
+            domain_field
+            if len(domain_names) <= 6
+            else f"{', '.join(domain_names[:5])}, ... (+{len(domain_names) - 5} more)"
+        )
+        lines = [f"AC Domain: {header_dom} ({source_label}) | {header_bits}"]
+        raw_code_chars = sum(
+            len(ln.rstrip()) + 1
+            for ln in raw_text.splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")
+        )
+        total_cap = _AC_SUMMARY_CHAR_BUDGET
+        if len(domain_names) > 1 and raw_code_chars > 1_200:
+            total_cap = min(total_cap, raw_code_chars)
+
         if len(law_summaries) <= 12:
+            index_cap = int(total_cap * 0.42)
+            idx_used = sum(len(ln) + 1 for ln in lines)
             for ls in law_summaries:
                 in_desc = ", ".join(
                     f"{k}∈[{','.join(ls['input_samples'].get(k, [])[:4])}]"
@@ -751,20 +855,22 @@ def extract_ac_skeleton(
                 )
                 exp_desc = ", ".join(ls["expects"])
                 dom_pfx = f"{ls['domain']}." if len(domain_names) > 1 else ""
-                lines.append(f"  - law `{dom_pfx}{ls['name']}` ({ls['case_count']} cases): inputs({in_desc}) -> expect({exp_desc})")
+                row = f"  - law `{dom_pfx}{ls['name']}` ({ls['case_count']} cases): inputs({in_desc}) -> expect({exp_desc})"
+                if len(domain_names) > 1 and idx_used + len(row) + 1 > index_cap:
+                    break
+                lines.append(row)
+                idx_used += len(row) + 1
                 if ls["defaults"]:
-                    lines.append(f"    defaults: {ls['defaults']}")
+                    drow = f"    defaults: {ls['defaults']}"
+                    lines.append(drow)
+                    idx_used += len(drow) + 1
         else:
-            for ds in domain_summaries:
-                in_s = ", ".join(ds["inputs"][:6]) + ("..." if len(ds["inputs"]) > 6 else "")
-                out_s = ", ".join(ds["outputs"][:4]) + ("..." if len(ds["outputs"]) > 4 else "")
-                lines.append(
-                    f"  - domain `{ds['domain']}` ({ds['laws']} laws, {ds['records']} recs): "
-                    f"inputs({in_s}) -> expect({out_s})"
-                )
+            lines.append(
+                f"  ({len(domain_names)} domains, {len(law_summaries)} laws; prioritized equations within budget)"
+            )
 
-        used_chars = sum(len(ln) + 1 for ln in lines)
-        eq_budget = max(800, _AC_SUMMARY_CHAR_BUDGET - used_chars)
+        used_chars = sum(len(ln) + 1 for ln in lines) + len("Exact AC Laws:\n")
+        eq_budget = max(0, total_cap - used_chars)
         raw_eq_lines = _fair_budget_ac_equations(dom_map, eq_budget)
         if raw_eq_lines:
             lines.append("Exact AC Laws:")
@@ -974,6 +1080,7 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
     if not txt:
         return {}
     wanted_keys = ("inferred_ac", *expected_lenses, "white_light")
+    lens_set = frozenset(expected_lenses)
     decoder = json.JSONDecoder()
 
     def _extract_fields(obj: Any) -> dict[str, str]:
@@ -993,7 +1100,13 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
                     out[k] = s
         return out
 
+    def _score(cand: Mapping[str, str]) -> tuple[int, int, int]:
+        lens_hits = sum(1 for k in lens_set if k in cand)
+        has_wl = 1 if "white_light" in cand else 0
+        return (lens_hits, has_wl, len(cand))
+
     best: dict[str, str] = {}
+    best_score = (0, 0, 0)
     search_pools: list[str] = []
     if "```" in txt:
         for blk in re.findall(r"```(?:json)?\s*(.*?)\s*```", txt, flags=re.DOTALL):
@@ -1014,22 +1127,34 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
                 pos = idx + 1
                 continue
             cand = _extract_fields(obj)
-            if len(cand) > len(best):
+            sc = _score(cand)
+            if sc > best_score:
                 best = cand
+                best_score = sc
             pos = max(idx + 1, end_idx)
-        if len(best) >= len(expected_lenses) + 1:
+        if best_score[0] == len(lens_set) and best_score[1] == 1:
             break
     return best
 
 
 def _is_basis_copy(basis_text: str, mod_text: str) -> bool:
-    """Detect cosmetic/buzzword-prefixed copies of *basis_text* inside *mod_text*."""
+    """Detect cosmetic/buzzword-prefixed copies of *basis_text* inside *mod_text* (long or short)."""
     b_norm = " ".join(str(basis_text or "").lower().split())
     m_norm = " ".join(str(mod_text or "").lower().split())
     if not b_norm or not m_norm:
         return False
     if len(b_norm) >= 24 and b_norm in m_norm:
         return True
+    b_core = re.sub(r"^[^\w]+|[^\w]+$", "", b_norm)
+    m_core = re.sub(r"^[^\w]+|[^\w]+$", "", m_norm)
+    if b_core and b_core == m_core:
+        return True
+    if b_core and re.search(rf"(?<!\w){re.escape(b_core)}(?!\w)", m_norm):
+        remainder = re.sub(rf"(?<!\w){re.escape(b_core)}(?!\w)", " ", m_norm)
+        for pat in _PASSIVE_LENS_PATTERNS.values():
+            remainder = pat.sub(" ", remainder)
+        if len(_content_words(remainder)) <= 1:
+            return True
     b_toks = _content_words(b_norm)
     m_toks = _content_words(m_norm)
     if len(b_toks) < 4 or not m_toks:
@@ -1086,7 +1211,11 @@ def audit_modulated_spectrum(
             basis_copy_flags.append(target)
         if mfp.dominant_lens != target:
             swapped_bands.append({"requested": target, "landed": mfp.dominant_lens})
-        took_hold = (not is_copy) and (mfp.dominant_lens == target or (after_s - before_s) >= 0.20)
+        took_hold = (
+            (not is_copy)
+            and mfp.signal_strength == "measured"
+            and (mfp.dominant_lens == target or (after_s - before_s) >= 0.20)
+        )
         bands[target] = {
             "role": "modulated",
             "target_lens": target,
@@ -1124,6 +1253,10 @@ def audit_modulated_spectrum(
     present_count = sum(1 for k in missing_lenses if k in bands)
     took_hold_count = sum(1 for k in missing_lenses if k in bands and bands[k]["took_hold"])
     took_hold_ratio = round(took_hold_count / requested_count, 4) if requested_count else 1.0
+    unmeasured_bands = [
+        k for k in LENS_ORDER
+        if k in bands and bands[k]["fingerprint"].signal_strength != "measured"
+    ]
     alignment = {
         "took_hold_count": took_hold_count,
         "requested_count": requested_count,
@@ -1131,6 +1264,7 @@ def audit_modulated_spectrum(
         "took_hold_ratio": took_hold_ratio,
         "swapped_bands": swapped_bands,
         "basis_copy_flags": basis_copy_flags,
+        "unmeasured_bands": unmeasured_bands,
         "verified_full_spectrum": (
             pool_spectrum["verdict"] == "FULL_SPECTRUM"
             and not blind_keys
@@ -1138,6 +1272,7 @@ def audit_modulated_spectrum(
             and took_hold_ratio == 1.0
             and not swapped_bands
             and not basis_copy_flags
+            and not unmeasured_bands
         ),
     }
 
@@ -1421,6 +1556,8 @@ def format_modulation_report(result: Mapping[str, Any]) -> str:
             warn_bits.append(f"swaps=[{sw}]")
         if align.get("basis_copy_flags"):
             warn_bits.append(f"basis_copies=[{', '.join(align['basis_copy_flags'])}]")
+        if align.get("unmeasured_bands"):
+            warn_bits.append(f"unmeasured=[{', '.join(align['unmeasured_bands'])}]")
         vtag = "VERIFIED" if align.get("verified_full_spectrum") else "UNVERIFIED"
         extra = f" | WARNING: {'; '.join(warn_bits)}" if warn_bits else ""
         lines.append(

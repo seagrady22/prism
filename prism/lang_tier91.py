@@ -244,6 +244,25 @@ def _collect_xml_open_sig(lines: List[str], idx: int, first_override: str | None
     return " ".join(parts)
 
 
+def _extract_xml_open_tag(sig: str) -> str:
+    """Slice strictly up to the closing ``>`` of the first XML opening tag (respecting attribute quotes)."""
+    start = sig.find("<")
+    if start == -1:
+        return sig
+    quote: str | None = None
+    for i in range(start + 1, len(sig)):
+        ch = sig[i]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch == ">":
+            return sig[start : i + 1]
+    return sig[start:]
+
+
 def _geo_emit_chunks(
     lines: List[str],
     path: str,
@@ -614,10 +633,10 @@ def extract_kml_gpx_geojson_skeleton(source: str, path: str, *, band: str | None
             if m:
                 ns, tag = m.group(1), m.group(2)
                 full_tag = f"{ns}:{tag}" if ns else tag
-                sig_full = _collect_xml_open_sig(lines, idx, eff)
-                mid = re.search(r'\b(?:gml:)?id\s*=\s*"([^"]+)"', sig_full)
-                msrs = re.search(r'\bsrsName\s*=\s*"([^"]+)"', sig_full)
-                mret = re.search(r'\bnumberReturned\s*=\s*"([^"]+)"', sig_full)
+                open_tag = _extract_xml_open_tag(_collect_xml_open_sig(lines, idx, eff))
+                mid = re.search(r'\b(?:gml:)?id\s*=\s*"([^"]+)"', open_tag)
+                msrs = re.search(r'\bsrsName\s*=\s*"([^"]+)"', open_tag)
+                mret = re.search(r'\bnumberReturned\s*=\s*"([^"]+)"', open_tag)
                 lbl = f"{tag}_{mid.group(1)[:18]}" if mid else tag
                 kind = "class" if tag in ("FeatureCollection", "featureMember", "featureMembers", "member") else "func"
                 bits = [full_tag]
@@ -649,7 +668,8 @@ def extract_kml_gpx_geojson_skeleton(source: str, path: str, *, band: str | None
                 if m:
                     tag = m.group(1)
                     sig_full = _collect_xml_open_sig(lines, idx, eff)
-                    mid = re.search(r'\bid\s*=\s*"([^"]+)"', sig_full)
+                    open_tag = _extract_xml_open_tag(sig_full)
+                    mid = re.search(r'\bid\s*=\s*"([^"]+)"', open_tag)
                     lbl = f"{tag}_{mid.group(1)[:18]}" if mid else tag
                     kind = "class" if tag in ("kml", "Document", "Folder", "gpx", "trk") else "func"
                     anchors.append((idx + 1, kind, f"geo:{lbl}", sig_full))

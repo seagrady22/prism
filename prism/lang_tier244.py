@@ -444,7 +444,8 @@ def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | Non
         return ()
     ext = os.path.splitext(path)[1].lower()
     is_geojsonl = ext in (".geojsonl", ".ndgeojson")
-    if is_geojsonl and n_lines > _GEOJSONL_MAX_SCAN_LINES:
+    is_sampled = is_geojsonl and n_lines > _GEOJSONL_MAX_SCAN_LINES
+    if is_sampled:
         pre_end = min(n_lines, _GEOJSONL_PREAMBLE_LINES)
         tail_budget = _GEOJSONL_MAX_SCAN_LINES - pre_end
         tail_span = n_lines - pre_end
@@ -492,11 +493,13 @@ def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | Non
                 pos += sz
                 s_ln, _, _, first_lbl = chunk[0]
                 e_ln, _, _, last_lbl = chunk[-1]
-                sig = (
-                    f"{len(chunk)} features (L{s_ln}-L{e_ln}): {first_lbl} .. {last_lbl}"
-                    if len(chunk) > 1
-                    else first_lbl
-                )
+                if len(chunk) > 1:
+                    if is_sampled:
+                        sig = f"~{len(chunk)} sampled features (L{s_ln}-L{e_ln}, from {n_lines}L): {first_lbl} .. {last_lbl}"
+                    else:
+                        sig = f"{len(chunk)} features (L{s_ln}-L{e_ln}): {first_lbl} .. {last_lbl}"
+                else:
+                    sig = first_lbl
                 anchors.append((s_ln, "section", f"batch_L{s_ln}", sig))
     elif len(raw_anchors) > _GEOJSONL_ANCHOR_CAP:
         n_raw = len(raw_anchors)
