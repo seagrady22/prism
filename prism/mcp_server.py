@@ -713,7 +713,7 @@ def _enforce_packet_mode_budget(
     new_tok = estimate_tokens(clipped)
     if new_tok > budget_tokens or not clipped.strip():
         return _framing_err(max(budget_tokens + 1, cur_tok))
-    clipped_lines = [ln for ln in split_source_lines(clipped) if ln != "... [clipped to budget]"]
+    clipped_lines = split_source_lines(clipped)[:kept_cnt]
     used_structured_span_check = False
     if mode_name == "granular" and grain_spans is not None:
         used_structured_span_check = True

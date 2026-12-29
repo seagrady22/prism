@@ -2179,3 +2179,51 @@ def test_r16_m1_to_m5_atomic_node_delta_empty_grain_128k_floor_unparsed_clip_and
     r5_ok = srv2.tool_prism_skeleton({"paths": ["m5_a.py", "m5_b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb5})
     assert r5_ok["ok"] is True and "def " in r5_ok["packet"] and estimate_tokens(r5_ok["packet"]) <= mb5
     assert srv2.tool_prism_skeleton({"paths": ["m5_a.py", "m5_b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb5 - 1})["ok"] is False
+
+
+def test_r17_m1_to_m4_exact_block_lines_side_addr_granular_overflow_retry_and_literal_clip_line(tmp_path: Path):
+    from prism.mcp_server import MAX_BUDGET_TOKENS
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1 + M2: trailing-\n blind empty body in mid_side never shifts subsequent line indices,
+    # and [SIDE addr] comment never passes as substantive when real non-addr Side code exists
+    (tmp_path / "a.py").write_text("# needle\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("def other(timeout='" + ("x" * 220) + "'):\n    return timeout\n", encoding="utf-8")
+    for task_q, fn, bk, b0 in (
+        ("needle", srv.tool_prism_skeleton, "max_tokens", 64),
+        ("audit", srv.tool_prism_skeleton, "max_tokens", 64),
+        ("audit", srv.tool_prism_packet, "budget_tokens", 128),
+    ):
+        r = fn({"paths": ["a.py", "b.py"], "mode": "mid_side", "blind": True, "task": task_q, bk: b0})
+        assert r["ok"] is False and r["min_budget_tokens"] > b0
+        mb = r["min_budget_tokens"]
+        r_ok = fn({"paths": ["a.py", "b.py"], "mode": "mid_side", "blind": True, "task": task_q, bk: mb})
+        assert r_ok["ok"] is True and "def " in r_ok["packet"] and estimate_tokens(r_ok["packet"]) <= mb
+        assert fn({"paths": ["a.py", "b.py"], "mode": "mid_side", "blind": True, "task": task_q, bk: mb - 1})["ok"] is False
+    # Comment-only blind mid_side files (no non-addr content anywhere) still succeed cleanly
+    (tmp_path / "c1.py").write_text("# comment one\n", encoding="utf-8")
+    (tmp_path / "c2.py").write_text("# comment two\n", encoding="utf-8")
+    assert srv.tool_prism_packet({"paths": ["c1.py", "c2.py"], "mode": "mid_side", "blind": True, "task": "audit", "budget_tokens": 4000})["ok"] is True
+
+    # M3: granular single-grain overflow trim emptying a.txt at 128,000 retries remaining grains (b.txt)
+    dp3 = ("deep/" * 55) + "a.txt"
+    (tmp_path / dp3).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / dp3).write_text((" " * 511600) + "\nneedle=1\n" + ("x" * 5000), encoding="utf-8")
+    (tmp_path / "b.txt").write_text((" " * 300000) + "\nneedle=2\n", encoding="utf-8")
+    r3_80k = srv.tool_prism_packet({"paths": [dp3, "b.txt"], "mode": "granular", "task": "needle", "budget_tokens": 80000})
+    assert r3_80k["ok"] is True and r3_80k["files_hit"] == ["b.txt"] and "needle=2" in r3_80k["packet"]
+    r3_128k = srv.tool_prism_packet({"paths": [dp3, "b.txt"], "mode": "granular", "task": "needle", "budget_tokens": MAX_BUDGET_TOKENS})
+    assert r3_128k["ok"] is True and r3_128k["files_hit"] == ["b.txt"] and "needle=2" in r3_128k["packet"]
+    r3_128 = srv.tool_prism_packet({"paths": [dp3, "b.txt"], "mode": "granular", "task": "needle", "budget_tokens": 128})
+    assert r3_128["ok"] is False and 128 < r3_128["min_budget_tokens"] <= 80000
+    mb3 = r3_128["min_budget_tokens"]
+    r3_ok = srv.tool_prism_packet({"paths": [dp3, "b.txt"], "mode": "granular", "task": "needle", "budget_tokens": mb3})
+    assert r3_ok["ok"] is True and "needle=2" in r3_ok["packet"] and estimate_tokens(r3_ok["packet"]) <= mb3
+    assert srv.tool_prism_packet({"paths": [dp3, "b.txt"], "mode": "granular", "task": "needle", "budget_tokens": mb3 - 1})["ok"] is False
+
+    # M4: literal "... [clipped to budget]" source line is preserved when grain was not clipped
+    (tmp_path / "log.txt").write_text("header\n... [clipped to budget]\ntrailer\n", encoding="utf-8")
+    for b4 in (128, MAX_BUDGET_TOKENS):
+        r4 = srv.tool_prism_packet({"paths": ["log.txt"], "mode": "granular", "task": "clipped", "window": 0, "budget_tokens": b4})
+        assert r4["ok"] is True and r4["grains_included"] == 1 and "... [clipped to budget]" in r4["packet"]

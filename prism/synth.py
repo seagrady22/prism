@@ -264,11 +264,16 @@ def granular_cloud(
             hdr = f"## GRAIN {path_to_alias[g['path']]}:L{g['start_line']}-L{g['end_line']} (score={g['score']:.2f}{dup_tag})"
             hdr_idx = cur_ln
             cur_ln += 1
-            g_body_lns = split_source_lines(g["body"])
+            raw_g_body = g["body"]
+            g_body_lns = split_source_lines(raw_g_body)
+            if raw_g_body.endswith(("\n", "\r")):
+                g_body_lns = [*g_body_lns, ""]
+            has_clip_m = bool(g.get("_has_clip_marker"))
+            last_g_j = len(g_body_lns) - 1
             real_body_idxs = [
                 cur_ln + j
                 for j, bl in enumerate(g_body_lns)
-                if bl.strip() and bl != "... [clipped to budget]"
+                if bl.strip() and not (has_clip_m and j == last_g_j and bl == "... [clipped to budget]")
             ]
             cur_ln += len(g_body_lns)
             spans.append(
@@ -309,72 +314,103 @@ def granular_cloud(
         cand_b: int,
     ) -> tuple[list[dict[str, Any]], int, bool, str, int, list[str], list[dict[str, Any]]]:
         av_b = max(32, cand_b - hdr_tok_gc - 52)
-        sel_b: list[dict[str, Any]] = []
-        used_t = 0
-        omit_b = 0
-        clip_f = False
         clip_sfx = "\n... [clipped to budget]"
+        skipped_idxs: set[int] = set()
         empty_first_fallback: dict[str, Any] | None = None
-        for g in unique_grains:
-            if len(sel_b) >= max_grains:
-                omit_b += 1
-                continue
-            if used_t + g["tokens"] > av_b:
-                if not sel_b:
-                    # Strictly clip an oversized first grain by UTF-8 bytes so multi-byte lines never blow budget
-                    max_b = max(64, (av_b - 16) * 4)
-                    if len(g["body"].encode("utf-8")) > max_b:
-                        clipped_prefix = _clip_utf8_b(g["body"], max_b).rstrip()
-                        if not clipped_prefix.strip():
-                            # Skip hollow whitespace-only clip so later grains can still fit cleanly
-                            if empty_first_fallback is None:
-                                g_empty = dict(g)
-                                g_empty["body"] = clip_sfx.lstrip("\n")
-                                g_empty["tokens"] = estimate_tokens(g_empty["body"]) + 12
-                                empty_first_fallback = g_empty
-                            omit_b += 1
-                            clip_f = True
-                            continue
-                        g = dict(g)
-                        g["body"] = clipped_prefix + clip_sfx
-                        g["tokens"] = estimate_tokens(g["body"]) + 12
-                        clip_f = True
-                    sel_b.append(g)
-                    used_t += g["tokens"]
+        while True:
+            sel_b: list[dict[str, Any]] = []
+            sel_src_idxs: list[int] = []
+            used_t = 0
+            omit_b = len(skipped_idxs)
+            clip_f = bool(skipped_idxs)
+            for u_idx, g in enumerate(unique_grains):
+                if u_idx in skipped_idxs:
                     continue
-                omit_b += 1
-                continue
-            sel_b.append(g)
-            used_t += g["tokens"]
-        if not sel_b and empty_first_fallback is not None:
-            sel_b.append(empty_first_fallback)
-            omit_b = max(0, omit_b - 1)
-        # Pass 4: Phaser Causal Sort — group by file's peak score, then ascending line order inside each file
-        f_peak: dict[str, float] = {}
-        for g in sel_b:
-            if g["score"] > f_peak.get(g["path"], -1.0):
-                f_peak[g["path"]] = g["score"]
-        sel_b.sort(key=lambda g: (-f_peak[g["path"]], g["path"], g["start_line"]))
-        c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
-        # Enforce hard final budget_tokens ceiling (drop lowest-scoring grains or trim final grain body by UTF-8 bytes)
-        while c_tok > cand_b and len(sel_b) > 1:
-            drop_idx = min(range(len(sel_b)), key=lambda idx: (sel_b[idx]["score"], -sel_b[idx]["tokens"]))
-            sel_b.pop(drop_idx)
-            omit_b += 1
-            c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
-        if c_tok > cand_b and len(sel_b) == 1:
-            g0 = dict(sel_b[0])
-            has_sfx = g0["body"].endswith(clip_sfx)
-            base_b = g0["body"][: -len(clip_sfx)] if has_sfx else g0["body"]
-            cur_b = len(base_b.encode("utf-8"))
-            over_b = max(32, (c_tok - cand_b + 16) * 4 + (0 if has_sfx else len(clip_sfx)))
-            if cur_b > over_b + 32:
-                trimmed_prefix = _clip_utf8_b(base_b, cur_b - over_b).rstrip()
-                g0["body"] = (trimmed_prefix + clip_sfx) if trimmed_prefix.strip() else clip_sfx.lstrip("\n")
-                sel_b = [g0]
-                clip_f = True
+                if len(sel_b) >= max_grains:
+                    omit_b += 1
+                    continue
+                if used_t + g["tokens"] > av_b:
+                    if not sel_b:
+                        # Strictly clip an oversized first grain by UTF-8 bytes so multi-byte lines never blow budget
+                        max_b = max(64, (av_b - 16) * 4)
+                        if len(g["body"].encode("utf-8")) > max_b:
+                            clipped_prefix = _clip_utf8_b(g["body"], max_b).rstrip()
+                            if not clipped_prefix.strip():
+                                # Skip hollow whitespace-only clip so later grains can still fit cleanly
+                                if empty_first_fallback is None:
+                                    g_empty = dict(g)
+                                    g_empty["body"] = clip_sfx.lstrip("\n")
+                                    g_empty["tokens"] = estimate_tokens(g_empty["body"]) + 12
+                                    g_empty["_has_clip_marker"] = True
+                                    empty_first_fallback = g_empty
+                                omit_b += 1
+                                clip_f = True
+                                continue
+                            g = dict(g)
+                            g["body"] = clipped_prefix + clip_sfx
+                            g["tokens"] = estimate_tokens(g["body"]) + 12
+                            g["_has_clip_marker"] = True
+                            clip_f = True
+                        sel_b.append(g)
+                        sel_src_idxs.append(u_idx)
+                        used_t += g["tokens"]
+                        continue
+                    omit_b += 1
+                    continue
+                sel_b.append(g)
+                sel_src_idxs.append(u_idx)
+                used_t += g["tokens"]
+            if not sel_b and empty_first_fallback is not None:
+                sel_b.append(empty_first_fallback)
+                omit_b = max(0, omit_b - 1)
                 c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
-        return sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans
+                return sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans
+            # Pass 4: Phaser Causal Sort — group by file's peak score, then ascending line order inside each file
+            f_peak: dict[str, float] = {}
+            for g in sel_b:
+                if g["score"] > f_peak.get(g["path"], -1.0):
+                    f_peak[g["path"]] = g["score"]
+            paired = sorted(
+                zip(sel_b, sel_src_idxs),
+                key=lambda pair: (-f_peak[pair[0]["path"]], pair[0]["path"], pair[0]["start_line"]),
+            )
+            sel_b = [p[0] for p in paired]
+            sel_src_idxs = [p[1] for p in paired]
+            c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
+            # Enforce hard final budget_tokens ceiling (drop lowest-scoring grains or trim final grain body by UTF-8 bytes)
+            while c_tok > cand_b and len(sel_b) > 1:
+                drop_idx = min(range(len(sel_b)), key=lambda idx: (sel_b[idx]["score"], -sel_b[idx]["tokens"]))
+                sel_b.pop(drop_idx)
+                sel_src_idxs.pop(drop_idx)
+                omit_b += 1
+                c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
+            if c_tok > cand_b and len(sel_b) == 1:
+                g0 = dict(sel_b[0])
+                has_sfx = bool(g0.get("_has_clip_marker")) and g0["body"].endswith(clip_sfx)
+                base_b = g0["body"][: -len(clip_sfx)] if has_sfx else g0["body"]
+                cur_b = len(base_b.encode("utf-8"))
+                over_b = max(32, (c_tok - cand_b + 16) * 4 + (0 if has_sfx else len(clip_sfx)))
+                if cur_b > over_b + 32:
+                    trimmed_prefix = _clip_utf8_b(base_b, cur_b - over_b).rstrip()
+                    if not trimmed_prefix.strip():
+                        if empty_first_fallback is None:
+                            g_empty = dict(g0)
+                            g_empty["body"] = clip_sfx.lstrip("\n")
+                            g_empty["tokens"] = estimate_tokens(g_empty["body"]) + 12
+                            g_empty["_has_clip_marker"] = True
+                            empty_first_fallback = g_empty
+                        if sel_src_idxs and sel_src_idxs[0] not in skipped_idxs:
+                            skipped_idxs.add(sel_src_idxs[0])
+                            continue
+                        g0["body"] = clip_sfx.lstrip("\n")
+                        g0["_has_clip_marker"] = True
+                    else:
+                        g0["body"] = trimmed_prefix + clip_sfx
+                        g0["_has_clip_marker"] = True
+                    sel_b = [g0]
+                    clip_f = True
+                    c_out, c_tok, f_hit, g_spans = _render_cloud(sel_b, omit_b)
+            return sel_b, omit_b, clip_f, c_out, c_tok, f_hit, g_spans
 
     selected, omitted, clipped_first, cloud, cloud_tok, files_hit, grain_spans = _pack_for_budget(budget_tokens)
 

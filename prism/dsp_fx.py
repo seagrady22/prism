@@ -1254,6 +1254,16 @@ def _blind_path_aliases(paths: Sequence[str]) -> tuple[dict[str, str], dict[str,
     return path_to_alias, alias_to_path
 
 
+def _exact_block_lines(text: str) -> list[str]:
+    """Split lines like ``split_source_lines`` while preserving a trailing empty line after ``\\n``/``\\r``."""
+    if not text:
+        return [""]
+    lns = split_source_lines(text)
+    if text.endswith(("\n", "\r")):
+        return [*lns, ""]
+    return lns
+
+
 def mid_side_encode(
     sources_by_path: Mapping[str, str],
     events_by_path: Mapping[str, Sequence[SkeletonEvent]],
@@ -1665,7 +1675,7 @@ def mid_side_encode(
         for m_i, m_blk in enumerate(emitted_mid):
             if m_i > 0:
                 ms_cur += 1
-            m_lns = split_source_lines(m_blk)
+            m_lns = _exact_block_lines(m_blk)
             c_idxs = [ms_cur + j for j in range(1, len(m_lns)) if m_lns[j].strip()]
             is_hdr_only = len(m_lns) == 1 and m_lns[0].lstrip().startswith(("## ", "### "))
             is_meta_only = is_hdr_only or (
@@ -1685,12 +1695,12 @@ def mid_side_encode(
             )
             ms_cur += len(m_lns)
     else:
-        ms_cur += len(split_source_lines(mid_body))
+        ms_cur += len(_exact_block_lines(mid_body))
     ms_cur += 1  # blank line separating mid_body and side_body
     for s_i, sec_txt in enumerate(emitted_side_sections):
         if s_i > 0:
             ms_cur += 1
-        sec_lns = split_source_lines(sec_txt)
+        sec_lns = _exact_block_lines(sec_txt)
         sec_start = ms_cur
         # Line 0 is `## SIDE · <path> (unique delta)` (framing header); substantive blocks start at line 1
         pos_s = 1
@@ -1744,6 +1754,7 @@ def mid_side_encode(
                 )
                 pos_s = end_p
             elif ln_s.strip() != "(identical to Mid — zero unique Side delta)":
+                is_addr_only = ln_s.startswith("# ") and "[SIDE addr]" in ln_s
                 ms_spans.append(
                     {
                         "channel": "side",
@@ -1752,12 +1763,22 @@ def mid_side_encode(
                         "is_single_line": True,
                         "start_idx": blk_start,
                         "end_idx": blk_start + 1,
+                        "_is_addr_only": is_addr_only,
                     }
                 )
                 pos_s += 1
             else:
                 pos_s += 1
         ms_cur += len(sec_lns)
+    has_non_addr_ms = any(
+        not sp.get("_is_addr_only") and (sp["is_single_line"] or sp["content_idxs"])
+        for sp in ms_spans
+    )
+    for sp in ms_spans:
+        is_ao = bool(sp.pop("_is_addr_only", False))
+        if is_ao and has_non_addr_ms:
+            sp["content_idxs"] = []
+            sp["is_single_line"] = False
 
     def _clip_body_to_budget(hdr: str, b_txt: str, ftr_est_tok: int, budget_tok: int) -> tuple[str, bool, bool, int, bool]:
         """Hard-enforce budget_tokens ceiling on rendered packet body when framing alone fits."""
@@ -2375,7 +2396,7 @@ def vocoder_cross_synth(
     for b_i, (blk_s, (tier_s, r_idx)) in enumerate(zip(blocks, block_meta)):
         if b_i > 0:
             b_cur += 1
-        blk_lns = split_source_lines(blk_s)
+        blk_lns = _exact_block_lines(blk_s)
         hdr_i = b_cur
         body_is = [b_cur + j for j in range(1, len(blk_lns)) if blk_lns[j].strip()]
         b_cur += len(blk_lns)
@@ -3289,7 +3310,7 @@ def ambisonic_bformat_encode(
         for b_idx, blk_s in enumerate(blks):
             if b_idx > 0:
                 amb_cur += sep_blanks
-            b_lns = split_source_lines(blk_s)
+            b_lns = _exact_block_lines(blk_s)
             c_idxs = [amb_cur + j for j in range(1, len(b_lns)) if b_lns[j].strip()]
             is_hdr_only = len(b_lns) == 1 and b_lns[0].lstrip().startswith(("## ", "### "))
             amb_spans.append(
