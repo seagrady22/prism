@@ -2895,3 +2895,56 @@ def test_r26_m1_to_m3_shared_frag_comment_brake_all_splitlines_and_ast_punct_ws(
         assert r3["ok"] is True
         g3 = r3["stop_brake_gate"]
         assert g3["raw_brakes"] == 1 and g3["survived_brakes"] == 1 and g3["pinned_events"] == []
+
+
+def test_r27_m1_m2_short_live_segment_and_ast_stub_trigger_matching(tmp_path: Path):
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: 3-char live code segment (`==0`) after block comment with U+2028 is credited via _CODE_BRAKE_RX
+    (tmp_path / "m1_eq0.js").write_text(
+        "function foo(x) {\n  if (x /* a\u2028b */ ==0\n  ) return;\n" + ("  x++;\n" * 45) + "  return x;\n}\n",
+        encoding="utf-8",
+    )
+    r1 = srv.tool_prism_packet(
+        {"paths": ["m1_eq0.js"], "task": "audit", "sidechain_key_ids": ["m1_eq0.js::foo"], "blind": True, "passthrough_below_tokens": 0, "budget_tokens": 500}
+    )
+    assert r1["ok"] is True and r1["stop_brake_gate"]["raw_brakes"] == 1 and r1["stop_brake_gate"]["survived_brakes"] == 1
+
+    # M2: Python AST quote rewriting, docstring preview, decorators, & multiline def headers match by trigger without displacing real guards
+    (tmp_path / "m2_quote.py").write_text(
+        'def f(flag: str = fail_closed("foo")) -> bool:\n'
+        + ("    print(1)\n" * 90)
+        + "\ndef bar(x):\n    assert x\n    return x\n\ndef foo():\n    return 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m2_doc.py").write_text(
+        'def f(flag: int = fail_closed()) -> bool:\n    """Return flag."""\n'
+        + ("    print(1)\n" * 90)
+        + "\ndef bar(x):\n    assert x\n    return x\n\ndef foo():\n    return 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "m2_ml.py").write_text(
+        '@dec\ndef f(\n    flag: str = fail_closed("foo"),\n) -> bool:\n    """Return \'flag\'."""\n'
+        + ("    print(1)\n" * 90)
+        + "\ndef bar(x):\n    assert x\n    return x\n\ndef foo():\n    return 1\n",
+        encoding="utf-8",
+    )
+    for fn in ("m2_quote.py", "m2_doc.py", "m2_ml.py"):
+        for bl in (False, True):
+            r2 = srv.tool_prism_packet(
+                {"paths": [fn], "task": "flag foo", "sidechain_key_ids": [f"{fn}::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+            )
+            assert r2["ok"] is True
+            g2 = r2["stop_brake_gate"]
+            assert g2["raw_brakes"] == 2 and g2["survived_brakes"] == 2 and len(g2["pinned_events"]) == 1
+
+    # Docstring containing brake word (`"""must assert x"""`) never falsely credits body `assert x`
+    (tmp_path / "m2_fakedoc.py").write_text(
+        'def f(x):\n    """must assert x"""\n' + ("    print(1)\n" * 90) + "    assert x\n\ndef foo():\n    return 1\n",
+        encoding="utf-8",
+    )
+    for bl in (False, True):
+        rf = srv.tool_prism_packet(
+            {"paths": ["m2_fakedoc.py"], "task": "foo", "sidechain_key_ids": ["m2_fakedoc.py::foo"], "blind": bl, "passthrough_below_tokens": 0, "budget_tokens": 500}
+        )
+        assert rf["ok"] is True and rf["stop_brake_gate"]["raw_brakes"] == 1 and rf["stop_brake_gate"]["survived_brakes"] == 0

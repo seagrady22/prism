@@ -6857,13 +6857,23 @@ class PrismMCPServer:
 
             # Recompute stop-brake survival honestly from exact line & segment provenance (immune to blind alpha-renaming & multiline comments!)
             if "stop_brake_info" in locals() and stop_brake_info is not None:
-                from prism.bio_primitives import _norm_stub_brake_key, extract_stop_brakes
+                from prism.bio_primitives import (
+                    _CODE_BRAKE_RX,
+                    _clean_stub_signature,
+                    _norm_stub_brake_key,
+                    _stub_hdr_max_line,
+                    extract_stop_brakes,
+                )
 
                 _sb_lines_c = {p: split_source_lines(src) for p, src in skel_sources.items()}
                 _sb_comp_map = {ce.event.event_id: ce for ce in comp.events}
                 _sb_raw = 0
                 _sb_surv = 0
                 _sb_dropped: list[dict[str, Any]] = []
+
+                def _has_live_code_brake(code_s: str) -> bool:
+                    st_c = code_s.strip()
+                    return bool(st_c and _CODE_BRAKE_RX.search(st_c))
 
                 def _blind_brake_survives(
                     raw_b: Mapping[str, Any],
@@ -6880,7 +6890,7 @@ class PrismMCPServer:
                     if not entries:
                         return False
                     seg_kept_all = " ".join(sc for _, sc in entries)
-                    if not extract_stop_brakes(seg_kept_all, mode="code", dedup=False):
+                    if not _has_live_code_brake(seg_kept_all):
                         return False
                     surv_txts: list[str] = []
                     surv_clean_subs: list[str] = []
@@ -6894,7 +6904,7 @@ class PrismMCPServer:
                             surv_txts.append(f_txt)
                             if bool(f_txt.strip(" \t\r\n\"'(),;\\")):
                                 surv_clean_subs.append(sub_code)
-                                if extract_stop_brakes(sub_code, mode="code", dedup=False):
+                                if _has_live_code_brake(sub_code):
                                     return True
                             if extract_stop_brakes(f_txt, mode="code", dedup=False):
                                 return True
@@ -6905,7 +6915,7 @@ class PrismMCPServer:
                             if mid_lex_rem[k_mid] > 0:
                                 mid_lex_rem[k_mid] -= 1
                                 return True
-                    if len(surv_clean_subs) > 1 and extract_stop_brakes(" ".join(surv_clean_subs), mode="code", dedup=False):
+                    if len(surv_clean_subs) > 1 and _has_live_code_brake(" ".join(surv_clean_subs)):
                         return True
                     if surv_txts and re.match(r"^if\b", str(raw_b.get("norm", "")), re.IGNORECASE):
                         return bool(
@@ -7019,7 +7029,7 @@ class PrismMCPServer:
                                     )
                     elif _ce is not None and _ce.mode == "stub":
                         _hdr_info = surv_hdr_by_eid.get(_ev.event_id) if was_hard_clipped else ("", False)
-                        _strip_synth_ell = lambda s: s[:-4] if (_ev.end_line > _ev.start_line and s.endswith(" ...")) else s
+                        _hdr_max_ln = _stub_hdr_max_line(_ev, _raw_ev_lns)
                         if blind_mode:
                             if was_hard_clipped and _hdr_info is None:
                                 _blind_sig = ""
@@ -7036,31 +7046,33 @@ class PrismMCPServer:
                             else:
                                 _blind_sig = ""
                             _stub_unclipped = (not was_hard_clipped) or (_hdr_info is not None and not _hdr_info[1])
-                            _blind_sig_for_b = _strip_synth_ell(_blind_sig) if (_blind_sig and _stub_unclipped) else _blind_sig
+                            _blind_sig_for_b = (
+                                _clean_stub_signature(_ev, _blind_sig) if (_blind_sig and _stub_unclipped) else _blind_sig
+                            )
                             _sig_brakes = extract_stop_brakes(_blind_sig_for_b, mode="code", dedup=False) if _blind_sig_for_b else []
                             _rem_sig = len(_sig_brakes)
-                            _raw_sig_exec_norms: Counter[str] = Counter()
+                            _raw_sig_exec_trigs: Counter[str] = Counter()
                             if _stub_unclipped and _ev.signature and bool(_blind_sig_for_b.strip(" \t\r\n\"'(),;\\")):
-                                _raw_sig_clean = _strip_synth_ell(_ev.signature)
+                                _raw_sig_clean = _clean_stub_signature(_ev, _ev.signature)
                                 _raw_sig_stripped = _strip_blind_comments_and_docstrings([_raw_sig_clean], _ev.path)[0]
                                 if _raw_sig_stripped:
-                                    _raw_sig_exec_norms = Counter(
-                                        _norm_stub_brake_key(sb["norm"])
+                                    _raw_sig_exec_trigs = Counter(
+                                        _norm_stub_brake_key(sb["trigger"])
                                         for sb in extract_stop_brakes(_raw_sig_stripped, mode="code", dedup=False)
                                     )
                             for _b in _brakes:
                                 _matched_b = False
-                                if int(_b["line"]) == 1 and _raw_sig_exec_norms:
+                                if int(_b["line"]) <= _hdr_max_ln and _raw_sig_exec_trigs:
                                     _b_stripped = _strip_blind_comments_and_docstrings([str(_b["norm"])], _ev.path)[0]
                                     for _sb_ex in extract_stop_brakes(_b_stripped, mode="code", dedup=False):
-                                        _nk_ex = _norm_stub_brake_key(_sb_ex["norm"])
-                                        if _raw_sig_exec_norms[_nk_ex] > 0:
-                                            _raw_sig_exec_norms[_nk_ex] -= 1
+                                        _tk_ex = _norm_stub_brake_key(_sb_ex["trigger"])
+                                        if _raw_sig_exec_trigs[_tk_ex] > 0:
+                                            _raw_sig_exec_trigs[_tk_ex] -= 1
                                             if _rem_sig > 0:
                                                 _rem_sig -= 1
                                             _matched_b = True
                                             break
-                                if not _matched_b and _rem_sig > 0:
+                                if not _matched_b and int(_b["line"]) <= _hdr_max_ln and _rem_sig > 0:
                                     _rem_sig -= 1
                                     _matched_b = True
                                 if _matched_b:
@@ -7077,7 +7089,7 @@ class PrismMCPServer:
                             if was_hard_clipped and _hdr_info is None:
                                 _sig_brakes = []
                             elif not was_hard_clipped or not _hdr_info[1]:
-                                _sig_for_b = _strip_synth_ell(_ev.signature) if _ev.signature else ""
+                                _sig_for_b = _clean_stub_signature(_ev, _ev.signature) if _ev.signature else ""
                                 _sig_brakes = extract_stop_brakes(_sig_for_b, mode="code", dedup=False) if _sig_for_b else []
                             else:
                                 _kept_h = _hdr_info[0]
@@ -7088,11 +7100,20 @@ class PrismMCPServer:
                                 else:
                                     _kept_sig = ""
                                 _sig_brakes = extract_stop_brakes(_kept_sig, mode="code", dedup=False) if _kept_sig else []
+                            _sig_trigs = Counter(_norm_stub_brake_key(sb["trigger"]) for sb in _sig_brakes)
                             _sig_norms = Counter(_norm_stub_brake_key(sb["norm"]) for sb in _sig_brakes)
                             for _b in _brakes:
+                                _tk = _norm_stub_brake_key(_b["trigger"])
                                 _nk = _norm_stub_brake_key(_b["norm"])
-                                if _sig_norms[_nk] > 0:
+                                if int(_b["line"]) <= _hdr_max_ln and _sig_trigs[_tk] > 0:
+                                    _sig_trigs[_tk] -= 1
+                                    if _sig_norms[_nk] > 0:
+                                        _sig_norms[_nk] -= 1
+                                    _sb_surv += 1
+                                elif _sig_norms[_nk] > 0:
                                     _sig_norms[_nk] -= 1
+                                    if _sig_trigs[_tk] > 0:
+                                        _sig_trigs[_tk] -= 1
                                     _sb_surv += 1
                                 else:
                                     _sb_dropped.append(

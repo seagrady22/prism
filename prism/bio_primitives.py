@@ -133,6 +133,55 @@ def _norm_stub_brake_key(norm_s: str) -> str:
     return _STUB_PUNCT_WS_RX.sub(r"\1", norm_s.rstrip().rstrip(":").rstrip()).lower()
 
 
+def _clean_stub_signature(ev: SkeletonEvent, sig: str) -> str:
+    """Strip synthetic continuation ` ...` and synthetic Python AST docstring preview `  # ...`."""
+    if not sig:
+        return ""
+    out = sig[:-4] if (ev.end_line > ev.start_line and sig.endswith(" ...")) else sig
+    if ev.kind in ("func", "async_func", "method", "class") and "  # " in out and Path(ev.path).suffix.lower() in (".py", ".pyi", ".pyw"):
+        try:
+            for tk in tokenize.generate_tokens(io.StringIO(out).readline):
+                if tk.type == tokenize.COMMENT:
+                    out = out[: tk.start[1]].rstrip()
+                    break
+        except (tokenize.TokenError, IndentationError, SyntaxError):
+            out = out.rsplit("  # ", 1)[0].rstrip()
+    return out
+
+
+def _stub_hdr_max_line(ev: SkeletonEvent, raw_ev_lns: Sequence[str]) -> int:
+    """Return max 1-based line inside `raw_ev_lns` covered by a stub signature (decorators + multiline def/class header)."""
+    if ev.kind not in ("func", "async_func", "method", "class") or not raw_ev_lns:
+        return 1
+    if Path(ev.path).suffix.lower() not in (".py", ".pyi", ".pyw"):
+        return 1
+    try:
+        saw_kw = False
+        depth = 0
+        for tk in tokenize.generate_tokens(io.StringIO("\n".join(raw_ev_lns)).readline):
+            if not saw_kw:
+                if tk.type == tokenize.NAME and tk.string in ("def", "class"):
+                    saw_kw = True
+                continue
+            if tk.type == tokenize.OP:
+                if tk.string in ("(", "[", "{"):
+                    depth += 1
+                elif tk.string in (")", "]", "}"):
+                    depth = max(0, depth - 1)
+                elif tk.string == ":" and depth == 0:
+                    return tk.start[0]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    ln = 1
+    for i, raw_ln in enumerate(raw_ev_lns, start=1):
+        st = raw_ln.lstrip()
+        if not st or st.startswith(("#", "@")):
+            ln = i + 1
+            continue
+        return i
+    return min(ln, len(raw_ev_lns))
+
+
 def extract_stop_brakes(text: str, *, mode: str = "auto", dedup: bool = True) -> list[dict[str, Any]]:
     """Extract hard STOP-brake lines (guards, assertions, boundary invariants) from code or prose."""
     if not text:
@@ -280,22 +329,27 @@ def apply_stop_brake_pinning(
         if ce.mode == "full":
             survived_brakes += len(brakes)
         else:
-            # Count ONLY brakes whose normalized text survives inside `ev.signature` (multiset-exact)
+            # Count ONLY brakes whose trigger/text survives inside `ev.signature` (multiset-exact)
             if ce.mode == "stub" and ev.signature:
-                sig_for_brakes = (
-                    ev.signature[:-4]
-                    if (ev.end_line > ev.start_line and ev.signature.endswith(" ..."))
-                    else ev.signature
-                )
-                sig_counts = Counter(
-                    _norm_stub_brake_key(sb["norm"])
-                    for sb in extract_stop_brakes(sig_for_brakes, mode="code", dedup=False)
-                )
+                raw_ev_lns = src_lines[max(0, ev.start_line - 1) : min(len(src_lines), ev.end_line)]
+                hdr_max_ln = _stub_hdr_max_line(ev, raw_ev_lns)
+                sig_for_brakes = _clean_stub_signature(ev, ev.signature)
+                sig_brakes = extract_stop_brakes(sig_for_brakes, mode="code", dedup=False) if sig_for_brakes else []
+                sig_trig_counts = Counter(_norm_stub_brake_key(sb["trigger"]) for sb in sig_brakes)
+                sig_norm_counts = Counter(_norm_stub_brake_key(sb["norm"]) for sb in sig_brakes)
                 sig_hits = 0
                 for b in brakes:
+                    tk = _norm_stub_brake_key(b["trigger"])
                     nk = _norm_stub_brake_key(b["norm"])
-                    if sig_counts[nk] > 0:
-                        sig_counts[nk] -= 1
+                    if int(b["line"]) <= hdr_max_ln and sig_trig_counts[tk] > 0:
+                        sig_trig_counts[tk] -= 1
+                        if sig_norm_counts[nk] > 0:
+                            sig_norm_counts[nk] -= 1
+                        sig_hits += 1
+                    elif sig_norm_counts[nk] > 0:
+                        sig_norm_counts[nk] -= 1
+                        if sig_trig_counts[tk] > 0:
+                            sig_trig_counts[tk] -= 1
                         sig_hits += 1
             else:
                 sig_hits = 0
