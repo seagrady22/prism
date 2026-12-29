@@ -992,12 +992,17 @@ def test_slice6_r7_m1_to_m4_regressions() -> None:
     from prism.skeleton_types import estimate_tokens
     from prism.spectrum_mod import _is_basis_copy
 
-    # [M1] Genuine numeric negation (`No 30-day...`, `No 1.5%...`, `No 1:1...`, `No 3–5...`) is NOT a copy
+    # [M1] Genuine numeric negation (`No 30-day...`, `No 1.5%...`, `No 1:1...`, `No 3–5...`, `No 3—5...`, `No 5_000`, `No 2*3`) is NOT a copy
     for num_basis in (
         "30-day extensions are permitted under the contract.",
         "1.5% surcharges are permitted under the contract.",
         "1:1 meetings are permitted under the contract.",
+        "1:N fanouts are permitted under the contract.",
         "3–5 day extensions are permitted under the contract.",
+        "3—5 day extensions are permitted under the contract.",
+        "3-5 day extensions are permitted under the contract.",
+        "5_000 row batches are permitted under the contract.",
+        "2*3 grid retries are permitted under the contract.",
     ):
         assert (
             _is_basis_copy(
@@ -1006,36 +1011,83 @@ def test_slice6_r7_m1_to_m4_regressions() -> None:
             )
             is False
         ), num_basis
+    assert _is_basis_copy("1.5% surcharges are permitted under the contract.", "**No 1.5%:** surcharges are permitted under the contract.") is False
     assert _is_basis_copy("5 retries allowed.", "Violet Law: No 5 retries allowed.") is False
     assert _is_basis_copy("200ms limit applies.", "Violet Law: No 200ms limit applies.") is False
-    # Explicit numbering (`No. 1`, `No #2`, AND delimiter-terminated `No 1:`, `No 2)`, `No 3 - `) STILL caught as copies
+    # Explicit numbering (`No. 1`, `No #2`, plain `No 1:`, Markdown `**No 1:**`/`**No 1**:`/`__No 1:__`/`__No 1__:`, `` `No 1:` ``, `No 1—Measure`) STILL caught
     for num_copy in (
         "Blue Science No. 1: Measure, verify, test: 30-day extensions are permitted under the contract.",
         "Blue Science No 1: Measure, verify, test: 30-day extensions are permitted under the contract.",
         "Amber Craft No 2) Ship, simplify, fix: 30-day extensions are permitted under the contract.",
         "Magenta Art No 3 - Reframe, unify, zoom out: 30-day extensions are permitted under the contract.",
+        "**Blue Science No 1:** Measure, verify, test: 30-day extensions are permitted under the contract.",
+        "**Blue Science No 1**: Measure, verify, test: 30-day extensions are permitted under the contract.",
+        "__Blue Science No 1:__ Measure, verify, test: 30-day extensions are permitted under the contract.",
+        "__Blue Science No 1__: Measure, verify, test: 30-day extensions are permitted under the contract.",
+        "`Blue Science No 1:` Measure, verify, test: 30-day extensions are permitted under the contract.",
+        "Blue Science No 1—Measure, verify, test: 30-day extensions are permitted under the contract.",
     ):
         assert _is_basis_copy("30-day extensions are permitted under the contract.", num_copy) is True, num_copy
     for short_num in (
         "Blue Science No 1: Measure, verify, test: Drive.",
         "Amber Craft No 2) Ship, simplify, fix: Drive.",
         "Magenta Art No 3 — Reframe, unify, zoom out: Drive.",
+        "**Blue Science No 1:** Measure, verify, test: Drive.",
+        "**Blue Science No 1**: Measure, verify, test: Drive.",
+        "__Amber Craft No 2:__ Ship, simplify, fix: Drive.",
+        "__Amber Craft No 2__: Ship, simplify, fix: Drive.",
+        "`Magenta Art No 3:` Reframe, unify, zoom out: Drive.",
+        "Blue Science No 1—Measure, verify, test: Drive.",
     ):
         assert _is_basis_copy("Drive.", short_num) is True, short_num
     b_consent = "Require explicit owner consent."
-    aud_no_delim = audit_modulated_spectrum(
-        "Who approves?",
-        b_consent,
-        stamp_text("Fail closed: enforce mandatory owner authority."),
-        extract_implicit_skeleton("Who approves?", basis_answer=b_consent),
+    for md_mods in (
         {
             "science": "Blue Science No 1: Measure, verify, test: " + b_consent,
             "craft": "Amber Craft No 2: Ship, simplify, fix: " + b_consent,
             "art": "Magenta Art No 3: Reframe, unify, zoom out: " + b_consent,
         },
-    )
-    assert set(aud_no_delim["alignment"]["basis_copy_flags"]) == {"science", "craft", "art"}
-    assert aud_no_delim["alignment"]["verified_full_spectrum"] is False
+        {
+            "science": "**Blue Science No 1:** Measure, verify, test: " + b_consent,
+            "craft": "**Amber Craft No 2**: Ship, simplify, fix: " + b_consent,
+            "art": "__Magenta Art No 3:__ Reframe, unify, zoom out: " + b_consent,
+        },
+        {
+            "science": "Blue Science No 1—Measure, verify, test: " + b_consent,
+            "craft": "__Amber Craft No 2__: Ship, simplify, fix: " + b_consent,
+            "art": "`Magenta Art No 3:` Reframe, unify, zoom out: " + b_consent,
+        },
+    ):
+        aud_md = audit_modulated_spectrum(
+            "Who approves?",
+            b_consent,
+            stamp_text("Fail closed: enforce mandatory owner authority."),
+            extract_implicit_skeleton("Who approves?", basis_answer=b_consent),
+            md_mods,
+        )
+        assert set(aud_md["alignment"]["basis_copy_flags"]) == {"science", "craft", "art"}, md_mods
+        assert aud_md["alignment"]["verified_full_spectrum"] is False, md_mods
+
+    # End-to-end genuine numeric-negation modulations MUST remain verified_full_spectrum=True (0 copy FPs)
+    for num_b in (
+        "1.5% surcharges are permitted under the contract.",
+        "1:1 meetings are permitted under the contract.",
+        "3–5 day extensions are permitted under the contract.",
+        "3—5 day extensions are permitted under the contract.",
+    ):
+        aud_neg = audit_modulated_spectrum(
+            "Check contract rule?",
+            num_b,
+            stamp_text("Fail closed: enforce mandatory owner authority."),
+            extract_implicit_skeleton("Check contract rule?", basis_answer=num_b),
+            {
+                "science": "Blue Science: Measure empirical logs, benchmark latency, verify variance, and test evidence first: No " + num_b,
+                "craft": "Amber Craft: Ship a minimal thin slice, simplify, delete bloat, and build a fast reversible patch now: No " + num_b,
+                "art": "Magenta Art: Zoom out to reframe the metaphor, unify the architecture, and synthesize a higher-order mental model: No " + num_b,
+            },
+        )
+        assert aud_neg["alignment"]["basis_copy_flags"] == [], (num_b, aud_neg["alignment"])
+        assert aud_neg["alignment"]["verified_full_spectrum"] is True, (num_b, aud_neg["alignment"])
 
     # [M2] Linear O(N) stripping on 8,000-space comment line (no quadratic ReDoS!)
     wide_comment = "# a" + (" " * 8000) + "b\n"

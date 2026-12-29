@@ -224,8 +224,9 @@ _LENS_LABEL_WORDS: frozenset[str] = frozenset({
     "prism", "lens", "lenses", "band", "bands", "perspective", "perspectives",
     "modulated", "modulation", "channel", "voice", "spectrum",
 })
+_NO_LABEL_TAIL = r"[*_`~\"'\u201d\u2019]*\s*(?:—(?!\d)|[:.\-–](?![^\W_])|[)\]]|$)"
 _POLARITY_NEGATOR_RE = re.compile(
-    r"\b(not|never|no(?!\.\s*\d|\s*#\s*\d|\s+\d+(?:st|nd|rd|th)?\s*(?:[:.\-—–](?:\s|$)|[)\]]|$))|none|neither|nor|cannot|can't|won't|don't|doesn't|didn't|"
+    rf"\b(not|never|no(?!\.\s*\d|\s*#\s*\d|\s+\d+(?:st|nd|rd|th)?{_NO_LABEL_TAIL})|none|neither|nor|cannot|can't|won't|don't|doesn't|didn't|"
     r"shouldn't|mustn't|wouldn't|without|unless|avoid(?:s|ed|ing)?|"
     r"forbid(?:s|den|ding)?|forbade|prohibit(?:s|ed|ing)?|refus(?:e|es|ed|ing)|"
     r"stop(?:s|ped|ping)?|halt(?:s|ed|ing)?|block(?:s|ed|ing)?|"
@@ -233,7 +234,7 @@ _POLARITY_NEGATOR_RE = re.compile(
     re.IGNORECASE,
 )
 _LABEL_ORDINAL_RE = re.compile(
-    r"\b(?:no(?:\.\s*\d+(?:st|nd|rd|th)?|\s*#\s*\d+(?:st|nd|rd|th)?|\s+\d+(?:st|nd|rd|th)?(?=\s*(?:[:.\-—–](?:\s|$)|[)\]]|$)))|\d+(?:st|nd|rd|th))\b",
+    rf"(?:\bno(?:\.\s*\d+(?:st|nd|rd|th)?\b|\s*#\s*\d+(?:st|nd|rd|th)?\b|\s+\d+(?:st|nd|rd|th)?(?={_NO_LABEL_TAIL}))|\b\d+(?:st|nd|rd|th)\b)",
     re.IGNORECASE,
 )
 
