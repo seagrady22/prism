@@ -132,7 +132,8 @@ def extract_stop_brakes(text: str, *, mode: str = "auto", dedup: bool = True) ->
     rx = _CODE_BRAKE_RX if resolved == "code" else _PROSE_BRAKE_RX
     brakes: list[dict[str, Any]] = []
     seen_norm: set[str] = set()
-    for lineno, raw_ln in enumerate(split_source_lines(text), start=1):
+    src_lines = split_source_lines(text) if resolved == "code" else text.splitlines()
+    for lineno, raw_ln in enumerate(src_lines, start=1):
         stripped = raw_ln.strip()
         if not stripped or len(stripped) < 4:
             continue
@@ -186,7 +187,7 @@ def audit_stop_brake_survival(
 
     comp_norm = _STOP_NORM_WS_RX.sub(" ", compressed_text).lower()
     comp_lines = [
-        _brake_signature_tokens(ln) for ln in split_source_lines(compressed_text) if ln.strip()
+        _brake_signature_tokens(ln) for ln in compressed_text.splitlines() if ln.strip()
     ]
 
     survived: list[dict[str, Any]] = []

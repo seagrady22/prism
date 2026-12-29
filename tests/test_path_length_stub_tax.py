@@ -1813,3 +1813,73 @@ def test_r11_m6_m8_m9_m10_m11_js_block_comment_header_only_full_and_exact_retrie
                 "max_tokens": rs1["min_budget_tokens"], "passthrough_below_tokens": 0, "blind": blind, "include_event_ids": True,
             })
             assert rs2["ok"] is True and rs2["skeleton_tokens"] <= rs1["min_budget_tokens"]
+
+
+def test_r12_m1_to_m5_prose_u2028_real_packet_retries_and_long_blind_if_guard(tmp_path: Path):
+    from prism.bio_primitives import audit_stop_brake_survival, extract_stop_brakes
+    from prism.mcp_server import MAX_BUDGET_TOKENS
+
+    # M1: prose preserves 1ae41bb U+2028 line splitting while code protects U+2028 string literals
+    r1a = audit_stop_brake_survival("Never remove validation.", "Never remove logging.\u2028Keep validation.", mode="prose")
+    assert r1a["raw_brakes"] == 1 and r1a["survived_brakes"] == 0 and r1a["watchdog_alert"] is True
+    r1b = audit_stop_brake_survival("Never remove validation.\u2028Never remove authorization.", "Never remove validation.", mode="prose")
+    assert r1b["raw_brakes"] == 2 and r1b["survived_brakes"] == 1 and r1b["watchdog_alert"] is True
+    assert extract_stop_brakes('x = "hello\u2028assert False"\n', mode="code") == []
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M2: deep path with pinned long needle + short helper recommends real first-retry budget
+    dp2 = ("deep/" * 44) + "a.py"
+    (tmp_path / dp2).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / dp2).write_text("def needle(x='" + ("x" * 500) + "'):\n    assert x\n    return x\n\ndef z():\n    return 0\n", encoding="utf-8")
+    r2_1 = srv.tool_prism_packet({
+        "paths": [dp2], "task": "needle", "sidechain_key_ids": [f"{dp2}::needle"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert r2_1["ok"] is False and r2_1["min_budget_tokens"] > 128
+    r2_2 = srv.tool_prism_packet({
+        "paths": [dp2], "task": "needle", "sidechain_key_ids": [f"{dp2}::needle"],
+        "budget_tokens": r2_1["min_budget_tokens"], "passthrough_below_tokens": 0,
+    })
+    assert r2_2["ok"] is True and r2_2["packet_tokens"] <= r2_1["min_budget_tokens"]
+
+    # M3: 1-byte footer boundary (`'x' * 3504`) passes cleanly on retry #1
+    (tmp_path / "a.py").write_text("def needle(x='" + ("x" * 3504) + "'):\n    assert x\n    return x\n", encoding="utf-8")
+    r3_1 = srv.tool_prism_packet({
+        "paths": ["a.py"], "task": "needle", "sidechain_key_ids": ["a.py::needle"],
+        "budget_tokens": 128, "passthrough_below_tokens": 0,
+    })
+    assert r3_1["ok"] is False
+    r3_2 = srv.tool_prism_packet({
+        "paths": ["a.py"], "task": "needle", "sidechain_key_ids": ["a.py::needle"],
+        "budget_tokens": r3_1["min_budget_tokens"], "passthrough_below_tokens": 0,
+    })
+    assert r3_2["ok"] is True and r3_2["packet_tokens"] <= r3_1["min_budget_tokens"]
+
+    # M4: huge pinned function (>128k tok) returns min_budget_tokens <= MAX_BUDGET_TOKENS that succeeds on retry #1
+    dp4 = ("deep/" * 44) + "a4.py"
+    (tmp_path / dp4).write_text("def needle(x):\n    assert x\n    return '" + ("x" * 520000) + "'\n", encoding="utf-8")
+    r4_1 = srv.tool_prism_packet({
+        "paths": [dp4], "task": "needle", "sidechain_key_ids": [f"{dp4}::needle"],
+        "budget_tokens": 201, "passthrough_below_tokens": 0,
+    })
+    assert r4_1["ok"] is False and r4_1["min_budget_tokens"] <= MAX_BUDGET_TOKENS
+    r4_2 = srv.tool_prism_packet({
+        "paths": [dp4], "task": "needle", "sidechain_key_ids": [f"{dp4}::needle"],
+        "budget_tokens": r4_1["min_budget_tokens"], "passthrough_below_tokens": 0,
+    })
+    assert r4_2["ok"] is True and r4_2["packet_tokens"] <= r4_1["min_budget_tokens"]
+
+    # M5: blind alpha-renaming expanding `if` guard past 120 chars still reports 1/1 (clipped & unclipped)
+    (tmp_path / "m5.py").write_text(
+        "def needle(x):\n    if " + " and ".join(["x"] * 19) + ": return 0\n"
+        + "    x += 1\n" * 40 + "    return x\n",
+        encoding="utf-8",
+    )
+    for b in (145, 600):
+        r5 = srv.tool_prism_packet({
+            "paths": ["m5.py"], "task": "needle", "sidechain_key_ids": ["m5.py::needle"],
+            "budget_tokens": b, "passthrough_below_tokens": 0, "blind": True,
+        })
+        assert r5["ok"] is True
+        assert r5["stop_brake_gate"]["raw_brakes"] == 1 and r5["stop_brake_gate"]["survived_brakes"] == 1
