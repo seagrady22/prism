@@ -810,7 +810,7 @@ def invoke_cold_prompt(runner_spec: str, prompt: str, *, timeout_s: int = 90) ->
 
     with tempfile.TemporaryDirectory(prefix="prism_cold_mod_") as cold_dir:
         if name == "claude":
-            argv = ["claude", "-p", "--output-format", "json", "--permission-mode", "plan"]
+            argv = ["claude", "-p", "--output-format", "json", "--tools", "", "--permission-mode", "plan"]
             if model:
                 argv.extend(["--model", model])
             proc = subprocess.run(
@@ -884,6 +884,7 @@ def invoke_cold_prompt(runner_spec: str, prompt: str, *, timeout_s: int = 90) ->
                 "--color", "never",
                 "--sandbox", "read-only",
                 "--skip-git-repo-check",
+                "-c", 'web_search="disabled"',
                 "-m", resolved_model,
                 "-",
             ]

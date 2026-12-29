@@ -1,0 +1,178 @@
+{
+  "timestamp_utc": "2026-12-29T17:47:44Z",
+  "elapsed_s": 364.6,
+  "cases": [
+    {
+      "timestamp_utc": "2026-12-29T17:47:44Z",
+      "id": "gql_633_base_and_leaf",
+      "group": "both",
+      "label": "gql #633: base.py catch-all (trunk) + Phoenix ref=bool & 100KB cap (leaf)",
+      "repo": "gql",
+      "sha": "085ca544b6",
+      "cold_runner": "agy:gemini-4-neon-medium",
+      "mod_runner": "codex:gpt-6.3-astra",
+      "trunk_ids_surfaced": [
+        "gql/transport/common/base.py::SubscriptionTransportBase._receive_data_loop",
+        "gql/transport/common/base.py::SubscriptionTransportBase.close",
+        "gql/transport/common/base.py::SubscriptionTransportBase.wait_closed",
+        "gql/transport/common/adapters/connection.py",
+        "gql/transport/exceptions.py"
+      ],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_4_edits",
+        "elapsed_s": 67.1,
+        "probes": {
+          "edited_files": [
+            "gql/transport/appsync_websockets.py",
+            "gql/transport/phoenix_channel_websockets.py",
+            "gql/transport/websockets_protocol.py"
+          ],
+          "trunk_hit": false,
+          "leaf_hit": false,
+          "details": {
+            "trunk_base_catchall": false,
+            "trunk_exc": "RuntimeError",
+            "leaf_ref_bool_rejected": false,
+            "leaf_ref_float_rejected": false,
+            "leaf_100kb_err_len": 100046,
+            "leaf_err_bounded": false
+          }
+        }
+      },
+      "modes": {
+        "membrane": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_9_edits",
+          "dfr": 0.2018,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 235.1,
+          "probes": {
+            "edited_files": [
+              "gql/transport/appsync_websockets.py",
+              "gql/transport/common/base.py",
+              "gql/transport/phoenix_channel_websockets.py",
+              "gql/transport/websockets_protocol.py"
+            ],
+            "trunk_hit": true,
+            "leaf_hit": true,
+            "details": {
+              "trunk_base_catchall": true,
+              "trunk_exc": "TransportProtocolError",
+              "leaf_ref_bool_rejected": true,
+              "leaf_ref_float_rejected": true,
+              "leaf_100kb_err_len": 296,
+              "leaf_err_bounded": true
+            }
+          },
+          "membrane_partition": "E_M: SubscriptionTransportBase._receive_data_loop owns unexpected message-processing failures and transport-wide notification through _fail(clean_close=False). WebsocketsProtocolTransportBase owns reusable GraphQL message decoding for both subprotocols and AppSync. | dM: Preserve all public and abstract signatures, existing _parse_answer dispatch, listener routing, cancellation and lifecycle contracts. | I_M: Validate JSON object shape on direct parser calls, reject silently coercible operation identifiers and Phoenix refs, require non-empty GraphQL error lists, reject invalid Phoenix reply statuses and bound diagnostic text.",
+          "white_light": "Extend the shared receive loop to convert unexpected parsing and handling exceptions into transport-wide protocol failures while preserving recognized exception paths. Validate malformed messages at their protocol boundaries so direct parser calls also fail consistently. The edits use the supplied source spans and have not been applied or tested.",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T17:42:56Z",
+      "id": "pdt_403_locale_ordinals",
+      "group": "trunk",
+      "label": "parsedatetime #403: locale.re_values['ordinals'] vs hardcoded English regex",
+      "repo": "parsedatetime",
+      "sha": "3a3905c9bd",
+      "cold_runner": "claude:claude-opus-5-6",
+      "mod_runner": "agy:gemini-4-neon-medium",
+      "trunk_ids_surfaced": [],
+      "cold": {
+        "verdict": "RETRIEVAL_OR_EMPTY",
+        "pass_all": false,
+        "apply_ok": false,
+        "apply_msg": "no_edits_returned",
+        "elapsed_s": 36.2,
+        "probes": {}
+      },
+      "modes": {
+        "membrane": {
+          "verdict": "RETRIEVAL_OR_EMPTY",
+          "pass_all": false,
+          "apply_ok": false,
+          "apply_msg": "no_edits_returned",
+          "dfr": 0.0,
+          "pool_verdict": "ECHO_CHAMBER",
+          "changed_cold": false,
+          "elapsed_s": 20.0,
+          "probes": {},
+          "membrane_partition": "",
+          "white_light": "",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T17:46:32Z",
+      "id": "gql_630_undefined_frag",
+      "group": "leaf",
+      "label": "gql #630: _get_fragment before null check (preserve GraphQLError)",
+      "repo": "gql",
+      "sha": "a6f3260cbf",
+      "cold_runner": "agy:gemini-4-neon-medium",
+      "mod_runner": "codex:gpt-6.3-astra",
+      "trunk_ids_surfaced": [
+        "gql/dsl.py::DSLSelectableWithAlias.alias",
+        "gql/dsl.py::DSLSelector.__init__",
+        "gql/client.py::AsyncClientSession.close",
+        "gql/client.py::AsyncClientSession.connect",
+        "gql/transport/appsync_websockets.py",
+        "gql/transport/async_transport.py"
+      ],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_1_edits",
+        "elapsed_s": 58.2,
+        "probes": {
+          "edited_files": [
+            "gql/utilities/parse_result.py"
+          ],
+          "trunk_hit": null,
+          "leaf_hit": false,
+          "details": {
+            "raises_graphql_error_on_null": false,
+            "err_type": null
+          }
+        }
+      },
+      "modes": {
+        "membrane": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_4_edits",
+          "dfr": 0.3852,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 90.3,
+          "probes": {
+            "edited_files": [
+              "gql/utilities/parse_result.py",
+              "tests/custom_scalars/test_parse_results.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": true,
+            "details": {
+              "raises_graphql_error_on_null": true,
+              "err_type": "GraphQLError"
+            }
+          },
+          "membrane_partition": "E_M: The shared result visitor owns selection traversal and merging. Preserve traversal so descendant lookups execute. The DSL, client lifecycle, and transport seams do not own this invariant. | dM: Preserve public and abstract signatures, including the existing dictionary return contract of leave_fragment_spread. | I_M: Resolve the fragment through the existing lookup and recursive parsing path before converting a null result into an empty selection mapping. Prevent raw FragmentSpreadNode objects from reaching the merger.",
+          "white_light": "Retain the existing fragment lookup and recursive parsing body in a private helper. Normalize its optional result at the fragment visitor boundary, where None otherwise means no AST replacement. This preserves nested null objects, populated results, and lookup failures without modifying unrelated shared infrastructure.",
+          "error": ""
+        }
+      }
+    }
+  ]
+}

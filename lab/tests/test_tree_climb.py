@@ -282,3 +282,64 @@ def test_extract_trunk_seams_climbs_inheritance_and_shared_context() -> None:
     assert "pkg/base.py::BaseTransport._receive_loop" in trunk_ids
     assert "pkg/base.py::BaseTransport.wait_closed" in trunk_ids
     assert "pkg/context.py" in trunk_ids
+
+
+def test_membrane_mode_withholds_raw_cold_diff_and_surfaces_abi_contracts(monkeypatch) -> None:
+    import lab.tree_climb as tc
+    from prism.skeleton import extract_file_skeleton
+
+    # 1. Verify @abstractmethod ABI surfacing in extract_trunk_seams
+    sources = {
+        "pkg/base.py": (
+            "from abc import ABC, abstractmethod\n"
+            "class Base(ABC):\n"
+            "    @abstractmethod\n"
+            "    def _parse(self, x):\n"
+            "        raise NotImplementedError\n"
+            "    def _loop(self, x):\n"
+            "        return self._parse(x)\n"
+        ),
+        "pkg/sub.py": (
+            "from pkg.base import Base\n"
+            "class Sub(Base):\n"
+            "    def _parse(self, x):\n"
+            "        return int(x)\n"
+        ),
+    }
+    all_events = [e for rel, src in sources.items() for e in extract_file_skeleton(src, rel)]
+    trunk_txt, _ = extract_trunk_seams(sources, all_events, ["pkg/sub.py::Sub._parse"])
+    assert "Boundary ABI contracts (∂M" in trunk_txt
+    assert "Base._parse" in trunk_txt
+
+    # 2. Verify membrane mode strips Proposed edits JSON (no wax anchor) and parses membrane_partition
+    seen_prompts: list[str] = []
+
+    def _fake_mod(spec: str, prompt: str, *, timeout_s: int = 240):
+        seen_prompts.append(prompt)
+        assert "UNPRIVILEGED COLD LEAF DRAFT" in prompt
+        assert "NON-SUPPRESSION RULE" in prompt
+        assert "membrane_partition" in prompt
+        payload = {
+            "inferred_ac": "Guard base loop and reject bools in Sub._parse.",
+            "membrane_partition": "E_M: Base._loop | dM: preserve Base._parse | I_M: reject bool in Sub._parse",
+            "craft": "Keep the patch minimal, concise, and readable.",
+            "law": "Contract boundary: enforce an explicit guard against bool coercion.",
+            "art": "Step up to the owning Base._loop seam across all sibling subclasses.",
+            "white_light": "Combine E_M Base._loop catch-all with I_M bool rejection.",
+            "changed_cold_patch": True,
+            "edits": [{"path": "pkg/base.py", "target": "x", "replacement": "y"}],
+        }
+        return "codex", "mock", json.dumps(payload)
+
+    monkeypatch.setattr(tc, "invoke_cold_prompt", _fake_mod)
+    step_spec = {"message": "Fix subparser", "test_files": [], "test_diffs": {}}
+    cold_obj = {
+        "reasoning": "Empirical test benchmark found bool coercion.",
+        "edits": [{"path": "pkg/sub.py", "target": "SENTINEL_LEAF_DIFF_SHOULD_NOT_LEAK", "replacement": "z"}],
+    }
+    mod_obj, audit, _ = _prism_modulated_one_shot_patch(
+        "codex:mock", step_spec, trunk_txt, "agy", "gemini", cold_obj, lwr_mode="membrane"
+    )
+    assert len(seen_prompts) == 1
+    assert "E_M:" in mod_obj.get("membrane_partition", "")
+    assert audit["pool_spectrum"]["verdict"] == "FULL_SPECTRUM"

@@ -118,7 +118,7 @@ ABLATION_CASES: list[dict[str, Any]] = [
     },
 ]
 
-MODES: tuple[str, ...] = ("bottom_up", "top_down", "bidirectional")
+MODES: tuple[str, ...] = ("bottom_up", "top_down", "bidirectional", "membrane")
 
 
 def _run_probe(work_root: Path, python_bin: str, code: str) -> dict[str, Any]:
@@ -365,7 +365,7 @@ print(json.dumps({"rejected_240001": rejected, "dt": str(dt), "hasTime": ctx.has
     return out
 
 
-def run_single_case(case: Mapping[str, Any]) -> dict[str, Any]:
+def run_single_case(case: Mapping[str, Any], *, modes: tuple[str, ...] = MODES) -> dict[str, Any]:
     repo_path = Path(case["repo"])
     sha = case["sha"]
     py_exec = _resolve_repo_python(repo_path)
@@ -411,7 +411,7 @@ def run_single_case(case: Mapping[str, Any]) -> dict[str, Any]:
         c_probes = evaluate_trunk_and_leaf_probes(case["id"], cold_work, py_exec, cold_edits) if c_ok else {}
 
         mode_results: dict[str, Any] = {}
-        for mode in MODES:
+        for mode in modes:
             pkt = pkt_leaf_enr if mode == "bottom_up" else pkt_trunk
             mod_obj, mod_audit, mod_s = _prism_modulated_one_shot_patch(
                 case["mod_runner"],
@@ -448,6 +448,7 @@ def run_single_case(case: Mapping[str, Any]) -> dict[str, Any]:
                 "changed_cold": bool(mod_obj.get("changed_cold_patch", mod_edits != cold_edits)),
                 "elapsed_s": mod_s,
                 "probes": m_probes,
+                "membrane_partition": str(mod_obj.get("membrane_partition") or ""),
                 "white_light": mod_audit.get("white_light", "")[:450],
                 "error": str(mod_obj.get("error") or ""),
             }
@@ -476,7 +477,7 @@ def run_single_case(case: Mapping[str, Any]) -> dict[str, Any]:
             f"[{case['id']:25s}] Cold={c_verdict:10s} | "
             + " | ".join(
                 f"{m[:4]}={mode_results[m]['verdict']:10s}(T={mode_results[m]['probes'].get('trunk_hit')},L={mode_results[m]['probes'].get('leaf_hit')},dFR={mode_results[m]['dfr']:.2f})"
-                for m in MODES
+                for m in modes
             ),
             flush=True,
         )
@@ -488,10 +489,12 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="", help="Comma-separated case IDs to run (default: all 8)")
+    ap.add_argument("--modes", default="bottom_up,top_down,bidirectional,membrane", help="Comma-separated LWR modes")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--out", type=Path, default=Path("notes/lwr_direction_ablation_8.json"))
     args = ap.parse_args(argv)
 
+    run_modes = tuple(x.strip() for x in args.modes.split(",") if x.strip()) or MODES
     selected = ABLATION_CASES
     if args.only.strip():
         want = {x.strip() for x in args.only.split(",") if x.strip()}
@@ -500,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.monotonic()
     rows: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
-        futs = {ex.submit(run_single_case, c): c["id"] for c in selected}
+        futs = {ex.submit(run_single_case, c, modes=run_modes): c["id"] for c in selected}
         for fut in as_completed(futs):
             cid = futs[fut]
             try:

@@ -419,10 +419,20 @@ def extract_trunk_seams(
                     elif isinstance(b, ast.Attribute):
                         bases.append(b.attr)
                 methods: dict[str, tuple[int, int]] = {}
+                abstract_methods: list[str] = []
                 for item in node.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         methods[item.name] = (item.lineno, getattr(item, "end_lineno", item.lineno))
-                class_info[node.name] = {"path": rel, "bases": bases, "methods": methods}
+                        for dec in item.decorator_list:
+                            dname = dec.id if isinstance(dec, ast.Name) else (dec.attr if isinstance(dec, ast.Attribute) else "")
+                            if "abstract" in dname.lower():
+                                abstract_methods.append(item.name)
+                class_info[node.name] = {
+                    "path": rel,
+                    "bases": bases,
+                    "methods": methods,
+                    "abstract_methods": abstract_methods,
+                }
                 names.add(node.name)
             elif isinstance(node, ast.Assign):
                 for tgt in node.targets:
@@ -473,8 +483,17 @@ def extract_trunk_seams(
     trunk_summary: list[str] = []
     if ancestors:
         trunk_summary.append(
-            "Inheritance hierarchy above leaves: "
+            "Inheritance hierarchy above leaves (E_M): "
             + ", ".join(f"{sub} -> {base} ({class_info[base]['path']})" for sub, base in ancestors[:8])
+        )
+    abi_contracts: list[str] = []
+    for anc_name in sorted(seen_anc):
+        abs_m = class_info.get(anc_name, {}).get("abstract_methods") or []
+        for am in abs_m:
+            abi_contracts.append(f"{anc_name}.{am}")
+    if abi_contracts:
+        trunk_summary.append(
+            "Boundary ABI contracts (∂M — DO NOT rename or break signatures): " + ", ".join(abi_contracts[:10])
         )
 
     # Identify true base classes (any class that is an ancestor of at least one leaf class,
@@ -1063,6 +1082,10 @@ def _cold_one_shot_patch(
     t0 = time.monotonic()
     try:
         agent, model, raw = invoke_cold_prompt(runner, prompt, timeout_s=180)
+        # Retry once ONLY on transient CLI empty/unparseable stdout (never a test-feedback retry)
+        if not _parse_json_obj(raw):
+            time.sleep(3.0)
+            agent, model, raw = invoke_cold_prompt(runner, prompt, timeout_s=180)
     except Exception as exc:
         elapsed = round(time.monotonic() - t0, 1)
         return runner.split(":")[0], "timeout", {"reasoning": "", "hydrate": [], "edits": [], "error": str(exc)}, capped_pkt, [], elapsed
@@ -1103,59 +1126,102 @@ def _prism_modulated_one_shot_patch(
     max_packet_chars: int = 16000,
     lwr_mode: str = "bottom_up",
 ) -> tuple[dict[str, Any], dict[str, Any], float]:
-    """Run O(1) Lost-Wax Reasoning modulation in one of 3 directional modes:
+    """Run O(1) Lost-Wax Reasoning modulation in one of 4 modes:
       - `bottom_up`     : baseline LWR (refines around the cold leaf candidate)
       - `top_down`      : pure trunk-first LWR (relocates fix to highest owning trunk seam, dropping redundant leaf edits)
-      - `bidirectional` : two-pass LWR (Pass 1 Magenta/Art climbs UP to owning trunk seam; Pass 2 Violet/Law walks DOWN to keep/add silent leaf boundary guards)
+      - `bidirectional` : two-pass LWR anchored to cold edits
+      - `membrane`      : de-anchored O(1) Membrane LWR — strips cold `Proposed edits JSON` anchor (keeping ONLY
+                          the cold reasoning/edge witness) and partitions every invariant across (I_M, ∂M, E_M)
     """
     cold_reasoning = str(cold_obj.get("reasoning") or "").strip()
-    cold_edits_json = json.dumps(cold_obj.get("edits") or [], ensure_ascii=False)
+    cold_edits = cold_obj.get("edits") if isinstance(cold_obj.get("edits"), list) else []
+    cold_edits_json = json.dumps(cold_edits, ensure_ascii=False)
+    cold_touched_files = sorted({str(ed.get("path") or "").strip().lstrip("./") for ed in cold_edits if isinstance(ed, Mapping) and ed.get("path")})
     basis_summary = f"{cold_reasoning}\nProposed edits: {cold_edits_json[:1800]}"
     basis_fp = stamp_text(cold_reasoning or basis_summary, agent_id=cold_agent, model=cold_model)
     skel = extract_implicit_skeleton(step_spec["message"], basis_answer=cold_reasoning)
     missing_lenses = [k for k in LENS_ORDER if k != basis_fp.dominant_lens]
     ac_sec = _build_ac_section(step_spec, hide_tests=hide_tests, rename_map=rename_map)
-    effective_cap = max(max_packet_chars, 18500) if lwr_mode in ("top_down", "bidirectional") else max_packet_chars
+    effective_cap = max(max_packet_chars, 18500) if lwr_mode in ("top_down", "bidirectional", "membrane") else max_packet_chars
     capped_pkt = _cap_packet(packet, effective_cap)
 
     lens_directives_list: list[str] = []
     for k in missing_lenses:
         frame = LENS_STEERING_FRAMES[k]
-        if k == "art" and lwr_mode in ("top_down", "bidirectional"):
+        if k == "art" and lwr_mode in ("top_down", "bidirectional", "membrane"):
             frame += (
-                " SEAM-OWNERSHIP CHECK: Climb UP one level via the ARCHITECTURAL TRUNK MAP "
-                "(base class loop, lifecycle wrapper, shared context merge, or locale/extension registry). "
-                "If ONE parent seam owns the invariant across callers/subclasses, relocate there WITHOUT breaking existing subclass/public method signatures."
+                " MEMBRANE E_M / ∂M CHECK: Use the ARCHITECTURAL TRUNK MAP to separate Exterior family seams E_M "
+                "(base class loop, lifecycle wrapper, shared context merge, or locale/extension registry) from "
+                "Boundary ABI contracts ∂M (never rename/break abstract or public method signatures)."
             )
-        elif k == "law" and lwr_mode == "bidirectional":
+        elif k == "law" and lwr_mode in ("bidirectional", "membrane"):
             frame += (
-                " LEAF-GUARD CHECK: Walk BACK DOWN to concrete leaves and guard silent bugs a trunk fix cannot catch "
-                "(e.g., bool/float coerced by int(), skipped validation on null, unanchored regex, missing accuracy flag/elif branch, unbounded error strings)."
+                " MEMBRANE I_M CHECK: Guard Interior leaf invariants I_M that are INVISIBLE across the membrane "
+                "(silent coercions like int(True)==1 or int(1.9)==1, skipped validation on null short-circuit, "
+                "unanchored regex, missing accuracy flag/elif branch, unbounded error strings)."
             )
         lens_directives_list.append(f"- `{k}` ({LENSES[k]['color']} · {LENSES[k]['discipline']}): {frame}")
     lens_directives = "\n".join(lens_directives_list)
     keys_str = ", ".join(f'"{k}": "2-3 crisp sentences strictly in this lens voice"' for k in missing_lenses)
 
-    if lwr_mode == "top_down":
+    if lwr_mode == "membrane":
         mode_header = (
-            "You are a Prism Lost-Wax Reasoning (LWR) TOP-DOWN Trunk-First Modulator reviewing a cold 1-shot patch BEFORE tests run (ZERO debugging loops).\n"
-            "Start TOP-DOWN from the ARCHITECTURAL TRUNK MAP (base classes, lifecycle wrappers, shared context objects, locale/extension registries).\n"
-            "Lift `inferred_ac`, cast into the 3 missing bands to find the SINGLE HIGHEST owning trunk seam, and emit `white_light` + final `edits` relocated cleanly to that trunk seam (removing redundant per-leaf workarounds).\n\n"
+            "You are a Prism Lost-Wax Reasoning (LWR) MEMBRANE Modulator (O(1) single pass, ZERO debugging loops).\n"
+            "Partition every invariant into the 3 Membrane Sets (E_M, ∂M, I_M) BEFORE choosing final edit locations:\n"
+            "- E_M (Exterior / Family Seam): If a shared trunk seam in ARCHITECTURAL TRUNK MAP (base class loop like `_receive_data_loop`, "
+            "lifecycle wrapper like `wait_closed()`, shared context merge, or locale/extension registry like `pdt_locales/base.py`) owns an invariant "
+            "across current & future sibling subtrees, PLACE IT AT E_M — do NOT lazily keep it inside a single leaf! "
+            "NON-SUPPRESSION RULE: NEVER promote a guard into E_M by short-circuiting/skipping a child subtree if any child node performs validation or lookup (e.g. `_get_fragment` raising `GraphQLError`).\n"
+            "- ∂M (Boundary / ABI Contract): Preserve every existing public & abstract subclass signature (never rename abstract methods; wrap inside existing base callers/loops).\n"
+            "- I_M (Interior / Residual Leaf Guards): Keep or add leaf guards for bugs INVISIBLE across the membrane "
+            "(silent non-raising coercions like `int(True)==1` / `int(1.9)==1`, lookup validation before null return, anchored regex, missing accuracy flags/elif branches, unbounded error strings).\n"
+            "The cold leaf draft below is an UNPRIVILEGED interior witness (reuse its verbatim target snippets to save time, NEVER default to its file placement if E_M owns the rule).\n"
+            "Emit `inferred_ac`, `membrane_partition`, the 3 missing bands, `white_light`, and ONE complete `edits` array.\n\n"
         )
-    elif lwr_mode == "bidirectional":
-        mode_header = (
-            "You are a Prism Lost-Wax Reasoning (LWR) BIDIRECTIONAL Modulator reviewing a cold 1-shot patch BEFORE tests run (ZERO debugging loops).\n"
-            "Run TWO passes in one O(1) review:\n"
-            "1. TOP-DOWN (Trunk Seam): Check the ARCHITECTURAL TRUNK MAP first. If a base class loop, lifecycle wrapper, shared context merge (`update()`), or locale/extension registry owns this invariant across callers/subclasses, place the systemic fix there — preserving existing public/subclass method signatures (never rename abstract methods; wrap in the existing base caller/loop).\n"
-            "2. BOTTOM-UP (Leaf Guards): Walk BACK DOWN to concrete leaves. Keep or add concrete guards a trunk fix alone misses (silent coercions like `int(True)==1`, skipped validation on null, missing `elif`/accuracy flags, unanchored regex, unbounded error strings).\n"
-            "Emit `inferred_ac`, the 3 missing bands, `white_light`, and ONE minimal combined `edits` array.\n\n"
+        candidate_block = (
+            f"=== UNPRIVILEGED COLD LEAF DRAFT (STAMPED: [{basis_fp.color.upper()} · {basis_fp.discipline}] — INTERIOR CLUE ONLY, NOT DEFAULT PLACEMENT) ===\n"
+            f"Witness reasoning: {cold_reasoning or '(none)'}\n"
+            f"Witness touched files (interior clue): {cold_touched_files}\n"
+            f"Reusable draft snippets JSON: {cold_edits_json[:3600]}\n\n"
+        )
+        json_schema = (
+            "Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
+            f'{{"inferred_ac": "...", "membrane_partition": "E_M: ... | dM: ... | I_M: ...", {keys_str}, "white_light": "...", '
+            '"changed_cold_patch": true/false, '
+            '"edits": [{"path": "relative/path.py", "target": "exact verbatim snippet without line numbers", "replacement": "exact replacement snippet"}]}'
         )
     else:
-        mode_header = (
-            "You are a Prism Lost-Wax Reasoning (LWR) O(1) Modulator reviewing a cold 1-shot patch BEFORE any tests run (ZERO debugging loops).\n"
-            "First lift a 3-line `inferred_ac`, then cast strictly into the 3 missing complementary inverse-mold bands below to catch any "
-            "subtle bugs, regressions against existing tests, edge cases, or unnecessary complexity. "
-            "Finally emit `white_light` AND the final verified `edits` array (keeping the cold edits if flawless, OR fixing every bug your 3 bands caught!).\n\n"
+        if lwr_mode == "top_down":
+            mode_header = (
+                "You are a Prism Lost-Wax Reasoning (LWR) TOP-DOWN Trunk-First Modulator reviewing a cold 1-shot patch BEFORE tests run (ZERO debugging loops).\n"
+                "Start TOP-DOWN from the ARCHITECTURAL TRUNK MAP (base classes, lifecycle wrappers, shared context objects, locale/extension registries).\n"
+                "Lift `inferred_ac`, cast into the 3 missing bands to find the SINGLE HIGHEST owning trunk seam, and emit `white_light` + final `edits` relocated cleanly to that trunk seam (removing redundant per-leaf workarounds).\n\n"
+            )
+        elif lwr_mode == "bidirectional":
+            mode_header = (
+                "You are a Prism Lost-Wax Reasoning (LWR) BIDIRECTIONAL Modulator reviewing a cold 1-shot patch BEFORE tests run (ZERO debugging loops).\n"
+                "Run TWO passes in one O(1) review:\n"
+                "1. TOP-DOWN (Trunk Seam): Check the ARCHITECTURAL TRUNK MAP first. If a base class loop, lifecycle wrapper, shared context merge (`update()`), or locale/extension registry owns this invariant across callers/subclasses, place the systemic fix there — preserving existing public/subclass method signatures (never rename abstract methods; wrap in the existing base caller/loop).\n"
+                "2. BOTTOM-UP (Leaf Guards): Walk BACK DOWN to concrete leaves. Keep or add concrete guards a trunk fix alone misses (silent coercions like `int(True)==1`, skipped validation on null, missing `elif`/accuracy flags, unanchored regex, unbounded error strings).\n"
+                "Emit `inferred_ac`, the 3 missing bands, `white_light`, and ONE minimal combined `edits` array.\n\n"
+            )
+        else:
+            mode_header = (
+                "You are a Prism Lost-Wax Reasoning (LWR) O(1) Modulator reviewing a cold 1-shot patch BEFORE any tests run (ZERO debugging loops).\n"
+                "First lift a 3-line `inferred_ac`, then cast strictly into the 3 missing complementary inverse-mold bands below to catch any "
+                "subtle bugs, regressions against existing tests, edge cases, or unnecessary complexity. "
+                "Finally emit `white_light` AND the final verified `edits` array (keeping the cold edits if flawless, OR fixing every bug your 3 bands caught!).\n\n"
+            )
+        candidate_block = (
+            f"=== COLD SINGLE-BAND CANDIDATE (STAMPED: [{basis_fp.color.upper()} · {basis_fp.discipline}]) ===\n"
+            f"Reasoning: {cold_reasoning}\n"
+            f"Proposed edits JSON: {cold_edits_json[:4000]}\n\n"
+        )
+        json_schema = (
+            "Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
+            f'{{"inferred_ac": "...", {keys_str}, "white_light": "...", '
+            '"changed_cold_patch": true/false, '
+            '"edits": [{"path": "relative/path.py", "target": "exact verbatim snippet without line numbers", "replacement": "exact replacement snippet"}]}'
         )
 
     prompt = (
@@ -1163,19 +1229,20 @@ def _prism_modulated_one_shot_patch(
         f"=== COMMIT INTENT ===\n{step_spec['message']}\n\n"
         f"=== AUTO-LIFTED VALENCE-0 SKELETON ===\n{skel['summary_text']}\n\n"
         f"{ac_sec}\n\n"
-        f"=== COLD SINGLE-BAND CANDIDATE (STAMPED: [{basis_fp.color.upper()} · {basis_fp.discipline}]) ===\n"
-        f"Reasoning: {cold_reasoning}\n"
-        f"Proposed edits JSON: {cold_edits_json[:4000]}\n\n"
+        f"{candidate_block}"
         f"=== HYDRATED CODE (NO LINE NUMBERS IN TARGET/REPLACEMENT) ===\n{capped_pkt}\n\n"
         f"=== REQUIRED 3 COMPLEMENTARY INVERSE-MOLD BANDS ===\n{lens_directives}\n\n"
-        "Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
-        f'{{"inferred_ac": "...", {keys_str}, "white_light": "...", '
-        '"changed_cold_patch": true/false, '
-        '"edits": [{"path": "relative/path.py", "target": "exact verbatim snippet without line numbers", "replacement": "exact replacement snippet"}]}'
+        f"{json_schema}"
     )
     t0 = time.monotonic()
+    raw = ""
+    m_agent, m_model = modulator.split(":")[0], "unknown"
     try:
         m_agent, m_model, raw = invoke_cold_prompt(modulator, prompt, timeout_s=240)
+        # Retry once ONLY on transient CLI empty/unparseable stdout (never a test-feedback retry)
+        if not _parse_json_obj(raw):
+            time.sleep(3.0)
+            m_agent, m_model, raw = invoke_cold_prompt(modulator, prompt, timeout_s=240)
     except Exception as exc:
         elapsed = round(time.monotonic() - t0, 1)
         fallback_audit = audit_modulated_spectrum(
@@ -1215,6 +1282,7 @@ def run_tree_climb(
     alpha_seed: int = 20261228,
     python_bin: str = "",
     ledger_jsonl: Path | None = None,
+    lwr_mode: str = "bottom_up",
 ) -> dict[str, Any]:
     base_rev = f"{chain[0]}^1"
     py_exec = _resolve_repo_python(repo_path, python_bin)
@@ -1271,16 +1339,20 @@ def run_tree_climb(
             )
             cold_edits = cold_obj.get("edits") if isinstance(cold_obj.get("edits"), list) else []
 
-            pkt_b, hyd_b, _, _ = _blind_hydrate_workspace(work_b, spec_text)
+            use_trunk_b = lwr_mode in ("top_down", "bidirectional", "membrane")
+            pkt_b, hyd_b, _, _ = _blind_hydrate_workspace(work_b, spec_text, include_trunk_seams=use_trunk_b)
             if hyd_req_a:
                 extra_b = _hydrate_requested_spans(work_b, hyd_req_a)
                 if extra_b:
-                    pkt_b = f"{extra_b}\n\n{pkt_b}"
+                    if use_trunk_b:
+                        pkt_b = f"{pkt_b[:7200]}\n\n{extra_b}\n\n{pkt_b[7200:]}"
+                    else:
+                        pkt_b = f"{extra_b}\n\n{pkt_b}"
 
             if idx == 1 or (steps_log and steps_log[-1]["arm_b"]["changed_cold_patch"] is False and steps_log[-1]["arm_a"]["apply_ok"] == steps_log[-1]["arm_b"]["apply_ok"]):
                 b_cold_agent, b_cold_model, b_cold_obj, b_cold_s = c_agent, c_model, cold_obj, 0.0
             else:
-                b_cold_agent, b_cold_model, b_cold_obj, pkt_b, _, b_cold_s = _cold_one_shot_patch(
+                b_cold_agent, b_cold_model, b_cold_obj, pkt_b_cold, _, b_cold_s = _cold_one_shot_patch(
                     step_cold_runner,
                     spec,
                     pkt_b,
@@ -1289,6 +1361,8 @@ def run_tree_climb(
                     rename_map=rename_map,
                     allow_hydrate=True,
                 )
+                if not use_trunk_b:
+                    pkt_b = pkt_b_cold
 
             mod_obj, mod_audit, mod_s = _prism_modulated_one_shot_patch(
                 step_mod_runner,
@@ -1299,6 +1373,7 @@ def run_tree_climb(
                 b_cold_obj,
                 hide_tests=hide_tests,
                 rename_map=rename_map,
+                lwr_mode=lwr_mode,
             )
             mod_edits = mod_obj.get("edits") if isinstance(mod_obj.get("edits"), list) else []
             if not mod_edits:
@@ -1404,7 +1479,9 @@ def run_tree_climb(
                     "pass_all": b_pass,
                     **b_oracle,
                     "inferred_ac": mod_audit.get("inferred_ac", ""),
+                    "membrane_partition": str(mod_obj.get("membrane_partition") or ""),
                     "white_light": mod_audit.get("white_light", ""),
+                    "lwr_mode": lwr_mode,
                     "error": str(mod_obj.get("error") or ""),
                 },
             }
@@ -1455,6 +1532,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--canary-check", action="store_true", help="Run a Split-Brain Canary leak probe before climbing")
     ap.add_argument("--reprobe-canaries", action="store_true", help="Re-probe previously planted canaries in the ledger and exit")
     ap.add_argument("--independence", choices=("off", "all"), default="off", help="Master switch: 'all' turns on all 4 independence knobs")
+    ap.add_argument("--lwr-mode", choices=("bottom_up", "top_down", "bidirectional", "membrane"), default="membrane", help="LWR modulation strategy (default: de-anchored membrane)")
     ap.add_argument("--canary-ledger", type=Path, default=Path("notes/independence_canaries.jsonl"))
     ap.add_argument("--ledger", type=Path, default=Path("notes/tree_climb_fleet.jsonl"))
     ap.add_argument("--out", type=Path, default=Path("notes/tree_climb_fleet_summary.json"))
@@ -1509,6 +1587,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     alpha_blind=alpha_b,
                     alpha_seed=args.seed + i,
                     ledger_jsonl=args.ledger,
+                    lwr_mode=args.lwr_mode,
                 )
             ] = rp.name
         for fut in as_completed(futs):

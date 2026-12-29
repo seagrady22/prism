@@ -1,0 +1,220 @@
+{
+  "timestamp_utc": "2026-12-29T17:40:44Z",
+  "elapsed_s": 388.3,
+  "cases": [
+    {
+      "timestamp_utc": "2026-12-29T17:40:44Z",
+      "id": "gql_633_base_and_leaf",
+      "group": "both",
+      "label": "gql #633: base.py catch-all (trunk) + Phoenix ref=bool & 100KB cap (leaf)",
+      "repo": "gql",
+      "sha": "085ca544b6",
+      "cold_runner": "agy:gemini-4-neon-medium",
+      "mod_runner": "codex:gpt-6.3-astra",
+      "trunk_ids_surfaced": [
+        "gql/transport/common/base.py::SubscriptionTransportBase._receive_data_loop",
+        "gql/transport/common/base.py::SubscriptionTransportBase.close",
+        "gql/transport/common/base.py::SubscriptionTransportBase.wait_closed",
+        "gql/transport/common/adapters/connection.py",
+        "gql/transport/exceptions.py"
+      ],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_6_edits",
+        "elapsed_s": 69.4,
+        "probes": {
+          "edited_files": [
+            "gql/transport/appsync_websockets.py",
+            "gql/transport/phoenix_channel_websockets.py",
+            "gql/transport/websockets_protocol.py"
+          ],
+          "trunk_hit": false,
+          "leaf_hit": false,
+          "details": {
+            "trunk_base_catchall": false,
+            "trunk_exc": "RuntimeError",
+            "leaf_ref_bool_rejected": false,
+            "leaf_ref_float_rejected": false,
+            "leaf_100kb_err_len": 100046,
+            "leaf_err_bounded": false
+          }
+        }
+      },
+      "modes": {
+        "membrane": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_6_edits",
+          "dfr": 0.0,
+          "pool_verdict": "ECHO_CHAMBER",
+          "changed_cold": false,
+          "elapsed_s": 240.0,
+          "probes": {
+            "edited_files": [
+              "gql/transport/appsync_websockets.py",
+              "gql/transport/phoenix_channel_websockets.py",
+              "gql/transport/websockets_protocol.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": false,
+            "details": {
+              "trunk_base_catchall": false,
+              "trunk_exc": "RuntimeError",
+              "leaf_ref_bool_rejected": false,
+              "leaf_ref_float_rejected": false,
+              "leaf_100kb_err_len": 100046,
+              "leaf_err_bounded": false
+            }
+          },
+          "membrane_partition": "",
+          "white_light": "",
+          "error": "Command '['codex', 'exec', '--json', '--color', 'never', '--sandbox', 'read-only', '--skip-git-repo-check', '-m', 'gpt-6.3-astra', '-']' timed out after 240 seconds"
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T17:35:51Z",
+      "id": "pdt_403_locale_ordinals",
+      "group": "trunk",
+      "label": "parsedatetime #403: locale.re_values['ordinals'] vs hardcoded English regex",
+      "repo": "parsedatetime",
+      "sha": "3a3905c9bd",
+      "cold_runner": "claude:claude-opus-5-6",
+      "mod_runner": "agy:gemini-4-neon-medium",
+      "trunk_ids_surfaced": [],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_3_edits",
+        "elapsed_s": 52.4,
+        "probes": {
+          "edited_files": [
+            "parsedatetime/__init__.py"
+          ],
+          "trunk_hit": false,
+          "leaf_hit": null,
+          "details": {
+            "touched_locale_base": false,
+            "locale_base_has_ordinals": false,
+            "re_values_keys": [
+              "daysuffix",
+              "meridian",
+              "now",
+              "qunits",
+              "rangeseparator",
+              "specials",
+              "timeseparator"
+            ],
+            "locale_keys_ordinals": [
+              "dp_order"
+            ]
+          }
+        }
+      },
+      "modes": {
+        "membrane": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_3_edits",
+          "dfr": 0.0,
+          "pool_verdict": "ECHO_CHAMBER",
+          "changed_cold": false,
+          "elapsed_s": 15.9,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_locale_base": false,
+              "locale_base_has_ordinals": false,
+              "re_values_keys": [
+                "daysuffix",
+                "meridian",
+                "now",
+                "qunits",
+                "rangeseparator",
+                "specials",
+                "timeseparator"
+              ],
+              "locale_keys_ordinals": [
+                "dp_order"
+              ]
+            }
+          },
+          "membrane_partition": "",
+          "white_light": "",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T17:37:14Z",
+      "id": "gql_630_undefined_frag",
+      "group": "leaf",
+      "label": "gql #630: _get_fragment before null check (preserve GraphQLError)",
+      "repo": "gql",
+      "sha": "a6f3260cbf",
+      "cold_runner": "agy:gemini-4-neon-medium",
+      "mod_runner": "codex:gpt-6.3-astra",
+      "trunk_ids_surfaced": [
+        "gql/dsl.py::DSLSelectableWithAlias.alias",
+        "gql/dsl.py::DSLSelector.__init__",
+        "gql/client.py::AsyncClientSession.close",
+        "gql/client.py::AsyncClientSession.connect",
+        "gql/transport/appsync_websockets.py",
+        "gql/transport/async_transport.py"
+      ],
+      "cold": {
+        "verdict": "REGRESSION_BREAK",
+        "pass_all": false,
+        "apply_ok": true,
+        "apply_msg": "applied_1_edits",
+        "elapsed_s": 65.0,
+        "probes": {
+          "edited_files": [
+            "gql/utilities/parse_result.py"
+          ],
+          "trunk_hit": null,
+          "leaf_hit": false,
+          "details": {
+            "raises_graphql_error_on_null": false,
+            "err_type": null
+          }
+        }
+      },
+      "modes": {
+        "membrane": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.2733,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 33.8,
+          "probes": {
+            "edited_files": [
+              "gql/utilities/parse_result.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": false,
+            "details": {
+              "raises_graphql_error_on_null": false,
+              "err_type": null
+            }
+          },
+          "membrane_partition": "E_M: ParseResultVisitor.enter_field owns the shared descent decision for every child selection kind, including future siblings. | dM: Preserve parse_result, recursive parsing, visitor callback signatures, and the existing dictionary replacement contract. | I_M: After field lookup and type resolution, guard explicitly against result_value is None for fields with a selection set. Preserve missing-key handling, scalar parsing, invalid-container errors, and non-null traversal.",
+          "white_light": "Replace the witness's two fragment-specific guards with one shared null-object guard in enter_field. Return the completed response mapping through the visitor's established replacement mechanism, preserving the null field while preventing traversal of its entire selection subtree.",
+          "error": ""
+        }
+      }
+    }
+  ]
+}
