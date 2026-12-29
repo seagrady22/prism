@@ -204,7 +204,7 @@ def granular_cloud(
             if not body.strip():
                 continue
             has_sub_ln = any(
-                ln.strip() and not (blind and ln.strip() in ('""', "''", '""""""', "''''''"))
+                ln.strip() and not (blind and not ln.strip(" \t\r\n\"'(),;\\"))
                 for ln in split_source_lines(body)
             )
             peak_sc = max(x[1] for x in cl)
@@ -257,10 +257,9 @@ def granular_cloud(
     sub_blind_gc = blind and has_any_sub_grain
 
     def _is_sub_gc_line(ln: str) -> bool:
-        s = ln.strip()
-        if not s:
+        if not ln.strip():
             return False
-        if sub_blind_gc and s in ('""', "''", '""""""', "''''''"):
+        if sub_blind_gc and not ln.strip(" \t\r\n\"'(),;\\"):
             return False
         return True
 

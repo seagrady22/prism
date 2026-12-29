@@ -2363,3 +2363,55 @@ def test_r19_m1_to_m6_ms_cand_exact_trim_blind_doc_placeholders_voc_notice_and_d
     diff_body_lns = [ln for ln in r6_ok["packet"].splitlines() if (ln.startswith(("-", "+")) and not ln.startswith(("--- ", "+++ "))) or "= " in ln]
     assert diff_body_lns
     assert srv.tool_prism_skeleton({"paths": ["m6_a.py", "m6_b.py"], "mode": "mid_side", "blind": True, "task": "audit", "max_tokens": mb6 - 1})["ok"] is False
+
+
+def test_r20_m1_to_m4_blind_placeholder_closure_structured_ms_blocks_and_empty_blind_stub(tmp_path: Path):
+    from prism.mcp_server import MAX_BUDGET_TOKENS
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    # M1: blind granular partial quote clip at max_tokens=67 never accepts bare quote '"'
+    (tmp_path / "m1.py").write_text('"""needle"""\ndef foo():\n    return "zzzzzzz"\n', encoding="utf-8")
+    r1 = srv.tool_prism_skeleton({"paths": ["m1.py"], "mode": "granular", "blind": True, "task": "needle", "max_tokens": 67})
+    if r1["ok"]:
+        assert "def " in r1["packet"] and estimate_tokens(r1["packet"]) <= 67
+    else:
+        mb1 = r1["min_budget_tokens"]
+        r1_ok = srv.tool_prism_skeleton({"paths": ["m1.py"], "mode": "granular", "blind": True, "task": "needle", "max_tokens": mb1})
+        assert r1_ok["ok"] is True and "def " in r1_ok["packet"] and estimate_tokens(r1_ok["packet"]) <= mb1
+        assert srv.tool_prism_skeleton({"paths": ["m1.py"], "mode": "granular", "blind": True, "task": "needle", "max_tokens": mb1 - 1})["ok"] is False
+
+    # M2: literal Markdown "# [SIDE addr] ..." headings never spoof Mid/Side block boundaries
+    (tmp_path / "a.md").write_text("# [SIDE addr] reference\n", encoding="utf-8")
+    (tmp_path / "b.md").write_text("# [SIDE addr] example\n", encoding="utf-8")
+    for b2 in (4000, MAX_BUDGET_TOKENS):
+        r2 = srv.tool_prism_packet({"paths": ["a.md", "b.md"], "mode": "mid_side", "task": "audit", "budget_tokens": b2})
+        assert r2["ok"] is True and "# [SIDE addr] reference" in r2["packet"] and "# [SIDE addr] example" in r2["packet"]
+
+    # M3: parenthesized & concatenated blind docstring placeholders rejected across granular/mid_side/ambisonic/vocoder
+    (tmp_path / "m3_a.py").write_text('("""needle""")\n', encoding="utf-8")
+    (tmp_path / "m3_b.py").write_text("def foo():\n    return 'needle " + ("x" * 500) + "'\n", encoding="utf-8")
+    r3_g = srv.tool_prism_skeleton({"paths": ["m3_a.py", "m3_b.py"], "mode": "granular", "blind": True, "task": "needle", "max_tokens": 64})
+    assert r3_g["ok"] is True and "def f0()" in r3_g["packet"]
+    r3_ms = srv.tool_prism_skeleton({"paths": ["m3_a.py", "m3_b.py"], "mode": "mid_side", "blind": True, "task": "needle", "max_tokens": 64})
+    assert r3_ms["ok"] is False
+    r3_ms_ok = srv.tool_prism_skeleton({"paths": ["m3_a.py", "m3_b.py"], "mode": "mid_side", "blind": True, "task": "needle", "max_tokens": r3_ms["min_budget_tokens"]})
+    assert r3_ms_ok["ok"] is True and "def f0()" in r3_ms_ok["packet"]
+    doc = "(" + " ".join(['"needle"'] * 12) + ")\n"
+    (tmp_path / "m3_amb_a.py").write_text(doc + "def real_fn(x='" + ("z" * 200) + "'):\n    return x\n", encoding="utf-8")
+    (tmp_path / "m3_amb_b.py").write_text(doc, encoding="utf-8")
+    r3_amb = srv.tool_prism_skeleton({"paths": ["m3_amb_a.py", "m3_amb_b.py"], "mode": "ambisonic", "blind": True, "task": "needle", "max_tokens": 64})
+    assert r3_amb["ok"] is False
+    r3_amb_ok = srv.tool_prism_skeleton({"paths": ["m3_amb_a.py", "m3_amb_b.py"], "mode": "ambisonic", "blind": True, "task": "needle", "max_tokens": r3_amb["min_budget_tokens"]})
+    assert r3_amb_ok["ok"] is True and "def " in r3_amb_ok["packet"]
+
+    # M4: blind vocoder rejects stub with placeholder normalized sig `:: ""` when real carrier exists
+    (tmp_path / "m.py").write_text("# needle result cloud\n", encoding="utf-8")
+    (tmp_path / "v_a.py").write_text('"""   """ # needle\n', encoding="utf-8")
+    (tmp_path / "v_b.py").write_text('result = "cloud ' + ("0" * 100) + '"\n', encoding="utf-8")
+    r4 = srv.tool_prism_skeleton({"paths": ["m.py", "v_a.py", "v_b.py"], "mode": "vocoder", "blind": True, "task": "audit", "max_tokens": 64})
+    assert r4["ok"] is False and r4["min_budget_tokens"] > 64
+    mb4 = r4["min_budget_tokens"]
+    r4_ok = srv.tool_prism_skeleton({"paths": ["m.py", "v_a.py", "v_b.py"], "mode": "vocoder", "blind": True, "task": "audit", "max_tokens": mb4})
+    assert r4_ok["ok"] is True and "@F2:L1-L1" in r4_ok["packet"] and estimate_tokens(r4_ok["packet"]) <= mb4
+    assert srv.tool_prism_skeleton({"paths": ["m.py", "v_a.py", "v_b.py"], "mode": "vocoder", "blind": True, "task": "audit", "max_tokens": mb4 - 1})["ok"] is False
