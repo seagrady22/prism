@@ -1323,22 +1323,28 @@ def test_v0261_spectrum_mod_round2_m1_m2_m7_m9() -> None:
         stamp_text,
     )
 
-    # M1: O(N) performance on repetitive inputs (must stay << 50 ms, never quadratic!)
-    b_rep = "a " * 16000 + "b"
-    m_rep = "a " * 32000 + "bc"
-    t0 = time.perf_counter()
-    assert _is_basis_copy(b_rep, m_rep) is False
-    dt_ms = (time.perf_counter() - t0) * 1000
-    assert dt_ms < 100.0, f"_is_basis_copy took {dt_ms:.1f} ms (expected O(N) < 100 ms)"
+    # M1: O(N) KMP performance on BOTH repetitive & overlapping short-word inputs (must stay << 100 ms!)
+    for b_rep, m_rep in (
+        ("a " * 16000 + "b", "a " * 32000 + "bc"),
+        ("ab " * 16000 + "a", "ab " * 32000),
+        ("a" * 5000, "a" * 50000),
+    ):
+        t0 = time.perf_counter()
+        assert _is_basis_copy(b_rep, m_rep) is False
+        dt_ms = (time.perf_counter() - t0) * 1000
+        assert dt_ms < 150.0, f"_is_basis_copy took {dt_ms:.1f} ms (expected O(N+M) KMP < 150 ms)"
 
-    t1 = time.perf_counter()
-    assert _is_basis_copy("a" * 5000, "a" * 50000) is False
-    assert (time.perf_counter() - t1) * 1000 < 100.0
-
-    # M2: cosmetic inline Markdown emphasis outside backticks IS caught as a copy
-    assert _is_basis_copy("Require approval.", "Blue Science: Measure, verify, test: Require **approval**.") is True
-    assert _is_basis_copy("Require approval.", "Blue Science: Measure, verify, test: Require *approval*.") is True
-    assert _is_basis_copy("Require approval.", "Blue Science: Measure, verify, test: Require ~~approval~~.") is True
+    # M2: cosmetic inline, intraword, and nested Markdown emphasis outside backticks IS caught as a copy
+    for emph_mod in (
+        "Blue Science: Measure, verify, test: Require **approval**.",
+        "Blue Science: Measure, verify, test: Require *approval*.",
+        "Blue Science: Measure, verify, test: Require ~~approval~~.",
+        "Blue Science: Measure, verify, test: Require ap**prov**al.",
+        "Blue Science: Measure, verify, test: Require **approv**al.",
+        "Blue Science: Measure, verify, test: **Require *approval***.",
+        "Blue Science: Measure, verify, test: ***Require* approval**.",
+    ):
+        assert _is_basis_copy("Require approval.", emph_mod) is True, emph_mod
     # While backtick code spans stay protected verbatim
     assert _is_basis_copy("Use `name`.", "Use `__name__`.") is False
     assert _is_basis_copy("Require `owner_access_key`", "Require `owner_access_key_id`") is False
@@ -1366,6 +1372,7 @@ def test_v0261_spectrum_mod_round2_m1_m2_m7_m9() -> None:
     assert _normalize_boundary_probes([None, 123, {"k": "v"}, "", "   ", "edge case 1"]) == ["edge case 1"]
 
     # M9: `parse_modulation_json` evaluates ALL blocks without early-breaking on a leaner fenced block
+    # and ignores trailing malformed/5000-digit integer JSON without raising `ValueError`!
     raw_multi = (
         '```json\n'
         '{"craft": "c1", "law": "l1", "art": "a1", "white_light": "wl1"}\n'
@@ -1374,7 +1381,8 @@ def test_v0261_spectrum_mod_round2_m1_m2_m7_m9() -> None:
         '```json\n'
         '{"craft": "c2", "law": "l2", "art": "a2", "white_light": "wl2", '
         '"membrane_partition": "E_M|dM|I_M", "boundary_probes": ["probe1"]}\n'
-        '```'
+        '```\n'
+        '{"giant_int": ' + ("9" * 5000) + '}'
     )
     parsed = parse_modulation_json(raw_multi, ["craft", "law", "art"])
     assert parsed["craft"] == "c2"

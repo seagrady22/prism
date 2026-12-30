@@ -231,12 +231,18 @@ _LENS_LABEL_WORDS: frozenset[str] = frozenset({
     "modulated", "modulation", "channel", "voice", "spectrum",
 })
 _INLINE_MD_EMPH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?<![^\W_])(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*\*\*(?![^\W_])(?!\*)"),
+    # Nested star delimiters (`**Require *approval***`, `*Require **approval***`, `***Require* approval**`, `***Require** approval*`)
+    re.compile(r"(?<!\*)\*\*(?![\s*])([^*]*?)(?<!\*)\*(?![\s*])([^*]+(?<!\s))\*\*\*(?!\*)"),
+    re.compile(r"(?<!\*)\*(?![\s*])([^*]*?)(?<!\*)\*\*(?![\s*])([^*]+(?<!\s))\*\*\*(?!\*)"),
+    re.compile(r"(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*(?!\*)([^*]*?(?<!\s))\*\*(?!\*)"),
+    re.compile(r"(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*\*(?!\*)([^*]*?(?<!\s))\*(?!\*)"),
+    # Standard & intraword star emphasis (`***x***`, `ap**prov**al`, `**approv**al`, `*x*`), leaving digit multiplication (`2*3*4`) & `1:* ` untouched
+    re.compile(r"(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*\*\*(?!\*)"),
     re.compile(r"(?<!\w)___(?![\s_])([^_]+(?<!\s))___(?!\w)"),
-    re.compile(r"(?<![^\W_])(?<!\*)\*\*(?![\s*])([^*]+(?<!\s))\*\*(?![^\W_])(?!\*)"),
+    re.compile(r"(?<!\*)\*\*(?![\s*])([^*]+(?<!\s))\*\*(?!\*)"),
     re.compile(r"(?<!\w)__(?![\s_])([^_]+(?<!\s))__(?!\w)"),
-    re.compile(r"(?<![^\W_])(?<!~)~~(?![\s~])([^~]+(?<!\s))~~(?![^\W_])(?!~)"),
-    re.compile(r"(?<![^\W_])(?<!\*)\*(?![\s*])([^*]+(?<!\s))\*(?![^\W_])(?!\*)"),
+    re.compile(r"(?<!~)~~(?![\s~])([^~]+(?<!\s))~~(?!~)"),
+    re.compile(r"(?<!\d)(?<!\*)\*(?![\s*])([^*]+(?<!\s))\*(?!\*)(?!\d)"),
     re.compile(r"(?<!\w)_(?![\s_])([^_]+(?<!\s))_(?!\w)"),
 )
 _INLINE_BACKTICK_SPLIT_RX = re.compile(r"(`[^`]+`)")
@@ -1647,7 +1653,7 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
                 break
             try:
                 obj, end_idx = decoder.raw_decode(pool, idx)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, ValueError):
                 pos = idx + 1
                 continue
             cand = _extract_fields(obj)
@@ -1660,7 +1666,7 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
 
 
 def _unwrap_inline_markdown(text: str, *, unwrap_backticks: bool = False) -> str:
-    """Unwrap balanced inline Markdown spans in O(N) time (`<= 3` fixed-point passes), protecting inline code spans."""
+    """Unwrap balanced inline Markdown spans in O(N) time (`<= 4` fixed-point passes), protecting inline code spans."""
     raw = str(text or "")
     if not any(ch in raw for ch in ("*", "_", "~", "`")):
         return raw
@@ -1669,10 +1675,11 @@ def _unwrap_inline_markdown(text: str, *, unwrap_backticks: bool = False) -> str
         seg = parts[idx]
         if not seg or not any(ch in seg for ch in ("*", "_", "~")):
             continue
-        for _ in range(3):
+        for _ in range(4):
             nxt = seg
             for pat in _INLINE_MD_EMPH_PATTERNS:
-                nxt = pat.sub(r"\1", nxt)
+                repl = r"\1\2" if pat.groups == 2 else r"\1"
+                nxt = pat.sub(repl, nxt)
             if nxt == seg:
                 break
             seg = nxt
@@ -1697,66 +1704,78 @@ def _is_word_char(ch: str) -> bool:
     return ch.isalnum() or ch == "_"
 
 
+def _kmp_prefix(pattern: str) -> list[int]:
+    """Compute Knuth-Morris-Pratt longest-prefix-suffix table in strict O(len(pattern)) time."""
+    n = len(pattern)
+    lps = [0] * n
+    k = 0
+    for i in range(1, n):
+        ch = pattern[i]
+        while k > 0 and pattern[k] != ch:
+            k = lps[k - 1]
+        if pattern[k] == ch:
+            k += 1
+            lps[i] = k
+    return lps
+
+
 def _contains_bounded(needle: str, haystack: str) -> bool:
-    """O(N) substring containment enforcing word boundaries whenever *needle* starts or ends with a word char."""
-    if not needle or len(needle) > len(haystack):
+    """Strict worst-case O(len(haystack) + len(needle)) KMP containment with word-boundary checks."""
+    if not needle or len(needle) > len(haystack) or needle not in haystack:
         return False
     need_pre = _is_word_char(needle[0])
     need_post = _is_word_char(needle[-1])
     if not need_pre and not need_post:
-        return needle in haystack
+        return True
     nlen = len(needle)
     hlen = len(haystack)
-    pos = 0
-    while pos <= hlen - nlen:
-        idx = haystack.find(needle, pos)
-        if idx == -1:
-            return False
-        pre_ok = (not need_pre) or idx == 0 or not _is_word_char(haystack[idx - 1])
-        end = idx + nlen
-        post_ok = (not need_post) or end == hlen or not _is_word_char(haystack[end])
-        if pre_ok and post_ok:
-            return True
-        if need_pre:
-            k = idx
-            while k < hlen and _is_word_char(haystack[k]):
-                k += 1
-            pos = k + 1
-        else:
-            pos = idx + 1
+    lps = _kmp_prefix(needle)
+    j = 0
+    for i, ch in enumerate(haystack):
+        while j > 0 and needle[j] != ch:
+            j = lps[j - 1]
+        if needle[j] == ch:
+            j += 1
+            if j == nlen:
+                start = i - nlen + 1
+                end = i + 1
+                pre_ok = (not need_pre) or start == 0 or not _is_word_char(haystack[start - 1])
+                post_ok = (not need_post) or end == hlen or not _is_word_char(haystack[end])
+                if pre_ok and post_ok:
+                    return True
+                j = lps[j - 1]
     return False
 
 
 def _remove_bounded(needle: str, haystack: str) -> str:
-    """O(N) non-overlapping removal of word-bounded occurrences of *needle* from *haystack*."""
-    if not needle or len(needle) > len(haystack):
+    """Strict worst-case O(len(haystack) + len(needle)) KMP non-overlapping removal of word-bounded matches."""
+    if not needle or len(needle) > len(haystack) or needle not in haystack:
         return haystack
     need_pre = _is_word_char(needle[0])
     need_post = _is_word_char(needle[-1])
     nlen = len(needle)
     hlen = len(haystack)
+    lps = _kmp_prefix(needle)
     parts: list[str] = []
     last = 0
-    pos = 0
-    while pos <= hlen - nlen:
-        idx = haystack.find(needle, pos)
-        if idx == -1:
-            break
-        pre_ok = (not need_pre) or idx == 0 or not _is_word_char(haystack[idx - 1])
-        end = idx + nlen
-        post_ok = (not need_post) or end == hlen or not _is_word_char(haystack[end])
-        if pre_ok and post_ok:
-            parts.append(haystack[last:idx])
-            parts.append(" ")
-            last = end
-            pos = end
-        elif need_pre:
-            k = idx
-            while k < hlen and _is_word_char(haystack[k]):
-                k += 1
-            pos = k + 1
-        else:
-            pos = idx + 1
+    j = 0
+    for i, ch in enumerate(haystack):
+        while j > 0 and needle[j] != ch:
+            j = lps[j - 1]
+        if needle[j] == ch:
+            j += 1
+            if j == nlen:
+                start = i - nlen + 1
+                end = i + 1
+                pre_ok = (not need_pre) or start == 0 or not _is_word_char(haystack[start - 1])
+                post_ok = (not need_post) or end == hlen or not _is_word_char(haystack[end])
+                if pre_ok and post_ok and start >= last:
+                    parts.append(haystack[last:start])
+                    parts.append(" ")
+                    last = end
+                    j = 0
+                else:
+                    j = lps[j - 1]
     if not parts:
         return haystack
     parts.append(haystack[last:])
@@ -1799,7 +1818,7 @@ def _is_basis_copy(basis_text: str, mod_text: str) -> bool:
     m_core = _strip_edge_nonword(m_emph)
     if b_core and b_core == m_core:
         return True
-    if b_core and _contains_bounded(b_core, m_emph):
+    if b_core and not (b_core == b_emph and len(b_emph) >= 24) and _contains_bounded(b_core, m_emph):
         m_hi = re.search(r"\w", m_emph[::-1])
         m_end = (len(m_emph) - m_hi.start()) if m_hi is not None else 0
         if m_end >= len(b_core) and m_emph[:m_end].endswith(b_core):

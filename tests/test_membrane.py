@@ -62,7 +62,9 @@ def test_extract_membrane_identifies_em_dm_and_shared_fanin_modules() -> None:
     events = [ev for rel, src in sources.items() for ev in extract_file_skeleton(src, rel)]
     mem = extract_membrane(sources, events, ["pkg/leaf_a.py::LeafCodecA._decode_frame"])
 
-    assert mem["ancestors"] == [{"sub": "LeafCodecA", "base": "BaseCodec", "base_path": "pkg/base.py"}]
+    assert mem["ancestors"] == [
+        {"sub": "LeafCodecA", "sub_path": "pkg/leaf_a.py", "base": "BaseCodec", "base_path": "pkg/base.py"}
+    ]
     assert mem["abi_contracts"] == ["BaseCodec._decode_frame"]
     ext_ids = [m["event_id"] for m in mem["exterior_methods"]]
     assert "pkg/base.py::BaseCodec.dispatch" in ext_ids
@@ -193,7 +195,9 @@ def test_v0261_membrane_ast_fanin_per_path_classes_generics_async_scope_and_safe
     }
     dup_evs = [ev for rel, src in dup_sources.items() for ev in extract_file_skeleton(src, rel)]
     dup_mem = extract_membrane(dup_sources, dup_evs, ["a/child.py::Child.parse_item"])
-    assert dup_mem["ancestors"] == [{"sub": "Child", "base": "Base", "base_path": "a/base.py"}]
+    assert dup_mem["ancestors"] == [
+        {"sub": "Child", "sub_path": "a/child.py", "base": "Base", "base_path": "a/base.py"}
+    ]
     assert dup_mem["abi_contracts"] == ["Base.parse_item"]
     assert any(m["event_id"] == "a/base.py::Base.handle" for m in dup_mem["exterior_methods"])
 
@@ -231,8 +235,8 @@ def test_v0261_membrane_ast_fanin_per_path_classes_generics_async_scope_and_safe
     }
     gen_evs = [ev for rel, src in gen_sources.items() for ev in extract_file_skeleton(src, rel)]
     gen_mem = extract_membrane(gen_sources, gen_evs, ["pkg/impl.py::StrHandler.decode", "pkg/impl.py::Sub.convert"])
-    assert {"sub": "StrHandler", "base": "Handler", "base_path": "pkg/base.py"} in gen_mem["ancestors"]
-    assert {"sub": "Sub", "base": "Base", "base_path": "pkg/base.py"} in gen_mem["ancestors"]
+    assert {"sub": "StrHandler", "sub_path": "pkg/impl.py", "base": "Handler", "base_path": "pkg/base.py"} in gen_mem["ancestors"]
+    assert {"sub": "Sub", "sub_path": "pkg/impl.py", "base": "Base", "base_path": "pkg/base.py"} in gen_mem["ancestors"]
     assert "Handler.decode" in gen_mem["abi_contracts"]
     assert "Base.convert" in gen_mem["abi_contracts"]
     ext_ids = {m["event_id"] for m in gen_mem["exterior_methods"]}
@@ -342,7 +346,9 @@ def test_v0261_membrane_round2_hardening_h2_h3_m3_m4_m5_m6_m8(tmp_path: Path) ->
     }
     m3_evs = [ev for rel, src in m3_sources.items() for ev in extract_file_skeleton(src, rel)]
     m3_mem = extract_membrane(m3_sources, m3_evs, ["c/child.py::Child.run"])
-    assert m3_mem["ancestors"] == [{"sub": "Child", "base": "Base", "base_path": "a/b.py"}]
+    assert m3_mem["ancestors"] == [
+        {"sub": "Child", "sub_path": "c/child.py", "base": "Base", "base_path": "a/b.py"}
+    ]
     assert m3_mem["abi_contracts"] == ["Base.run"]
     assert any(m["event_id"] == "a/b.py::Base.driver" for m in m3_mem["exterior_methods"])
 
@@ -371,7 +377,9 @@ def test_v0261_membrane_round2_hardening_h2_h3_m3_m4_m5_m6_m8(tmp_path: Path) ->
     }
     m4_evs = [ev for rel, src in m4_sources.items() for ev in extract_file_skeleton(src, rel)]
     m4_mem = extract_membrane(m4_sources, m4_evs, ["app/child_local.py::Child.work"])
-    assert m4_mem["ancestors"] == [{"sub": "Child", "base": "Base", "base_path": "a/b.py"}]
+    assert m4_mem["ancestors"] == [
+        {"sub": "Child", "sub_path": "app/child_local.py", "base": "Base", "base_path": "a/b.py"}
+    ]
     assert m4_mem["abi_contracts"] == ["Base.work"]
 
     # M5: exact AST import_fan_in catches `def lazy(): import shared` and `import\tshared`,
@@ -416,3 +424,155 @@ def test_v0261_membrane_round2_hardening_h2_h3_m3_m4_m5_m6_m8(tmp_path: Path) ->
     for cap in (256, 600, 1200, 4200):
         capped_mem = extract_membrane(m3_sources, m3_evs, ["c/child.py::Child.run"], max_chars=cap)
         assert len(capped_mem["rendered_block"]) <= cap, f"len={len(capped_mem['rendered_block'])} > cap={cap}"
+
+
+def test_v0261_membrane_round3_h2_h3_m3_m4a_m4b_m5_m6(tmp_path: Path) -> None:
+    import os
+    import sys
+
+    # H2: parent-root context preserved for `.claude` -> `projects/atlas.py`, and sensitive roots `.ssh`/`.aws` return empty
+    claude_dir = tmp_path / ".claude"
+    (claude_dir / "projects").mkdir(parents=True)
+    (claude_dir / "projects" / "atlas.py").write_text("SECRET_ATLAS = 'LEAK_CLAUDE_PROJECTS'\n", encoding="utf-8")
+    (claude_dir / "safe_tool.py").write_text("def ok_helper():\n    return 1\n", encoding="utf-8")
+    cmem = extract_membrane_from_repo(claude_dir, task="SECRET_ATLAS ok_helper")
+    assert cmem["scanned_files"] == 1
+    assert "LEAK_CLAUDE_PROJECTS" not in str(cmem)
+
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir()
+    (ssh_dir / "key_dump.py").write_text("PRIVATE = 'NO_SSH_LEAK'\n", encoding="utf-8")
+    smem = extract_membrane_from_repo(ssh_dir, task="PRIVATE")
+    assert smem["scanned_files"] == 0
+    assert "NO_SSH_LEAK" not in str(smem)
+
+    # H3: 40 hardlinks to one 4KB inode are deduplicated BEFORE os.read() (never reading 40*4KB!)
+    hl_repo = tmp_path / "hardlink_repo"
+    hl_repo.mkdir()
+    base_py = hl_repo / "orig.py"
+    base_py.write_text("# " + ("A" * 4000) + "\ndef ping(): return 1\n", encoding="utf-8")
+    for idx in range(40):
+        os.link(base_py, hl_repo / f"alias_{idx:02d}.py")
+    hl_mem = extract_membrane_from_repo(hl_repo, task="ping", max_total_bytes=8192)
+    assert hl_mem["scanned_files"] == 1
+
+    # M3: 3-level package facade (`a/__init__ -> pkg/__init__ -> inner/__init__ -> base.py`) resolves cleanly!
+    deep_sources = {
+        "a/__init__.py": "from pkg import Base\n",
+        "pkg/__init__.py": "from inner import Base\n",
+        "inner/__init__.py": "from .base import Base\n",
+        "inner/base.py": (
+            "from abc import ABC, abstractmethod\n"
+            "class Base(ABC):\n"
+            "    @abstractmethod\n"
+            "    def step(self):\n"
+            "        raise NotImplementedError\n"
+            "    def run_all(self):\n"
+            "        return self.step()\n"
+        ),
+        "app/leaf.py": (
+            "import a as facade\n"
+            "class Leaf(facade.Base):\n"
+            "    def step(self):\n"
+            "        return 1\n"
+        ),
+    }
+    deep_evs = [ev for rel, src in deep_sources.items() for ev in extract_file_skeleton(src, rel)]
+    deep_mem = extract_membrane(deep_sources, deep_evs, ["app/leaf.py::Leaf.step"])
+    assert deep_mem["ancestors"] == [
+        {"sub": "Leaf", "sub_path": "app/leaf.py", "base": "Base", "base_path": "inner/base.py"}
+    ]
+    assert deep_mem["abi_contracts"] == ["Base.step"]
+
+    # M4a: class-statement-point scope (no retroactive overwrite), unresolved external shadowing, & reverse star-import order
+    m4a_sources = {
+        "a/__init__.py": "",
+        "a/b.py": (
+            "from abc import ABC, abstractmethod\n"
+            "class Base(ABC):\n"
+            "    @abstractmethod\n"
+            "    def act(self):\n"
+            "        raise NotImplementedError\n"
+        ),
+        "z/__init__.py": "",
+        "z/b.py": "class Base:\n    def act(self):\n        return 0\n",
+        "app/retro.py": (
+            "from a.b import Base as B\n"
+            "class First(B):\n"
+            "    def act(self):\n"
+            "        return 1\n"
+            "from z.b import Base as B\n"
+            "class Second(B):\n"
+            "    def act(self):\n"
+            "        return 2\n"
+            "from abc import ABC as B\n"
+            "class Shadowed(B):\n"
+            "    def act(self):\n"
+            "        return 3\n"
+        ),
+        "app/stars.py": (
+            "from z.b import *\n"
+            "from a.b import *\n"
+            "class StarChild(Base):\n"
+            "    def act(self):\n"
+            "        return 4\n"
+        ),
+    }
+    m4a_evs = [ev for rel, src in m4a_sources.items() for ev in extract_file_skeleton(src, rel)]
+    first_mem = extract_membrane(m4a_sources, m4a_evs, ["app/retro.py::First.act"])
+    assert first_mem["ancestors"] == [
+        {"sub": "First", "sub_path": "app/retro.py", "base": "Base", "base_path": "a/b.py"}
+    ]
+    second_mem = extract_membrane(m4a_sources, m4a_evs, ["app/retro.py::Second.act"])
+    assert second_mem["ancestors"] == [
+        {"sub": "Second", "sub_path": "app/retro.py", "base": "Base", "base_path": "z/b.py"}
+    ]
+    shadow_mem = extract_membrane(m4a_sources, m4a_evs, ["app/retro.py::Shadowed.act"])
+    assert shadow_mem["ancestors"] == []  # cleared by external `from abc import ABC as B`!
+    star_mem = extract_membrane(m4a_sources, m4a_evs, ["app/stars.py::StarChild.act"])
+    assert star_mem["ancestors"] == [
+        {"sub": "StarChild", "sub_path": "app/stars.py", "base": "Base", "base_path": "a/b.py"}
+    ]
+
+    # M4b: aliased subclass (`from a import Base as B; class Child(B):`) detected on reverse lookup!
+    m4b_sources = {
+        "a.py": (
+            "class Base:\n"
+            "    def run(self):\n"
+            "        return 1\n"
+            "    def driver(self):\n"
+            "        return self.run()\n"
+        ),
+        "b.py": (
+            "from a import Base as B\n"
+            "class Child(B):\n"
+            "    def run(self):\n"
+            "        return 2\n"
+        ),
+    }
+    m4b_evs = [ev for rel, src in m4b_sources.items() for ev in extract_file_skeleton(src, rel)]
+    m4b_mem = extract_membrane(m4b_sources, m4b_evs, ["a.py::Base.run"])
+    assert any(m["event_id"] == "a.py::Base.driver" for m in m4b_mem["exterior_methods"])
+
+    # M5: AST summary cache stores compact raw tuples (ZERO pre-concatenated `rel::cls.meth` strings!)
+    long_rel = "very/deep/" + ("nested/" * 20) + "mod.py"
+    many_methods = "class BigCls:\n" + "".join(f"    def m_{i}(self):\n        return {i}\n" for i in range(200))
+    pm._AST_SUMMARY_CACHE.clear()
+    _ = pm._DemandASTIndex({long_rel: many_methods})
+    assert len(pm._AST_SUMMARY_CACHE) == 1
+    cached_val = next(iter(pm._AST_SUMMARY_CACHE.values()))
+    assert cached_val is not None
+    assert long_rel not in repr(cached_val)
+    assert sys.getsizeof(repr(cached_val)) < 20_000
+
+    # M6: same-named siblings in DIFFERENT files (`a.py::Leaf` + `b.py::Leaf` -> `c.py::Base`) trigger wide!
+    same_name_sources = {
+        "c.py": "class Base:\n    def handle(self):\n        return 0\n",
+        "a.py": "from c import Base\nclass Leaf(Base):\n    def handle(self):\n        return 1\n",
+        "b.py": "from c import Base\nclass Leaf(Base):\n    def handle(self):\n        return 2\n",
+    }
+    sn_evs = [ev for rel, src in same_name_sources.items() for ev in extract_file_skeleton(src, rel)]
+    sn_mem = extract_membrane(same_name_sources, sn_evs, ["a.py::Leaf.handle", "b.py::Leaf.handle"])
+    r_sn = recommend_scope("Update Leaf handlers", membrane=sn_mem)
+    assert r_sn["scope"] == "wide"
+    assert "wide:sibling_subclasses=2" in r_sn["signals"]

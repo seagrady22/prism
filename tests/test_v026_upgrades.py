@@ -244,6 +244,25 @@ def test_v0261_jury_runner_prefixes_and_multidomain_glue_traps():
     assert agy_rep.candidate_vendors["claude-opus-5-5-medium"] == "anthropic"
     assert agy_rep.selected_vendor_counts == {"anthropic": 1, "google": 1}
 
+    # Round 3 M10: explicit provider prefixes (`google:private-high`, `openai:alpha-high`) stay bucketed by provider!
+    prov_pool = [
+        ("google:private-high", _mk_vd("SHIP_WITH_NOTE", "PERFORMANCE", "STATE_INVARIANT", "MAP_GRAPH", "HYDRATE_ENTRY")),
+        ("google:other-high", _mk_vd("SHIP_WITH_NOTE", "STATE_INVARIANT", "PERFORMANCE", "GREP_SYMBOL", "HYDRATE_ENTRY")),
+        ("openai:alpha-high", _mk_vd("BLOCK", "SECURITY", "STATE_INVARIANT", "REPRO_TEST", "MAP_GRAPH")),
+    ]
+    prov_fps = [
+        jury.extract_juror_fingerprint(
+            jury.parse_voir_dire_response("A", raw, candidate_id=cid),
+            candidate_id=cid,
+        )
+        for cid, raw in prov_pool
+    ]
+    prov_rep = jury.select_orthogonal_jury(prov_fps, k=2, max_per_vendor=1)
+    assert prov_rep.candidate_vendors["google:private-high"] == "google"
+    assert prov_rep.candidate_vendors["google:other-high"] == "google"
+    assert prov_rep.candidate_vendors["openai:alpha-high"] == "openai"
+    assert prov_rep.selected_vendor_counts == {"google": 1, "openai": 1}
+
     # M11: standalone single-domain contract colliding with split multi-domain key raises ValueError!
     with pytest.raises(ValueError, match="duplicate split contract key"):
         glue.traps({

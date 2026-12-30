@@ -7494,16 +7494,31 @@ class PrismMCPServer:
                         norm_rel = alt_rel
             rel_parts = [p for p in norm_rel.split("/") if p not in ("", ".")]
 
+        # Block sensitive scan roots directly (including `.ssh`, `.aws`, `.secrets`, `.env`, `.claude/projects`)
+        # even when `rel_parts` is empty (`path="."` against a sensitive `allowed_root`).
+        for root_cand in (matched_root, real):
+            if _matches_deny_list(root_cand) or _matches_deny_list(root_cand + "/_"):
+                raise SecurityError(f"Access denied: {arg_name} targets a sensitive path: {label}")
+
         can_dirfd = (os.open in os.supports_dir_fd) and hasattr(os, "O_DIRECTORY")
         if can_dirfd:
-            root_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-            step_flags = root_flags | getattr(os, "O_NOFOLLOW", 0)
+            step_flags = (
+                os.O_RDONLY
+                | getattr(os, "O_DIRECTORY", 0)
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
             try:
-                root_fd = os.open(matched_root, root_flags)
+                root_fd = os.open(matched_root, step_flags)
             except OSError as exc:
+                if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+                    raise SecurityError(
+                        f"Access denied: {arg_name} must not traverse or target a symlink: {label}"
+                    ) from exc
                 raise FileNotFoundError(f"Unable to inspect directory: {label}") from exc
             fd_stack: list[int] = [root_fd]
             rel_stack: list[str] = []
+            root_prefix_posix = Path(matched_root).as_posix().rstrip("/")
             try:
                 for part in rel_parts:
                     if part == "..":
@@ -7514,8 +7529,15 @@ class PrismMCPServer:
                         if rel_stack:
                             rel_stack.pop()
                         continue
-                    rel_probe = "/".join([*rel_stack, part, "_"])
-                    if _matches_deny_list(part) or _matches_deny_list(part + "/_") or _matches_deny_list(rel_probe):
+                    rel_sub = "/".join([*rel_stack, part])
+                    full_probe = f"{root_prefix_posix}/{rel_sub}" if root_prefix_posix else rel_sub
+                    if (
+                        _matches_deny_list(part)
+                        or _matches_deny_list(part + "/_")
+                        or _matches_deny_list(rel_sub + "/_")
+                        or _matches_deny_list(full_probe)
+                        or _matches_deny_list(full_probe + "/_")
+                    ):
                         raise SecurityError(f"Access denied: {arg_name} targets a sensitive path: {label}")
                     try:
                         next_fd = os.open(part, step_flags, dir_fd=fd_stack[-1])
@@ -7537,11 +7559,11 @@ class PrismMCPServer:
                                 pass
                             raise ValueError(f"'{arg_name}' must be a directory: {label}") from exc
                         raise FileNotFoundError(f"Unable to inspect directory: {label}") from exc
+                    # Push onto fd_stack BEFORE fstat so any OSError closes next_fd cleanly in finally!
+                    fd_stack.append(next_fd)
                     st_n = os.fstat(next_fd)
                     if not stat.S_ISDIR(st_n.st_mode):
-                        os.close(next_fd)
                         raise ValueError(f"'{arg_name}' must be a directory: {label}")
-                    fd_stack.append(next_fd)
                     rel_stack.append(part)
                 leaf_fd = fd_stack.pop()
             finally:
@@ -7555,6 +7577,7 @@ class PrismMCPServer:
         # Platform fallback when `dir_fd` / `O_DIRECTORY` is unavailable (e.g., Windows)
         cur = matched_root
         rel_stack_fb: list[str] = []
+        root_prefix_fb = Path(matched_root).as_posix().rstrip("/")
         for part in rel_parts:
             if part == "..":
                 cur = os.path.dirname(cur)
@@ -7563,8 +7586,15 @@ class PrismMCPServer:
                 if rel_stack_fb:
                     rel_stack_fb.pop()
                 continue
-            rel_probe = "/".join([*rel_stack_fb, part, "_"])
-            if _matches_deny_list(part) or _matches_deny_list(part + "/_") or _matches_deny_list(rel_probe):
+            rel_sub = "/".join([*rel_stack_fb, part])
+            full_probe = f"{root_prefix_fb}/{rel_sub}" if root_prefix_fb else rel_sub
+            if (
+                _matches_deny_list(part)
+                or _matches_deny_list(part + "/_")
+                or _matches_deny_list(rel_sub + "/_")
+                or _matches_deny_list(full_probe)
+                or _matches_deny_list(full_probe + "/_")
+            ):
                 raise SecurityError(f"Access denied: {arg_name} targets a sensitive path: {label}")
             cur = os.path.join(cur, part)
             rel_stack_fb.append(part)
@@ -8249,6 +8279,7 @@ class PrismMCPServer:
                     max_total_bytes=MAX_FOCUS_SCAN_BYTES,
                     dir_fd=dir_fd,
                     skip_path_fn=_matches_deny_list,
+                    root_context_path=real_dir,
                 )
                 mem["repo_root"] = dir_lbl
                 scope_info = recommend_scope(task_str, membrane=mem, requested_scope=req_scope)
@@ -8327,6 +8358,7 @@ class PrismMCPServer:
                         max_total_bytes=MAX_FOCUS_SCAN_BYTES,
                         dir_fd=mem_dir_fd,
                         skip_path_fn=_matches_deny_list,
+                        root_context_path=real_mem_dir,
                     )
                     mem_obj["repo_root"] = mem_repo_lbl
                 except SecurityError:

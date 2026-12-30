@@ -1047,6 +1047,8 @@ def infer_model_vendor(
         if head == "google_deepmind":
             return "google"
 
+    norm_raw, prefix_vendor_hint = _strip_runner_prefix(raw)
+
     if default_family is not None:
         fam = infer_model_family(candidate_id, None, default_family=default_family)
         hit = _vendor_from_family(fam)
@@ -1060,9 +1062,10 @@ def infer_model_vendor(
                 return hit2
             if fam_hint is not None:
                 return fam_hint
+        if prefix_vendor_hint is not None:
+            return prefix_vendor_hint
         return fam
 
-    norm_raw, prefix_vendor_hint = _strip_runner_prefix(raw)
     fam = infer_model_family(norm_raw)
     hit = _vendor_from_family(fam)
     if hit is not None:

@@ -2477,6 +2477,26 @@ def compress_skeleton(
         rem_eff = remaining.get(ev.band, 0)
         full_c = event_mode_tokens(ev, "full", amortize_paths=amortize_paths)
         stub_c = event_mode_tokens(ev, "stub", amortize_paths=amortize_paths)
+        is_synthetic_diag = ev.kind == "const" and (
+            ev.event_id.endswith("::ledger.summary")
+            or ev.signature.startswith(("# LEDGER CONSERVATION:", "[BALANCED]", "[ANOMALY:"))
+        )
+        if is_synthetic_diag:
+            # Synthesized ledger diagnostic `const` events hold their computed summary in `signature`
+            # (not `body_text` line 1); never promote them to `full` in single-file or multi-file mode!
+            if is_key[i]:
+                take(i, "stub", "sidechain_key")
+            elif is_focus[i]:
+                take(i, "stub", "focus")
+            elif sidechain_active:
+                detail = relevance[i] > 0 if task_terms else ev.relative_tier == "high"
+                if is_neighbor[i]:
+                    take(i, "stub", "neighbor_guard")
+                else:
+                    take(i, "stub" if detail and rem_eff >= stub_c else "addr", "sidechain_ducked")
+            else:
+                take(i, "stub" if rem_eff >= stub_c else "addr", "multiband_limit")
+            continue
         if is_key[i]:
             take(i, "full", "sidechain_key")
             continue
@@ -2491,12 +2511,8 @@ def compress_skeleton(
                 take(i, "stub" if detail and rem_eff >= stub_c else "addr", "sidechain_ducked")
             continue
         spec = rack.get(ev.band, BandCompressorSpec(4_000, 3.0, 12_000))
-        is_synthetic_diag = ev.kind == "const" and (
-            ev.event_id.endswith("::ledger.summary")
-            or ev.signature.startswith(("# LEDGER CONSERVATION:", "[BALANCED]", "[ANOMALY:"))
-        )
         if task_terms:
-            if (not is_synthetic_diag) and relevance[i] > 0 and task_fulls < _TASK_FULL and rem_eff >= full_c:
+            if relevance[i] > 0 and task_fulls < _TASK_FULL and rem_eff >= full_c:
                 take(i, "full", "task")
                 task_fulls += 1
                 continue
@@ -2511,7 +2527,7 @@ def compress_skeleton(
                 take(i, "full", "multiband_fit")
                 continue
         if rem_eff >= stub_c:
-            if (not is_synthetic_diag) and (
+            if (
                 full_c < stub_c
                 or (
                     full_c == stub_c
@@ -2522,7 +2538,7 @@ def compress_skeleton(
                 take(i, "full", "full_cheaper_than_stub")
             else:
                 take(i, "stub", "multiband_limit")
-        elif (not is_synthetic_diag) and full_c < stub_c and rem_eff >= full_c:
+        elif full_c < stub_c and rem_eff >= full_c:
             take(i, "full", "full_cheaper_than_stub")
         else:
             take(i, "addr", "multiband_limit")

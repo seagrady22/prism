@@ -759,4 +759,22 @@ def test_v0261_mcp_prism_ac_membrane_and_modulate_prompt_scope(tmp_path: Path) -
     assert "Explicitly requested --scope" not in no_probes["prompt"]
     assert "TOP_SECRET_ENV_PY" not in json.dumps(no_probes)
 
+    # 7. Round 3 H2: `.ssh` as allowed_root with `path="."` MUST fail with SecurityError,
+    #    and `.claude` as scan root preserves parent context to block `.claude/projects/*.py`!
+    srv_ssh = mcp_server.PrismMCPServer(allowed_roots=[str(repo / ".ssh")], enable_ac_tool=True)
+    with pytest.raises(SecurityError):
+        srv_ssh.tool_prism_ac({"op": "membrane", "path": "."})
+
+    claude_root = tmp_path / ".claude"
+    (claude_root / "projects").mkdir(parents=True)
+    (claude_root / "projects" / "atlas.py").write_text("CLAUDE_SECRET = 'MUST_NOT_LEAK'\n", encoding="utf-8")
+    (claude_root / "helper.py").write_text("def ok_fn():\n    return 1\n", encoding="utf-8")
+    srv_claude = mcp_server.PrismMCPServer(allowed_roots=[str(claude_root)], enable_ac_tool=True)
+    cres = srv_claude.tool_prism_ac({"op": "membrane", "path": ".", "task": "CLAUDE_SECRET ok_fn"})
+    assert cres["ok"] is True
+    assert cres["membrane"]["scanned_files"] == 1
+    assert "MUST_NOT_LEAK" not in json.dumps(cres)
+    with pytest.raises(SecurityError):
+        srv_claude.tool_prism_ac({"op": "membrane", "path": "projects"})
+
 
