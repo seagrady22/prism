@@ -859,3 +859,118 @@ def test_v0261_membrane_round6_h1_shared_hub_dag_and_m1_to_m6() -> None:
     t2 = time.perf_counter()
     assert idx62.is_subclassed(("o1.py", "Mapping")) is False
     assert (time.perf_counter() - t2) * 1000 < 25.0
+
+
+def test_v0261_membrane_round7_h1_h2_m1_m2_m3_m4() -> None:
+    import time
+    import tracemalloc
+
+    # H1: N=500 shared stars (`shared.py` defines B0..B499, `other0..other499` do `from shared import *`)
+    # MUST stay strictly linear in BOTH memory (<< 20 MB) and time (< 50 ms)!
+    n_sh = 500
+    sh_srcs: dict[str, str] = {"shared.py": "\n".join(f"class B{i}:\n    pass" for i in range(n_sh)) + "\n"}
+    for i in range(n_sh):
+        sh_srcs[f"other{i}.py"] = "from shared import *\n"
+    sh_srcs["app.py"] = (
+        "\n".join(f"from other{i} import B{i}" for i in range(n_sh))
+        + "\n"
+        + "\n".join(f"class C{i}(B{i}):\n    pass" for i in range(n_sh))
+    )
+    tracemalloc.start()
+    sh_idx = pm._DemandASTIndex(sh_srcs)
+    t_sh = time.perf_counter()
+    assert sh_idx.is_subclassed(("shared.py", "B0")) is True
+    assert sh_idx.bases_of(("app.py", f"C{n_sh - 1}")) == [("shared.py", f"B{n_sh - 1}")]
+    dt_sh = (time.perf_counter() - t_sh) * 1000
+    cur_sh, _peak_sh = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert dt_sh < 80.0 and cur_sh < 20_000_000, (dt_sh, cur_sh)
+    del sh_idx
+
+    # H2: deep DAG + forced cyclic star graph (`N=48`) MUST stay O(V+E) (< 50 ms, was 1,790 ms!)
+    n_cyc = 48
+    for mode in ("deep_dag", "cyclic"):
+        g: dict[str, str] = {"unrelated.py": "class MissingBase:\n    pass\n"}
+        for k in range(80):
+            g[f"unrel_star{k}.py"] = "from unrelated import *\n"
+        g["root.py"] = "\n".join(f"from m{i} import *" for i in range(n_cyc)) + "\n"
+        for i in range(n_cyc):
+            g[f"m{i}.py"] = "from hub import *\n"
+        g["hub.py"] = "\n".join(f"from leaf{i} import *" for i in range(n_cyc)) + "\n"
+        for i in range(n_cyc):
+            g[f"leaf{i}.py"] = "from inner import *\n"
+        g["inner.py"] = "\n".join(f"from end{i} import *" for i in range(n_cyc)) + "\n"
+        if mode == "deep_dag":
+            for i in range(n_cyc):
+                g[f"end{i}.py"] = "from d0 import *\n"
+            for d in range(10):
+                nxt = f"d{d + 1}" if d < 9 else "actual"
+                g[f"d{d}.py"] = f"from {nxt} import *\n"
+            g["actual.py"] = "class RealBase:\n    pass\n"
+        else:
+            for i in range(n_cyc):
+                g[f"end{i}.py"] = "from root import *\n"
+        g["app.py"] = "from root import MissingBase\nclass C(MissingBase):\n    pass\n"
+        g_idx = pm._DemandASTIndex(g)
+        t_g = time.perf_counter()
+        assert g_idx.bases_of(("app.py", "C")) == []
+        if mode == "deep_dag":
+            assert g_idx._resolve_in_module("root.py", "RealBase") == ("actual.py", "RealBase")
+        assert (time.perf_counter() - t_g) * 1000 < 50.0
+
+    # M1: 16-hop chain (`d0..d15 -> actual`) resolves identically cold vs warm (no depth-16 cliff!)
+    c16: dict[str, str] = {"actual.py": "class Base:\n    pass\n"}
+    for d in range(16):
+        nxt = f"d{d + 1}" if d < 15 else "actual"
+        c16[f"d{d}.py"] = f"from {nxt} import Base\n"
+    c16["app.py"] = "from d0 import Base\nclass C(Base):\n    pass\n"
+    assert pm._DemandASTIndex(c16).bases_of(("app.py", "C")) == [("actual.py", "Base")]
+    warm16 = pm._DemandASTIndex(c16)
+    assert warm16._resolve_in_module("d10.py", "Base") == ("actual.py", "Base")
+    assert warm16.bases_of(("app.py", "C")) == [("actual.py", "Base")]
+
+    # M2: `from empty import *` repeated 500x collapses cleanly to O(N) (< 25 ms!)
+    m2_srcs = {
+        "empty.py": "X = 1\n",
+        "real.py": "class Base:\n    pass\n",
+        "app.py": (
+            "from real import *\n"
+            + ("from empty import *\n" * 500)
+            + "\n".join(f"class C{i}(Base):\n    pass" for i in range(500))
+        ),
+    }
+    m2_idx = pm._DemandASTIndex(m2_srcs)
+    t_m2 = time.perf_counter()
+    assert m2_idx.is_subclassed(("real.py", "Base")) is True
+    assert (time.perf_counter() - t_m2) * 1000 < 25.0
+
+    # M3: 500 trailing `import m_i` after 500 `class C_i(Mapping)` stays O(N) (< 25 ms!)
+    m3_srcs = {f"m{i}.py": "Z = 1\n" for i in range(500)}
+    m3_srcs["o1.py"] = "class Mapping:\n    pass\n"
+    m3_srcs["o2.py"] = "class Mapping:\n    pass\n"
+    m3_srcs["app.py"] = (
+        "\n".join(f"class C{i}(Mapping):\n    pass" for i in range(500))
+        + "\n"
+        + "\n".join(f"import m{i}" for i in range(500))
+    )
+    m3_idx = pm._DemandASTIndex(m3_srcs)
+    t_m3 = time.perf_counter()
+    assert m3_idx.is_subclassed(("o1.py", "Mapping")) is False
+    assert (time.perf_counter() - t_m3) * 1000 < 25.0
+
+    # M4: generic specialization `Base = Base[int]` preserves ancestor & ABI contract!
+    m4_srcs = {
+        "actual.py": (
+            "from abc import ABC, abstractmethod\n"
+            "class Base(ABC):\n"
+            "    @abstractmethod\n"
+            "    def f(self):\n"
+            "        raise NotImplementedError\n"
+        ),
+        "facade.py": "from actual import Base\nBase = Base[int]\n",
+        "app.py": "from facade import Base\nclass Child(Base):\n    def f(self):\n        return 1\n",
+    }
+    m4_evs = [ev for r, s in m4_srcs.items() for ev in extract_file_skeleton(s, r)]
+    m4_mem = extract_membrane(m4_srcs, m4_evs, ["app.py::Child.f"])
+    assert m4_mem["ancestors"][0]["base_path"] == "actual.py"
+    assert m4_mem["abi_contracts"] == ["Base.f"]

@@ -1353,11 +1353,28 @@ def test_v0261_spectrum_mod_round2_m1_m2_m7_m9() -> None:
         ("Use HTTP2.", "Blue Science: Measure, verify, test: Use **HTTP**2."),
         ("Keep 1:1 meetings.", "Blue Science: Measure, verify, test: Keep 1:**1** meetings."),
         ("Check config.json first.", "Blue Science: Measure, verify, test: Check config.**json** first."),
+        ("Require Q42026 approval.", "Blue Science: Measure, verify, test: Require **Q4**2026 approval."),
+        ("Use SHA256.", "Blue Science: Measure, verify, test: Use **SHA2**56."),
     ):
         assert _is_basis_copy(base_s, bold_mod) is True, (base_s, bold_mod)
-    # Round 6 M7: numeric exponentiation (`10**-2 + 10**-3`, `2**3 + 4**5`) MUST NOT be erased as bold emphasis!
+    # Round 6/7 M5/M7: numeric exponentiation (`10**-2 + 10**-3`, `2**3 + 4**5`) MUST NOT be erased as bold emphasis,
+    # including end-to-end `audit_modulated_spectrum`!
     assert _is_basis_copy("Enforce 10-2 + 10-3 seconds.", "Enforce 10**-2 + 10**-3 seconds.") is False
     assert _is_basis_copy("Compute 23 + 45.", "Compute 2**3 + 4**5.") is False
+    exp_basis = "Enforce 10-2 + 10-3 seconds."
+    exp_aud = audit_modulated_spectrum(
+        "What timeout tolerance applies?",
+        exp_basis,
+        stamp_text("Fail closed: enforce mandatory timeout contract."),
+        extract_implicit_skeleton("What timeout tolerance applies?", basis_answer=exp_basis),
+        {
+            "science": "Blue Science: Measure empirical telemetry logs, benchmark latency, verify variance, and test evidence: Enforce 10**-2 + 10**-3 seconds.",
+            "craft": "Amber Craft: Ship a minimal reversible thin slice, simplify the handler, and fix configuration right away: Enforce 10**-2 + 10**-3 seconds.",
+            "art": "Magenta Art: Zoom out to reframe the metaphor, unify the timing architecture, and synthesize one mental model: Enforce 10**-2 + 10**-3 seconds.",
+        },
+    )
+    assert exp_aud["alignment"]["basis_copy_flags"] == []
+    assert exp_aud["alignment"]["verified_full_spectrum"] is True
     # While backtick code spans stay protected verbatim
     assert _is_basis_copy("Use `name`.", "Use `__name__`.") is False
     assert _is_basis_copy("Require `owner_access_key`", "Require `owner_access_key_id`") is False
