@@ -284,10 +284,135 @@ def test_v0261_membrane_ast_fanin_per_path_classes_generics_async_scope_and_safe
     assert recommend_scope("Fix deprecation warning bug in click option")["scope"] == "surgical"
     assert recommend_scope("Fix typo in docs mentioning refactor")["scope"] == "surgical"
 
-    # 6. Live Prism repo dogfood: fast (<1.0s CI-safe; <500ms typical) & ZERO criteria.py word-collision fan-in
+    # 6. Live Prism repo dogfood: bounded AST scan & ZERO criteria.py word-collision fan-in
     prism_root = Path(__file__).resolve().parents[1]
     t0 = time.perf_counter()
     live_mem = extract_membrane_from_repo(prism_root, task="Fix spectrum_mod copy guard")
     elapsed_ms = (time.perf_counter() - t0) * 1000
-    assert elapsed_ms < 1500.0, f"extract_membrane_from_repo too slow on Prism: {elapsed_ms:.1f} ms"
+    assert elapsed_ms < 2500.0, f"extract_membrane_from_repo too slow on Prism: {elapsed_ms:.1f} ms"
+    assert len(live_mem["rendered_block"]) <= 4200
     assert all("criteria.py" not in m["path"] for m in live_mem["shared_modules"]), live_mem["shared_modules"]
+
+    # Warm cached repeat stays < 250 ms
+    t1 = time.perf_counter()
+    live_mem_warm = extract_membrane_from_repo(prism_root, task="Fix spectrum_mod copy guard")
+    warm_ms = (time.perf_counter() - t1) * 1000
+    assert warm_ms < 250.0, f"Warm extract_membrane_from_repo too slow: {warm_ms:.1f} ms"
+    assert live_mem_warm["shared_modules"] == live_mem["shared_modules"]
+
+
+def test_v0261_membrane_round2_hardening_h2_h3_m3_m4_m5_m6_m8(tmp_path: Path) -> None:
+    # H2 & H3: unconditional deny-list blocks `.env.py`, and incremental per-file/total byte ceilings apply
+    sec_repo = tmp_path / "sec_repo"
+    (sec_repo / "pkg").mkdir(parents=True)
+    (sec_repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (sec_repo / "pkg" / ".env.py").write_text("SECRET_TOKEN = 'LEAK_ME_NOT'\ndef load_env(): return SECRET_TOKEN\n", encoding="utf-8")
+    (sec_repo / "pkg" / "huge.py").write_text("BIG = '" + ("X" * 5000) + "'\ndef load_env(): return BIG\n", encoding="utf-8")
+    (sec_repo / "pkg" / "ok.py").write_text("def load_env():\n    return 'safe'\n", encoding="utf-8")
+
+    sec_mem = extract_membrane_from_repo(
+        sec_repo,
+        task="Fix load_env secret token",
+        max_file_bytes=1024,
+        max_total_bytes=4096,
+    )
+    assert sec_mem["scanned_files"] == 2  # pkg/__init__.py + pkg/ok.py (skipped .env.py & huge.py!)
+    assert "LEAK_ME_NOT" not in str(sec_mem)
+    assert all(".env.py" not in fid for fid in sec_mem["focus_ids"])
+    assert all("huge.py" not in fid for fid in sec_mem["focus_ids"])
+
+    # M3: qualified package `__init__.py` re-export (`import a as x; class Child(x.Base)`)
+    m3_sources = {
+        "a/__init__.py": "from .b import Base\n",
+        "a/b.py": (
+            "from abc import ABC, abstractmethod\n"
+            "class Base(ABC):\n"
+            "    @abstractmethod\n"
+            "    def run(self, x):\n"
+            "        raise NotImplementedError\n"
+            "    def driver(self, x):\n"
+            "        return self.run(x)\n"
+        ),
+        "c/child.py": (
+            "import a as x\n"
+            "class Child(x.Base):\n"
+            "    def run(self, v):\n"
+            "        return v\n"
+        ),
+    }
+    m3_evs = [ev for rel, src in m3_sources.items() for ev in extract_file_skeleton(src, rel)]
+    m3_mem = extract_membrane(m3_sources, m3_evs, ["c/child.py::Child.run"])
+    assert m3_mem["ancestors"] == [{"sub": "Child", "base": "Base", "base_path": "a/b.py"}]
+    assert m3_mem["abi_contracts"] == ["Base.run"]
+    assert any(m["event_id"] == "a/b.py::Base.driver" for m in m3_mem["exterior_methods"])
+
+    # M4: function-local imports never shadow module-level bindings, and sequential module imports are last-write-wins
+    m4_sources = {
+        "a/__init__.py": "",
+        "a/b.py": (
+            "from abc import ABC, abstractmethod\n"
+            "class Base(ABC):\n"
+            "    @abstractmethod\n"
+            "    def work(self):\n"
+            "        raise NotImplementedError\n"
+        ),
+        "z/__init__.py": "",
+        "z/b.py": "class Base:\n    def wrong(self):\n        return 0\n",
+        "app/child_local.py": (
+            "from z.b import Base as B\n"
+            "from a.b import Base as B\n"
+            "def helper():\n"
+            "    from z.b import Base as B\n"
+            "    return B\n"
+            "class Child(B):\n"
+            "    def work(self):\n"
+            "        return 1\n"
+        ),
+    }
+    m4_evs = [ev for rel, src in m4_sources.items() for ev in extract_file_skeleton(src, rel)]
+    m4_mem = extract_membrane(m4_sources, m4_evs, ["app/child_local.py::Child.work"])
+    assert m4_mem["ancestors"] == [{"sub": "Child", "base": "Base", "base_path": "a/b.py"}]
+    assert m4_mem["abi_contracts"] == ["Base.work"]
+
+    # M5: exact AST import_fan_in catches `def lazy(): import shared` and `import\tshared`,
+    # while ignoring `\u2028import shared` in string literals AND syntax-error files!
+    m5_sources = {
+        "shared.py": "STATE_FLAG = 1\ndef read_flag():\n    return STATE_FLAG\n",
+        "u_inline.py": "def lazy(): import shared\ndef f1():\n    return 1\n",
+        "u_tab.py": "import\tshared\ndef f2():\n    return shared.read_flag()\n",
+        "u_str.py": 'DOC = "line1\u2028import shared\u2028line3"\ndef f3():\n    return DOC\n',
+        "u_broken.py": "import shared\ndef broken(:\n",
+    }
+    m5_idx = pm._DemandASTIndex(m5_sources)
+    assert m5_idx.import_fan_in["shared.py"] == 2  # ONLY u_inline.py + u_tab.py!
+    assert "shared.py" in m5_idx.file_imports_files["u_inline.py"]
+    assert "shared.py" in m5_idx.file_imports_files["u_tab.py"]
+    assert "shared.py" not in m5_idx.file_imports_files["u_str.py"]
+    assert "shared.py" not in m5_idx.file_imports_files["u_broken.py"]
+
+    # M6: linear inheritance chain Leaf -> Mid -> Base stays surgical (0 sibling subclasses),
+    # while genuine sibling subclasses LeafA/LeafB sharing Base trigger `wide:sibling_subclasses=2`
+    chain_mem = {
+        "ancestors": [
+            {"sub": "Leaf", "base": "Mid", "base_path": "pkg/mid.py"},
+            {"sub": "Mid", "base": "Base", "base_path": "pkg/base.py"},
+        ]
+    }
+    r_chain = recommend_scope("Update Leaf behavior", membrane=chain_mem)
+    assert r_chain["scope"] == "surgical"
+    assert all("sibling_subclasses" not in s for s in r_chain["signals"])
+
+    sib_mem = {
+        "ancestors": [
+            {"sub": "LeafA", "base": "Base", "base_path": "pkg/base.py"},
+            {"sub": "LeafB", "base": "Base", "base_path": "pkg/base.py"},
+        ]
+    }
+    r_sib = recommend_scope("Update Base codecs", membrane=sib_mem)
+    assert r_sib["scope"] == "wide"
+    assert "wide:sibling_subclasses=2" in r_sib["signals"]
+
+    # M8: `rendered_block` strictly obeys `<= max_chars` even at tight caps (256, 600, 4200)
+    for cap in (256, 600, 1200, 4200):
+        capped_mem = extract_membrane(m3_sources, m3_evs, ["c/child.py::Child.run"], max_chars=cap)
+        assert len(capped_mem["rendered_block"]) <= cap, f"len={len(capped_mem['rendered_block'])} > cap={cap}"

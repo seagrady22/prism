@@ -889,6 +889,46 @@ def infer_effort_tier(
     return _EFFORT_ALIASES.get(raw_tok)
 
 
+def _strip_runner_prefix(raw: str) -> tuple[str, str | None]:
+    """Strip known runner/vendor prefixes (`agy:`, `agy-`, `openai:`, etc.) returning `(stripped, vendor_hint)`."""
+    m_colon = re.match(r"^(agy|claude|codex|gemini|openai|anthropic|google):(.+)$", raw)
+    if m_colon and m_colon.group(2).strip():
+        pfx, rest = m_colon.group(1), m_colon.group(2).strip()
+        if pfx in ("claude", "anthropic"):
+            return rest, "anthropic"
+        if pfx in ("codex", "openai"):
+            return rest, "openai"
+        if pfx in ("gemini", "google"):
+            return rest, "google"
+        return rest, None
+    m_dash = re.match(r"^(agy|openai|anthropic|google)-(.+)$", raw)
+    if m_dash and m_dash.group(2).strip():
+        pfx, rest = m_dash.group(1), m_dash.group(2).strip()
+        hint = pfx if pfx in ("openai", "anthropic", "google") else None
+        return rest, hint
+    return raw, None
+
+
+def _vendor_from_family(fam: str) -> str | None:
+    if fam.startswith("claude") or fam in ("opus", "sonnet", "haiku"):
+        return "anthropic"
+    if fam.startswith("gemini") or fam.startswith("gemma") or fam in _GEMINI_ELEMENT_FAMILIES.values():
+        return "google"
+    if fam in ("codex", "gpt", "astra") or re.match(r"^(gpt|o[134])(-|$)", fam):
+        return "openai"
+    if fam.startswith("deepseek"):
+        return "deepseek"
+    if fam.startswith("qwen"):
+        return "alibaba"
+    if fam.startswith("llama"):
+        return "meta"
+    if fam.startswith(("mistral", "mixtral", "codestral")):
+        return "mistral"
+    if fam.startswith("grok"):
+        return "xai"
+    return None
+
+
 def infer_model_family(
     candidate_id: str,
     family_map: Mapping[str, str] | None = None,
@@ -919,6 +959,15 @@ def infer_model_family(
         head, tail = raw.split("/", 1)
         if head in _PROVIDER_PREFIXES and tail:
             raw = tail
+
+    # Strip runner/provider prefixes like 'agy:gemini-4-neon-medium', 'agy-carbon-high', 'openai:gpt-5.4'
+    m_run_colon = re.match(r"^(agy|openai|anthropic|google):(.+)$", raw)
+    if m_run_colon and m_run_colon.group(2).strip():
+        raw = m_run_colon.group(2).strip()
+    else:
+        m_run_dash = re.match(r"^(agy|openai|anthropic|google)-(.+)$", raw)
+        if m_run_dash and m_run_dash.group(2).strip():
+            raw = m_run_dash.group(2).strip()
 
     # Strip trailing effort suffix (preserving original separator structure for generic IDs)
     m_eff = _EFFORT_SUFFIX_RX.search(raw)
@@ -984,6 +1033,12 @@ def infer_model_vendor(
             )
         return default_vendor.strip().lower()
 
+    # Check explicit `family_map` on the EXACT `candidate_id` FIRST before stripping any runner prefix!
+    if family_map is not None and candidate_id in family_map:
+        explicit_fam = infer_model_family(candidate_id, family_map)
+        hit = _vendor_from_family(explicit_fam)
+        return hit if hit is not None else explicit_fam
+
     raw = (candidate_id or "").strip().lower()
     if "/" in raw:
         head = raw.split("/", 1)[0]
@@ -992,45 +1047,26 @@ def infer_model_vendor(
         if head == "google_deepmind":
             return "google"
 
-    # Strip known runner/vendor prefixes (e.g. 'agy:gemini-4-neon-medium', 'agy-carbon-high', 'codex:gpt-6.3-astra')
-    # so the underlying model family resolves to its true vendor cleanly.
-    prefix_vendor_hint: str | None = None
-    norm_id = candidate_id
-    m_colon = re.match(r"^(agy|claude|codex|gemini|openai|anthropic|google):(.+)$", raw)
-    if m_colon and m_colon.group(2).strip():
-        pfx, rest = m_colon.group(1), m_colon.group(2).strip()
-        norm_id = rest
-        if pfx in ("claude", "anthropic"):
-            prefix_vendor_hint = "anthropic"
-        elif pfx in ("codex", "openai"):
-            prefix_vendor_hint = "openai"
-        elif pfx in ("gemini", "google"):
-            prefix_vendor_hint = "google"
-    else:
-        m_dash = re.match(r"^(agy|openai|anthropic|google)-(.+)$", raw)
-        if m_dash and m_dash.group(2).strip():
-            pfx, rest = m_dash.group(1), m_dash.group(2).strip()
-            norm_id = rest
-            if pfx in ("openai", "anthropic", "google"):
-                prefix_vendor_hint = pfx
+    if default_family is not None:
+        fam = infer_model_family(candidate_id, None, default_family=default_family)
+        hit = _vendor_from_family(fam)
+        if hit is not None:
+            return hit
+        stripped_fam, fam_hint = _strip_runner_prefix(fam)
+        if stripped_fam != fam:
+            re_fam = infer_model_family(stripped_fam)
+            hit2 = _vendor_from_family(re_fam)
+            if hit2 is not None:
+                return hit2
+            if fam_hint is not None:
+                return fam_hint
+        return fam
 
-    fam = infer_model_family(norm_id, family_map, default_family=default_family)
-    if fam.startswith("claude") or fam in ("opus", "sonnet", "haiku"):
-        return "anthropic"
-    if fam.startswith("gemini") or fam.startswith("gemma") or fam in _GEMINI_ELEMENT_FAMILIES.values():
-        return "google"
-    if fam in ("codex", "gpt", "astra") or re.match(r"^(gpt|o[134])(-|$)", fam):
-        return "openai"
-    if fam.startswith("deepseek"):
-        return "deepseek"
-    if fam.startswith("qwen"):
-        return "alibaba"
-    if fam.startswith("llama"):
-        return "meta"
-    if fam.startswith(("mistral", "mixtral", "codestral")):
-        return "mistral"
-    if fam.startswith("grok"):
-        return "xai"
+    norm_raw, prefix_vendor_hint = _strip_runner_prefix(raw)
+    fam = infer_model_family(norm_raw)
+    hit = _vendor_from_family(fam)
+    if hit is not None:
+        return hit
     if prefix_vendor_hint is not None:
         return prefix_vendor_hint
     return fam

@@ -457,6 +457,8 @@ def traps(request: dict) -> dict:
         if len(split_doms) == 1:
             if len(src) > 64_000:
                 raise ValueError(f"invalid .ac source for {cname}")
+            if cname in clean_contracts:
+                raise ValueError(f"duplicate split contract key {cname!r}")
             clean_contracts[cname] = src
         else:
             for dname, dsrc in split_doms.items():

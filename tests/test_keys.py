@@ -163,6 +163,13 @@ def test_ledger_key_plain_text_double_entry_and_json_array(tmp_path: Path) -> No
     assert "[BALANCED] 30 routine rows" in sk["skeleton"]
     assert sk["compression_ratio"] >= 2.0
 
+    # Even with a task query matching `ledger conservation balance`, synthetic const summary stays a stub
+    sk_task = srv.tool_prism_skeleton({"paths": ["books.ledger"], "task": "check ledger conservation balance"})
+    assert sk_task["ok"] is True
+    assert "NET_IMBALANCE=+300.00" in sk_task["skeleton"]
+    assert "# LEDGER CONSERVATION:" in sk_task["skeleton"]
+    assert "[BALANCED] 30 routine rows" in sk_task["skeleton"]
+
     # Wrapper JSON object with `invoices` array
     arr_p = repo / "invoices.json"
     arr = [{"vendor": "V1", "invoice_no": f"I{i}", "amount": 100.0, "status": "paid"} for i in range(25)]

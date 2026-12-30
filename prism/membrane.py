@@ -11,19 +11,25 @@ or repository-specific hints, partitioning structural seams into the Membrane Tr
 
 `extract_membrane(...)` runs in-memory (`<1 ms` on focused subtrees) over already-loaded
 sources; `extract_membrane_from_repo(...)` safely scans local Python files under a repo root
-using demand-driven AST indexing (skeletonizing only focused and ancestor seam files).
-Also provides deterministic `<1 ms` scope routing (`recommend_scope`: `surgical` vs `wide`)
-so Lost-Wax Reasoning (`prism reason --membrane --scope auto|surgical|wide`) matches its
-blast radius to the task before casting.
+using TOCTOU-safe `dir_fd` + `O_NOFOLLOW` traversal, unconditional sensitive-path deny-lists,
+incremental per-file/aggregate byte ceilings, and single-pass exact Python AST indexing
+(skeletonizing only focused and ancestor seam files). Also provides deterministic `<1 ms`
+scope routing (`recommend_scope`: `surgical` vs `wide`) so Lost-Wax Reasoning
+(`prism reason --membrane --scope auto|surgical|wide`) matches its blast radius before casting.
 """
 from __future__ import annotations
 
 import ast
+from collections import OrderedDict
+import errno
+import hashlib
 import os
 from pathlib import Path
 import re
-from typing import Any, Mapping, Sequence
+import stat
+from typing import Any, Callable, Mapping, Sequence
 
+from prism.security_gate import _matches_deny_list
 from prism.skeleton import extract_file_skeleton, hydrate_spans
 
 __all__ = [
@@ -58,7 +64,10 @@ _STOP_QUERY: frozenset[str] = frozenset({
     "import", "test", "tests", "true", "false", "none", "return", "when", "into",
 })
 
-_CLASS_DECL_RX = re.compile(r"^class[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b", re.MULTILINE)
+_TRUNC_SUFFIX = "\n... [truncated]"
+_AST_CACHE_MAX_ENTRIES = 1024
+_READ_CHUNK_BYTES = 65536
+_AST_SUMMARY_CACHE: OrderedDict[tuple[str, int, bytes], tuple[Any, ...] | None] = OrderedDict()
 
 
 def _is_test_path(rel: str) -> bool:
@@ -73,13 +82,20 @@ def _is_test_path(rel: str) -> bool:
 
 
 def _cap_block(text: str, max_chars: int) -> str:
+    """Strictly bound *text* to at most *max_chars* characters (including any truncation marker)."""
+    limit = max(0, int(max_chars))
+    if limit <= 0:
+        return ""
     s = str(text or "")
-    if len(s) <= max_chars:
+    if len(s) <= limit:
         return s
-    cut = s.rfind("\n", 0, max_chars)
-    if cut < max_chars // 2:
-        cut = max_chars
-    return s[:cut] + "\n... [truncated]"
+    if limit <= len(_TRUNC_SUFFIX):
+        return s[:limit]
+    avail = limit - len(_TRUNC_SUFFIX)
+    cut = s.rfind("\n", 0, avail)
+    if cut < avail // 2:
+        cut = avail
+    return s[:cut] + _TRUNC_SUFFIX
 
 
 def _query_terms(text: str) -> set[str]:
@@ -146,6 +162,16 @@ def _pkg_parts_for(rel: str) -> list[str]:
     return parts[:-1]
 
 
+def _module_name_for(rel: str) -> str:
+    p = Path(rel)
+    parts = list(p.with_suffix("").parts)
+    if not parts:
+        return ""
+    if p.name == "__init__.py":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
 def _resolve_import_target(
     cur_rel: str,
     module: str | None,
@@ -173,209 +199,74 @@ def _resolve_import_target(
     return (dotted, None)
 
 
-def _iter_import_nodes_from_tree(tree: ast.Module) -> list[ast.Import | ast.ImportFrom]:
-    """Walk only statement blocks (never expression subtrees) to collect every `Import`/`ImportFrom`."""
-    out: list[ast.Import | ast.ImportFrom] = []
-    stack: list[ast.stmt] = list(tree.body)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            out.append(node)
-            continue
-        body = getattr(node, "body", None)
-        if isinstance(body, list):
-            stack.extend(body)
-        orelse = getattr(node, "orelse", None)
-        if isinstance(orelse, list):
-            stack.extend(orelse)
-        finalbody = getattr(node, "finalbody", None)
-        if isinstance(finalbody, list):
-            stack.extend(finalbody)
-        handlers = getattr(node, "handlers", None)
-        if isinstance(handlers, list):
-            for h in handlers:
-                hbody = getattr(h, "body", None)
-                if isinstance(hbody, list):
-                    stack.extend(hbody)
-        cases = getattr(node, "cases", None)
-        if isinstance(cases, list):
-            for c in cases:
-                cbody = getattr(c, "body", None)
-                if isinstance(cbody, list):
-                    stack.extend(cbody)
-    return out
+def _collect_import_specs_forward(tree: ast.Module) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    """Collect `(module_level_imports, all_imports)` strictly in forward source order.
 
+    Module-level imports walk top-level control-flow blocks (`if`/`try`/`with`/`match`, etc.)
+    WITHOUT descending into `def`/`async def`/`class` bodies so function-local imports never
+    corrupt module-level class-base bindings. `all_imports` captures every import in the module
+    (including lazy function-body imports) for exact AST `import_fan_in`.
+    """
+    mod_specs: list[Any] = []
+    all_specs: list[Any] = []
 
-def _extract_import_nodes_fast(src: str) -> list[ast.Import | ast.ImportFrom]:
-    """Parse ONLY import statements (including multi-line & indented lazy imports) via `ast.parse`, skipping docstrings."""
-    if "import " not in src and "import\t" not in src and "import(" not in src:
-        return []
-    lines = src.splitlines()
-    snippets: list[str] = []
-    in_quote: str | None = None
-    i = 0
-    n = len(lines)
-    while i < n:
-        ln = lines[i]
-        if in_quote is not None:
-            if in_quote in ln and ln.count(in_quote) % 2 == 1:
-                in_quote = None
-            i += 1
-            continue
-        st = ln.lstrip()
-        if not st or st.startswith("#"):
-            i += 1
-            continue
-        if st.startswith(('"""', "'''", 'r"""', "r'''", 'f"""', "f'''", 'b"""', "b'''", 'u"""', "u'''")):
-            q = '"""' if '"""' in st[:4] else "'''"
-            if st.count(q) % 2 == 1:
-                in_quote = q
-            i += 1
-            continue
-        if (st.startswith("import ") or st.startswith("from ")) and "import" in st:
-            buf = [st]
-            opens = st.count("(") - st.count(")")
-            while (opens > 0 or st.rstrip().endswith("\\")) and i + 1 < n:
-                i += 1
-                st = lines[i].strip()
-                buf.append(st)
-                opens += st.count("(") - st.count(")")
-            snippets.append("\n".join(buf))
-            i += 1
-            continue
-        for q in ('"""', "'''"):
-            if q in st and st.count(q) % 2 == 1:
-                in_quote = q
-                break
-        i += 1
-    if not snippets:
-        return []
-    joined = "\n".join(snippets)
-    try:
-        tree = ast.parse(joined)
-        return [nd for nd in tree.body if isinstance(nd, (ast.Import, ast.ImportFrom))]
-    except SyntaxError:
-        nodes: list[ast.Import | ast.ImportFrom] = []
-        for sn in snippets:
-            try:
-                sub = ast.parse(sn)
-                nodes.extend(nd for nd in sub.body if isinstance(nd, (ast.Import, ast.ImportFrom)))
-            except SyntaxError:
+    def _walk(stmts: Sequence[ast.stmt], *, nested_scope: bool) -> None:
+        for node in stmts:
+            if isinstance(node, ast.Import):
+                spec = ("import", tuple((a.name, a.asname) for a in node.names))
+                all_specs.append(spec)
+                if not nested_scope:
+                    mod_specs.append(spec)
                 continue
-        return nodes
+            if isinstance(node, ast.ImportFrom):
+                spec = ("from", node.module, int(node.level or 0), tuple((a.name, a.asname) for a in node.names))
+                all_specs.append(spec)
+                if not nested_scope:
+                    mod_specs.append(spec)
+                continue
+            child_nested = nested_scope or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            body = getattr(node, "body", None)
+            if isinstance(body, list):
+                _walk(body, nested_scope=child_nested)
+            handlers = getattr(node, "handlers", None)
+            if isinstance(handlers, list):
+                for h in handlers:
+                    hbody = getattr(h, "body", None)
+                    if isinstance(hbody, list):
+                        _walk(hbody, nested_scope=child_nested)
+            orelse = getattr(node, "orelse", None)
+            if isinstance(orelse, list):
+                _walk(orelse, nested_scope=child_nested)
+            finalbody = getattr(node, "finalbody", None)
+            if isinstance(finalbody, list):
+                _walk(finalbody, nested_scope=child_nested)
+            cases = getattr(node, "cases", None)
+            if isinstance(cases, list):
+                for c in cases:
+                    cbody = getattr(c, "body", None)
+                    if isinstance(cbody, list):
+                        _walk(cbody, nested_scope=child_nested)
+
+    _walk(tree.body, nested_scope=False)
+    return tuple(mod_specs), tuple(all_specs)
 
 
-def _record_imports_for_file(
-    rel: str,
-    imp_nodes: Sequence[ast.Import | ast.ImportFrom],
-    mod_to_rel: Mapping[str, str],
-) -> tuple[set[str], dict[str, tuple[str, str]], dict[str, str], list[str]]:
-    imp_files: set[str] = set()
-    sym_imps: dict[str, tuple[str, str]] = {}
-    mod_imps: dict[str, str] = {}
-    star_imps: list[str] = []
-    for sub in imp_nodes:
-        if isinstance(sub, ast.Import):
-            for alias in sub.names:
-                full_name = alias.name
-                local_name = alias.asname or full_name
-                target_rel = mod_to_rel.get(full_name)
-                if target_rel is not None and target_rel != rel:
-                    imp_files.add(target_rel)
-                    mod_imps[local_name] = target_rel
-                    if alias.asname is None and "." in full_name:
-                        mod_imps[full_name] = target_rel
-                else:
-                    parts = full_name.split(".")
-                    for cut in range(len(parts) - 1, 0, -1):
-                        pref = ".".join(parts[:cut])
-                        t_rel = mod_to_rel.get(pref)
-                        if t_rel is not None and t_rel != rel:
-                            imp_files.add(t_rel)
-                            if alias.asname is None:
-                                mod_imps[pref] = t_rel
-                            break
-        else:
-            base_mod, base_rel = _resolve_import_target(rel, sub.module, sub.level, mod_to_rel)
-            for alias in sub.names:
-                aname = alias.name
-                local_name = alias.asname or aname
-                if aname == "*":
-                    if base_rel is not None and base_rel != rel:
-                        imp_files.add(base_rel)
-                        star_imps.append(base_rel)
-                    continue
-                sub_mod = f"{base_mod}.{aname}" if base_mod else aname
-                sub_rel = mod_to_rel.get(sub_mod)
-                if sub_rel is not None and sub_rel != rel:
-                    imp_files.add(sub_rel)
-                    mod_imps[local_name] = sub_rel
-                elif base_rel is not None and base_rel != rel:
-                    imp_files.add(base_rel)
-                    sym_imps[local_name] = (base_rel, aname)
-    return imp_files, sym_imps, mod_imps, star_imps
+def _parse_file_ast_summary(rel: str, src: str) -> tuple[Any, ...] | None:
+    """Parse *src* once with Python's `ast.parse`, cached by exact `(rel, len, blake2b)` digest."""
+    digest = hashlib.blake2b(src.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+    cache_key = (rel, len(src), digest)
+    if cache_key in _AST_SUMMARY_CACHE:
+        _AST_SUMMARY_CACHE.move_to_end(cache_key)
+        return _AST_SUMMARY_CACHE[cache_key]
 
-
-class _DemandASTIndex:
-    """Pure-AST per-path class, def, and import-graph index with lazy full-file AST parsing."""
-
-    def __init__(self, sources: Mapping[str, str], *, eager_all: bool = False) -> None:
-        self.sources = sources
-        self.mod_to_rel = _build_module_index(list(sources.keys()))
-        self.parsed_files: set[str] = set()
-        self.class_info: dict[tuple[str, str], dict[str, Any]] = {}
-        self.classes_by_name_files: dict[str, list[str]] = {}
-        self.file_defs: dict[str, set[str]] = {}
-        self.file_imports_files: dict[str, set[str]] = {}
-        self.file_symbol_imports: dict[str, dict[str, tuple[str, str]]] = {}
-        self.file_mod_imports: dict[str, dict[str, str]] = {}
-        self.file_star_imports: dict[str, list[str]] = {}
-        self.file_symbols: dict[str, list[dict[str, Any]]] = {}
-
-        if eager_all:
-            for rel in sources:
-                self.ensure_parsed(rel)
-        else:
-            # Fast single-pass import-AST + class-name scan across all files (~70 ms on 400 files / 9.5 MB)
-            for rel, src in sources.items():
-                imp_nodes = _extract_import_nodes_fast(src)
-                imp_f, sym_i, mod_i, star_i = _record_imports_for_file(rel, imp_nodes, self.mod_to_rel)
-                self.file_imports_files[rel] = imp_f
-                self.file_symbol_imports[rel] = sym_i
-                self.file_mod_imports[rel] = mod_i
-                self.file_star_imports[rel] = star_i
-                if "class " in src or "class\t" in src:
-                    seen_cls: set[str] = set()
-                    for m in _CLASS_DECL_RX.finditer(src):
-                        cname = m.group(1)
-                        if cname not in seen_cls:
-                            seen_cls.add(cname)
-                            self.classes_by_name_files.setdefault(cname, []).append(rel)
-
-        self.import_fan_in: dict[str, int] = {rel: 0 for rel in sources}
-        for other, imps in self.file_imports_files.items():
-            for tgt in imps:
-                if tgt != other and tgt in self.import_fan_in:
-                    self.import_fan_in[tgt] += 1
-
-    def ensure_parsed(self, rel: str) -> None:
-        if rel in self.parsed_files or rel not in self.sources:
-            return
-        self.parsed_files.add(rel)
-        src = self.sources[rel]
-        try:
-            tree = ast.parse(src)
-        except SyntaxError:
-            self.file_defs.setdefault(rel, set())
-            self.file_imports_files.setdefault(rel, set())
-            self.file_symbol_imports.setdefault(rel, {})
-            self.file_mod_imports.setdefault(rel, {})
-            self.file_star_imports.setdefault(rel, [])
-            self.file_symbols[rel] = []
-            return
-
-        names: set[str] = set()
-        syms: list[dict[str, Any]] = []
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        result: tuple[Any, ...] | None = None
+    else:
+        classes: list[tuple[str, tuple[tuple[str | None, str], ...], tuple[tuple[str, int, int], ...], tuple[str, ...]]] = []
+        defs: set[str] = set()
+        syms: list[tuple[str, str, str, int, int]] = []
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 base_refs: list[tuple[str | None, str]] = []
@@ -383,20 +274,14 @@ class _DemandASTIndex:
                     qual, bname = _extract_base_ref(b)
                     if bname:
                         base_refs.append((qual, bname))
-                methods: dict[str, tuple[int, int]] = {}
+                methods: list[tuple[str, int, int]] = []
                 abstract_methods: list[str] = []
                 for item in node.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         sline = item.lineno
                         eline = getattr(item, "end_lineno", sline)
-                        methods[item.name] = (sline, eline)
-                        syms.append({
-                            "event_id": f"{rel}::{node.name}.{item.name}",
-                            "path": rel,
-                            "kind": "method",
-                            "start_line": sline,
-                            "end_line": eline,
-                        })
+                        methods.append((item.name, sline, eline))
+                        syms.append((f"{rel}::{node.name}.{item.name}", rel, "method", sline, eline))
                         for dec in item.decorator_list:
                             dname = (
                                 dec.id
@@ -405,94 +290,272 @@ class _DemandASTIndex:
                             )
                             if "abstract" in dname.lower():
                                 abstract_methods.append(item.name)
-                key = (rel, node.name)
-                self.class_info[key] = {
-                    "path": rel,
-                    "name": node.name,
-                    "base_refs": base_refs,
-                    "methods": methods,
-                    "abstract_methods": abstract_methods,
-                }
-                lst = self.classes_by_name_files.setdefault(node.name, [])
-                if rel not in lst:
-                    lst.append(rel)
-                names.add(node.name)
-                syms.append({
-                    "event_id": f"{rel}::{node.name}",
-                    "path": rel,
-                    "kind": "class",
-                    "start_line": node.lineno,
-                    "end_line": getattr(node, "end_lineno", node.lineno),
-                })
+                classes.append((node.name, tuple(base_refs), tuple(methods), tuple(abstract_methods)))
+                defs.add(node.name)
+                syms.append((
+                    f"{rel}::{node.name}",
+                    rel,
+                    "class",
+                    node.lineno,
+                    getattr(node, "end_lineno", node.lineno),
+                ))
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 kind = "async_func" if isinstance(node, ast.AsyncFunctionDef) else "func"
                 if not node.name.startswith("_"):
-                    names.add(node.name)
-                syms.append({
-                    "event_id": f"{rel}::{node.name}",
-                    "path": rel,
-                    "kind": kind,
-                    "start_line": node.lineno,
-                    "end_line": getattr(node, "end_lineno", node.lineno),
-                })
+                    defs.add(node.name)
+                syms.append((
+                    f"{rel}::{node.name}",
+                    rel,
+                    kind,
+                    node.lineno,
+                    getattr(node, "end_lineno", node.lineno),
+                ))
             elif isinstance(node, ast.Assign):
                 for tgt in node.targets:
                     if isinstance(tgt, ast.Name) and len(tgt.id) >= 4:
-                        names.add(tgt.id)
+                        defs.add(tgt.id)
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and len(node.target.id) >= 4:
-                names.add(node.target.id)
+                defs.add(node.target.id)
 
-        imp_nodes = _iter_import_nodes_from_tree(tree)
-        imp_f, sym_i, mod_i, star_i = _record_imports_for_file(rel, imp_nodes, self.mod_to_rel)
-        self.file_defs[rel] = names
-        self.file_imports_files[rel] = imp_f
+        mod_imp_specs, all_imp_specs = _collect_import_specs_forward(tree)
+        result = (tuple(classes), frozenset(defs), tuple(syms), mod_imp_specs, all_imp_specs)
+
+    _AST_SUMMARY_CACHE[cache_key] = result
+    if len(_AST_SUMMARY_CACHE) > _AST_CACHE_MAX_ENTRIES:
+        _AST_SUMMARY_CACHE.popitem(last=False)
+    return result
+
+
+def _record_imports_for_file(
+    rel: str,
+    imp_specs: Sequence[Any],
+    mod_to_rel: Mapping[str, str],
+) -> tuple[set[str], dict[str, tuple[str, str]], dict[str, str], list[str]]:
+    """Resolve import specs in exact forward source order (last binding wins)."""
+    imp_files: set[str] = set()
+    sym_imps: dict[str, tuple[str, str]] = {}
+    mod_imps: dict[str, str] = {}
+    star_imps: list[str] = []
+    for spec in imp_specs:
+        if spec[0] == "import":
+            for full_name, asname in spec[1]:
+                local_name = asname or full_name
+                target_rel = mod_to_rel.get(full_name)
+                if target_rel is not None and target_rel != rel:
+                    imp_files.add(target_rel)
+                    mod_imps[local_name] = target_rel
+                    sym_imps.pop(local_name, None)
+                    if asname is None and "." in full_name:
+                        mod_imps[full_name] = target_rel
+                        top = full_name.split(".", 1)[0]
+                        top_rel = mod_to_rel.get(top)
+                        if top_rel is not None and top_rel != rel:
+                            mod_imps[top] = top_rel
+                            sym_imps.pop(top, None)
+                else:
+                    parts = full_name.split(".")
+                    for cut in range(len(parts) - 1, 0, -1):
+                        pref = ".".join(parts[:cut])
+                        t_rel = mod_to_rel.get(pref)
+                        if t_rel is not None and t_rel != rel:
+                            imp_files.add(t_rel)
+                            if asname is None:
+                                mod_imps[pref] = t_rel
+                                sym_imps.pop(pref, None)
+                            break
+        else:
+            _, module, level, names = spec
+            base_mod, base_rel = _resolve_import_target(rel, module, level, mod_to_rel)
+            for aname, asname in names:
+                local_name = asname or aname
+                if aname == "*":
+                    if base_rel is not None and base_rel != rel:
+                        imp_files.add(base_rel)
+                        if base_rel not in star_imps:
+                            star_imps.append(base_rel)
+                    continue
+                sub_mod = f"{base_mod}.{aname}" if base_mod else aname
+                sub_rel = mod_to_rel.get(sub_mod)
+                if sub_rel is not None and sub_rel != rel:
+                    imp_files.add(sub_rel)
+                    mod_imps[local_name] = sub_rel
+                    sym_imps.pop(local_name, None)
+                elif base_rel is not None and base_rel != rel:
+                    imp_files.add(base_rel)
+                    sym_imps[local_name] = (base_rel, aname)
+                    mod_imps.pop(local_name, None)
+    return imp_files, sym_imps, mod_imps, star_imps
+
+
+class _DemandASTIndex:
+    """Single-pass exact Python AST class, def, and import-graph index."""
+
+    def __init__(self, sources: Mapping[str, str], *, eager_all: bool = True) -> None:
+        self.sources = sources
+        self.mod_to_rel = _build_module_index(list(sources.keys()))
+        self.parsed_files: set[str] = set()
+        self.class_info: dict[tuple[str, str], dict[str, Any]] = {}
+        self.classes_by_name_files: dict[str, list[str]] = {}
+        self.file_defs: dict[str, set[str]] = {}
+        self.file_imports_files: dict[str, set[str]] = {}
+        self.file_mod_import_files: dict[str, set[str]] = {}
+        self.file_symbol_imports: dict[str, dict[str, tuple[str, str]]] = {}
+        self.file_mod_imports: dict[str, dict[str, str]] = {}
+        self.file_star_imports: dict[str, list[str]] = {}
+        self.file_symbols: dict[str, list[dict[str, Any]]] = {}
+
+        # Always parse full Python AST once per file (cached by content digest) so import_fan_in,
+        # syntax-error rejection, string-literal safety, and module-scope bindings are 100% AST-exact.
+        for rel, src in sources.items():
+            self._index_file(rel, src)
+
+        self.import_fan_in: dict[str, int] = {rel: 0 for rel in sources}
+        for other, imps in self.file_imports_files.items():
+            for tgt in imps:
+                if tgt != other and tgt in self.import_fan_in:
+                    self.import_fan_in[tgt] += 1
+
+    def _index_file(self, rel: str, src: str) -> None:
+        self.parsed_files.add(rel)
+        summary = _parse_file_ast_summary(rel, src)
+        if summary is None:
+            self.file_defs[rel] = set()
+            self.file_imports_files[rel] = set()
+            self.file_mod_import_files[rel] = set()
+            self.file_symbol_imports[rel] = {}
+            self.file_mod_imports[rel] = {}
+            self.file_star_imports[rel] = []
+            self.file_symbols[rel] = []
+            return
+
+        classes, defs, syms, mod_imp_specs, all_imp_specs = summary
+        for cname, base_refs, methods, abstract_methods in classes:
+            key = (rel, cname)
+            self.class_info[key] = {
+                "path": rel,
+                "name": cname,
+                "base_refs": list(base_refs),
+                "methods": {mname: (sline, eline) for mname, sline, eline in methods},
+                "abstract_methods": list(abstract_methods),
+            }
+            lst = self.classes_by_name_files.setdefault(cname, [])
+            if rel not in lst:
+                lst.append(rel)
+
+        self.file_defs[rel] = set(defs)
+        self.file_symbols[rel] = [
+            {
+                "event_id": eid,
+                "path": spath,
+                "kind": kind,
+                "start_line": sline,
+                "end_line": eline,
+            }
+            for eid, spath, kind, sline, eline in syms
+        ]
+
+        # All-scope AST imports drive exact `import_fan_in`; module-scope forward-order imports
+        # drive class-base resolution so function-local imports never shadow module bindings.
+        all_imp_f, _, _, _ = _record_imports_for_file(rel, all_imp_specs, self.mod_to_rel)
+        mod_imp_f, sym_i, mod_i, star_i = _record_imports_for_file(rel, mod_imp_specs, self.mod_to_rel)
+        self.file_imports_files[rel] = all_imp_f
+        self.file_mod_import_files[rel] = mod_imp_f
         self.file_symbol_imports[rel] = sym_i
         self.file_mod_imports[rel] = mod_i
         self.file_star_imports[rel] = star_i
-        self.file_symbols[rel] = syms
+
+    def ensure_parsed(self, rel: str) -> None:
+        if rel not in self.parsed_files and rel in self.sources:
+            self._index_file(rel, self.sources[rel])
+
+    def _resolve_in_module(
+        self,
+        t_rel: str,
+        sym_name: str,
+        *,
+        depth: int = 0,
+        visited: set[tuple[str, str]] | None = None,
+    ) -> tuple[str, str] | None:
+        """Resolve *sym_name* inside *t_rel*, following `__init__.py` re-exports & star-imports."""
+        self.ensure_parsed(t_rel)
+        if (t_rel, sym_name) in self.class_info:
+            return (t_rel, sym_name)
+        if depth >= 2 or Path(t_rel).name != "__init__.py":
+            return None
+        seen = visited if visited is not None else set()
+        state = (t_rel, sym_name)
+        if state in seen:
+            return None
+        seen.add(state)
+        reexp = self.file_symbol_imports.get(t_rel, {}).get(sym_name)
+        if reexp is not None:
+            hit = self._resolve_in_module(reexp[0], reexp[1], depth=depth + 1, visited=seen)
+            if hit is not None:
+                return hit
+        for s_rel in self.file_star_imports.get(t_rel, ()):
+            hit = self._resolve_in_module(s_rel, sym_name, depth=depth + 1, visited=seen)
+            if hit is not None:
+                return hit
+        return None
+
+    def _resolve_qualified_module(self, cur_rel: str, qual: str) -> str | None:
+        """Resolve a dotted qualifier like `x` or `x.sub` via module imports and `__init__.py` exports."""
+        mod_map = self.file_mod_imports.get(cur_rel, {})
+        if qual in mod_map:
+            return mod_map[qual]
+        if "." in qual:
+            parts = qual.split(".")
+            for cut in range(len(parts) - 1, 0, -1):
+                head = ".".join(parts[:cut])
+                tail_parts = parts[cut:]
+                head_rel = mod_map.get(head)
+                if head_rel is not None:
+                    base_mod = _module_name_for(head_rel)
+                    if base_mod:
+                        cand_mod = ".".join([base_mod, *tail_parts])
+                        if cand_mod in self.mod_to_rel:
+                            return self.mod_to_rel[cand_mod]
+                    if len(tail_parts) == 1 and Path(head_rel).name == "__init__.py":
+                        sub_rel = self.file_mod_imports.get(head_rel, {}).get(tail_parts[0])
+                        if sub_rel is not None:
+                            return sub_rel
+        sym_hit = self.file_symbol_imports.get(cur_rel, {}).get(qual)
+        if sym_hit is not None:
+            s_rel, orig = sym_hit
+            if Path(s_rel).name == "__init__.py":
+                sub_rel = self.file_mod_imports.get(s_rel, {}).get(orig)
+                if sub_rel is not None:
+                    return sub_rel
+            return s_rel
+        return None
 
     def resolve_base(self, cur_rel: str, qual: str | None, bname: str) -> tuple[str, str] | None:
         self.ensure_parsed(cur_rel)
         if qual is not None:
-            t_rel = self.file_mod_imports.get(cur_rel, {}).get(qual)
+            t_rel = self._resolve_qualified_module(cur_rel, qual)
             if t_rel is not None:
-                self.ensure_parsed(t_rel)
-                if (t_rel, bname) in self.class_info:
-                    return (t_rel, bname)
-            sym_hit = self.file_symbol_imports.get(cur_rel, {}).get(qual)
-            if sym_hit is not None:
-                s_rel, _ = sym_hit
-                self.ensure_parsed(s_rel)
-                if (s_rel, bname) in self.class_info:
-                    return (s_rel, bname)
+                return self._resolve_in_module(t_rel, bname)
             return None
 
         # (a) Local file class definition first
         if (cur_rel, bname) in self.class_info:
             return (cur_rel, bname)
-        # (b) Explicit `from ... import Base [as Alias]` in cur_rel (with 1-hop __init__.py re-export follow)
+        # (b) Explicit module-level `from ... import Base [as Alias]` (with __init__.py re-export follow)
         sym_hit = self.file_symbol_imports.get(cur_rel, {}).get(bname)
         if sym_hit is not None:
             t_rel, orig = sym_hit
-            self.ensure_parsed(t_rel)
-            if (t_rel, orig) in self.class_info:
-                return (t_rel, orig)
-            if Path(t_rel).name == "__init__.py":
-                reexp = self.file_symbol_imports.get(t_rel, {}).get(orig)
-                if reexp is not None:
-                    self.ensure_parsed(reexp[0])
-                    if reexp in self.class_info:
-                        return reexp
-        # (c) Explicit star import in cur_rel
+            hit = self._resolve_in_module(t_rel, orig)
+            if hit is not None:
+                return hit
+        # (c) Explicit module-level star import in cur_rel
         for s_rel in self.file_star_imports.get(cur_rel, ()):
-            self.ensure_parsed(s_rel)
-            if (s_rel, bname) in self.class_info:
-                return (s_rel, bname)
-        # (d) Unique imported-file definition
+            hit = self._resolve_in_module(s_rel, bname)
+            if hit is not None:
+                return hit
+        # (d) Unique module-level imported-file definition
         imp_hits: list[tuple[str, str]] = []
-        for t_rel in self.file_imports_files.get(cur_rel, ()):
+        for t_rel in self.file_mod_import_files.get(cur_rel, ()):
             if t_rel in self.classes_by_name_files.get(bname, ()):
-                self.ensure_parsed(t_rel)
                 if (t_rel, bname) in self.class_info:
                     imp_hits.append((t_rel, bname))
         if len(imp_hits) == 1:
@@ -501,7 +564,6 @@ class _DemandASTIndex:
         cand_files = self.classes_by_name_files.get(bname, ())
         if len(cand_files) == 1:
             only_rel = cand_files[0]
-            self.ensure_parsed(only_rel)
             if (only_rel, bname) in self.class_info:
                 return (only_rel, bname)
         return None
@@ -521,12 +583,9 @@ class _DemandASTIndex:
 
     def is_subclassed(self, key: tuple[str, str]) -> bool:
         target_name = key[1]
-        for rel, src in self.sources.items():
-            if target_name not in src or ("class " not in src and "class\t" not in src):
-                continue
-            self.ensure_parsed(rel)
-            for (crel, cname) in list(self.class_info):
-                if crel == rel and key in self.bases_of((crel, cname)):
+        for (crel, cname), info in self.class_info.items():
+            if any(bname == target_name for _, bname in info["base_refs"]):
+                if key in self.bases_of((crel, cname)):
                     return True
         return False
 
@@ -584,7 +643,6 @@ def _extract_membrane_indexed(
                 leaf_classes.add((ev_path, cls_name))
             elif len(idx.classes_by_name_files.get(cls_name, ())) == 1:
                 only_rel = idx.classes_by_name_files[cls_name][0]
-                idx.ensure_parsed(only_rel)
                 if (only_rel, cls_name) in idx.class_info:
                     leaf_classes.add((only_rel, cls_name))
         else:
@@ -592,7 +650,6 @@ def _extract_membrane_indexed(
                 leaf_classes.add((ev_path, sym))
             elif len(idx.classes_by_name_files.get(sym, ())) == 1:
                 only_rel = idx.classes_by_name_files[sym][0]
-                idx.ensure_parsed(only_rel)
                 if (only_rel, sym) in idx.class_info:
                     leaf_classes.add((only_rel, sym))
 
@@ -604,7 +661,6 @@ def _extract_membrane_indexed(
     while queue:
         cur = queue.pop(0)
         for bkey in idx.bases_of(cur):
-            idx.ensure_parsed(bkey[0])
             ancestors.append({"sub": cur[1], "base": bkey[1], "base_path": bkey[0]})
             if bkey not in seen_anc:
                 seen_anc.add(bkey)
@@ -690,15 +746,12 @@ def _extract_membrane_indexed(
     imported_by_relevant: set[str] = set()
     imported_syms_by_target: dict[str, set[str]] = {}
     for irel in relevant_importers:
-        idx.ensure_parsed(irel)
         for tgt in idx.file_imports_files.get(irel, ()):
             imported_by_relevant.add(tgt)
         for local_sym, (tgt, orig_sym) in idx.file_symbol_imports.get(irel, {}).items():
             imported_syms_by_target.setdefault(tgt, set()).add(orig_sym)
             imported_syms_by_target.setdefault(tgt, set()).add(local_sym)
 
-    # Pre-filter candidate shared modules (`<= 320` lines AND either imported by focus/ancestors or `fan_in >= 2`)
-    # and parse ONLY top candidates lazily so large repos stay well under <500 ms!
     cand_shared: list[tuple[int, int, str, int]] = []
     for rel, src in sources.items():
         if Path(rel).name == "__init__.py":
@@ -714,7 +767,6 @@ def _extract_membrane_indexed(
 
     ranked_files: list[tuple[int, int, str, dict[str, Any], str]] = []
     for _, neg_fan, rel, n_lines in cand_shared[:24]:
-        idx.ensure_parsed(rel)
         defs = idx.file_defs.get(rel, set())
         if not defs:
             continue
@@ -750,34 +802,69 @@ def _extract_membrane_indexed(
         else ""
     )
 
-    blocks: list[str] = [summary_text] if summary_text else []
+    # Strictly budget the ENTIRE `rendered_block` (including summary & block separators) to <= `max_chars`!
+    total_budget = max(0, int(max_chars))
+    blocks: list[str] = []
     hydrated_ids: list[str] = []
-    method_budget = max_chars // 2 if trunk_files else max_chars
-    file_budget = max_chars - method_budget if trunk_event_ids else max_chars
+    used_total = 0
+
+    if summary_text and total_budget > 0:
+        has_hydrates = bool(trunk_event_ids or trunk_files)
+        summary_cap = (
+            min(total_budget, max(total_budget // 3, 1200))
+            if (has_hydrates and total_budget >= 600)
+            else total_budget
+        )
+        sum_blk = _cap_block(summary_text, summary_cap)
+        if sum_blk:
+            blocks.append(sum_blk)
+            used_total = len(sum_blk)
+
+    rem_after_summary = max(0, total_budget - used_total)
+    method_budget = (
+        rem_after_summary // 2
+        if (trunk_event_ids and trunk_files)
+        else (rem_after_summary if trunk_event_ids else 0)
+    )
 
     used_m = 0
-    if trunk_event_ids:
+    if trunk_event_ids and method_budget > 0:
         for h in hydrate_spans(all_events, sources, trunk_event_ids):
+            sep = 2 if blocks else 0
+            avail = min(method_budget - used_m, total_budget - used_total) - sep
+            if avail < 64:
+                break
             numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
             blk = f"### Trunk Seam Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}"
-            if used_m + len(blk) <= method_budget or used_m == 0:
-                clipped = _cap_block(blk, max(1000, method_budget - used_m))
-                blocks.append(clipped)
-                used_m += len(clipped)
-                hydrated_ids.append(h.event_id)
+            clipped = _cap_block(blk, avail)
+            if not clipped:
+                break
+            blocks.append(clipped)
+            used_total += sep + len(clipped)
+            used_m += sep + len(clipped)
+            hydrated_ids.append(h.event_id)
 
-    used_f = 0
-    per_file = max(1100, file_budget // max(1, len(trunk_files)))
-    for rel in trunk_files:
+    for idx_f, rel in enumerate(trunk_files):
+        rem_global = total_budget - used_total
+        sep = 2 if blocks else 0
+        if rem_global - sep < 80:
+            break
+        remaining_files = len(trunk_files) - idx_f
+        per_file = max(80, (rem_global - sep) // max(1, remaining_files))
+        avail = min(per_file, rem_global - sep)
         src = sources[rel]
         numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(src.splitlines()))
         blk = f"### Trunk Seam File: {rel}\n{numbered}"
-        remaining = file_budget - used_f
-        if remaining >= 600:
-            clipped = _cap_block(blk, min(per_file, remaining))
-            blocks.append(clipped)
-            used_f += len(clipped)
-            hydrated_ids.append(rel)
+        clipped = _cap_block(blk, avail)
+        if not clipped:
+            break
+        blocks.append(clipped)
+        used_total += sep + len(clipped)
+        hydrated_ids.append(rel)
+
+    rendered = "\n\n".join(blocks)
+    if len(rendered) > total_budget:
+        rendered = _cap_block(rendered, total_budget)
 
     return {
         "ancestors": ancestors,
@@ -786,7 +873,7 @@ def _extract_membrane_indexed(
         "shared_modules": shared_modules,
         "hydrated_ids": hydrated_ids,
         "summary_text": summary_text,
-        "rendered_block": "\n\n".join(blocks),
+        "rendered_block": rendered,
     }
 
 
@@ -805,32 +892,190 @@ def extract_membrane(
          or compact ancestor public helpers referenced by leaves (`E_M`).
       3. Compact shared modules (`<= 320` lines) ranked strictly by intra-repo AST import fan-in (`E_M`).
     """
-    eager = len(sources) <= 40 and sum(len(s) for s in sources.values()) <= 250_000
-    idx = _DemandASTIndex(sources, eager_all=eager)
+    idx = _DemandASTIndex(sources, eager_all=True)
     return _extract_membrane_indexed(sources, all_events, focus_ids, idx, max_chars=max_chars)
 
 
-def extract_membrane_from_repo(
-    repo_root: str | Path,
-    focus_ids: Sequence[str] | None = None,
+def _read_bounded_fd(fd: int, *, max_file_bytes: int, max_remaining: int) -> tuple[str | None, int, tuple[int, int] | None]:
+    """Verify *fd* is a regular file within byte caps and return `(text, nbytes, (dev, ino))`."""
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        return None, 0, None
+    if not stat.S_ISREG(st.st_mode):
+        return None, 0, None
+    if st.st_size > max_file_bytes or st.st_size > max_remaining:
+        return None, 0, None
+    hard_cap = min(max_file_bytes, max_remaining)
+    read_limit = hard_cap + 1
+    buf = bytearray()
+    try:
+        while len(buf) < read_limit:
+            chunk = os.read(fd, min(_READ_CHUNK_BYTES, read_limit - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+    except OSError:
+        return None, 0, None
+    if len(buf) > hard_cap:
+        return None, 0, None
+    text = buf.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return text, len(buf), (st.st_dev, st.st_ino)
+
+
+def _collect_repo_sources_dirfd(
+    root_fd: int,
     *,
-    task: str = "",
-    max_files: int = 400,
-    max_chars: int = 4200,
-) -> dict[str, Any]:
-    """Scan local Python files under *repo_root* and build a zero-LLM pure-AST Membrane Map.
+    max_files: int,
+    max_file_bytes: int,
+    max_total_bytes: int,
+    skip_path_fn: Callable[[str], bool] | None,
+) -> dict[str, str]:
+    """Walk a pinned directory fd via `O_NOFOLLOW`/`O_DIRECTORY` with deny-list & incremental byte/file ceilings."""
+    sources: dict[str, str] = {}
+    total_bytes = 0
+    seen_file_inodes: set[tuple[int, int]] = set()
+    seen_dir_inodes: set[tuple[int, int]] = set()
+    try:
+        st_root = os.fstat(root_fd)
+        if not stat.S_ISDIR(st_root.st_mode):
+            return sources
+        seen_dir_inodes.add((st_root.st_dev, st_root.st_ino))
+    except OSError:
+        return sources
 
-    Fails closed (`FileNotFoundError`) if *repo_root* does not exist or is not a directory,
-    skips symlinks and outside-root escapes, and parses/skeletonizes only focused and ancestor
-    seam files so large repos stay fast (`<500 ms` typical).
-    """
-    raw_root = Path(repo_root).expanduser()
-    if not raw_root.exists() or not raw_root.is_dir():
-        raise FileNotFoundError(f"Repository root does not exist or is not a directory: {repo_root}")
-    root = raw_root.resolve()
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    file_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    visited_dirs = 0
+    max_dirs = max(256, max_files * 8)
 
-    py_rels: list[str] = []
+    def _should_skip(rel: str, name: str, *, is_dir: bool = False) -> bool:
+        if _matches_deny_list(name) or _matches_deny_list(rel):
+            return True
+        if is_dir and (_matches_deny_list(name + "/_") or _matches_deny_list(rel + "/_")):
+            return True
+        if skip_path_fn is not None and (skip_path_fn(rel) or (is_dir and skip_path_fn(rel + "/_"))):
+            return True
+        return False
+
+    def _walk_fd(cur_fd: int, rel_prefix: str) -> None:
+        nonlocal total_bytes, visited_dirs
+        if len(sources) >= max_files or total_bytes >= max_total_bytes or visited_dirs >= max_dirs:
+            return
+        visited_dirs += 1
+        try:
+            entries = sorted(os.listdir(cur_fd))
+        except OSError:
+            return
+
+        py_names: list[str] = []
+        sub_candidates: list[str] = []
+        for name in entries:
+            if name in (".", ".."):
+                continue
+            rel = f"{rel_prefix}/{name}" if rel_prefix else name
+            if _should_skip(rel, name):
+                continue
+            if name.endswith(".py"):
+                if not (_is_test_path(rel) or rel == "setup.py" or name == "conftest.py"):
+                    py_names.append(name)
+                continue
+            if name in _SKIP_DIRS or name.startswith(".") or name.lower() in ("test", "tests"):
+                continue
+            if _should_skip(rel, name, is_dir=True):
+                continue
+            sub_candidates.append(name)
+
+        # Read regular `.py` files in the current directory first (respecting incremental ceilings)
+        for name in py_names:
+            if len(sources) >= max_files or total_bytes >= max_total_bytes:
+                return
+            rel = f"{rel_prefix}/{name}" if rel_prefix else name
+            try:
+                ffd = os.open(name, file_flags, dir_fd=cur_fd)
+            except OSError:
+                continue
+            try:
+                text, nbytes, inode = _read_bounded_fd(
+                    ffd,
+                    max_file_bytes=max_file_bytes,
+                    max_remaining=max_total_bytes - total_bytes,
+                )
+            finally:
+                try:
+                    os.close(ffd)
+                except OSError:
+                    pass
+            if text is None or inode is None or inode in seen_file_inodes:
+                continue
+            seen_file_inodes.add(inode)
+            sources[rel] = text
+            total_bytes += nbytes
+
+        # Prioritize non-`lab/` top-level subdirs before `lab/` incrementally without scanning everything first
+        if not rel_prefix:
+            sub_candidates.sort(key=lambda d: (1 if d == "lab" else 0, d))
+
+        for name in sub_candidates:
+            if len(sources) >= max_files or total_bytes >= max_total_bytes or visited_dirs >= max_dirs:
+                return
+            rel = f"{rel_prefix}/{name}" if rel_prefix else name
+            try:
+                sub_fd = os.open(name, dir_flags, dir_fd=cur_fd)
+            except OSError:
+                continue
+            try:
+                st_sub = os.fstat(sub_fd)
+                if not stat.S_ISDIR(st_sub.st_mode):
+                    continue
+                d_key = (st_sub.st_dev, st_sub.st_ino)
+                if d_key in seen_dir_inodes:
+                    continue
+                seen_dir_inodes.add(d_key)
+                _walk_fd(sub_fd, rel)
+            finally:
+                try:
+                    os.close(sub_fd)
+                except OSError:
+                    pass
+
+    _walk_fd(root_fd, "")
+    return sources
+
+
+def _collect_repo_sources_path_fallback(
+    root: Path,
+    *,
+    max_files: int,
+    max_file_bytes: int,
+    max_total_bytes: int,
+    skip_path_fn: Callable[[str], bool] | None,
+) -> dict[str, str]:
+    """Windows / non-dir_fd fallback enforcing deny-list, no-symlink, and incremental byte/file ceilings."""
+    sources: dict[str, str] = {}
+    total_bytes = 0
+    seen_inodes: set[tuple[int, int]] = set()
+    file_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        if len(sources) >= max_files or total_bytes >= max_total_bytes:
+            break
         cur_dir = Path(dirpath)
         kept_dirs: list[str] = []
         for d in sorted(dirnames):
@@ -840,50 +1085,145 @@ def extract_membrane_from_repo(
             if cand_dir.is_symlink():
                 continue
             try:
-                if not cand_dir.resolve().is_relative_to(root):
+                st_d = os.lstat(cand_dir)
+                if getattr(st_d, "st_reparse_tag", 0) != 0:
+                    continue
+                resolved_d = cand_dir.resolve()
+                if not resolved_d.is_relative_to(root):
                     continue
             except OSError:
                 continue
+            rel_d = cand_dir.relative_to(root).as_posix()
+            if _matches_deny_list(d) or _matches_deny_list(rel_d) or _matches_deny_list(rel_d + "/_"):
+                continue
+            if skip_path_fn is not None and (skip_path_fn(rel_d) or skip_path_fn(rel_d + "/_")):
+                continue
             kept_dirs.append(d)
+        if cur_dir == root:
+            kept_dirs.sort(key=lambda d: (1 if d == "lab" else 0, d))
         dirnames[:] = kept_dirs
 
         for fname in sorted(filenames):
+            if len(sources) >= max_files or total_bytes >= max_total_bytes:
+                break
             if not fname.endswith(".py"):
                 continue
             fp = cur_dir / fname
             if fp.is_symlink():
                 continue
-            try:
-                resolved = fp.resolve()
-                if not resolved.is_relative_to(root) or not resolved.is_file():
-                    continue
-            except OSError:
-                continue
             rel = fp.relative_to(root).as_posix()
             if _is_test_path(rel) or rel == "setup.py" or fname == "conftest.py":
                 continue
-            py_rels.append(rel)
+            if _matches_deny_list(fname) or _matches_deny_list(rel):
+                continue
+            if skip_path_fn is not None and skip_path_fn(rel):
+                continue
+            try:
+                st_f = os.lstat(fp)
+                if stat.S_ISLNK(st_f.st_mode) or getattr(st_f, "st_reparse_tag", 0) != 0:
+                    continue
+                if not fp.resolve().is_relative_to(root):
+                    continue
+                ffd = os.open(os.fspath(fp), file_flags)
+            except OSError:
+                continue
+            try:
+                text, nbytes, inode = _read_bounded_fd(
+                    ffd,
+                    max_file_bytes=max_file_bytes,
+                    max_remaining=max_total_bytes - total_bytes,
+                )
+            finally:
+                try:
+                    os.close(ffd)
+                except OSError:
+                    pass
+            if text is None or inode is None or inode in seen_inodes:
+                continue
+            seen_inodes.add(inode)
+            sources[rel] = text
+            total_bytes += nbytes
+    return sources
 
-    py_rels.sort(key=lambda r: (1 if r.startswith("lab/") else 0, r))
-    py_rels = py_rels[:max_files]
 
-    sources: dict[str, str] = {}
-    for rel in py_rels:
-        fp = root / rel
-        try:
-            if not fp.is_symlink() and fp.is_file():
-                sources[rel] = fp.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+def extract_membrane_from_repo(
+    repo_root: str | Path,
+    focus_ids: Sequence[str] | None = None,
+    *,
+    task: str = "",
+    max_files: int = 400,
+    max_chars: int = 4200,
+    max_file_bytes: int = 1_000_000,
+    max_total_bytes: int = 16_000_000,
+    dir_fd: int | None = None,
+    skip_path_fn: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
+    """Scan local Python files under *repo_root* and build a zero-LLM pure-AST Membrane Map.
 
-    idx = _DemandASTIndex(sources, eager_all=False)
+    Fails closed (`FileNotFoundError`) if *repo_root* does not exist or is not a directory,
+    walks via pinned `dir_fd` + `O_NOFOLLOW` when supported (preventing TOCTOU symlink swaps),
+    applies the unconditional sensitive-path deny-list + incremental byte/file ceilings, and
+    parses each scanned file once via Python's `ast.parse` (skeletonizing only ancestor seams).
+    """
+    lim_files = max(1, int(max_files))
+    lim_file_bytes = max(1, int(max_file_bytes))
+    lim_total_bytes = max(1, int(max_total_bytes))
+    can_dirfd = (os.open in os.supports_dir_fd) and hasattr(os, "O_DIRECTORY")
+
+    root_label: str
+    sources: dict[str, str]
+    if dir_fd is not None:
+        if not can_dirfd:
+            raise OSError(errno.ENOTSUP, "dir_fd traversal is not supported on this platform")
+        root_label = str(repo_root)
+        sources = _collect_repo_sources_dirfd(
+            dir_fd,
+            max_files=lim_files,
+            max_file_bytes=lim_file_bytes,
+            max_total_bytes=lim_total_bytes,
+            skip_path_fn=skip_path_fn,
+        )
+    else:
+        raw_root = Path(repo_root).expanduser()
+        if not raw_root.exists() or not raw_root.is_dir():
+            raise FileNotFoundError(f"Repository root does not exist or is not a directory: {repo_root}")
+        root = raw_root.resolve()
+        root_label = str(root)
+        if can_dirfd:
+            open_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+            try:
+                opened_fd = os.open(os.fspath(root), open_flags)
+            except OSError as exc:
+                raise FileNotFoundError(f"Repository root does not exist or is not a directory: {repo_root}") from exc
+            try:
+                sources = _collect_repo_sources_dirfd(
+                    opened_fd,
+                    max_files=lim_files,
+                    max_file_bytes=lim_file_bytes,
+                    max_total_bytes=lim_total_bytes,
+                    skip_path_fn=skip_path_fn,
+                )
+            finally:
+                try:
+                    os.close(opened_fd)
+                except OSError:
+                    pass
+        else:
+            sources = _collect_repo_sources_path_fallback(
+                root,
+                max_files=lim_files,
+                max_file_bytes=lim_file_bytes,
+                max_total_bytes=lim_total_bytes,
+                skip_path_fn=skip_path_fn,
+            )
+
+    idx = _DemandASTIndex(sources, eager_all=True)
     chosen = [str(x).strip() for x in (focus_ids or ()) if str(x).strip()]
     if not chosen and sources:
         q_terms = _query_terms(task)
         if q_terms:
             q_list = sorted(q_terms, key=len, reverse=True)
             q_rx = re.compile("|".join(re.escape(t) for t in q_list), re.IGNORECASE)
-            # Fast C substring pre-filter before AST-parsing top candidate files (<50 ms across 400 files!)
             file_hits: list[tuple[int, int, str]] = []
             for rel, src in sources.items():
                 rel_low = rel.lower()
@@ -901,7 +1241,6 @@ def extract_membrane_from_repo(
         scored: list[tuple[int, str]] = []
         lines_cache: dict[str, list[str]] = {}
         for rel in cand_rels:
-            idx.ensure_parsed(rel)
             syms = idx.file_symbols.get(rel, ())
             if not syms:
                 continue
@@ -935,14 +1274,11 @@ def extract_membrane_from_repo(
         if "::" not in cid:
             continue
         rel, sym = cid.split("::", 1)
-        if rel in sources:
-            idx.ensure_parsed(rel)
         cls_name = sym.split(".", 1)[0] if "." in sym else sym
         if (rel, cls_name) in idx.class_info:
             seed_classes.append((rel, cls_name))
         elif len(idx.classes_by_name_files.get(cls_name, ())) == 1:
             only_rel = idx.classes_by_name_files[cls_name][0]
-            idx.ensure_parsed(only_rel)
             if (only_rel, cls_name) in idx.class_info:
                 seed_classes.append((only_rel, cls_name))
 
@@ -965,7 +1301,7 @@ def extract_membrane_from_repo(
             all_events.extend(extract_file_skeleton(sources[rel], rel))
 
     res = _extract_membrane_indexed(sources, all_events, chosen, idx, max_chars=max_chars)
-    res["repo_root"] = str(root)
+    res["repo_root"] = root_label
     res["scanned_files"] = len(sources)
     res["focus_ids"] = chosen
     return res
@@ -1014,9 +1350,18 @@ def recommend_scope(
 
     if isinstance(membrane, Mapping):
         ancs = membrane.get("ancestors") or ()
-        distinct_subs = {a.get("sub") for a in ancs if isinstance(a, Mapping) and a.get("sub")}
-        if len(distinct_subs) >= 2 and not any("error_or_grammar_contract" in s for s in surgical_signals):
-            wide_signals.append(f"wide:sibling_subclasses={len(distinct_subs)}")
+        subs_by_base: dict[tuple[str, str], set[str]] = {}
+        for a in ancs:
+            if not isinstance(a, Mapping):
+                continue
+            sub = str(a.get("sub") or "").strip()
+            base = str(a.get("base") or "").strip()
+            bpath = str(a.get("base_path") or "").strip()
+            if sub and base:
+                subs_by_base.setdefault((bpath, base), set()).add(sub)
+        max_siblings = max((len(subs) for subs in subs_by_base.values()), default=0)
+        if max_siblings >= 2 and not any("error_or_grammar_contract" in s for s in surgical_signals):
+            wide_signals.append(f"wide:sibling_subclasses={max_siblings}")
 
     # Fail-closed toward `surgical` unless wide signals strictly outnumber surgical signals!
     if wide_signals and len(wide_signals) > len(surgical_signals):

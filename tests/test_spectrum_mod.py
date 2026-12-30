@@ -1310,3 +1310,73 @@ def test_v0261_spectrum_mod_basis_copy_nested_quotes_and_backticks() -> None:
     # Quoted numeric negations remain False (not misread as numbered labels)
     assert _is_basis_copy("3—5 day extensions are permitted under the contract.", "Blue Science: No 3—“5” day extensions are permitted under the contract.") is False
     assert _is_basis_copy("3—5 day extensions are permitted under the contract.", "Blue Science: No 3—(5) day extensions are permitted under the contract.") is False
+
+
+def test_v0261_spectrum_mod_round2_m1_m2_m7_m9() -> None:
+    import time
+    from prism.spectrum_mod import (
+        _is_basis_copy,
+        _normalize_boundary_probes,
+        build_modulation_prompt,
+        extract_implicit_skeleton,
+        parse_modulation_json,
+        stamp_text,
+    )
+
+    # M1: O(N) performance on repetitive inputs (must stay << 50 ms, never quadratic!)
+    b_rep = "a " * 16000 + "b"
+    m_rep = "a " * 32000 + "bc"
+    t0 = time.perf_counter()
+    assert _is_basis_copy(b_rep, m_rep) is False
+    dt_ms = (time.perf_counter() - t0) * 1000
+    assert dt_ms < 100.0, f"_is_basis_copy took {dt_ms:.1f} ms (expected O(N) < 100 ms)"
+
+    t1 = time.perf_counter()
+    assert _is_basis_copy("a" * 5000, "a" * 50000) is False
+    assert (time.perf_counter() - t1) * 1000 < 100.0
+
+    # M2: cosmetic inline Markdown emphasis outside backticks IS caught as a copy
+    assert _is_basis_copy("Require approval.", "Blue Science: Measure, verify, test: Require **approval**.") is True
+    assert _is_basis_copy("Require approval.", "Blue Science: Measure, verify, test: Require *approval*.") is True
+    assert _is_basis_copy("Require approval.", "Blue Science: Measure, verify, test: Require ~~approval~~.") is True
+    # While backtick code spans stay protected verbatim
+    assert _is_basis_copy("Use `name`.", "Use `__name__`.") is False
+    assert _is_basis_copy("Require `owner_access_key`", "Require `owner_access_key_id`") is False
+
+    # M7: `include_boundary_probes=False` is strictly honored even with `membrane` active
+    q = "Fix empty input handling"
+    basis = "Measure baseline failure rates first."
+    fp = stamp_text(basis)
+    skel = extract_implicit_skeleton(q, basis_answer=basis)
+    prompt_no_probes, _ = build_modulation_prompt(
+        q,
+        basis,
+        fp,
+        skel,
+        membrane={"summary_text": "=== ARCHITECTURAL MEMBRANE MAP ==="},
+        scope="auto",
+        include_boundary_probes=False,
+    )
+    assert "membrane_partition" in prompt_no_probes
+    assert "boundary_probes" not in prompt_no_probes
+    assert "Explicitly requested --scope" not in prompt_no_probes
+
+    # M9: `_normalize_boundary_probes` drops non-str entries (never coerces None -> "None")
+    assert _normalize_boundary_probes([None]) == []
+    assert _normalize_boundary_probes([None, 123, {"k": "v"}, "", "   ", "edge case 1"]) == ["edge case 1"]
+
+    # M9: `parse_modulation_json` evaluates ALL blocks without early-breaking on a leaner fenced block
+    raw_multi = (
+        '```json\n'
+        '{"craft": "c1", "law": "l1", "art": "a1", "white_light": "wl1"}\n'
+        '```\n'
+        'Updated complete answer:\n'
+        '```json\n'
+        '{"craft": "c2", "law": "l2", "art": "a2", "white_light": "wl2", '
+        '"membrane_partition": "E_M|dM|I_M", "boundary_probes": ["probe1"]}\n'
+        '```'
+    )
+    parsed = parse_modulation_json(raw_multi, ["craft", "law", "art"])
+    assert parsed["craft"] == "c2"
+    assert parsed["membrane_partition"] == "E_M|dM|I_M"
+    assert parsed["boundary_probes"] == ["probe1"]

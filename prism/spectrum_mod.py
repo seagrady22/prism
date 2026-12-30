@@ -1455,7 +1455,7 @@ def extract_implicit_skeleton(
 
 def _normalize_boundary_probes(raw: Any) -> list[str]:
     if isinstance(raw, list):
-        return [str(x).strip() for x in raw if str(x).strip()]
+        return [x.strip() for x in raw if isinstance(x, str) and x.strip()]
     if isinstance(raw, str) and raw.strip():
         out: list[str] = []
         for ln in raw.splitlines():
@@ -1474,7 +1474,7 @@ def build_modulation_prompt(
     *,
     membrane: Mapping[str, Any] | None = None,
     scope: str = "auto",
-    include_boundary_probes: bool = False,
+    include_boundary_probes: bool | None = None,
 ) -> tuple[str, list[str]]:
     """Build ONE O(1) structured prompt that modulates a single stamped basis into the 3 missing bands.
 
@@ -1485,7 +1485,11 @@ def build_modulation_prompt(
     is_zero_ac = ac_skeleton.get("mode") == "implicit_valence0"
     req_scope = str(scope or "auto").strip().lower()
     membrane_active = (membrane is not None) or (req_scope != "auto")
-    probes_active = bool(include_boundary_probes or membrane_active)
+    probes_active = (
+        bool(include_boundary_probes)
+        if include_boundary_probes is not None
+        else membrane_active
+    )
     scope_info = (
         recommend_scope(question, membrane=membrane, requested_scope=req_scope)
         if membrane_active
@@ -1652,8 +1656,6 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
                 best = cand
                 best_score = sc
             pos = max(idx + 1, end_idx)
-        if best_score[0] == len(lens_set) and best_score[1] == 1:
-            break
     return best
 
 
@@ -1691,15 +1693,74 @@ def _strip_edge_nonword(text: str) -> str:
     return text[m_lo.start() : len(text) - m_hi.start()]
 
 
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
 def _contains_bounded(needle: str, haystack: str) -> bool:
-    """Substring containment enforcing word boundaries whenever *needle* starts or ends with a word char."""
-    if not needle or needle not in haystack:
+    """O(N) substring containment enforcing word boundaries whenever *needle* starts or ends with a word char."""
+    if not needle or len(needle) > len(haystack):
         return False
-    pre = r"(?<!\w)" if (needle[0].isalnum() or needle[0] == "_") else ""
-    post = r"(?!\w)" if (needle[-1].isalnum() or needle[-1] == "_") else ""
-    if not pre and not post:
-        return True
-    return re.search(rf"{pre}{re.escape(needle)}{post}", haystack) is not None
+    need_pre = _is_word_char(needle[0])
+    need_post = _is_word_char(needle[-1])
+    if not need_pre and not need_post:
+        return needle in haystack
+    nlen = len(needle)
+    hlen = len(haystack)
+    pos = 0
+    while pos <= hlen - nlen:
+        idx = haystack.find(needle, pos)
+        if idx == -1:
+            return False
+        pre_ok = (not need_pre) or idx == 0 or not _is_word_char(haystack[idx - 1])
+        end = idx + nlen
+        post_ok = (not need_post) or end == hlen or not _is_word_char(haystack[end])
+        if pre_ok and post_ok:
+            return True
+        if need_pre:
+            k = idx
+            while k < hlen and _is_word_char(haystack[k]):
+                k += 1
+            pos = k + 1
+        else:
+            pos = idx + 1
+    return False
+
+
+def _remove_bounded(needle: str, haystack: str) -> str:
+    """O(N) non-overlapping removal of word-bounded occurrences of *needle* from *haystack*."""
+    if not needle or len(needle) > len(haystack):
+        return haystack
+    need_pre = _is_word_char(needle[0])
+    need_post = _is_word_char(needle[-1])
+    nlen = len(needle)
+    hlen = len(haystack)
+    parts: list[str] = []
+    last = 0
+    pos = 0
+    while pos <= hlen - nlen:
+        idx = haystack.find(needle, pos)
+        if idx == -1:
+            break
+        pre_ok = (not need_pre) or idx == 0 or not _is_word_char(haystack[idx - 1])
+        end = idx + nlen
+        post_ok = (not need_post) or end == hlen or not _is_word_char(haystack[end])
+        if pre_ok and post_ok:
+            parts.append(haystack[last:idx])
+            parts.append(" ")
+            last = end
+            pos = end
+        elif need_pre:
+            k = idx
+            while k < hlen and _is_word_char(haystack[k]):
+                k += 1
+            pos = k + 1
+        else:
+            pos = idx + 1
+    if not parts:
+        return haystack
+    parts.append(haystack[last:])
+    return "".join(parts)
 
 
 def _residual_substantive_tokens(text: str) -> set[str]:
@@ -1719,8 +1780,11 @@ def _is_basis_copy(basis_text: str, mod_text: str) -> bool:
     m_norm = " ".join(str(mod_text or "").lower().split())
     if not b_norm or not m_norm:
         return False
-    # Scope inline-Markdown unwrapping strictly to polarity & numbered-label analysis
-    # so backtick code spans (e.g. `` `__name__` `` vs `` `name` ``) are NEVER mutated into false matches!
+    # Unwrap balanced Markdown emphasis OUTSIDE backticks so cosmetic bold/italic copies
+    # ("Require **approval**.") are caught while code spans (`__name__` vs `name`,
+    # `owner_access_key` vs `owner_access_key_id`) stay verbatim and identifier-bounded!
+    b_emph = " ".join(_unwrap_inline_markdown(b_norm, unwrap_backticks=False).split())
+    m_emph = " ".join(_unwrap_inline_markdown(m_norm, unwrap_backticks=False).split())
     b_lbl = _unwrap_inline_markdown(b_norm, unwrap_backticks=True)
     m_lbl = _unwrap_inline_markdown(m_norm, unwrap_backticks=True)
     # True polarity/negation shift (adding or removing a negator/prohibitor) genuinely contradicts the basis:
@@ -1729,19 +1793,19 @@ def _is_basis_copy(basis_text: str, mod_text: str) -> bool:
     m_negs = {w.lower() for w in _POLARITY_NEGATOR_RE.findall(m_lbl)}
     if b_negs != m_negs:
         return False
-    if len(b_norm) >= 24 and _contains_bounded(b_norm, m_norm):
+    if len(b_emph) >= 24 and _contains_bounded(b_emph, m_emph):
         return True
-    b_core = _strip_edge_nonword(b_norm)
-    m_core = _strip_edge_nonword(m_norm)
+    b_core = _strip_edge_nonword(b_emph)
+    m_core = _strip_edge_nonword(m_emph)
     if b_core and b_core == m_core:
         return True
-    if b_core and _contains_bounded(b_core, m_norm):
-        m_hi = re.search(r"\w", m_norm[::-1])
-        m_end = (len(m_norm) - m_hi.start()) if m_hi is not None else 0
-        if m_end >= len(b_core) and m_norm[:m_end].endswith(b_core):
+    if b_core and _contains_bounded(b_core, m_emph):
+        m_hi = re.search(r"\w", m_emph[::-1])
+        m_end = (len(m_emph) - m_hi.start()) if m_hi is not None else 0
+        if m_end >= len(b_core) and m_emph[:m_end].endswith(b_core):
             start_pos = m_end - len(b_core)
-            if start_pos == 0 or not (m_norm[start_pos - 1].isalnum() or m_norm[start_pos - 1] == "_"):
-                before = m_norm[:start_pos].rstrip()
+            if start_pos == 0 or not _is_word_char(m_emph[start_pos - 1]):
+                before = m_emph[:start_pos].rstrip()
                 if before.endswith(":"):
                     prefix = before[:-1]
                     pfx_unw = _unwrap_inline_markdown(prefix, unwrap_backticks=True)
@@ -1751,11 +1815,11 @@ def _is_basis_copy(basis_text: str, mod_text: str) -> bool:
                     )
                     if has_cue_or_label and not _residual_substantive_tokens(prefix):
                         return True
-        remainder = re.sub(rf"(?<!\w){re.escape(b_core)}(?!\w)", " ", m_norm)
+        remainder = _remove_bounded(b_core, m_emph)
         if not _residual_substantive_tokens(remainder):
             return True
-    b_toks = _content_words(b_norm)
-    m_toks = _content_words(m_norm)
+    b_toks = _content_words(b_emph)
+    m_toks = _content_words(m_emph)
     if len(b_toks) < 4 or not m_toks:
         return False
     overlap = len(b_toks & m_toks)

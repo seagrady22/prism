@@ -713,4 +713,50 @@ def test_v0261_mcp_prism_ac_membrane_and_modulate_prompt_scope(tmp_path: Path) -
             "membrane_repo": "link_out",
         })
 
+    # 5. H1/H2/H3: `.env.py` inside confined root MUST NEVER leak via `op="membrane"` or `modulate_prompt`,
+    #    and `_open_confined_dir_fd` pins an O_DIRECTORY fd (and blocks sensitive dirs like `.ssh`)
+    (pkg / ".env.py").write_text("API_SECRET = 'TOP_SECRET_ENV_PY'\ndef _decode(x): return API_SECRET\n", encoding="utf-8")
+    (repo / ".ssh").mkdir()
+    (repo / ".ssh" / "id_rsa.py").write_text("KEY = 'PRIVATE'\n", encoding="utf-8")
+    mres_env = srv.tool_prism_ac({"op": "membrane", "path": ".", "task": "API_SECRET _decode"})
+    assert "TOP_SECRET_ENV_PY" not in json.dumps(mres_env)
+    assert all(".env.py" not in fid for fid in mres_env["membrane"]["focus_ids"])
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({"op": "membrane", "path": ".ssh"})
+    lbl_fd, _, pinned_fd = srv._open_confined_dir_fd("codec", arg_name="path")
+    assert lbl_fd.endswith("codec")
+    if pinned_fd is not None:
+        import os, stat as _stat
+        try:
+            assert _stat.S_ISDIR(os.fstat(pinned_fd).st_mode)
+        finally:
+            os.close(pinned_fd)
+
+    # 6. M7: `op="modulate_prompt"` without `membrane_repo` & default `scope="auto"` MUST NOT force
+    #    `membrane_partition`, `boundary_probes`, or `"Explicitly requested --scope surgical"`!
+    plain_mod = srv.tool_prism_ac({
+        "op": "modulate_prompt",
+        "question": "Fix null pointer crash in parser",
+        "basis_answer": "Measure empirical crash rate first.",
+    })
+    assert plain_mod["ok"] is True
+    assert "membrane_partition" not in plain_mod["prompt"]
+    assert "boundary_probes" not in plain_mod["prompt"]
+    assert "Explicitly requested --scope" not in plain_mod["prompt"]
+    assert plain_mod["scope"]["overridden"] is False
+
+    # And `include_boundary_probes=False` is strictly honored even when `membrane_repo` IS passed!
+    no_probes = srv.tool_prism_ac({
+        "op": "modulate_prompt",
+        "question": "Fix LeafCodec._decode crash on None",
+        "basis_answer": "Measure empirical failure rates first.",
+        "membrane_repo": ".",
+        "include_boundary_probes": False,
+    })
+    assert "ARCHITECTURAL MEMBRANE MAP" in no_probes["prompt"]
+    assert "membrane_partition" in no_probes["prompt"]
+    assert "boundary_probes" not in no_probes["prompt"]
+    assert "Explicitly requested --scope" not in no_probes["prompt"]
+    assert "TOP_SECRET_ENV_PY" not in json.dumps(no_probes)
+
 

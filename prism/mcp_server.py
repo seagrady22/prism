@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
+import errno
 import functools
 import hashlib
 import importlib
@@ -7456,8 +7457,8 @@ class PrismMCPServer:
     # Tool 8 (Opt-in): prism_ac (Read-Only Prism .ac Contract Toolchain)
     # -----------------------------------------------------------------------
 
-    def _resolve_confined_dir(self, raw_path: str, *, arg_name: str = "path") -> tuple[str, str]:
-        """Resolve a root-confined, symlink-free directory path for read-only MCP use."""
+    def _open_confined_dir_fd(self, raw_path: str, *, arg_name: str = "path") -> tuple[str, str, int | None]:
+        """Resolve and pin a root-confined, symlink-free directory via `dir_fd` + `O_NOFOLLOW` (TOCTOU-proof)."""
         if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
             raise ValueError(f"'{arg_name}' must be a non-empty string without NUL bytes.")
         label, real, matched_root = self._resolve_allowed_file_with_root(raw_path)
@@ -7493,14 +7494,80 @@ class PrismMCPServer:
                         norm_rel = alt_rel
             rel_parts = [p for p in norm_rel.split("/") if p not in ("", ".")]
 
+        can_dirfd = (os.open in os.supports_dir_fd) and hasattr(os, "O_DIRECTORY")
+        if can_dirfd:
+            root_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+            step_flags = root_flags | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                root_fd = os.open(matched_root, root_flags)
+            except OSError as exc:
+                raise FileNotFoundError(f"Unable to inspect directory: {label}") from exc
+            fd_stack: list[int] = [root_fd]
+            rel_stack: list[str] = []
+            try:
+                for part in rel_parts:
+                    if part == "..":
+                        if len(fd_stack) <= 1:
+                            raise self._outside_roots_error()
+                        popped = fd_stack.pop()
+                        os.close(popped)
+                        if rel_stack:
+                            rel_stack.pop()
+                        continue
+                    rel_probe = "/".join([*rel_stack, part, "_"])
+                    if _matches_deny_list(part) or _matches_deny_list(part + "/_") or _matches_deny_list(rel_probe):
+                        raise SecurityError(f"Access denied: {arg_name} targets a sensitive path: {label}")
+                    try:
+                        next_fd = os.open(part, step_flags, dir_fd=fd_stack[-1])
+                    except OSError as exc:
+                        if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+                            raise SecurityError(
+                                f"Access denied: {arg_name} must not traverse or target a symlink: {label}"
+                            ) from exc
+                        if exc.errno == errno.ENOTDIR:
+                            # On POSIX, O_DIRECTORY|O_NOFOLLOW on a symlink-to-file can raise ELOOP or ENOTDIR;
+                            # check lstat(..., dir_fd=...) so symlinks always raise SecurityError cleanly.
+                            try:
+                                st_chk = os.lstat(part, dir_fd=fd_stack[-1])
+                                if stat.S_ISLNK(st_chk.st_mode):
+                                    raise SecurityError(
+                                        f"Access denied: {arg_name} must not traverse or target a symlink: {label}"
+                                    ) from exc
+                            except OSError:
+                                pass
+                            raise ValueError(f"'{arg_name}' must be a directory: {label}") from exc
+                        raise FileNotFoundError(f"Unable to inspect directory: {label}") from exc
+                    st_n = os.fstat(next_fd)
+                    if not stat.S_ISDIR(st_n.st_mode):
+                        os.close(next_fd)
+                        raise ValueError(f"'{arg_name}' must be a directory: {label}")
+                    fd_stack.append(next_fd)
+                    rel_stack.append(part)
+                leaf_fd = fd_stack.pop()
+            finally:
+                for fd in fd_stack:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            return label, real, leaf_fd
+
+        # Platform fallback when `dir_fd` / `O_DIRECTORY` is unavailable (e.g., Windows)
         cur = matched_root
+        rel_stack_fb: list[str] = []
         for part in rel_parts:
             if part == "..":
                 cur = os.path.dirname(cur)
                 if not _is_within_root(cur, matched_root):
                     raise self._outside_roots_error()
+                if rel_stack_fb:
+                    rel_stack_fb.pop()
                 continue
+            rel_probe = "/".join([*rel_stack_fb, part, "_"])
+            if _matches_deny_list(part) or _matches_deny_list(part + "/_") or _matches_deny_list(rel_probe):
+                raise SecurityError(f"Access denied: {arg_name} targets a sensitive path: {label}")
             cur = os.path.join(cur, part)
+            rel_stack_fb.append(part)
             try:
                 st_c = os.lstat(cur)
             except OSError as exc:
@@ -7516,6 +7583,16 @@ class PrismMCPServer:
             raise SecurityError(f"Access denied: {arg_name} must not traverse or target a symlink: {label}")
         if not stat.S_ISDIR(st_leaf.st_mode):
             raise ValueError(f"'{arg_name}' must be a directory: {label}")
+        return label, real, None
+
+    def _resolve_confined_dir(self, raw_path: str, *, arg_name: str = "path") -> tuple[str, str]:
+        """Resolve a root-confined, symlink-free directory path for read-only MCP use."""
+        label, real, dir_fd = self._open_confined_dir_fd(raw_path, arg_name=arg_name)
+        if dir_fd is not None:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
         return label, real
 
     def _resolve_confined_ac_ledger(self, raw_path: str) -> tuple[str, str]:
@@ -8125,7 +8202,6 @@ class PrismMCPServer:
             raw_dir = arguments.get("path")
             if raw_dir is None:
                 raise ValueError("'membrane' requires 'path' pointing to a confined repository directory.")
-            dir_lbl, real_dir = self._resolve_confined_dir(raw_dir, arg_name="path")
 
             task_str = ""
             if "task" in arguments:
@@ -8161,12 +8237,18 @@ class PrismMCPServer:
                     raise ValueError(f"'scope' must be one of {SCOPE_CHOICES}.")
                 req_scope = raw_sc.strip().lower()
 
+            dir_lbl, real_dir, dir_fd = self._open_confined_dir_fd(raw_dir, arg_name="path")
             try:
                 mem = extract_membrane_from_repo(
                     real_dir,
                     focus_ids=focus_ids_arg,
                     task=task_str,
+                    max_files=min(400, MAX_FOCUS_SCAN_FILES),
                     max_chars=max_chars_val,
+                    max_file_bytes=MAX_FILE_BYTES,
+                    max_total_bytes=MAX_FOCUS_SCAN_BYTES,
+                    dir_fd=dir_fd,
+                    skip_path_fn=_matches_deny_list,
                 )
                 mem["repo_root"] = dir_lbl
                 scope_info = recommend_scope(task_str, membrane=mem, requested_scope=req_scope)
@@ -8174,6 +8256,12 @@ class PrismMCPServer:
                 raise
             except (ValueError, FileNotFoundError, ArithmeticError, RecursionError) as exc:
                 raise _scrub_host_path(exc) from exc
+            finally:
+                if dir_fd is not None:
+                    try:
+                        os.close(dir_fd)
+                    except OSError:
+                        pass
 
             return {
                 "ok": True,
@@ -8227,16 +8315,30 @@ class PrismMCPServer:
             mem_obj: dict[str, Any] | None = None
             mem_repo_lbl: str | None = None
             if "membrane_repo" in arguments:
-                mem_repo_lbl, real_mem_dir = self._resolve_confined_dir(
+                mem_repo_lbl, real_mem_dir, mem_dir_fd = self._open_confined_dir_fd(
                     arguments["membrane_repo"], arg_name="membrane_repo"
                 )
                 try:
-                    mem_obj = extract_membrane_from_repo(real_mem_dir, task=raw_q)
+                    mem_obj = extract_membrane_from_repo(
+                        real_mem_dir,
+                        task=raw_q,
+                        max_files=min(400, MAX_FOCUS_SCAN_FILES),
+                        max_file_bytes=MAX_FILE_BYTES,
+                        max_total_bytes=MAX_FOCUS_SCAN_BYTES,
+                        dir_fd=mem_dir_fd,
+                        skip_path_fn=_matches_deny_list,
+                    )
                     mem_obj["repo_root"] = mem_repo_lbl
                 except SecurityError:
                     raise
                 except (ValueError, FileNotFoundError, ArithmeticError, RecursionError) as exc:
                     raise _scrub_host_path(exc) from exc
+                finally:
+                    if mem_dir_fd is not None:
+                        try:
+                            os.close(mem_dir_fd)
+                        except OSError:
+                            pass
 
             ac_txt, ac_lbl = _read_text_arg("ac_path", "ac_source", required=False)
             basis_fp = stamp_text(raw_b)
@@ -8259,7 +8361,7 @@ class PrismMCPServer:
                     basis_fp,
                     skel,
                     membrane=mem_obj,
-                    scope=scope_info["scope"],
+                    scope=req_scope,
                     include_boundary_probes=inc_probes,
                 )
             except (ValueError, ArithmeticError, RecursionError) as exc:

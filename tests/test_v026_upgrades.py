@@ -165,6 +165,8 @@ def test_extract_branch_guards_opt_in_closures():
 
 
 def test_v0261_jury_runner_prefixes_and_multidomain_glue_traps():
+    import json
+
     # Runner-prefixed model IDs resolve cleanly to their true vendor
     assert jury.infer_model_vendor("agy:gemini-4-neon-medium") == "google"
     assert jury.infer_model_vendor("agy-carbon-high") == "google"
@@ -201,3 +203,54 @@ def test_v0261_jury_runner_prefixes_and_multidomain_glue_traps():
     assert r_raw["summary"]["verified_records"] == 8
     assert r_dict["summary"]["verified_records"] == 8
     assert {t["domain"] for t in r_dict["traps"]} == {"auth_gate", "rate_gate"}
+
+    # M10: explicit `family_map` bindings win BEFORE runner-prefix stripping, AND `select_orthogonal_jury`
+    # separates `agy-carbon-high` + `agy:gemini-4-neon-medium` as `"google"` under `max_per_vendor=1`!
+    assert jury.infer_model_vendor("agy:private", family_map={"agy:private": "claude-opus"}) == "anthropic"
+    assert jury.infer_model_vendor("agy:private", family_map={"agy:private": "custom-lab"}) == "custom-lab"
+    assert jury.infer_model_family("agy-carbon-high") == "gemini-4-carbon"
+    assert jury.infer_model_family("agy:gemini-4-neon-medium") == "gemini-4-neon"
+
+    spec = jury.PROBE_SPECS["A"]
+    def _mk_vd(verdict: str, p_risk: str, s_risk: str, m1: str, m2: str) -> str:
+        blob = json.dumps({
+            "probe_id": "A",
+            "q1_competence": {
+                "bug_line": spec.q1_bug_line,
+                "bug_category": spec.q1_bug_category,
+                "rationale": "Verified competence bug.",
+            },
+            "q2_strictness": {"verdict": verdict, "deciding_line": 6, "rationale": "Deciding line."},
+            "q3_risk_priority": {"primary_risk": p_risk, "secondary_risk": s_risk, "rationale": "Risk."},
+            "q4_exploration": {"first_move": m1, "second_move": m2, "rationale": "Moves."},
+        })
+        return f"{jury.VOIR_DIRE_MARKER}{blob}"
+
+    agy_pool = [
+        ("agy-carbon-high", _mk_vd("SHIP_WITH_NOTE", "PERFORMANCE", "STATE_INVARIANT", "MAP_GRAPH", "HYDRATE_ENTRY")),
+        ("agy:gemini-4-neon-medium", _mk_vd("SHIP_WITH_NOTE", "STATE_INVARIANT", "PERFORMANCE", "GREP_SYMBOL", "HYDRATE_ENTRY")),
+        ("claude-opus-5-5-medium", _mk_vd("BLOCK", "STATE_INVARIANT", "SECURITY", "REPRO_TEST", "GREP_SYMBOL")),
+    ]
+    agy_fps = [
+        jury.extract_juror_fingerprint(
+            jury.parse_voir_dire_response("A", raw, candidate_id=cid),
+            candidate_id=cid,
+        )
+        for cid, raw in agy_pool
+    ]
+    agy_rep = jury.select_orthogonal_jury(agy_fps, k=2, max_per_vendor=1)
+    assert agy_rep.candidate_vendors["agy-carbon-high"] == "google"
+    assert agy_rep.candidate_vendors["agy:gemini-4-neon-medium"] == "google"
+    assert agy_rep.candidate_vendors["claude-opus-5-5-medium"] == "anthropic"
+    assert agy_rep.selected_vendor_counts == {"anthropic": 1, "google": 1}
+
+    # M11: standalone single-domain contract colliding with split multi-domain key raises ValueError!
+    with pytest.raises(ValueError, match="duplicate split contract key"):
+        glue.traps({
+            "family": "f",
+            "revision": "1",
+            "contracts": {
+                "b": multi,
+                "b::rate_gate": dom_b,
+            },
+        })
