@@ -196,16 +196,16 @@ def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], s
         `module.typing` binding is assigned, augmented, or deleted in the module (blocks method-local re-imports too!).
     """
     origins: dict[str, set[str]] = {}
-    imp_idx: dict[str, int] = {}
+    max_imp_idx: dict[str, int] = {}
     mod_bound: set[str] = set()
-    attr_mutated: set[str] = set()
+    attr_mutated: list[tuple[str, str, int]] = []
     last_star_top_idx = -1
 
     def _mark_other(name: str) -> None:
         mod_bound.add(name)
         origins.setdefault(name, set()).add("other")
 
-    def _collect_target_names(node: ast.AST) -> None:
+    def _collect_target_names(node: ast.AST, top_idx: int) -> None:
         t_stack: list[ast.AST] = [node]
         while t_stack:
             cur = t_stack.pop()
@@ -213,8 +213,7 @@ def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], s
                 _mark_other(cur.id)
             elif isinstance(cur, ast.Attribute):
                 if isinstance(cur.value, ast.Name):
-                    attr_mutated.add(cur.value.id)
-                    _mark_other(cur.value.id)
+                    attr_mutated.append((cur.value.id, cur.attr, top_idx))
                 else:
                     _scan_expr_walrus(cur.value)
             elif isinstance(cur, (ast.Tuple, ast.List)):
@@ -277,7 +276,7 @@ def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], s
                 mod_bound.add(local_name)
                 if a.name in ("types", "typing"):
                     origins.setdefault(local_name, set()).add(f"module.{a.name}")
-                    imp_idx[local_name] = min(imp_idx.get(local_name, top_idx), top_idx)
+                    max_imp_idx[local_name] = max(max_imp_idx.get(local_name, -1), top_idx)
                 else:
                     origins.setdefault(local_name, set()).add("other")
             continue
@@ -293,7 +292,7 @@ def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], s
                         st.module == "typing" and a.name == "Generic"
                     ):
                         origins.setdefault(local_name, set()).add(f"{st.module}.{a.name}")
-                        imp_idx[local_name] = min(imp_idx.get(local_name, top_idx), top_idx)
+                        max_imp_idx[local_name] = max(max_imp_idx.get(local_name, -1), top_idx)
                     else:
                         origins.setdefault(local_name, set()).add("other")
             else:
@@ -309,32 +308,36 @@ def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], s
             continue
         if isinstance(st, ast.Assign):
             for tgt in st.targets:
-                _collect_target_names(tgt)
+                _collect_target_names(tgt, top_idx)
             _scan_expr_walrus(st.value)
             continue
         if isinstance(st, ast.AnnAssign):
-            _collect_target_names(st.target)
+            if st.value is not None:
+                _collect_target_names(st.target, top_idx)
+                _scan_expr_walrus(st.value)
+            elif isinstance(st.target, ast.Attribute):
+                _scan_expr_walrus(st.target.value)
+            elif not isinstance(st.target, ast.Name):
+                _scan_expr_walrus(st.target)
             if st.annotation is not None:
                 _scan_expr_walrus(st.annotation)
-            if st.value is not None:
-                _scan_expr_walrus(st.value)
             continue
         if isinstance(st, ast.AugAssign):
-            _collect_target_names(st.target)
+            _collect_target_names(st.target, top_idx)
             _scan_expr_walrus(st.value)
             continue
         if isinstance(st, ast.Delete):
             for tgt in st.targets:
-                _collect_target_names(tgt)
+                _collect_target_names(tgt, top_idx)
             continue
         if isinstance(st, (ast.For, ast.AsyncFor)):
-            _collect_target_names(st.target)
+            _collect_target_names(st.target, top_idx)
             _scan_expr_walrus(st.iter)
         elif isinstance(st, (ast.With, ast.AsyncWith)):
             for it in st.items:
                 _scan_expr_walrus(it.context_expr)
                 if it.optional_vars is not None:
-                    _collect_target_names(it.optional_vars)
+                    _collect_target_names(it.optional_vars, top_idx)
         elif isinstance(st, (ast.If, ast.While)):
             _scan_expr_walrus(st.test)
         elif isinstance(st, ast.Expr):
@@ -380,22 +383,28 @@ def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], s
                 for child_st in reversed(sub):
                     stmt_stack.append((child_st, top_idx))
 
-    tainted_stdlib_mods: set[str] = set()
-    for nm in attr_mutated:
+    first_taint_idx: dict[str, int] = {}
+    for nm, attr, t_idx in attr_mutated:
         nm_origs = origins.get(nm, ())
-        if "module.types" in nm_origs:
-            tainted_stdlib_mods.add("types")
-        if "module.typing" in nm_origs:
-            tainted_stdlib_mods.add("typing")
+        if attr == "GenericAlias" and "module.types" in nm_origs:
+            first_taint_idx["types"] = min(first_taint_idx.get("types", 10**9), t_idx)
+        elif attr == "Generic" and "module.typing" in nm_origs:
+            first_taint_idx["typing"] = min(first_taint_idx.get("typing", 10**9), t_idx)
+    tainted_stdlib_mods = set(first_taint_idx.keys())
 
     verified: dict[str, str] = {}
     for nm, vals in origins.items():
         if len(vals) == 1:
             only = next(iter(vals))
-            if only != "other" and imp_idx.get(nm, -1) > last_star_top_idx:
-                if (only in ("types.GenericAlias", "module.types") and "types" in tainted_stdlib_mods) or (
-                    only in ("typing.Generic", "module.typing") and "typing" in tainted_stdlib_mods
-                ):
+            m_idx = max_imp_idx.get(nm, -1)
+            if only != "other" and m_idx > last_star_top_idx:
+                if only == "module.types" and "types" in tainted_stdlib_mods:
+                    continue
+                if only == "module.typing" and "typing" in tainted_stdlib_mods:
+                    continue
+                if only == "types.GenericAlias" and m_idx >= first_taint_idx.get("types", 10**9):
+                    continue
+                if only == "typing.Generic" and m_idx >= first_taint_idx.get("typing", 10**9):
                     continue
                 verified[nm] = only
     return verified, mod_bound, last_star_top_idx, tainted_stdlib_mods
@@ -432,7 +441,7 @@ def _is_delegating_class_getitem(
     returns: list[ast.Return] = []
     fn_bound: set[str] = set()
     local_origins: dict[str, set[str]] = {}
-    local_attr_mutated: set[str] = set()
+    local_attr_mutated: set[tuple[str, str]] = set()
     aborted = False
 
     def _mark_local_other(name: str) -> None:
@@ -494,12 +503,12 @@ def _is_delegating_class_getitem(
                     _mark_local_other(expr.id)
                     continue
                 if isinstance(expr, ast.Attribute) and isinstance(expr.ctx, (ast.Store, ast.Del)):
+                    if expr.attr == "__class_getitem__":
+                        aborted = True
+                        return
                     if isinstance(expr.value, ast.Name):
-                        # `cls.attr = ...` mutates an attribute on the class, NOT rebinding `cls`;
-                        # mutating `types.GenericAlias = ...` DOES taint `types`!
                         if expr.value.id != cls_param:
-                            local_attr_mutated.add(expr.value.id)
-                            _mark_local_other(expr.value.id)
+                            local_attr_mutated.add((expr.value.id, expr.attr))
                     else:
                         e_stack.append((expr.value, False))
                     continue
@@ -576,6 +585,19 @@ def _is_delegating_class_getitem(
             for nm in st.names:
                 _mark_local_other(nm)
             continue
+        if isinstance(st, ast.AnnAssign):
+            if st.value is not None:
+                _scan_expr(st.target)
+                _scan_expr(st.value)
+            elif isinstance(st.target, ast.Name):
+                _mark_local_other(st.target.id)
+            elif isinstance(st.target, ast.Attribute):
+                _scan_expr(st.target.value)
+            else:
+                _scan_expr(st.target)
+            if st.annotation is not None:
+                _scan_expr(st.annotation)
+            continue
         for field_name, field_val in ast.iter_fields(st):
             if field_name in ("body", "orelse", "finalbody", "handlers", "cases"):
                 continue
@@ -619,13 +641,21 @@ def _is_delegating_class_getitem(
     if aborted or not returns or cls_param in fn_bound:
         return False
 
-    all_tainted = set(tainted_stdlib_mods)
-    for nm in local_attr_mutated:
-        nm_origs = local_origins.get(nm, ())
-        if "module.types" in nm_origs or stdlib_origins.get(nm) == "module.types":
-            all_tainted.add("types")
-        if "module.typing" in nm_origs or stdlib_origins.get(nm) == "module.typing":
-            all_tainted.add("typing")
+    local_tainted_mods: set[str] = set()
+    for nm, attr in local_attr_mutated:
+        if attr == "GenericAlias":
+            if nm in fn_bound:
+                if "module.types" in local_origins.get(nm, ()):
+                    local_tainted_mods.add("types")
+            elif stdlib_origins.get(nm) == "module.types":
+                local_tainted_mods.add("types")
+        elif attr == "Generic":
+            if nm in fn_bound:
+                if "module.typing" in local_origins.get(nm, ()):
+                    local_tainted_mods.add("typing")
+            elif stdlib_origins.get(nm) == "module.typing":
+                local_tainted_mods.add("typing")
+    call_time_tainted = tainted_stdlib_mods | local_tainted_mods
 
     def _verified_origin(name: str) -> str | None:
         if name in fn_bound:
@@ -635,12 +665,18 @@ def _is_delegating_class_getitem(
             only = next(iter(vals))
             if only == "other":
                 return None
-        else:
-            only = stdlib_origins.get(name)
-            if only is None:
+            if (only in ("types.GenericAlias", "module.types") and "types" in call_time_tainted) or (
+                only in ("typing.Generic", "module.typing") and "typing" in call_time_tainted
+            ):
                 return None
-        if (only in ("types.GenericAlias", "module.types") and "types" in all_tainted) or (
-            only in ("typing.Generic", "module.typing") and "typing" in all_tainted
+            return only
+        only = stdlib_origins.get(name)
+        if only is None:
+            return None
+        # Module-level `stdlib_origins` already enforced pre-taint vs post-taint rules; additionally block
+        # module-attribute access if the method itself mutated `types.GenericAlias` / `typing.Generic`!
+        if (only == "module.types" and "types" in local_tainted_mods) or (
+            only == "module.typing" and "typing" in local_tainted_mods
         ):
             return None
         return only
@@ -1036,7 +1072,7 @@ class _DemandASTIndex:
         self._star_reexporters_cache: dict[str, tuple[list[int], list[str], frozenset[str]]] = {}
         # Bounded local forward-star subgraph cache (reuses global `expl_sym_importers`, ZERO duplicated __all__ dicts!):
         self._fwd_star_subgraphs: OrderedDict[
-            str, tuple[set[str], dict[str, list[str]], dict[str, set[str]]] | None
+            str, tuple[set[str], dict[str, list[str]], dict[str, set[str]], set[str]] | None
         ] = OrderedDict()
         self._local_star_reach_cache: OrderedDict[tuple[str, frozenset[str]], set[str]] = OrderedDict()
 
@@ -1391,11 +1427,11 @@ class _DemandASTIndex:
 
     def _get_fwd_star_subgraph(
         self, cur_rel: str
-    ) -> tuple[set[str], dict[str, list[str]], dict[str, set[str]]] | None:
+    ) -> tuple[set[str], dict[str, list[str]], dict[str, set[str]], set[str]] | None:
         """Lazily build `cur_rel`'s forward star-reachable subgraph (bounded LRU, <= 16,384 edges).
 
-        Splits `rev_local_wild` from `rev_local_expl` and reuses the single global `expl_sym_importers`
-        map in `_local_star_exporters_for` (zero duplicated per-app `__all__` tables and zero 65,536 cap!).
+        Splits `rev_local_wild` from `rev_local_expl` + `local_expl_nodes` and reuses the single global
+        `expl_sym_importers` map in `_local_star_exporters_for` (zero duplicated `__all__` tables!).
         """
         if cur_rel in self._fwd_star_subgraphs:
             val = self._fwd_star_subgraphs[cur_rel]
@@ -1405,6 +1441,7 @@ class _DemandASTIndex:
         f_nodes: set[str] = set()
         rev_local_wild: dict[str, list[str]] = {}
         rev_local_expl: dict[str, set[str]] = {}
+        local_expl_nodes: set[str] = set()
         q: deque[str] = deque()
         for t_rel in star_pos_map:
             if t_rel == cur_rel or t_rel in f_nodes:
@@ -1434,10 +1471,11 @@ class _DemandASTIndex:
                     rev_local_wild.setdefault(v, []).append(u)
                 else:
                     rev_local_expl.setdefault(v, set()).add(u)
+                    local_expl_nodes.add(u)
                 if v not in f_nodes:
                     f_nodes.add(v)
                     q.append(v)
-        res = (f_nodes, rev_local_wild, rev_local_expl)
+        res = (f_nodes, rev_local_wild, rev_local_expl, local_expl_nodes)
         self._fwd_star_subgraphs[cur_rel] = res
         self._fwd_star_subgraphs.move_to_end(cur_rel)
         if len(self._fwd_star_subgraphs) > 32:
@@ -1449,7 +1487,7 @@ class _DemandASTIndex:
         sub = self._get_fwd_star_subgraph(cur_rel)
         if sub is None:
             return None
-        f_nodes, rev_local_wild, rev_local_expl = sub
+        f_nodes, rev_local_wild, rev_local_expl, local_expl_nodes = sub
         direct, _, _, expl_sym_imp = self._ensure_export_graph()
         direct_syms = direct.get(sym_name)
         if not direct_syms:
@@ -1461,20 +1499,22 @@ class _DemandASTIndex:
         if not seeds:
             return set()
         star_pos_map = self.file_star_pos_by_rel.get(cur_rel, {})
-        sym_expl_global = expl_sym_imp.get(sym_name) if rev_local_expl else None
+        sym_expl_global = expl_sym_imp.get(sym_name) if local_expl_nodes else None
+        has_local_expl = bool(sym_expl_global) and not sym_expl_global.isdisjoint(local_expl_nodes)
         cache_key: tuple[str, frozenset[str]] | None = None
-        if not sym_expl_global and len(seeds) <= 32:
+        if not has_local_expl and len(seeds) <= 32:
             cache_key = (cur_rel, frozenset(seeds))
             cached = self._local_star_reach_cache.get(cache_key)
             if cached is not None:
                 self._local_star_reach_cache.move_to_end(cache_key)
                 return cached
         reach: set[str] = set(seeds)
-        rem_expl: set[str] | None = (
-            {m for m in sym_expl_global if m in f_nodes and m not in reach}
-            if (sym_expl_global and len(sym_expl_global) <= _STAR_EXPORTER_WORK_CAP)
-            else None
-        )
+        rem_expl: set[str] | None = None
+        if has_local_expl and sym_expl_global is not None:
+            if len(sym_expl_global) <= len(local_expl_nodes) and len(sym_expl_global) <= _STAR_EXPORTER_WORK_CAP:
+                rem_expl = {m for m in sym_expl_global if m in local_expl_nodes and m not in reach}
+            elif len(local_expl_nodes) <= _STAR_EXPORTER_WORK_CAP:
+                rem_expl = {m for m in local_expl_nodes if m in sym_expl_global and m not in reach}
         q: deque[str] = deque(seeds)
         while q:
             u = q.popleft()
@@ -1484,19 +1524,20 @@ class _DemandASTIndex:
                     if rem_expl is not None:
                         rem_expl.discard(imp)
                     q.append(imp)
-            active_expl = rem_expl if rem_expl is not None else sym_expl_global
-            if active_expl:
-                u_expl = rev_local_expl.get(u)
-                if u_expl:
-                    small_e, big_e = (
-                        (u_expl, active_expl) if len(u_expl) <= len(active_expl) else (active_expl, u_expl)
-                    )
-                    to_add = [imp for imp in small_e if imp in big_e and imp not in reach]
-                    for imp in to_add:
-                        reach.add(imp)
-                        if rem_expl is not None:
-                            rem_expl.discard(imp)
-                        q.append(imp)
+            if has_local_expl:
+                active_expl = rem_expl if rem_expl is not None else sym_expl_global
+                if active_expl:
+                    u_expl = rev_local_expl.get(u)
+                    if u_expl:
+                        small_e, big_e = (
+                            (u_expl, active_expl) if len(u_expl) <= len(active_expl) else (active_expl, u_expl)
+                        )
+                        to_add = [imp for imp in small_e if imp in big_e and imp not in reach]
+                        for imp in to_add:
+                            reach.add(imp)
+                            if rem_expl is not None:
+                                rem_expl.discard(imp)
+                            q.append(imp)
         hits = {f for f in reach if f in star_pos_map}
         if cache_key is not None:
             self._local_star_reach_cache[cache_key] = hits
@@ -1727,7 +1768,9 @@ class _DemandASTIndex:
         """
         active: set[tuple[str, str]] = set()
         local_failed: set[tuple[str, str]] = set()
-        local_depth_failed: dict[tuple[str, str], int] = {}
+        # Split pure vs cycle-tainted depth failures so cycle provenance NEVER leaks into persistent `_mod_depth_failed`!
+        local_depth_failed_pure: dict[tuple[str, str], int] = {}
+        local_depth_failed_cyc: dict[tuple[str, str], int] = {}
 
         # Frame layout (mutable list for minimal allocation overhead):
         # [0:t_rel, 1:sym_name, 2:at_idx, 3:depth, 4:cache_mod, 5:stage, 6:exp_idx,
@@ -1756,9 +1799,12 @@ class _DemandASTIndex:
                 if p_min_d is not None and depth >= p_min_d:
                     self._mod_depth_failed.move_to_end(state)
                     return ("missing", None), False, True, 0
-                min_d = local_depth_failed.get(state)
-                if min_d is not None and depth >= min_d:
+                min_d_p = local_depth_failed_pure.get(state)
+                if min_d_p is not None and depth >= min_d_p:
                     return ("missing", None), False, True, 0
+                min_d_c = local_depth_failed_cyc.get(state)
+                if min_d_c is not None and depth >= min_d_c:
+                    return ("missing", None), True, True, 0
                 if state in active:
                     return ("missing", None), True, False, 0
                 active.add(state)
@@ -1818,11 +1864,15 @@ class _DemandASTIndex:
                             self._cache_mod_export(st_key, f_res, f_hops)
                         elif f_res[0] == "missing":
                             if f_dep:
-                                prev_d = local_depth_failed.get(st_key)
-                                if prev_d is None or depth < prev_d:
-                                    local_depth_failed[st_key] = depth
                                 if not f_cyc:
+                                    prev_d = local_depth_failed_pure.get(st_key)
+                                    if prev_d is None or depth < prev_d:
+                                        local_depth_failed_pure[st_key] = depth
                                     self._cache_mod_depth_failed(st_key, depth)
+                                else:
+                                    prev_dc = local_depth_failed_cyc.get(st_key)
+                                    if prev_dc is None or depth < prev_dc:
+                                        local_depth_failed_cyc[st_key] = depth
                             elif f_cyc:
                                 local_failed.add(st_key)
                     if not stack:
@@ -1943,11 +1993,15 @@ class _DemandASTIndex:
                         self._cache_mod_export(st_key, f_res, f_hops)
                     elif f_res[0] == "missing":
                         if f_dep:
-                            prev_d = local_depth_failed.get(st_key)
-                            if prev_d is None or depth < prev_d:
-                                local_depth_failed[st_key] = depth
                             if not f_cyc:
+                                prev_d = local_depth_failed_pure.get(st_key)
+                                if prev_d is None or depth < prev_d:
+                                    local_depth_failed_pure[st_key] = depth
                                 self._cache_mod_depth_failed(st_key, depth)
+                            else:
+                                prev_dc = local_depth_failed_cyc.get(st_key)
+                                if prev_dc is None or depth < prev_dc:
+                                    local_depth_failed_cyc[st_key] = depth
                         elif f_cyc:
                             local_failed.add(st_key)
                 if not stack:

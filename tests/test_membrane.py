@@ -1711,3 +1711,159 @@ def test_v0261_membrane_round12_shadow_hops_iterative_ast_shared_expl_depth_lru_
     idx_m5 = pm._DemandASTIndex(s_m5)
     for cname in ("C1", "C2", "C3"):
         assert idx_m5.bases_of(("app.py", cname)) == [], cname
+
+
+def test_v0261_membrane_round13_cycle_depth_provenance_remote_expl_and_taint_precision() -> None:
+    import time
+
+    # 1. HIGH 1: Cycle-dependent depth misses MUST retain `f_cyc=True` on replay so they NEVER leak into persistent `_mod_depth_failed`!
+    def _make_cyc_leak() -> dict[str, str]:
+        s = {"actual.py": "class Base:\n    def f(self): return 1\n"}
+        for i in range(513):
+            nxt = f"d{i + 1}" if i < 512 else "actual"
+            s[f"d{i}.py"] = f"from {nxt} import Base\n"
+        s["hub.py"] = "from root import *\nfrom d0 import *\n"
+        s["via.py"] = "from hub import *\n"
+        s["root.py"] = "from actual import *\nfrom via import *\nfrom hub import *\n"
+        s["pre.py"] = "from via import Base\n"
+        s["app.py"] = (
+            "from root import Base as R\nfrom pre import Base as P\n"
+            "class First(R):\n    def f(self): return 2\n"
+            "class Second(P):\n    def f(self): return 3\n"
+        )
+        return s
+
+    for order in (("First", "Second"), ("Second", "First")):
+        idx_c = pm._DemandASTIndex(_make_cyc_leak())
+        got = {c: idx_c.bases_of(("app.py", c)) for c in order}
+        assert got["First"] == [("actual.py", "Base")], (order, got)
+        assert got["Second"] == [("actual.py", "Base")], (order, got)
+
+    # 2. MEDIUM 1: Unrelated remote explicit exporters MUST NOT disable `_local_star_reach_cache`!
+    n_rem = 1200
+    all_b = "[" + ", ".join(f"'B{i}'" for i in range(n_rem)) + "]"
+    s_rem = {
+        "actual.py": "\n".join(f"class B{i}:\n    pass" for i in range(n_rem)) + "\nclass Z:\n    pass\n",
+        "bridge.py": "from actual import *\n",
+        "extra.py": "\n".join(f"from other{j} import *" for j in range(129)) + "\n",
+        **{f"other{j}.py": "from bridge import *\n" for j in range(129)},
+        "remote.py": f"from bridge import *\n__all__ = {all_b}\n",
+        "other_app.py": "from remote import *\nclass R(B0): pass\n",
+        "local.py": "from bridge import *\n__all__ = ['Z']\n",
+        **{f"w{i}.py": "from bridge import *\n" for i in range(n_rem)},
+        "app.py": (
+            "from local import *\n"
+            + "\n".join(f"from w{i} import *" for i in range(n_rem))
+            + "\n"
+            + "\n".join(f"class C{i}(B{i}): pass" for i in range(n_rem))
+        ),
+    }
+    idx_rem = pm._DemandASTIndex(s_rem)
+    t_rem = time.perf_counter()
+    assert all(idx_rem.bases_of(("app.py", f"C{i}")) == [("actual.py", f"B{i}")] for i in range(n_rem))
+    assert (time.perf_counter() - t_rem) * 1000 < 80.0
+
+    # 3-6. MEDIUM M2-M5: `cls.__class_getitem__ = ...` aborts; pre-taint direct `from types import GenericAlias`
+    # stays valid while post-taint/loop/attr/call-time-local stay tainted; annotation-only `types.GenericAlias: object`
+    # and `types.marker = True` do NOT taint; local shadowed `t = cls; t.last_item = item` does NOT inherit module `t` taint!
+    s_cgi = {
+        "m2.py": (
+            "from types import GenericAlias\n"
+            "class BadSelfMut:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        cls.__class_getitem__ = classmethod(lambda c, x: list)\n"
+            "        return GenericAlias(cls, item)\n"
+            "class BadAliasMut:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        alias = cls\n"
+            "        alias.__class_getitem__ = classmethod(lambda c, x: list)\n"
+            "        return GenericAlias(cls, item)\n"
+        ),
+        "m3_pre.py": (
+            "from types import GenericAlias\n"
+            "import types\n"
+            "types.GenericAlias = lambda c, i: list\n"
+            "class GoodPreTaint:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return GenericAlias(cls, item)\n"
+            "class BadAttrCall:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return types.GenericAlias(cls, item)\n"
+            "class BadCallTimeLocal:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        from types import GenericAlias as GA\n"
+            "        return GA(cls, item)\n"
+        ),
+        "m3_post.py": (
+            "import types\n"
+            "types.GenericAlias = lambda c, i: list\n"
+            "from types import GenericAlias\n"
+            "class BadPostTaint:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return GenericAlias(cls, item)\n"
+        ),
+        "m3_loop.py": (
+            "import types\n"
+            "for _ in range(2):\n"
+            "    from types import GenericAlias\n"
+            "    types.GenericAlias = lambda c, i: list\n"
+            "class BadLoopTaint:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return GenericAlias(cls, item)\n"
+        ),
+        "m4.py": (
+            "import types\n"
+            "types.GenericAlias: object\n"
+            "types.marker = True\n"
+            "class GoodBenign:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        types.GenericAlias: object\n"
+            "        types.other_marker = 1\n"
+            "        return types.GenericAlias(cls, item)\n"
+        ),
+        "m5.py": (
+            "import types as t\n"
+            "from types import GenericAlias\n"
+            "class GoodLocalShadow:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        t = cls\n"
+            "        t.last_item = item\n"
+            "        return GenericAlias(cls, item)\n"
+            "class GoodLocalShadowAttr:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        t = cls\n"
+            "        t.GenericAlias = 1\n"
+            "        from types import GenericAlias as GA\n"
+            "        return GA(cls, item)\n"
+            "class BadModTaintInMethod:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        t.GenericAlias = lambda c, i: list\n"
+            "        return t.GenericAlias(cls, item)\n"
+        ),
+        "app.py": (
+            "from m2 import BadSelfMut, BadAliasMut\n"
+            "from m3_pre import GoodPreTaint, BadAttrCall, BadCallTimeLocal\n"
+            "from m3_post import BadPostTaint\n"
+            "from m3_loop import BadLoopTaint\n"
+            "from m4 import GoodBenign\n"
+            "from m5 import GoodLocalShadow, GoodLocalShadowAttr, BadModTaintInMethod\n"
+            + "\n".join(
+                f"{nm} = {nm}[int]\nclass C_{nm}({nm}): pass"
+                for nm in (
+                    "BadSelfMut", "BadAliasMut", "GoodPreTaint", "BadAttrCall", "BadCallTimeLocal",
+                    "BadPostTaint", "BadLoopTaint", "GoodBenign", "GoodLocalShadow",
+                    "GoodLocalShadowAttr", "BadModTaintInMethod",
+                )
+            )
+        ),
+    }
+    idx_cgi = pm._DemandASTIndex(s_cgi)
+    for bad in ("BadSelfMut", "BadAliasMut", "BadAttrCall", "BadCallTimeLocal", "BadPostTaint", "BadLoopTaint", "BadModTaintInMethod"):
+        assert idx_cgi.bases_of(("app.py", f"C_{bad}")) == [], bad
+    for good, mod_f in (
+        ("GoodPreTaint", "m3_pre.py"),
+        ("GoodBenign", "m4.py"),
+        ("GoodLocalShadow", "m5.py"),
+        ("GoodLocalShadowAttr", "m5.py"),
+    ):
+        assert idx_cgi.bases_of(("app.py", f"C_{good}")) == [(mod_f, good)], good
