@@ -1867,3 +1867,45 @@ def test_v0261_membrane_round13_cycle_depth_provenance_remote_expl_and_taint_pre
         ("GoodLocalShadowAttr", "m5.py"),
     ):
         assert idx_cgi.bases_of(("app.py", f"C_{good}")) == [(mod_f, good)], good
+
+
+def test_v0261_membrane_round14_m5_local_star_reach_intern_and_elem_budget() -> None:
+    import tracemalloc
+
+    # 1. Exact #380 M5 repro: 512 defining modules -> 1 bridge.py -> 2,400 wrappers
+    # MUST deduplicate identical cached hit frozensets (peak << 8 MiB, was 67.96 MiB)!
+    n_def = 512
+    n_wrap = 2400
+    s_m5 = {
+        **{f"d{i}.py": f"class B{i}:\n    pass\n" for i in range(n_def)},
+        "bridge.py": "\n".join(f"from d{i} import *" for i in range(n_def)) + "\n",
+        **{f"w{j}.py": "from bridge import *\n" for j in range(n_wrap)},
+        "app.py": (
+            "\n".join(f"from w{j} import *" for j in range(n_wrap))
+            + "\n"
+            + "\n".join(f"class C{i}(B{i}): pass" for i in range(n_def))
+        ),
+    }
+    idx = pm._DemandASTIndex(s_m5)
+    tracemalloc.start()
+    assert all(idx.bases_of(("app.py", f"C{i}")) == [(f"d{i}.py", f"B{i}")] for i in range(n_def))
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 8_000_000, peak
+    assert len(idx._local_star_reach_intern) == 1
+    assert idx._local_star_reach_elems == n_wrap <= pm._LOCAL_STAR_REACH_MAX_ELEMS
+    del idx
+
+    # 2. Distinct hit sets MUST enforce aggregate `<= _LOCAL_STAR_REACH_MAX_ELEMS` (8,192) & exact refcounts,
+    # and a single oversized hit set (> 8,192) MUST bypass without thrashing existing entries!
+    idx2 = pm._DemandASTIndex({"a.py": "pass\n"})
+    for g in range(20):
+        fs = frozenset(f"m_{g}_{k}.py" for k in range(1000))
+        idx2._cache_local_star_reach(("a.py", frozenset({f"seed_{g}.py"})), fs)
+        assert idx2._local_star_reach_elems <= pm._LOCAL_STAR_REACH_MAX_ELEMS
+        assert sum(len(k) for k in idx2._local_star_reach_intern) == idx2._local_star_reach_elems
+        assert sum(v[1] for v in idx2._local_star_reach_intern.values()) == len(idx2._local_star_reach_cache)
+    assert len(idx2._local_star_reach_cache) == 8 and idx2._local_star_reach_elems == 8000
+    huge = frozenset(f"huge_{k}.py" for k in range(10000))
+    assert idx2._cache_local_star_reach(("a.py", frozenset({"huge.py"})), huge) is huge
+    assert len(idx2._local_star_reach_cache) == 8 and idx2._local_star_reach_elems == 8000

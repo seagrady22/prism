@@ -81,6 +81,8 @@ _READ_CHUNK_BYTES = 65536
 _STAR_EXPORTER_BFS_CAP = 64
 _STAR_EXPORTER_WORK_CAP = 128
 _MOD_EXPORT_CACHE_MAX = 8192
+_LOCAL_STAR_REACH_MAX_ENTRIES = 512
+_LOCAL_STAR_REACH_MAX_ELEMS = 8192
 _MAX_RESOLVE_DEPTH = 512
 # Compact per-content AST summary cache: keyed by `(len(src), blake2b16)` with ZERO pre-concatenated `rel::...` strings!
 _AST_SUMMARY_CACHE: OrderedDict[tuple[int, bytes], tuple[Any, ...] | None] = OrderedDict()
@@ -1074,7 +1076,10 @@ class _DemandASTIndex:
         self._fwd_star_subgraphs: OrderedDict[
             str, tuple[set[str], dict[str, list[str]], dict[str, set[str]], set[str]] | None
         ] = OrderedDict()
-        self._local_star_reach_cache: OrderedDict[tuple[str, frozenset[str]], set[str]] = OrderedDict()
+        self._local_star_reach_cache: OrderedDict[tuple[str, frozenset[str]], frozenset[str]] = OrderedDict()
+        # Intern identical cached hit frozensets (canonical_fs, refcount) under a strict aggregate element budget!
+        self._local_star_reach_intern: dict[frozenset[str], list[Any]] = {}
+        self._local_star_reach_elems: int = 0
 
         for rel, src in sources.items():
             self._index_file(rel, src)
@@ -1482,7 +1487,46 @@ class _DemandASTIndex:
             self._fwd_star_subgraphs.popitem(last=False)
         return res
 
-    def _local_star_exporters_for(self, cur_rel: str, sym_name: str) -> set[str] | None:
+    def _cache_local_star_reach(self, cache_key: tuple[str, frozenset[str]], hits: frozenset[str]) -> frozenset[str]:
+        """Store `hits` in `_local_star_reach_cache` with `frozenset` interning & aggregate `<= 8,192`-element cap."""
+        existing_intern = self._local_star_reach_intern.get(hits)
+        added_elems = 0 if existing_intern is not None else len(hits)
+        if added_elems > _LOCAL_STAR_REACH_MAX_ELEMS:
+            return hits
+        if cache_key in self._local_star_reach_cache:
+            old_fs = self._local_star_reach_cache.pop(cache_key)
+            old_rec = self._local_star_reach_intern.get(old_fs)
+            if old_rec is not None:
+                old_rec[1] -= 1
+                if old_rec[1] <= 0:
+                    del self._local_star_reach_intern[old_fs]
+                    self._local_star_reach_elems -= len(old_fs)
+            existing_intern = self._local_star_reach_intern.get(hits)
+            added_elems = 0 if existing_intern is not None else len(hits)
+        while self._local_star_reach_cache and (
+            len(self._local_star_reach_cache) >= _LOCAL_STAR_REACH_MAX_ENTRIES
+            or self._local_star_reach_elems + added_elems > _LOCAL_STAR_REACH_MAX_ELEMS
+        ):
+            _, ev_fs = self._local_star_reach_cache.popitem(last=False)
+            ev_rec = self._local_star_reach_intern.get(ev_fs)
+            if ev_rec is not None:
+                ev_rec[1] -= 1
+                if ev_rec[1] <= 0:
+                    del self._local_star_reach_intern[ev_fs]
+                    self._local_star_reach_elems -= len(ev_fs)
+        rec = self._local_star_reach_intern.get(hits)
+        if rec is None:
+            canonical = hits
+            self._local_star_reach_intern[canonical] = [canonical, 1]
+            self._local_star_reach_elems += len(canonical)
+        else:
+            canonical = rec[0]
+            rec[1] += 1
+        self._local_star_reach_cache[cache_key] = canonical
+        self._local_star_reach_cache.move_to_end(cache_key)
+        return canonical
+
+    def _local_star_exporters_for(self, cur_rel: str, sym_name: str) -> set[str] | frozenset[str] | None:
         """Reverse-BFS restricted to `cur_rel`'s forward star-subgraph, reusing global `expl_sym_importers`."""
         sub = self._get_fwd_star_subgraph(cur_rel)
         if sub is None:
@@ -1538,13 +1582,9 @@ class _DemandASTIndex:
                             if rem_expl is not None:
                                 rem_expl.discard(imp)
                             q.append(imp)
-        hits = {f for f in reach if f in star_pos_map}
         if cache_key is not None:
-            self._local_star_reach_cache[cache_key] = hits
-            self._local_star_reach_cache.move_to_end(cache_key)
-            if len(self._local_star_reach_cache) > 512:
-                self._local_star_reach_cache.popitem(last=False)
-        return hits
+            return self._cache_local_star_reach(cache_key, frozenset(f for f in reach if f in star_pos_map))
+        return {f for f in reach if f in star_pos_map}
 
     def _star_reexporters_of(self, cur_rel: str) -> tuple[list[int], list[str], frozenset[str]]:
         """Lazily filter `file_star_history[cur_rel]` to ONLY targets that themselves have star-imports."""
