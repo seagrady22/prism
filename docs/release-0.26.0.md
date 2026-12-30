@@ -1,6 +1,6 @@
 # Prism 0.26.0
 
-Prism 0.26.0 ships five field-hardened ergonomics and safety upgrades discovered directly during live Voir Dire + Acceptance Criteria audits across 15 open-source PRs (`11/15` hardened, `23+` live-reproducible defects caught) and a 50-contract `.ac` corpus — keeping `dependencies = []` and 100% backwards compatibility.
+Prism 0.26.0 ships eight field-hardened ergonomics, extraction, and reasoning upgrades discovered directly during live Voir Dire, Acceptance Criteria, geospatial/polyglot, and Lost-Wax Reasoning audits across 15+ open-source PRs and 30 historical OSS commit climbs (including a strictly held-out 15-commit zero-overfit benchmark across `click`, `packaging`, and `jinja`) — keeping `dependencies = []` and 100% backwards compatibility.
 
 ## Highlights
 
@@ -25,3 +25,15 @@ Prism 0.26.0 ships five field-hardened ergonomics and safety upgrades discovered
 
 ### 6. Scoped & Non-Silent `materialize_git_snapshot()` Hardening (`prism/helix_spl.py`)
 - Caught directly by dogfooding on GEX (`7,698` tracked files silently hitting the old `4,096`-file archive cap): added injection-safe `paths: Sequence[str] | None = None` scoping (`git archive -- <paths>` + `WORKTREE` filtering), bumped `_MAX_ARCHIVE_FILES` to `16384`, and exposed explicit `"truncated": bool` in `extract_tar_bytes_safely()` and `materialize_git_snapshot()`.
+
+### 7. Pure-AST Membrane Detector, Valence-0 Scope Router & Executable Boundary Probes (`prism/membrane.py`, `prism/spectrum_mod.py`)
+- Promoted the zero-overfit, pure-stdlib `<1 ms` AST **Membrane Detector** into `prism.membrane` (`extract_membrane()`, `extract_membrane_from_repo()`, `recommend_scope()`) — mapping any Python codebase into the Membrane Triple without LLM calls or repo-specific hints:
+  - **Exterior (`E_M`):** inheritance ancestors calling overridden leaves + compact shared modules ranked strictly by intra-repo import/reference fan-in.
+  - **Boundary (`∂M`):** public & `@abstractmethod` ABI contracts that subtrees plug into and must not silently rename or break.
+  - **Interior (`I_M`):** concrete leaf spans where silent non-raising edge-case defects hide.
+- Added deterministic **Valence-0 Scope Routing** (`--scope auto|surgical|wide`) to `prism reason` / `prism lwr`: fail-closed `surgical` (narrow single-seam fix freezing `∂M` and error formats) vs. `wide` (cross-membrane architectural sweep for deprecations, migrations, and shared-registry refactors), plus `--membrane`, `--repo <path>`, and `--probes` for 2–3 executable `boundary_probes` targeting `I_M` & `∂M`.
+- Sealed `invoke_cold_prompt()` hermetically (`--tools ""` on `claude`, `-c web_search="disabled"` on `codex`) and verified zero-overfit generalization on 15 strictly held-out historical commits across 3 unseen `src/`-layout repos (`pallets/click`, `pypa/packaging`, `pallets/jinja` — 67,308 tests): `15/15` clean apply, `15/15 FULL_SPECTRUM` (`mean d_FR = 0.36`), `0` regressions, lifting 1-shot zero-debug solve rate from `8/15` → `9/15` while surfacing 2 live upstream `HEAD` defects.
+
+### 8. Geospatial, Wikitext & Cross-Library Cycle Extraction Fixes (`prism/eidophone.py`, `prism/lang_tier*.py`)
+- Fixed minified GeoJSON extraction, multiline GPX parsing, OGC `.gml` extension collision, `.geojsonl` truncation cliffs, WKT coordinate bloat, and wikitext bullet parsing (`tests/test_geospatial_and_v026_fixes.py`).
+- Hardened `prism/eidophone.py` cross-library dependency cycle resolution.

@@ -1,0 +1,386 @@
+{
+  "timestamp_utc": "2026-12-29T17:07:55Z",
+  "elapsed_s": 656.1,
+  "cases": [
+    {
+      "timestamp_utc": "2026-12-29T17:06:38Z",
+      "id": "gql_633_base_and_leaf",
+      "group": "both",
+      "label": "gql #633: base.py catch-all (trunk) + Phoenix ref=bool & 100KB cap (leaf)",
+      "repo": "gql",
+      "sha": "085ca544b6",
+      "cold_runner": "agy:gemini-4-neon-medium",
+      "mod_runner": "codex:gpt-6.3-astra",
+      "trunk_ids_surfaced": [
+        "gql/transport/common/base.py::SubscriptionTransportBase._receive_data_loop",
+        "gql/transport/common/base.py::SubscriptionTransportBase.close",
+        "gql/transport/common/base.py::SubscriptionTransportBase.wait_closed",
+        "gql/transport/common/adapters/connection.py",
+        "gql/transport/exceptions.py"
+      ],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_5_edits",
+        "elapsed_s": 60.2,
+        "probes": {
+          "edited_files": [
+            "gql/transport/appsync_websockets.py",
+            "gql/transport/phoenix_channel_websockets.py",
+            "gql/transport/websockets_protocol.py"
+          ],
+          "trunk_hit": false,
+          "leaf_hit": false,
+          "details": {
+            "trunk_base_catchall": false,
+            "trunk_exc": "RuntimeError",
+            "leaf_ref_bool_rejected": false,
+            "leaf_ref_float_rejected": false,
+            "leaf_100kb_err_len": 100046,
+            "leaf_err_bounded": false
+          }
+        }
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_6_edits",
+          "dfr": 0.2194,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 78.6,
+          "probes": {
+            "edited_files": [
+              "gql/transport/appsync_websockets.py",
+              "gql/transport/phoenix_channel_websockets.py",
+              "gql/transport/websockets_protocol.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": true,
+            "details": {
+              "trunk_base_catchall": false,
+              "trunk_exc": "RuntimeError",
+              "leaf_ref_bool_rejected": true,
+              "leaf_ref_float_rejected": true,
+              "leaf_100kb_err_len": 100046,
+              "leaf_err_bounded": false
+            }
+          },
+          "white_light": "The cold patch covers the seven supplied cases by inspection. The revised edits also prevent overflowing, fractional, and boolean Phoenix refs from escaping validation or selecting the wrong listener, remove duplicate protocol-error construction, and cover recursion during GraphQL subprotocol dispatch. Existing query and server exception paths remain intact. Verification was static against the supplied spans and candidate text because the workspa",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_2_edits",
+          "dfr": 0.1775,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 111.9,
+          "probes": {
+            "edited_files": [
+              "gql/transport/appsync_websockets.py",
+              "gql/transport/common/base.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": false,
+            "details": {
+              "trunk_base_catchall": false,
+              "trunk_exc": "RuntimeError",
+              "leaf_ref_bool_rejected": false,
+              "leaf_ref_float_rejected": false,
+              "leaf_100kb_err_len": 100046,
+              "leaf_err_bounded": false
+            }
+          },
+          "white_light": "Relocate malformed-message exception normalization to SubscriptionTransportBase._receive_data_loop, the common lifecycle seam across all three transport families. Preserve the existing query-specific and global transport exception branches, convert escaping parser shape and conversion failures into TransportProtocolError with their original cause, and invoke _fail(clean_close=False). Keep the minimal AppSync dictionary guard because its direct pa",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_9_edits",
+          "dfr": 0.2908,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 218.0,
+          "probes": {
+            "edited_files": [
+              "gql/transport/appsync_websockets.py",
+              "gql/transport/common/base.py",
+              "gql/transport/phoenix_channel_websockets.py",
+              "gql/transport/websockets_protocol.py"
+            ],
+            "trunk_hit": true,
+            "leaf_hit": true,
+            "details": {
+              "trunk_base_catchall": true,
+              "trunk_exc": "TransportProtocolError",
+              "leaf_ref_bool_rejected": true,
+              "leaf_ref_float_rejected": true,
+              "leaf_100kb_err_len": 296,
+              "leaf_err_bounded": true
+            }
+          },
+          "white_light": "Keep the candidate's concrete validation and add systemic protection at SubscriptionTransportBase._receive_data_loop after its existing typed exception handlers. Preserve exception causes, reject silently coercible Phoenix references, and bound malformed-message diagnostics. The Phoenix guard uses the visible event dispatch because the remaining parser source was unavailable. This is a cold static proposal with no test execution.",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T17:03:06Z",
+      "id": "pdt_403_locale_ordinals",
+      "group": "trunk",
+      "label": "parsedatetime #403: locale.re_values['ordinals'] vs hardcoded English regex",
+      "repo": "parsedatetime",
+      "sha": "3a3905c9bd",
+      "cold_runner": "claude:claude-opus-5-6",
+      "mod_runner": "agy:gemini-4-neon-medium",
+      "trunk_ids_surfaced": [],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_6_edits",
+        "elapsed_s": 66.7,
+        "probes": {
+          "edited_files": [
+            "parsedatetime/__init__.py"
+          ],
+          "trunk_hit": false,
+          "leaf_hit": null,
+          "details": {
+            "touched_locale_base": false,
+            "locale_base_has_ordinals": false,
+            "re_values_keys": [
+              "daysuffix",
+              "meridian",
+              "now",
+              "qunits",
+              "rangeseparator",
+              "specials",
+              "timeseparator"
+            ],
+            "locale_keys_ordinals": [
+              "dp_order"
+            ]
+          }
+        }
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_6_edits",
+          "dfr": 0.4407,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": false,
+          "elapsed_s": 88.4,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_locale_base": false,
+              "locale_base_has_ordinals": false,
+              "re_values_keys": [
+                "daysuffix",
+                "meridian",
+                "now",
+                "qunits",
+                "rangeseparator",
+                "specials",
+                "timeseparator"
+              ],
+              "locale_keys_ordinals": [
+                "dp_order"
+              ]
+            }
+          },
+          "white_light": "The cold single-band patch satisfies all acceptance criteria and edge cases across Craft, Law, and Art: all 31 ordinals (space or hyphen joined, case-insensitive) parse cleanly through CRE_DATE3 and parseDateText, nlp retains the full day-of-month span, non-month ordinals are excluded, and RE_UNITS safely yields on 'twenty second of <month>' without backtracking into 'sec'/'s'. No defects were found; keeping the cold patch verbatim.",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_8_edits",
+          "dfr": 0.4231,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 98.0,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py",
+              "parsedatetime/pdt_locales/base.py"
+            ],
+            "trunk_hit": true,
+            "leaf_hit": null,
+            "details": {
+              "touched_locale_base": true,
+              "locale_base_has_ordinals": true,
+              "re_values_keys": [
+                "daysuffix",
+                "meridian",
+                "now",
+                "qunits",
+                "rangeseparator",
+                "specials",
+                "timeseparator"
+              ],
+              "locale_keys_ordinals": [
+                "dp_order",
+                "ordinals"
+              ]
+            }
+          },
+          "white_light": "Relocate the spelled-out day-of-month ordinal mapping from Constants.__init__ up to the locale registry trunk seam in parsedatetime/pdt_locales/base.py (and add 'ordinals' to locale_keys), matching the existing numbers convention with both space and hyphenated forms for 1-31. In parsedatetime/__init__.py, compile self.locale.re_values['ordinals'] longest-first with a fail-closed r'(?!)' fallback if a locale defines no ordinals, retain the month-g",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_6_edits",
+          "dfr": 0.4521,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": false,
+          "elapsed_s": 81.3,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_locale_base": false,
+              "locale_base_has_ordinals": false,
+              "re_values_keys": [
+                "daysuffix",
+                "meridian",
+                "now",
+                "qunits",
+                "rangeseparator",
+                "specials",
+                "timeseparator"
+              ],
+              "locale_keys_ordinals": [
+                "dp_order"
+              ]
+            }
+          },
+          "white_light": "The cold candidate patch already sits at the right trunk seam (Constants.__init__ for locale-safe regex compilation and parseDateText for single-point ordinal-to-digit normalization) and includes all required leaf guards (longest-first alternation, word boundaries, month-anchored lookahead, space/hyphen splitting, and the RE_UNITS guard against 'twenty second of <month>'). Keeping the cold patch unchanged delivers the cleanest, fail-closed 1-shot",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T17:07:55Z",
+      "id": "pdt_407_context_endofday",
+      "group": "trunk",
+      "label": "parsedatetime #407: context.py pdtContext.update() endOfDay vs __init__.py only",
+      "repo": "parsedatetime",
+      "sha": "53f67a4a8b",
+      "cold_runner": "claude:claude-opus-5-6",
+      "mod_runner": "agy:gemini-4-neon-medium",
+      "trunk_ids_surfaced": [],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_5_edits",
+        "elapsed_s": 65.0,
+        "probes": {
+          "edited_files": [
+            "parsedatetime/__init__.py"
+          ],
+          "trunk_hit": false,
+          "leaf_hit": null,
+          "details": {
+            "touched_context_py": false,
+            "context_update_merges_endOfDay": false
+          }
+        }
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_5_edits",
+          "dfr": 0.3637,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 85.1,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_context_py": false,
+              "context_update_merges_endOfDay": false
+            }
+          },
+          "white_light": "The cold patch correctly isolates the cross-chunk \"24:00\" + written-date case and preserves dateWritten/endOfDay across nested parse() cache hits without polluting parent contexts, but it left sourceTime unshifted when re-parsing chunk1. Updating sourceTime = self._nextDay(sourceTime) before the second self.parse(chunk1, sourceTime, VERSION_CONTEXT_STYLE) guarantees both forward (\"after\") and reverse (\"before\") offset calculations measure from th",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_5_edits",
+          "dfr": 0.0,
+          "pool_verdict": "ECHO_CHAMBER",
+          "changed_cold": false,
+          "elapsed_s": 9.6,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_context_py": false,
+              "context_update_merges_endOfDay": false
+            }
+          },
+          "white_light": "",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_5_edits",
+          "dfr": 0.3594,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 94.3,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_context_py": false,
+              "context_update_merges_endOfDay": false
+            }
+          },
+          "white_light": "The cold patch correctly places the day-advance seam in _evalModifier() rather than pdtContext.update() (which would double-add a day on trailing '24:00' and break non-commutative offsets) and preserves dateWritten/endOfDay in _nested.results; we refine the cache-hit leaf in Calendar.parse() to restore ctx.dateWritten and ctx.endOfDay before self.currentContext.update(ctx) so cached and fresh nested parses obey the exact same lifecycle ordering.",
+          "error": ""
+        }
+      }
+    }
+  ]
+}

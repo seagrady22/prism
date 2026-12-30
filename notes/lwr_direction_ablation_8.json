@@ -1,0 +1,845 @@
+{
+  "timestamp_utc": "2026-12-29T16:55:38Z",
+  "elapsed_s": 583.6,
+  "cases": [
+    {
+      "timestamp_utc": "2026-12-29T16:49:58Z",
+      "id": "gql_632_wait_closed",
+      "group": "trunk",
+      "label": "gql #632: wait_closed() timeout wrapper vs raw _wait_closed.wait()",
+      "repo": "gql",
+      "sha": "05703eca22",
+      "cold_runner": "codex:gpt-6.3-astra",
+      "mod_runner": "claude",
+      "trunk_ids_surfaced": [
+        "gql/client.py::AsyncClientSession.connect",
+        "gql/client.py::AsyncClientSession.close",
+        "gql/transport/common/base.py::SubscriptionTransportBase._fail",
+        "gql/transport/common/base.py::SubscriptionTransportBase.close",
+        "gql/transport/common/base.py::SubscriptionTransportBase.wait_closed",
+        "gql/transport/common/adapters/connection.py",
+        "gql/transport/exceptions.py"
+      ],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_1_edits",
+        "elapsed_s": 58.2,
+        "probes": {
+          "edited_files": [
+            "gql/transport/common/base.py"
+          ],
+          "trunk_hit": true,
+          "leaf_hit": null,
+          "details": {
+            "uses_wait_closed": true,
+            "raw_event_wait": false
+          }
+        }
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.4007,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": false,
+          "elapsed_s": 25.5,
+          "probes": {
+            "edited_files": [
+              "gql/transport/common/base.py"
+            ],
+            "trunk_hit": true,
+            "leaf_hit": null,
+            "details": {
+              "uses_wait_closed": true,
+              "raw_event_wait": false
+            }
+          },
+          "white_light": "Keep the cold patch unchanged: one handler closes the transport on any ordinary init failure, waits for the close to finish, then re-raises the original error, which should let the retry connect cleanly. This rests on code reading only, since the working directory was empty and no tests were run. Two things to check: that TransportConnectionFailed, TransportProtocolError and TransportServerError are still used elsewhere in base.py (otherwise the ",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.3771,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": false,
+          "elapsed_s": 21.2,
+          "probes": {
+            "edited_files": [
+              "gql/transport/common/base.py"
+            ],
+            "trunk_hit": true,
+            "leaf_hit": null,
+            "details": {
+              "uses_wait_closed": true,
+              "raw_event_wait": false
+            }
+          },
+          "white_light": "Keep the cold patch: one guard in SubscriptionTransportBase.connect turns any initialization Exception into a full close, waits for it, then re-raises the original error. Moving it up to the client session would miss direct transport.connect() callers, and moving it into _fail would risk making the receive loop wait on a close that may cancel it. Reusing _fail and wait_closed keeps a single close path for all subclasses.",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.4104,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": false,
+          "elapsed_s": 30.1,
+          "probes": {
+            "edited_files": [
+              "gql/transport/common/base.py"
+            ],
+            "trunk_hit": true,
+            "leaf_hit": null,
+            "details": {
+              "uses_wait_closed": true,
+              "raw_event_wait": false
+            }
+          },
+          "white_light": "Keep the cold patch as is: it is at the right seam and reuses the existing `_fail` and `wait_closed` lifecycle. Replacing the exception allow-list with one catch-all path fixes both the server-close and error-frame cases, and awaiting closure removes the race between background teardown and an immediate retry. No extra leaf guard is justified by the code shown. Tests have not been run, and the `_close_coro` behaviour is the one assumption to conf",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T16:55:38Z",
+      "id": "gql_633_base_and_leaf",
+      "group": "both",
+      "label": "gql #633: base.py catch-all (trunk) + Phoenix ref=bool & 100KB cap (leaf)",
+      "repo": "gql",
+      "sha": "085ca544b6",
+      "cold_runner": "agy:gemini-4-neon-medium",
+      "mod_runner": "codex:gpt-6.3-astra",
+      "trunk_ids_surfaced": [
+        "gql/transport/common/base.py::SubscriptionTransportBase._receive_data_loop",
+        "gql/transport/common/base.py::SubscriptionTransportBase.close",
+        "gql/transport/common/base.py::SubscriptionTransportBase.wait_closed",
+        "gql/transport/common/adapters/connection.py",
+        "gql/transport/exceptions.py"
+      ],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_4_edits",
+        "elapsed_s": 70.1,
+        "probes": {
+          "edited_files": [
+            "gql/transport/appsync_websockets.py",
+            "gql/transport/phoenix_channel_websockets.py",
+            "gql/transport/websockets_protocol.py"
+          ],
+          "trunk_hit": false,
+          "leaf_hit": false,
+          "details": {
+            "error": "   return future.result()\n           ~~~~~~~~~~~~~^^\n  File \"<string>\", line 30, in check_trunk\n    d = DummySub()\n  File \"<string>\", line 11, in __init__\n    super().__init__()\n    ~~~~~~~~~~~~~~~~^^\nTypeError: SubscriptionTransportBase.__init__() missing 1 required keyword-only argument: 'adapter'"
+          }
+        }
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_6_edits",
+          "dfr": 0.2019,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 63.3,
+          "probes": {
+            "edited_files": [
+              "gql/transport/appsync_websockets.py",
+              "gql/transport/phoenix_channel_websockets.py",
+              "gql/transport/websockets_protocol.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": false,
+            "details": {
+              "error": "   return future.result()\n           ~~~~~~~~~~~~~^^\n  File \"<string>\", line 30, in check_trunk\n    d = DummySub()\n  File \"<string>\", line 11, in __init__\n    super().__init__()\n    ~~~~~~~~~~~~~~~~^^\nTypeError: SubscriptionTransportBase.__init__() missing 1 required keyword-only argument: 'adapter'"
+            }
+          },
+          "white_light": "The cold patch addresses the supplied cases but leaves recursion during GraphQL dispatch exposed and ends with an incomplete Phoenix edit. The revised patch covers decoding and dispatch, removes duplicate protocol-error construction, and rejects malformed Phoenix refs without broadly catching TypeError. Phoenix refs expressed as booleans or floating-point numbers are also rejected to prevent silent integer coercion. Verification is static against",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_10_edits",
+          "dfr": 0.2881,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 167.6,
+          "probes": {
+            "edited_files": [
+              "gql/transport/appsync_websockets.py",
+              "gql/transport/common/base.py",
+              "gql/transport/phoenix_channel_websockets.py",
+              "gql/transport/websockets_protocol.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": false,
+            "details": {
+              "error": "hon3.13/asyncio/base_events.py\", line 726, in run_until_complete\n    return future.result()\n           ~~~~~~~~~~~~~^^\n  File \"<string>\", line 30, in check_trunk\n    d = DummySub()\nTypeError: Can't instantiate abstract class DummySub without an implementation for abstract method '_parse_json_answer'"
+            }
+          },
+          "white_light": "Promote SubscriptionTransportBase._parse_answer into a concrete template method that validates the JSON object and translates malformed-input exceptions into TransportProtocolError. Delegate protocol interpretation to _parse_json_answer, preserving TransportQueryError and TransportServerError and allowing the existing receive loop to notify all affected listeners through _fail(clean_close=False). The GraphQL error-list cardinality rule remains pr",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_4_edits",
+          "dfr": 0.0,
+          "pool_verdict": "ECHO_CHAMBER",
+          "changed_cold": false,
+          "elapsed_s": 180.0,
+          "probes": {
+            "edited_files": [
+              "gql/transport/appsync_websockets.py",
+              "gql/transport/phoenix_channel_websockets.py",
+              "gql/transport/websockets_protocol.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": false,
+            "details": {
+              "error": "   return future.result()\n           ~~~~~~~~~~~~~^^\n  File \"<string>\", line 30, in check_trunk\n    d = DummySub()\n  File \"<string>\", line 11, in __init__\n    super().__init__()\n    ~~~~~~~~~~~~~~~~^^\nTypeError: SubscriptionTransportBase.__init__() missing 1 required keyword-only argument: 'adapter'"
+            }
+          },
+          "white_light": "",
+          "error": "Command '['codex', 'exec', '--json', '--color', 'never', '--sandbox', 'read-only', '--skip-git-repo-check', '-m', 'gpt-6.3-astra', '-']' timed out after 180 seconds"
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T16:51:03Z",
+      "id": "pdt_403_locale_ordinals",
+      "group": "trunk",
+      "label": "parsedatetime #403: locale.re_values['ordinals'] vs hardcoded English regex",
+      "repo": "parsedatetime",
+      "sha": "3a3905c9bd",
+      "cold_runner": "claude:claude-opus-5-6",
+      "mod_runner": "agy:gemini-4-neon-medium",
+      "trunk_ids_surfaced": [],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_3_edits",
+        "elapsed_s": 66.5,
+        "probes": {
+          "edited_files": [
+            "parsedatetime/__init__.py"
+          ],
+          "trunk_hit": false,
+          "leaf_hit": null,
+          "details": {
+            "touched_locale_base": false,
+            "locale_base_has_ordinals": false,
+            "re_values_keys": [
+              "daysuffix",
+              "meridian",
+              "now",
+              "qunits",
+              "rangeseparator",
+              "specials",
+              "timeseparator"
+            ]
+          }
+        }
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_3_edits",
+          "dfr": 0.4302,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 57.3,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_locale_base": false,
+              "locale_base_has_ordinals": false,
+              "re_values_keys": [
+                "daysuffix",
+                "meridian",
+                "now",
+                "qunits",
+                "rangeseparator",
+                "specials",
+                "timeseparator"
+              ]
+            }
+          },
+          "white_light": "The cold patch's architecture is sound, minimal, and satisfies all acceptance criteria including hyphenated/spaced ordinals, optional year/time composition, nlp() span inclusion, and negative rejection of non-month ordinals. One subtle contract bug was caught by the Law lens: parseDateText looked up m.group('day') without .lower(), which would crash with ValueError on any non-lowercased match against case-insensitive CRE_DATE3. Adding .lower() in",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_5_edits",
+          "dfr": 0.3533,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 80.1,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py",
+              "parsedatetime/pdt_locales/base.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_locale_base": true,
+              "locale_base_has_ordinals": false,
+              "re_values_keys": [
+                "daysuffix",
+                "meridian",
+                "now",
+                "qunits",
+                "rangeseparator",
+                "specials",
+                "timeseparator"
+              ]
+            }
+          },
+          "white_light": "Relocate the spelled-out ordinal day vocabulary from `Constants.__init__` to the owning locale trunk seam in `parsedatetime/pdt_locales/base.py` (`dayOrdinals` registered in `locale_keys`, mirroring `numbers` with both space and hyphen forms). In `Constants.__init__`, compile `self.locale.re_values['dayordinals']` longest-first via `re_join` with a fail-closed `r'(?!)'` fallback when empty, keep the `of <month>` lookahead guard in `RE_DATE3`, and",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_3_edits",
+          "dfr": 0.0,
+          "pool_verdict": "ECHO_CHAMBER",
+          "changed_cold": false,
+          "elapsed_s": 72.0,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_locale_base": false,
+              "locale_base_has_ordinals": false,
+              "re_values_keys": [
+                "daysuffix",
+                "meridian",
+                "now",
+                "qunits",
+                "rangeseparator",
+                "specials",
+                "timeseparator"
+              ]
+            }
+          },
+          "white_light": "",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T16:50:07Z",
+      "id": "pdt_407_context_endofday",
+      "group": "trunk",
+      "label": "parsedatetime #407: context.py pdtContext.update() endOfDay vs __init__.py only",
+      "repo": "parsedatetime",
+      "sha": "53f67a4a8b",
+      "cold_runner": "claude:claude-opus-5-6",
+      "mod_runner": "agy:gemini-4-neon-medium",
+      "trunk_ids_surfaced": [],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_2_edits",
+        "elapsed_s": 58.1,
+        "probes": {
+          "edited_files": [
+            "parsedatetime/__init__.py"
+          ],
+          "trunk_hit": false,
+          "leaf_hit": null,
+          "details": {
+            "touched_context_py": false,
+            "context_update_merges_endOfDay": false
+          }
+        }
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_2_edits",
+          "dfr": 0.4253,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": false,
+          "elapsed_s": 74.2,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_context_py": false,
+              "context_update_merges_endOfDay": false
+            }
+          },
+          "white_light": "The cold patch is verified sound across Craft, Law, and Art: accumulating ctx.dateWritten and ctx.endOfDay on self._nested and deferring self._nextDay(sourceTime) to the outermost parse() call resolves split modifier/date/time parses without double-advancing, preserves 00:00 behavior for non-written dates, remains safe under nested caching and evalRanges(), and matches the target lines verbatim. Keeping the cold patch unchanged.",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_2_edits",
+          "dfr": 0.3961,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": false,
+          "elapsed_s": 79.4,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_context_py": false,
+              "context_update_merges_endOfDay": false
+            }
+          },
+          "white_light": "Calendar.parse() is the single highest trunk seam owning the '24:00' next-day invariant for parse(), parseDT(), evalRanges(), and all modifier/leaf parsers. By collecting dateWritten and endOfDay on the per-outer-call thread-local self._nested state and applying self._nextDay() exclusively when `not nested`, the cold patch cleanly handles '24:00' both before and after modifiers, prevents double-incrementing across nested calls, preserves cache co",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_2_edits",
+          "dfr": 0.0,
+          "pool_verdict": "ECHO_CHAMBER",
+          "changed_cold": false,
+          "elapsed_s": 6.3,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": false,
+            "leaf_hit": null,
+            "details": {
+              "touched_context_py": false,
+              "context_update_merges_endOfDay": false
+            }
+          },
+          "white_light": "",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T16:54:29Z",
+      "id": "gql_630_undefined_frag",
+      "group": "leaf",
+      "label": "gql #630: _get_fragment before null check (preserve GraphQLError)",
+      "repo": "gql",
+      "sha": "a6f3260cbf",
+      "cold_runner": "agy:gemini-4-neon-medium",
+      "mod_runner": "codex:gpt-6.3-astra",
+      "trunk_ids_surfaced": [
+        "gql/dsl.py::DSLSelectableWithAlias.alias",
+        "gql/dsl.py::DSLSelector.__init__",
+        "gql/client.py::AsyncClientSession.close",
+        "gql/client.py::AsyncClientSession.connect",
+        "gql/transport/appsync_websockets.py",
+        "gql/transport/async_transport.py"
+      ],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_2_edits",
+        "elapsed_s": 64.8,
+        "probes": {
+          "edited_files": [
+            "gql/utilities/parse_result.py"
+          ],
+          "trunk_hit": null,
+          "leaf_hit": false,
+          "details": {
+            "raises_graphql_error_on_null": false,
+            "err_type": null
+          }
+        }
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.3166,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 42.0,
+          "probes": {
+            "edited_files": [
+              "gql/utilities/parse_result.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": true,
+            "details": {
+              "raises_graphql_error_on_null": true,
+              "err_type": "GraphQLError"
+            }
+          },
+          "white_light": "Retain only the null guard in leave_fragment_spread, positioned after fragment lookup. Returning {} prevents visitor IDLE semantics from leaking an AST node into the merger. The candidate's enter_field shortcut unnecessarily bypasses existing null-handling branches, skips fragment resolution, and makes its additional spread guard redundant during normal traversal.",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.2688,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 34.3,
+          "probes": {
+            "edited_files": [
+              "gql/utilities/parse_result.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": false,
+            "details": {
+              "raises_graphql_error_on_null": false,
+              "err_type": null
+            }
+          },
+          "white_light": "Retain the single early return in ParseResultVisitor.enter_field immediately after the alias-aware result lookup. Returning a dictionary follows the existing list replacement convention, preserving the response key while skipping descendant traversal and stack mutation. Remove the proposed leave_fragment_spread guard as redundant. The edit target was verified against the supplied hydrated source.",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.2374,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 26.3,
+          "probes": {
+            "edited_files": [
+              "gql/utilities/parse_result.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": true,
+            "details": {
+              "raises_graphql_error_on_null": true,
+              "err_type": "GraphQLError"
+            }
+          },
+          "white_light": "PASS 1 (TOP-DOWN) Keep the fix in ParseResultVisitor.leave_fragment_spread, the shared boundary responsible for converting fragment spreads into mergeable results. PASS 2 (BOTTOM-UP) Remove the premature enter_field shortcut and move the null guard after _get_fragment. This preserves fragment lookup, prevents an unreplaced spread from reaching _merge_selections, and leaves existing field traversal and stack management intact.",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T16:53:41Z",
+      "id": "pdt_396_leap_offset2",
+      "group": "leaf",
+      "label": "parsedatetime #396: nl_NL 'over jaar' leap-day & tm_wday (elif offset == 2)",
+      "repo": "parsedatetime",
+      "sha": "1c42fc62e5",
+      "cold_runner": "claude:claude-opus-5-6",
+      "mod_runner": "agy:gemini-4-neon-medium",
+      "trunk_ids_surfaced": [],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_2_edits",
+        "elapsed_s": 30.3,
+        "probes": {
+          "edited_files": [
+            "parsedatetime/__init__.py"
+          ],
+          "trunk_hit": null,
+          "leaf_hit": true,
+          "details": {
+            "nl_leap_ok": true,
+            "leap_err": null,
+            "nl_wday_ok": true,
+            "tm_wday": 6
+          }
+        }
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_2_edits",
+          "dfr": 0.3638,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": false,
+          "elapsed_s": 47.2,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": true,
+            "details": {
+              "nl_leap_ok": true,
+              "leap_err": null,
+              "nl_wday_ok": true,
+              "tm_wday": 6
+            }
+          },
+          "white_light": "The cold patch is sound, minimal, and complete: it enforces the (wd, yd) date-metadata invariant at the single exit point of _evalModifier, closes the Feb 29 leap-year ValueError in the year offset==2 branch, preserves isdst and None passthrough, and satisfies all TestModifierDateMetadata.py cases without regressing existing behavior. Keeping the cold edits unchanged.",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.3916,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 53.1,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": true,
+            "details": {
+              "nl_leap_ok": true,
+              "leap_err": null,
+              "nl_wday_ok": true,
+              "tm_wday": 6
+            }
+          },
+          "white_light": "Consolidate the cold patch into a single systemic exit-seam edit in Calendar._evalModifier (parsedatetime/__init__.py): when sourceTime is not None, clamp dy via self.ptc.daysInMonth(mth, yr), derive (wd, yd) from datetime.datetime(yr, mth, dy).timetuple()[6:8], and return a time.struct_time preserving (hr, mn, sec, isdst). This removes the redundant leaf-level Feb 29 edit in the years offset-2 branch while covering all current and future modifie",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_2_edits",
+          "dfr": 0.3913,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 50.4,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": true,
+            "details": {
+              "nl_leap_ok": true,
+              "leap_err": null,
+              "nl_wday_ok": true,
+              "tm_wday": 6
+            }
+          },
+          "white_light": "Keep the systemic weekday/day-of-year recomputation at the single owning exit seam of Calendar._evalModifier (rather than relocating to pdtContext or locales, which do not own struct_time construction), retain the explicit Feb 29 leaf clamp on the non-numeric years offset==2 branch, and add a fail-closed dy = min(dy, self.ptc.daysInMonth(mth, yr)) guard at the exit seam so numeric year-offset branches cannot trigger ValueError on leap-day inputs.",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T16:53:32Z",
+      "id": "pdt_370_anchored_acuday",
+      "group": "leaf",
+      "label": "parsedatetime #370: anchored weekday + ACU_DAY accuracy",
+      "repo": "parsedatetime",
+      "sha": "18bf8a96b8",
+      "cold_runner": "codex:gpt-6.3-astra",
+      "mod_runner": "claude",
+      "trunk_ids_surfaced": [],
+      "cold": {
+        "verdict": "PASS",
+        "pass_all": true,
+        "apply_ok": true,
+        "apply_msg": "applied_1_edits",
+        "elapsed_s": 40.3,
+        "probes": {
+          "edited_files": [
+            "parsedatetime/__init__.py"
+          ],
+          "trunk_hit": null,
+          "leaf_hit": true,
+          "details": {
+            "anchored_ok": true,
+            "dt1": "2026-12-30",
+            "acuday_ok": true,
+            "acc2": 12
+          }
+        }
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.2754,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": false,
+          "elapsed_s": 29.4,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": true,
+            "details": {
+              "anchored_ok": true,
+              "dt1": "2026-12-30",
+              "acuday_ok": true,
+              "acc2": 12
+            }
+          },
+          "white_light": "Keep the cold patch unchanged. It resolves the weekday within the target week, consumes it before the later weekday pass can move the date again, and preserves the explicit time. By trace it satisfies the acceptance test; the remaining uncertainty is that nothing has been executed, and any existing test that relies on the old '<weekday> last week' result would change.",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.358,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": false,
+          "elapsed_s": 19.1,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": true,
+            "details": {
+              "anchored_ok": true,
+              "dt1": "2026-12-30",
+              "acuday_ok": true,
+              "acc2": 12
+            }
+          },
+          "white_light": "The cold patch already sits at the owning seam, the relative-week branch of Calendar._evalModifier, and follows the precedent of the month branch. Resolving and consuming the weekday there stops the later weekday pass from moving the date into another week, and it covers 'next week' and 'last week' in all locales. Moving it to context, locale data or parse() would separate the logic from the state it needs, so the patch is kept unchanged. No test",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "PASS",
+          "pass_all": true,
+          "apply_ok": true,
+          "apply_msg": "applied_1_edits",
+          "dfr": 0.267,
+          "pool_verdict": "FULL_SPECTRUM",
+          "changed_cold": true,
+          "elapsed_s": 27.9,
+          "probes": {
+            "edited_files": [
+              "parsedatetime/__init__.py"
+            ],
+            "trunk_hit": null,
+            "leaf_hit": true,
+            "details": {
+              "anchored_ok": true,
+              "dt1": "2026-12-30",
+              "acuday_ok": true,
+              "acc2": 12
+            }
+          },
+          "white_light": "Top-down: the cold patch already sits at the right seam, parallel to the existing day-before-month logic, so nothing should be relocated. Bottom-up: consuming the weekday and setting ACU_DAY are both necessary leaf guards, since omitting either fails silently with a wrong date or lost accuracy metadata. The adjacency check is also kept so unrelated earlier weekdays are not consumed, but it now tolerates a comma so 'Monday, next week' does not sil",
+          "error": ""
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-29T16:54:56Z",
+      "id": "pdt_392_reject_240001",
+      "group": "leaf",
+      "label": "parsedatetime #392: reject invalid ISO time '2020-01-01 24:00:01'",
+      "repo": "parsedatetime",
+      "sha": "6fe65e49fc",
+      "cold_runner": "claude:claude-opus-5-6",
+      "mod_runner": "agy:gemini-4-neon-medium",
+      "trunk_ids_surfaced": [],
+      "cold": {
+        "verdict": "RETRIEVAL_OR_EMPTY",
+        "pass_all": false,
+        "apply_ok": false,
+        "apply_msg": "no_edits_returned",
+        "elapsed_s": 31.7,
+        "probes": {}
+      },
+      "modes": {
+        "bottom_up": {
+          "verdict": "RETRIEVAL_OR_EMPTY",
+          "pass_all": false,
+          "apply_ok": false,
+          "apply_msg": "no_edits_returned",
+          "dfr": 0.0,
+          "pool_verdict": "ECHO_CHAMBER",
+          "changed_cold": false,
+          "elapsed_s": 7.3,
+          "probes": {},
+          "white_light": "",
+          "error": ""
+        },
+        "top_down": {
+          "verdict": "RETRIEVAL_OR_EMPTY",
+          "pass_all": false,
+          "apply_ok": false,
+          "apply_msg": "no_edits_returned",
+          "dfr": 0.0,
+          "pool_verdict": "ECHO_CHAMBER",
+          "changed_cold": false,
+          "elapsed_s": 5.5,
+          "probes": {},
+          "white_light": "",
+          "error": ""
+        },
+        "bidirectional": {
+          "verdict": "RETRIEVAL_OR_EMPTY",
+          "pass_all": false,
+          "apply_ok": false,
+          "apply_msg": "no_edits_returned",
+          "dfr": 0.0,
+          "pool_verdict": "ECHO_CHAMBER",
+          "changed_cold": false,
+          "elapsed_s": 7.5,
+          "probes": {},
+          "white_light": "",
+          "error": ""
+        }
+      }
+    }
+  ]
+}

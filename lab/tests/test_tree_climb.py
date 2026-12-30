@@ -7,8 +7,11 @@ import subprocess
 import sys
 
 from lab.tree_climb import (
+    _blind_hydrate_workspace,
     _cap_packet,
     _extract_step_spec,
+    _hydrate_requested_spans,
+    _list_repo_prod_py,
     _parse_pytest_failed_nodeids,
     _prism_modulated_one_shot_patch,
     apply_alpha_blind_text,
@@ -17,6 +20,7 @@ from lab.tree_climb import (
     classify_climb_failure,
     compute_oss_lwr_drift,
     discover_climb_chain,
+    extract_trunk_seams,
     reprobe_canary_ledger,
     run_canary_check,
 )
@@ -242,3 +246,163 @@ def test_parse_pytest_failed_nodeids_and_drift_scoring(tmp_path: Path) -> None:
     assert any(r.startswith("LWR_RESCUED") for r in drift["reasons"])
     assert any(r.startswith("DIFFERENT_FILES") for r in drift["reasons"])
     assert any(r.startswith("STRUCTURAL_DIVERGENCE") for r in drift["reasons"])
+
+
+def test_extract_trunk_seams_climbs_inheritance_and_shared_context() -> None:
+    from prism.skeleton import extract_file_skeleton
+
+    sources = {
+        "pkg/base.py": (
+            "class BaseTransport:\n"
+            "    def wait_closed(self):\n"
+            "        return True\n"
+            "    def _receive_loop(self, msg):\n"
+            "        return self._parse_answer(msg)\n"
+        ),
+        "pkg/context.py": (
+            "class ParseContext:\n"
+            "    def __init__(self):\n"
+            "        self.end_of_day = False\n"
+            "    def update(self, other):\n"
+            "        self.end_of_day = self.end_of_day or other.end_of_day\n"
+        ),
+        "pkg/leaf.py": (
+            "from pkg.base import BaseTransport\n"
+            "from pkg.context import ParseContext\n"
+            "class LeafTransport(BaseTransport):\n"
+            "    def _parse_answer(self, msg):\n"
+            "        ctx = ParseContext()\n"
+            "        return msg, ctx\n"
+        ),
+    }
+    all_events = []
+    for rel, src in sources.items():
+        all_events.extend(extract_file_skeleton(src, rel))
+
+    trunk_txt, trunk_ids = extract_trunk_seams(sources, all_events, ["pkg/leaf.py::LeafTransport._parse_answer"])
+    assert "ARCHITECTURAL MEMBRANE MAP" in trunk_txt
+    assert "LeafTransport -> BaseTransport" in trunk_txt
+    assert "pkg/base.py::BaseTransport._receive_loop" in trunk_ids
+    assert "pkg/base.py::BaseTransport.wait_closed" in trunk_ids
+    assert "pkg/context.py" in trunk_ids
+
+
+def test_membrane_mode_withholds_raw_cold_diff_and_surfaces_abi_contracts(monkeypatch) -> None:
+    import lab.tree_climb as tc
+    from prism.skeleton import extract_file_skeleton
+
+    # 1. Verify @abstractmethod ABI surfacing in extract_trunk_seams
+    sources = {
+        "pkg/base.py": (
+            "from abc import ABC, abstractmethod\n"
+            "class Base(ABC):\n"
+            "    @abstractmethod\n"
+            "    def _parse(self, x):\n"
+            "        raise NotImplementedError\n"
+            "    def _loop(self, x):\n"
+            "        return self._parse(x)\n"
+        ),
+        "pkg/sub.py": (
+            "from pkg.base import Base\n"
+            "class Sub(Base):\n"
+            "    def _parse(self, x):\n"
+            "        return int(x)\n"
+        ),
+    }
+    all_events = [e for rel, src in sources.items() for e in extract_file_skeleton(src, rel)]
+    trunk_txt, _ = extract_trunk_seams(sources, all_events, ["pkg/sub.py::Sub._parse"])
+    assert "Boundary ABI contracts (∂M" in trunk_txt
+    assert "Base._parse" in trunk_txt
+
+    # 2. Verify membrane mode strips Proposed edits JSON (no wax anchor) and parses membrane_partition
+    seen_prompts: list[str] = []
+
+    def _fake_mod(spec: str, prompt: str, *, timeout_s: int = 240):
+        seen_prompts.append(prompt)
+        assert "UNPRIVILEGED COLD LEAF DRAFT" in prompt
+        assert "short-circuit above child validation" in prompt
+        assert "membrane_partition" in prompt
+        payload = {
+            "inferred_ac": "Guard base loop and reject bools in Sub._parse.",
+            "membrane_partition": "E_M: Base._loop | dM: preserve Base._parse | I_M: reject bool in Sub._parse",
+            "craft": "Keep the patch minimal, concise, and readable.",
+            "law": "Contract boundary: enforce an explicit guard against bool coercion.",
+            "art": "Step up to the owning Base._loop seam across all sibling subclasses.",
+            "white_light": "Combine E_M Base._loop catch-all with I_M bool rejection.",
+            "changed_cold_patch": True,
+            "edits": [{"path": "pkg/base.py", "target": "x", "replacement": "y"}],
+        }
+        return "codex", "mock", json.dumps(payload)
+
+    monkeypatch.setattr(tc, "invoke_cold_prompt", _fake_mod)
+    step_spec = {"message": "Fix subparser", "test_files": [], "test_diffs": {}}
+    cold_obj = {
+        "reasoning": "Empirical test benchmark found bool coercion.",
+        "edits": [{"path": "pkg/sub.py", "target": "SENTINEL_LEAF_DIFF_SHOULD_NOT_LEAK", "replacement": "z"}],
+    }
+    mod_obj, audit, _ = _prism_modulated_one_shot_patch(
+        "codex:mock", step_spec, trunk_txt, "agy", "gemini", cold_obj, lwr_mode="membrane"
+    )
+    assert len(seen_prompts) == 1
+    assert "E_M:" in mod_obj.get("membrane_partition", "")
+    assert audit["pool_spectrum"]["verdict"] == "FULL_SPECTRUM"
+
+
+def test_zone_budgeted_packet_and_large_file_on_demand_hydration(tmp_path: Path) -> None:
+    # 1. Verify >60 files are NOT clipped and core pkg files sort ahead of lab/
+    pkg = tmp_path / "pkg"
+    lab_dir = tmp_path / "lab"
+    pkg.mkdir()
+    lab_dir.mkdir()
+    for i in range(70):
+        (lab_dir / f"a_exp_{i:03d}.py").write_text(f"def exp_{i}():\n    return {i}\n", encoding="utf-8")
+    # Big 360-line core module (must NOT return empty on on-demand file request!)
+    big_lines = [f"def filler_{i}():\n    return {i}\n" for i in range(175)]
+    big_lines.append("def target_special_decoder(raw_bytes):\n    return raw_bytes.decode('utf-8')\n")
+    (pkg / "z_decoder.py").write_text("\n".join(big_lines), encoding="utf-8")
+
+    listed = _list_repo_prod_py(tmp_path)
+    assert "pkg/z_decoder.py" in listed
+    assert listed.index("pkg/z_decoder.py") < listed.index("lab/a_exp_000.py")
+
+    # 2. Verify Zone 2 Hydrated Spans sit BEFORE Zone 3 Skeletons and survive _cap_packet(18500)!
+    pkt, _, _, _ = _blind_hydrate_workspace(tmp_path, "Fix target_special_decoder UTF-8 decoding", include_trunk_seams=True)
+    capped = _cap_packet(pkt, 18500)
+    assert "### Hydrated Span: pkg/z_decoder.py::target_special_decoder" in capped
+    assert capped.find("### Hydrated Span:") < capped.find("### Skeleton:")
+
+    # 3. Verify on-demand request for a >300-line file hydrates its top matching function (NOT empty!)
+    extra = _hydrate_requested_spans(tmp_path, ["pkg/z_decoder.py"], spec_text="Fix target_special_decoder")
+    assert "target_special_decoder" in extra
+    assert "On-Demand Hydrated Span: pkg/z_decoder.py::target_special_decoder" in extra
+
+
+def test_zero_repo_specific_overfit_in_membrane_and_trunk_extractor() -> None:
+    import inspect
+    import lab.tree_climb as tc
+    import prism.membrane as pm
+    import prism.spectrum_mod as sm
+
+    src = (
+        inspect.getsource(pm.extract_membrane)
+        + "\n"
+        + inspect.getsource(sm.build_modulation_prompt)
+        + "\n"
+        + inspect.getsource(tc.extract_trunk_seams)
+        + "\n"
+        + inspect.getsource(tc._prism_modulated_one_shot_patch)
+    )
+    forbidden = (
+        "_receive_data_loop",
+        "wait_closed",
+        "re_values",
+        "updateAccuracy",
+        "pdt_locales",
+        "_get_fragment",
+        "GraphQLError",
+        "evalRanges",
+        "int(True)",
+        "ACU_DAY",
+    )
+    leaked = [tok for tok in forbidden if tok in src]
+    assert leaked == [], f"Repo-specific overfit tokens leaked into general Membrane code: {leaked}"

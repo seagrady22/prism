@@ -38,6 +38,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from prism.helix_spl import materialize_git_snapshot
+from prism.membrane import extract_membrane
 from prism.skeleton import (
     compress_skeleton,
     estimate_tokens,
@@ -367,17 +368,44 @@ def _query_terms(text: str) -> set[str]:
     return out
 
 
+_SKIP_TOP_DIRS = frozenset({
+    "examples", "docs", "scripts", "bench", "benchmarks", "build", "dist",
+    "node_modules", ".venv", "venv", "__pycache__",
+})
+
+
 def _list_repo_prod_py(work_root: Path) -> list[str]:
     out: list[str] = []
     for p in sorted(work_root.rglob("*.py")):
         rel = p.relative_to(work_root).as_posix()
-        if _is_test_path(rel) or rel.startswith(("examples/", "docs/", "scripts/", "setup.py", ".")):
+        top = rel.split("/", 1)[0]
+        if (
+            _is_test_path(rel)
+            or top in _SKIP_TOP_DIRS
+            or rel.startswith(".")
+            or rel == "setup.py"
+            or Path(rel).name == "conftest.py"
+        ):
             continue
         # Skip huge locale translation tables unless base.py
         if "pdt_locales/" in rel and not rel.endswith("base.py"):
             continue
         out.append(rel)
-    return out[:60]
+    # Prioritize core package dirs over `lab/` or tooling so large repos never clip core modules
+    out.sort(key=lambda r: (1 if r.startswith("lab/") else 0, r))
+    return out[:400]
+
+
+def extract_trunk_seams(
+    sources: Mapping[str, str],
+    all_events: Sequence[Any],
+    chosen_ids: Sequence[str],
+    *,
+    max_trunk_chars: int = 4200,
+) -> tuple[str, list[str]]:
+    """Thin wrapper delegating to `prism.membrane.extract_membrane` (single source of truth)."""
+    mem = extract_membrane(sources, all_events, chosen_ids, max_chars=max_trunk_chars)
+    return (mem["rendered_block"], mem["hydrated_ids"])
 
 
 def _blind_hydrate_workspace(
@@ -386,6 +414,7 @@ def _blind_hydrate_workspace(
     *,
     max_methods: int = 10,
     max_hydrate_tokens: int = 11500,
+    include_trunk_seams: bool = False,
 ) -> tuple[str, list[str], int, int]:
     """100% blind Prism retrieval: skeletonize core product files + hydrate top-K methods by IDF-BM25 + 1-hop edges."""
     py_files = _list_repo_prod_py(work_root)
@@ -406,7 +435,7 @@ def _blind_hydrate_workspace(
 
     candidates = [
         ev for ev in all_events
-        if ev.kind in ("function", "method", "class")
+        if ev.kind in ("func", "function", "method", "class")
         and not (ev.kind == "class" and (ev.end_line - ev.start_line) > 220)
     ]
     ev_by_id = {ev.event_id: ev for ev in all_events}
@@ -447,72 +476,135 @@ def _blind_hydrate_workspace(
             chosen_ids.append(ev.event_id)
         for callee_id in edges.get(ev.event_id, ()):
             ce = ev_by_id.get(callee_id)
-            if ce and ce.kind in ("function", "method") and (ce.end_line - ce.start_line) <= 220 and ce.event_id not in chosen_ids:
+            if ce and ce.kind in ("func", "function", "method") and (ce.end_line - ce.start_line) <= 220 and ce.event_id not in chosen_ids:
                 if len(chosen_ids) < max_methods + 4:
                     chosen_ids.append(ce.event_id)
 
-    # Compact skeletons for the repo's top product files (cap at 12 files)
+    # Zone 1: Architectural Membrane / Trunk Map (compact, <=4200 chars so it NEVER starves Zone 2 code spans)
+    hydrated_ids: list[str] = []
+    trunk_blocks: list[str] = []
+    if include_trunk_seams:
+        trunk_txt, trunk_ids = extract_trunk_seams(sources, all_events, chosen_ids, max_trunk_chars=4200)
+        if trunk_txt:
+            trunk_blocks.append(trunk_txt)
+        for tid in trunk_ids:
+            if tid not in hydrated_ids:
+                hydrated_ids.append(tid)
+
+    # Zone 2: Hydrated Target Code Spans (placed BEFORE skeletons so capping NEVER evicts actual code!)
+    hyd_budget = 11500
+    hyd_blocks: list[str] = []
+    used_hyd_chars = 0
+    # Small files (<230 lines) directly relevant to query terms get full inclusion first if top-ranked
+    top_paths = list(dict.fromkeys([*(ev.path for _, ev in scored[:12]), *py_files]))[:10]
+    for rel in top_paths[:4]:
+        st = sources[rel]
+        if len(st.splitlines()) <= 200 and len(q_terms & _query_terms(st)) >= 3:
+            numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(st.splitlines()))
+            blk = f"### Full File: {rel}\n{numbered}"
+            if used_hyd_chars + len(blk) <= hyd_budget // 2:
+                hyd_blocks.append(blk)
+                used_hyd_chars += len(blk)
+                hydrated_ids.append(rel)
+
+    hydrated_objs = hydrate_spans(all_events, sources, chosen_ids)
+    for h in hydrated_objs:
+        if h.path in hydrated_ids:
+            continue
+        numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
+        blk = f"### Hydrated Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}"
+        if used_hyd_chars + len(blk) > hyd_budget and hyd_blocks:
+            remaining = hyd_budget - used_hyd_chars
+            if remaining >= 900:
+                hyd_blocks.append(_cap_packet(blk, remaining))
+                used_hyd_chars = hyd_budget
+                hydrated_ids.append(h.event_id)
+            continue
+        hyd_blocks.append(blk)
+        used_hyd_chars += len(blk)
+        hydrated_ids.append(h.event_id)
+
+    # Zone 3: Compact Repo Skeletons (capped at 4500 chars total for high-level navigation & on-demand requests)
     skel_blocks: list[str] = []
-    top_paths = list(dict.fromkeys([*(ev.path for _, ev in scored[:12]), *py_files]))[:12]
-    for rel in top_paths:
+    used_skel_chars = 0
+    skel_budget = 4500
+    for rel in top_paths[:8]:
         evs_f = [e for e in all_events if e.path == rel]
         if not evs_f:
             continue
         guards = extract_branch_guards(sources[rel], evs_f)
         comp = compress_skeleton(evs_f, focus_ids=chosen_ids, task=spec_text)
         rendered = render_skeleton(comp, {rel: sources[rel]}, branch_guards=guards)
-        skel_blocks.append(f"### Skeleton: {rel}\n{rendered[:2200]}")
+        blk = f"### Skeleton: {rel}\n{rendered[:700]}"
+        if used_skel_chars + len(blk) > skel_budget and skel_blocks:
+            break
+        skel_blocks.append(blk)
+        used_skel_chars += len(blk)
 
-    hydrated_objs = hydrate_spans(all_events, sources, chosen_ids)
-    hyd_blocks: list[str] = []
-    used_toks = 0
-    hydrated_ids: list[str] = []
-    # Small files (<230 lines) directly relevant to query terms get full inclusion
-    for rel in top_paths[:6]:
-        st = sources[rel]
-        if len(st.splitlines()) <= 230 and len(q_terms & _query_terms(st)) >= 3:
-            t_est = estimate_tokens(st)
-            if used_toks + t_est <= max_hydrate_tokens:
-                numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(st.splitlines()))
-                hyd_blocks.append(f"### Full File: {rel}\n{numbered}")
-                used_toks += t_est
-                hydrated_ids.append(rel)
-
-    for h in hydrated_objs:
-        if h.path in hydrated_ids:
-            continue
-        t_est = estimate_tokens(h.source)
-        if used_toks + t_est > max_hydrate_tokens and hyd_blocks:
-            continue
-        numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
-        hyd_blocks.append(f"### Hydrated Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}")
-        used_toks += t_est
-        hydrated_ids.append(h.event_id)
-
-    packet = "\n\n".join([*skel_blocks, *hyd_blocks])
+    packet = "\n\n".join([*trunk_blocks, *hyd_blocks, *skel_blocks])
     return packet, hydrated_ids, raw_total, estimate_tokens(packet)
 
 
-def _hydrate_requested_spans(work_root: Path, requested_ids: Sequence[str]) -> str:
+def _hydrate_requested_spans(
+    work_root: Path,
+    requested_ids: Sequence[str],
+    *,
+    spec_text: str = "",
+    max_extra_chars: int = 12000,
+) -> str:
+    """Resolve on-demand Reverse-Prism span OR file requests (including >300-line files!)."""
     py_files = _list_repo_prod_py(work_root)
     sources: dict[str, str] = {}
     all_events = []
-    for rel in py_files:
+    # Also include any explicitly requested repo-relative `.py` file even if outside _list_repo_prod_py
+    extra_rel_paths: list[str] = []
+    work_resolved = work_root.resolve()
+    for req in requested_ids[:12]:
+        r = str(req or "").strip().lstrip("./")
+        rel_candidate = r.split("::", 1)[0]
+        if rel_candidate.endswith(".py") and ".." not in Path(rel_candidate).parts and not rel_candidate.startswith("/"):
+            fp = (work_root / rel_candidate).resolve()
+            if str(fp).startswith(str(work_resolved)) and fp.is_file() and rel_candidate not in py_files:
+                extra_rel_paths.append(rel_candidate)
+
+    for rel in list(dict.fromkeys([*extra_rel_paths, *py_files])):
         fp = work_root / rel
         if fp.is_file():
             src = fp.read_text(encoding="utf-8", errors="replace")
             sources[rel] = src
             all_events.extend(extract_file_skeleton(src, rel))
 
+    q_terms = _query_terms(spec_text) if spec_text else set()
     resolved: list[str] = []
     full_file_blocks: list[str] = []
-    for req in requested_ids[:6]:
-        r = str(req or "").strip()
+    for req in requested_ids[:12]:
+        r = str(req or "").strip().lstrip("./")
         if not r:
             continue
-        if r in sources and len(sources[r].splitlines()) <= 300:
-            numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(sources[r].splitlines()))
-            full_file_blocks.append(f"### On-Demand Hydrated File: {r}\n{numbered}")
+        if r in sources:
+            lines = sources[r].splitlines()
+            if len(lines) <= 300:
+                numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(lines))
+                full_file_blocks.append(f"### On-Demand Hydrated File: {r}\n{numbered}")
+            else:
+                # Large file (>300 lines): hydrate its top query-matching functions/methods + compact skeleton!
+                file_evs = [e for e in all_events if e.path == r]
+                scored_fe: list[tuple[int, Any]] = []
+                for ev in file_evs:
+                    if ev.kind not in ("func", "function", "method", "class"):
+                        continue
+                    if ev.kind == "class" and (ev.end_line - ev.start_line) > 220:
+                        continue
+                    body = "\n".join(lines[ev.start_line - 1 : ev.end_line])
+                    overlap = len(q_terms & _query_terms(ev.event_id + " " + body)) if q_terms else 1
+                    scored_fe.append((overlap, ev))
+                scored_fe.sort(key=lambda x: (-x[0], x[1].start_line))
+                picked = [ev.event_id for _, ev in scored_fe[:6]]
+                resolved.extend(picked)
+                if file_evs:
+                    comp = compress_skeleton(file_evs, focus_ids=picked, task=spec_text)
+                    rendered = render_skeleton(comp, {r: sources[r]})
+                    full_file_blocks.append(f"### On-Demand Skeleton ({r}, {len(lines)} lines)\n{rendered[:1400]}")
             continue
         exact = [e.event_id for e in all_events if e.event_id == r]
         if exact:
@@ -522,11 +614,22 @@ def _hydrate_requested_spans(work_root: Path, requested_ids: Sequence[str]) -> s
         if suf:
             resolved.extend(suf[:2])
     dedup = list(dict.fromkeys(resolved))
-    blocks = list(full_file_blocks)
+    blocks: list[str] = []
+    used = 0
+    # Put hydrated spans FIRST (verbatim code!), then full-file/skeleton helpers
     if dedup:
         for h in hydrate_spans(all_events, sources, dedup):
             numbered = "\n".join(f"{h.start_line + i:4d}: {ln}" for i, ln in enumerate(h.source.splitlines()))
-            blocks.append(f"### On-Demand Hydrated Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}")
+            blk = f"### On-Demand Hydrated Span: {h.event_id} (lines {h.start_line}-{h.end_line})\n{numbered}"
+            if used + len(blk) <= max_extra_chars or not blocks:
+                clipped = _cap_packet(blk, max(1200, max_extra_chars - used))
+                blocks.append(clipped)
+                used += len(clipped)
+    for fb in full_file_blocks:
+        if used + len(fb) <= max_extra_chars or not blocks:
+            clipped = _cap_packet(fb, max(1200, max_extra_chars - used))
+            blocks.append(clipped)
+            used += len(clipped)
     return "\n\n".join(blocks)
 
 
@@ -605,6 +708,17 @@ def _parse_pytest_failed_nodeids(output: str) -> set[str]:
     return failed
 
 
+def _pytest_env(work_root: Path) -> dict[str, str]:
+    env = dict(subprocess.os.environ)
+    entries = [str(work_root)]
+    if (work_root / "src").is_dir():
+        entries.insert(0, str(work_root / "src"))
+    if env.get("PYTHONPATH"):
+        entries.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = ":".join(entries)
+    return env
+
+
 def _run_pytest_oracle(
     work_root: Path,
     new_test_files: Sequence[str],
@@ -613,8 +727,7 @@ def _run_pytest_oracle(
     baseline_failed_ids: frozenset[str] = frozenset(),
     prev_full_failed_ids: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    env = dict(subprocess.os.environ)
-    env["PYTHONPATH"] = str(work_root) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env = _pytest_env(work_root)
     new_out = ""
     new_rc = 0
     if new_test_files:
@@ -647,8 +760,9 @@ def _run_pytest_oracle(
     # Subtract pre-existing environment/cert baseline failures from new-test failures,
     # unless pytest crashed at collection/syntax level without individual nodeids (rc != 0 and empty nodeids).
     adj_new_failed = raw_new_failed - baseline_failed_ids
-    new_syntax_or_collect_err = (new_rc != 0) and not raw_new_failed
-    new_tests_ok = (new_rc == 0) or (not new_syntax_or_collect_err and len(adj_new_failed) == 0)
+    # pytest exit code 5 means all tests in that file were deselected by pytest.ini markers (not a failure!)
+    new_syntax_or_collect_err = (new_rc not in (0, 5)) and not raw_new_failed
+    new_tests_ok = (new_rc in (0, 5)) or (not new_syntax_or_collect_err and len(adj_new_failed) == 0)
 
     known_prior = baseline_failed_ids | prev_full_failed_ids | raw_new_failed
     new_regressions = sorted(raw_all_failed - known_prior)
@@ -672,8 +786,7 @@ def _run_pytest_oracle(
 
 def _capture_baseline_failures(work_root: Path, *, python_bin: str) -> frozenset[str]:
     """Run pytest once at base_rev before Step 1 to record pre-existing env/cert failures."""
-    env = dict(subprocess.os.environ)
-    env["PYTHONPATH"] = str(work_root) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env = _pytest_env(work_root)
     p = subprocess.run(
         [python_bin, "-B", "-m", "pytest", "-q", "--tb=no", "-o", "filterwarnings=default"],
         cwd=work_root,
@@ -841,6 +954,10 @@ def _cold_one_shot_patch(
     t0 = time.monotonic()
     try:
         agent, model, raw = invoke_cold_prompt(runner, prompt, timeout_s=180)
+        # Retry once ONLY on transient CLI empty/unparseable stdout (never a test-feedback retry)
+        if not _parse_json_obj(raw):
+            time.sleep(3.0)
+            agent, model, raw = invoke_cold_prompt(runner, prompt, timeout_s=180)
     except Exception as exc:
         elapsed = round(time.monotonic() - t0, 1)
         return runner.split(":")[0], "timeout", {"reasoning": "", "hydrate": [], "edits": [], "error": str(exc)}, capped_pkt, [], elapsed
@@ -850,7 +967,8 @@ def _cold_one_shot_patch(
     req_hyd = [str(x) for x in (obj.get("hydrate") or []) if str(x).strip()] if isinstance(obj.get("hydrate"), list) else []
     edits = obj.get("edits") if isinstance(obj.get("edits"), list) else []
     if allow_hydrate and work_root is not None and req_hyd and not edits:
-        extra = _hydrate_requested_spans(work_root, req_hyd)
+        spec_q = step_spec["message"] + ("" if hide_tests else "\n" + "\n".join((step_spec.get("test_diffs") or {}).values()))
+        extra = _hydrate_requested_spans(work_root, req_hyd, spec_text=spec_q)
         if extra:
             # Put newly requested spans FIRST so capping never evicts what the agent explicitly asked for!
             enriched_pkt = _cap_packet(f"{extra}\n\n{packet}", max_packet_chars + 4000)
@@ -879,42 +997,121 @@ def _prism_modulated_one_shot_patch(
     hide_tests: bool = False,
     rename_map: Mapping[str, str] = {},
     max_packet_chars: int = 16000,
+    lwr_mode: str = "bottom_up",
 ) -> tuple[dict[str, Any], dict[str, Any], float]:
+    """Run O(1) Lost-Wax Reasoning modulation in one of 4 modes:
+      - `bottom_up`     : baseline LWR (refines around the cold leaf candidate)
+      - `top_down`      : pure trunk-first LWR (relocates fix to highest owning trunk seam, dropping redundant leaf edits)
+      - `bidirectional` : two-pass LWR anchored to cold edits
+      - `membrane`      : de-anchored O(1) Membrane LWR — strips cold `Proposed edits JSON` anchor (keeping ONLY
+                          the cold reasoning/edge witness) and partitions every invariant across (I_M, ∂M, E_M)
+    """
     cold_reasoning = str(cold_obj.get("reasoning") or "").strip()
-    cold_edits_json = json.dumps(cold_obj.get("edits") or [], ensure_ascii=False)
+    cold_edits = cold_obj.get("edits") if isinstance(cold_obj.get("edits"), list) else []
+    cold_edits_json = json.dumps(cold_edits, ensure_ascii=False)
+    cold_touched_files = sorted({str(ed.get("path") or "").strip().lstrip("./") for ed in cold_edits if isinstance(ed, Mapping) and ed.get("path")})
     basis_summary = f"{cold_reasoning}\nProposed edits: {cold_edits_json[:1800]}"
     basis_fp = stamp_text(cold_reasoning or basis_summary, agent_id=cold_agent, model=cold_model)
     skel = extract_implicit_skeleton(step_spec["message"], basis_answer=cold_reasoning)
     missing_lenses = [k for k in LENS_ORDER if k != basis_fp.dominant_lens]
     ac_sec = _build_ac_section(step_spec, hide_tests=hide_tests, rename_map=rename_map)
-    capped_pkt = _cap_packet(packet, max_packet_chars)
+    effective_cap = max(max_packet_chars, 18500) if lwr_mode in ("top_down", "bidirectional", "membrane") else max_packet_chars
+    capped_pkt = _cap_packet(packet, effective_cap)
 
-    lens_directives = "\n".join(
-        f"- `{k}` ({LENSES[k]['color']} · {LENSES[k]['discipline']}): {LENS_STEERING_FRAMES[k]}"
-        for k in missing_lenses
-    )
+    lens_directives_list: list[str] = []
+    for k in missing_lenses:
+        frame = LENS_STEERING_FRAMES[k]
+        if k == "art" and lwr_mode in ("top_down", "bidirectional", "membrane"):
+            frame += (
+                " MEMBRANE E_M / ∂M CHECK: Use the ARCHITECTURAL MEMBRANE MAP to separate Exterior family seams E_M "
+                "(shared parent class, state container, or extension module) from Boundary ABI contracts ∂M "
+                "(never rename or break existing public or abstract method signatures)."
+            )
+        elif k == "law" and lwr_mode in ("bidirectional", "membrane"):
+            frame += (
+                " MEMBRANE I_M CHECK: Guard Interior leaf invariants I_M that are INVISIBLE across the boundary "
+                "(silent wrong coercions, skipped validation on early return, unchecked edge inputs, or unbounded error/log output)."
+            )
+        lens_directives_list.append(f"- `{k}` ({LENSES[k]['color']} · {LENSES[k]['discipline']}): {frame}")
+    lens_directives = "\n".join(lens_directives_list)
     keys_str = ", ".join(f'"{k}": "2-3 crisp sentences strictly in this lens voice"' for k in missing_lenses)
+
+    if lwr_mode == "membrane":
+        mode_header = (
+            "You are a Prism Lost-Wax Reasoning (LWR) MEMBRANE Modulator (O(1) single pass, ZERO debugging loops).\n"
+            "Partition every invariant into the 3 Membrane Sets (E_M, ∂M, I_M) BEFORE choosing final edit locations:\n"
+            "- E_M (Exterior / Family Seam): Place invariants that must hold across sibling or future subtrees at their owning parent/shared seam in ARCHITECTURAL MEMBRANE MAP — "
+            "EXCEPT never short-circuit above child validation/lookup logic, and never hoist a local syntax/grammar rule out of its own definition.\n"
+            "- ∂M (Boundary / ABI Contract): Preserve every existing public and abstract method signature (wrap inside existing callers rather than breaking subclass contracts).\n"
+            "- I_M (Interior / Residual Leaf Guards): Guard concrete local edge cases invisible across the boundary (silent wrong coercions/returns, missing branches/metadata, unchecked inputs, unbounded error text).\n"
+            "The cold leaf draft below is an UNPRIVILEGED interior witness (reuse verbatim target snippets to save time, never default to its file placement if E_M owns the rule).\n"
+            "Emit `inferred_ac`, `membrane_partition`, the 3 missing bands, `white_light`, and ONE complete `edits` array.\n\n"
+        )
+        candidate_block = (
+            f"=== UNPRIVILEGED COLD LEAF DRAFT (STAMPED: [{basis_fp.color.upper()} · {basis_fp.discipline}] — INTERIOR CLUE ONLY, NOT DEFAULT PLACEMENT) ===\n"
+            f"Witness reasoning: {cold_reasoning or '(none)'}\n"
+            f"Witness touched files (interior clue): {cold_touched_files}\n"
+            f"Reusable draft snippets JSON: {cold_edits_json[:3600]}\n\n"
+        )
+        json_schema = (
+            "Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
+            f'{{"inferred_ac": "...", "membrane_partition": "E_M: ... | dM: ... | I_M: ...", {keys_str}, "white_light": "...", '
+            '"changed_cold_patch": true/false, '
+            '"edits": [{"path": "relative/path.py", "target": "exact verbatim snippet without line numbers", "replacement": "exact replacement snippet"}]}'
+        )
+    else:
+        if lwr_mode == "top_down":
+            mode_header = (
+                "You are a Prism Lost-Wax Reasoning (LWR) TOP-DOWN Trunk-First Modulator reviewing a cold 1-shot patch BEFORE tests run (ZERO debugging loops).\n"
+                "Start TOP-DOWN from the ARCHITECTURAL TRUNK MAP (base classes, lifecycle wrappers, shared context objects, locale/extension registries).\n"
+                "Lift `inferred_ac`, cast into the 3 missing bands to find the SINGLE HIGHEST owning trunk seam, and emit `white_light` + final `edits` relocated cleanly to that trunk seam (removing redundant per-leaf workarounds).\n\n"
+            )
+        elif lwr_mode == "bidirectional":
+            mode_header = (
+                "You are a Prism Lost-Wax Reasoning (LWR) BIDIRECTIONAL Modulator reviewing a cold 1-shot patch BEFORE tests run (ZERO debugging loops).\n"
+                "Run TWO passes in one O(1) review:\n"
+                "1. TOP-DOWN (Trunk Seam): Check the ARCHITECTURAL TRUNK MAP first. If a base class loop, lifecycle wrapper, shared context merge (`update()`), or locale/extension registry owns this invariant across callers/subclasses, place the systemic fix there — preserving existing public/subclass method signatures (never rename abstract methods; wrap in the existing base caller/loop).\n"
+                "2. BOTTOM-UP (Leaf Guards): Walk BACK DOWN to concrete leaves. Keep or add concrete guards a trunk fix alone misses (silent wrong coercions, skipped validation on early return, missing branches/metadata, unchecked inputs, unbounded error strings).\n"
+                "Emit `inferred_ac`, the 3 missing bands, `white_light`, and ONE minimal combined `edits` array.\n\n"
+            )
+        else:
+            mode_header = (
+                "You are a Prism Lost-Wax Reasoning (LWR) O(1) Modulator reviewing a cold 1-shot patch BEFORE any tests run (ZERO debugging loops).\n"
+                "First lift a 3-line `inferred_ac`, then cast strictly into the 3 missing complementary inverse-mold bands below to catch any "
+                "subtle bugs, regressions against existing tests, edge cases, or unnecessary complexity. "
+                "Finally emit `white_light` AND the final verified `edits` array (keeping the cold edits if flawless, OR fixing every bug your 3 bands caught!).\n\n"
+            )
+        candidate_block = (
+            f"=== COLD SINGLE-BAND CANDIDATE (STAMPED: [{basis_fp.color.upper()} · {basis_fp.discipline}]) ===\n"
+            f"Reasoning: {cold_reasoning}\n"
+            f"Proposed edits JSON: {cold_edits_json[:4000]}\n\n"
+        )
+        json_schema = (
+            "Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
+            f'{{"inferred_ac": "...", {keys_str}, "white_light": "...", '
+            '"changed_cold_patch": true/false, '
+            '"edits": [{"path": "relative/path.py", "target": "exact verbatim snippet without line numbers", "replacement": "exact replacement snippet"}]}'
+        )
+
     prompt = (
-        "You are a Prism Lost-Wax Reasoning (LWR) O(1) Modulator reviewing a cold 1-shot patch BEFORE any tests run (ZERO debugging loops).\n"
-        "First lift a 3-line `inferred_ac`, then cast strictly into the 3 missing complementary inverse-mold bands below to catch any "
-        "subtle bugs, regressions against existing tests, edge cases, or unnecessary complexity. "
-        "Finally emit `white_light` AND the final verified `edits` array (keeping the cold edits if flawless, OR fixing every bug your 3 bands caught!).\n\n"
+        f"{mode_header}"
         f"=== COMMIT INTENT ===\n{step_spec['message']}\n\n"
         f"=== AUTO-LIFTED VALENCE-0 SKELETON ===\n{skel['summary_text']}\n\n"
         f"{ac_sec}\n\n"
-        f"=== COLD SINGLE-BAND CANDIDATE (STAMPED: [{basis_fp.color.upper()} · {basis_fp.discipline}]) ===\n"
-        f"Reasoning: {cold_reasoning}\n"
-        f"Proposed edits JSON: {cold_edits_json[:4000]}\n\n"
+        f"{candidate_block}"
         f"=== HYDRATED CODE (NO LINE NUMBERS IN TARGET/REPLACEMENT) ===\n{capped_pkt}\n\n"
         f"=== REQUIRED 3 COMPLEMENTARY INVERSE-MOLD BANDS ===\n{lens_directives}\n\n"
-        "Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
-        f'{{"inferred_ac": "...", {keys_str}, "white_light": "...", '
-        '"changed_cold_patch": true/false, '
-        '"edits": [{"path": "relative/path.py", "target": "exact verbatim snippet without line numbers", "replacement": "exact replacement snippet"}]}'
+        f"{json_schema}"
     )
     t0 = time.monotonic()
+    raw = ""
+    m_agent, m_model = modulator.split(":")[0], "unknown"
     try:
-        m_agent, m_model, raw = invoke_cold_prompt(modulator, prompt, timeout_s=180)
+        m_agent, m_model, raw = invoke_cold_prompt(modulator, prompt, timeout_s=240)
+        # Retry once ONLY on transient CLI empty/unparseable stdout (never a test-feedback retry)
+        if not _parse_json_obj(raw):
+            time.sleep(3.0)
+            m_agent, m_model, raw = invoke_cold_prompt(modulator, prompt, timeout_s=240)
     except Exception as exc:
         elapsed = round(time.monotonic() - t0, 1)
         fallback_audit = audit_modulated_spectrum(
@@ -954,6 +1151,7 @@ def run_tree_climb(
     alpha_seed: int = 20261228,
     python_bin: str = "",
     ledger_jsonl: Path | None = None,
+    lwr_mode: str = "bottom_up",
 ) -> dict[str, Any]:
     base_rev = f"{chain[0]}^1"
     py_exec = _resolve_repo_python(repo_path, python_bin)
@@ -1010,16 +1208,24 @@ def run_tree_climb(
             )
             cold_edits = cold_obj.get("edits") if isinstance(cold_obj.get("edits"), list) else []
 
-            pkt_b, hyd_b, _, _ = _blind_hydrate_workspace(work_b, spec_text)
+            use_trunk_b = lwr_mode in ("top_down", "bidirectional", "membrane")
+            pkt_b, hyd_b, _, _ = _blind_hydrate_workspace(work_b, spec_text, include_trunk_seams=use_trunk_b)
             if hyd_req_a:
-                extra_b = _hydrate_requested_spans(work_b, hyd_req_a)
+                extra_b = _hydrate_requested_spans(work_b, hyd_req_a, spec_text=spec_text)
                 if extra_b:
-                    pkt_b = f"{extra_b}\n\n{pkt_b}"
+                    if use_trunk_b:
+                        # Keep compact Zone-1 Trunk Map (<=4500 chars) at top, followed immediately by requested spans!
+                        sep_idx = pkt_b.find("### Hydrated Span:")
+                        if sep_idx < 0:
+                            sep_idx = min(len(pkt_b), 4500)
+                        pkt_b = f"{pkt_b[:sep_idx]}\n\n{extra_b}\n\n{pkt_b[sep_idx:]}"
+                    else:
+                        pkt_b = f"{extra_b}\n\n{pkt_b}"
 
             if idx == 1 or (steps_log and steps_log[-1]["arm_b"]["changed_cold_patch"] is False and steps_log[-1]["arm_a"]["apply_ok"] == steps_log[-1]["arm_b"]["apply_ok"]):
                 b_cold_agent, b_cold_model, b_cold_obj, b_cold_s = c_agent, c_model, cold_obj, 0.0
             else:
-                b_cold_agent, b_cold_model, b_cold_obj, pkt_b, _, b_cold_s = _cold_one_shot_patch(
+                b_cold_agent, b_cold_model, b_cold_obj, pkt_b_cold, _, b_cold_s = _cold_one_shot_patch(
                     step_cold_runner,
                     spec,
                     pkt_b,
@@ -1028,6 +1234,8 @@ def run_tree_climb(
                     rename_map=rename_map,
                     allow_hydrate=True,
                 )
+                if not use_trunk_b:
+                    pkt_b = pkt_b_cold
 
             mod_obj, mod_audit, mod_s = _prism_modulated_one_shot_patch(
                 step_mod_runner,
@@ -1038,6 +1246,7 @@ def run_tree_climb(
                 b_cold_obj,
                 hide_tests=hide_tests,
                 rename_map=rename_map,
+                lwr_mode=lwr_mode,
             )
             mod_edits = mod_obj.get("edits") if isinstance(mod_obj.get("edits"), list) else []
             if not mod_edits:
@@ -1143,7 +1352,9 @@ def run_tree_climb(
                     "pass_all": b_pass,
                     **b_oracle,
                     "inferred_ac": mod_audit.get("inferred_ac", ""),
+                    "membrane_partition": str(mod_obj.get("membrane_partition") or ""),
                     "white_light": mod_audit.get("white_light", ""),
+                    "lwr_mode": lwr_mode,
                     "error": str(mod_obj.get("error") or ""),
                 },
             }
@@ -1194,6 +1405,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--canary-check", action="store_true", help="Run a Split-Brain Canary leak probe before climbing")
     ap.add_argument("--reprobe-canaries", action="store_true", help="Re-probe previously planted canaries in the ledger and exit")
     ap.add_argument("--independence", choices=("off", "all"), default="off", help="Master switch: 'all' turns on all 4 independence knobs")
+    ap.add_argument("--lwr-mode", choices=("bottom_up", "top_down", "bidirectional", "membrane"), default="membrane", help="LWR modulation strategy (default: de-anchored membrane)")
     ap.add_argument("--canary-ledger", type=Path, default=Path("notes/independence_canaries.jsonl"))
     ap.add_argument("--ledger", type=Path, default=Path("notes/tree_climb_fleet.jsonl"))
     ap.add_argument("--out", type=Path, default=Path("notes/tree_climb_fleet_summary.json"))
@@ -1248,6 +1460,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     alpha_blind=alpha_b,
                     alpha_seed=args.seed + i,
                     ledger_jsonl=args.ledger,
+                    lwr_mode=args.lwr_mode,
                 )
             ] = rp.name
         for fut in as_completed(futs):

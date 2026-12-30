@@ -282,6 +282,7 @@ assert validate_proxy_frame({'v': 1, 'provider': 'anthropic', 'method': 'POST', 
 assert '-chardev' in build_virtio_qemu_args('/tmp/test.sock')
 from prism.jury import JurySelectionReport, get_voir_dire_probe
 from prism.helix_spl import compute_spectral_spread
+from prism.membrane import SCOPE_CHOICES, extract_membrane, extract_membrane_from_repo, recommend_scope
 from prism.skeleton import extract_branch_guards
 from prism.spectrum_mod import (
     audit_modulated_spectrum,
@@ -291,13 +292,20 @@ from prism.spectrum_mod import (
 )
 assert len(get_voir_dire_probe('A')) > 500 and callable(JurySelectionReport)
 assert extract_branch_guards('def g(x):\\n    if x is None:\\n        return None\\n    return x\\n', extract_skeleton('def g(x):\\n    if x is None:\\n        return None\\n    return x\\n', 'g.py'))
+assert SCOPE_CHOICES == ('auto', 'surgical', 'wide') and callable(extract_membrane_from_repo)
+_msrcs = {'b.py': 'from abc import ABC, abstractmethod\\nclass Base(ABC):\\n    @abstractmethod\\n    def _p(self, x): raise NotImplementedError\\n    def run(self, x): return self._p(x)\\n', 'l.py': 'from b import Base\\nclass Leaf(Base):\\n    def _p(self, x): return x\\n'}
+_mevs = extract_skeleton(_msrcs['b.py'], 'b.py') + extract_skeleton(_msrcs['l.py'], 'l.py')
+_mem = extract_membrane(_msrcs, _mevs, ['l.py::Leaf._p'])
+assert _mem['abi_contracts'] == ['Base._p'] and 'b.py::Base.run' in _mem['hydrated_ids']
+assert recommend_scope('Fix crash on None')['scope'] == 'surgical'
+assert recommend_scope('Deprecate and migrate across all subclasses')['scope'] == 'wide'
 _bs = stamp_text('Measure real-world latency and check empirical error bars.')
 assert _bs.dominant_lens == 'science' and compute_spectral_spread([_bs.lens_distribution])['verdict'] == 'ECHO_CHAMBER'
 _isk = extract_implicit_skeleton('1-min walk or 10-min drive to the carwash?', basis_answer='Drive your car.')
 assert _isk['mode'] == 'implicit_valence0' and 'who' in _isk['missing_axes']
-_mp, _ml = build_modulation_prompt('Walk or drive?', 'Drive.', _bs, _isk)
-assert 'inferred_ac' in _mp and len(_ml) == 3
-assert audit_modulated_spectrum('Walk or drive?', 'Drive.', _bs, _isk, {'craft': 'Ship fast.', 'law': 'Fail closed: refuse silent assumptions and check jurisdiction.', 'art': 'Reframe the mental model and unify the whole perspective.'})['pool_spectrum']['count'] == 4
+_mp, _ml = build_modulation_prompt('Walk or drive?', 'Drive.', _bs, _isk, membrane=_mem, scope='surgical')
+assert 'inferred_ac' in _mp and 'membrane_partition' in _mp and 'boundary_probes' in _mp and len(_ml) == 3
+assert audit_modulated_spectrum('Walk or drive?', 'Drive.', _bs, _isk, {'craft': 'Ship fast.', 'law': 'Fail closed: refuse silent assumptions and check jurisdiction.', 'art': 'Reframe the mental model and unify the whole perspective.', 'membrane_partition': 'E_M | dM | I_M', 'boundary_probes': ['None input']}, membrane=_mem, scope_info=recommend_scope('Fix bug', requested_scope='surgical'))['pool_spectrum']['count'] == 4
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

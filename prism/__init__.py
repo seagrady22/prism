@@ -554,6 +554,25 @@ __all__ = [
     "verify_local_datasets",
     "run_helix",
     "run_double_helix",
+    "SCOPE_CHOICES",
+    "extract_membrane",
+    "extract_membrane_from_repo",
+    "recommend_scope",
+    "STAMP_VERSION",
+    "LENSES",
+    "LENS_ORDER",
+    "LENS_STEERING_FRAMES",
+    "SpectralStamp",
+    "stamp_text",
+    "compare_stamps",
+    "extract_ac_skeleton",
+    "extract_implicit_skeleton",
+    "build_modulation_prompt",
+    "parse_modulation_json",
+    "audit_modulated_spectrum",
+    "modulate_from_basis",
+    "format_stamp_card",
+    "format_modulation_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -1047,6 +1066,12 @@ _SPL_AGENT_EXPORTS = frozenset({
     "build_virtio_qemu_args",
 })
 
+_MEMBRANE_EXPORTS = frozenset({
+    "SCOPE_CHOICES",
+    "extract_membrane",
+    "extract_membrane_from_repo",
+    "recommend_scope",
+})
 _SPECTRUM_MOD_EXPORTS = frozenset({
     "STAMP_VERSION",
     "LENSES",
@@ -1163,6 +1188,9 @@ def __getattr__(name: str):
     if name in _SPL_AGENT_EXPORTS:
         from prism import spl_agent
         return getattr(spl_agent, name)
+    if name in _MEMBRANE_EXPORTS:
+        from prism import membrane
+        return getattr(membrane, name)
     if name in _SPECTRUM_MOD_EXPORTS:
         from prism import spectrum_mod
         return getattr(spectrum_mod, name)

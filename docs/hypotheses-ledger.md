@@ -261,3 +261,63 @@ Every hypothesis below sits on one recurring axis:
       2. `gql` (`PR #633`): OSS added catch-all `except Exception` in `SubscriptionTransportBase._receive_data_loop` (`common/base.py`) for defense-in-depth across all subclasses; across two independent vendor pairs (`claude→agy` and `agy→codex`), LWR only hardened the 3 concrete subclasses.
       3. `parsedatetime` (`PR #403`): OSS wired `locale.re_values['ordinals']` (locale-extensible); LWR used an English-only regex.
       4. `parsedatetime` (`PR #407`): OSS propagated `endOfDay` in `parsedatetime/context.py` for clean nested-parse composability; LWR patched only `__init__.py`.
+
+---
+
+### H-20 — Why Pure Top-Down Loses Silent Leaf Guards & Why Bidirectional (Top-Down Seam + Bottom-Up Leaf) Wins
+
+**Sean's question (2026-12-29).** After seeing all 4 OSS wins cluster at architectural trunk seams (`wait_closed()`, `common/base.py`, `pdt_locales/base.py`, `context.py`) while all 6 LWR wins clustered at leaf guards, Sean asked: *"test that fix [trunk-first hydration + seam-ownership check], and also look for whether we lose anything going top to bottom. we might need to do both at first and reason about why that is the case."*
+
+**Controlled 8-Commit A/B/C Ablation ([`lab/lwr_direction_ablation.py`](../lab/lwr_direction_ablation.py), [`notes/lwr_direction_ablation_8.json`](../notes/lwr_direction_ablation_8.json), [`notes/lwr_direction_ablation_trunk3.json`](../notes/lwr_direction_ablation_trunk3.json)):**
+- Built a zero-LLM `<1 ms` AST Trunk-Seam Extractor (`extract_trunk_seams()` in `lab/tree_climb.py`) that climbs inheritance graphs (`Sub -> Base`) and shared seam files (`base.py`, `context.py`, `registry.py`) and pins `ARCHITECTURAL TRUNK MAP` to line 1 of the packet.
+- Tested **identical cold candidates** across 3 LWR modes (`bottom_up`, `top_down`, `bidirectional`) on 4 trunk commits (`gql #632, #633`, `parsedatetime #403, #407`) + 4 leaf-guard commits (`gql #630`, `parsedatetime #396, #370, #392`) with mechanical live Python probes:
+  1. **What pure `top_down` GAINED:** On `parsedatetime #403` (2/2 independent runs), pure `top_down` broke free of the cold `__init__.py` leaf patch and relocated spelled-out ordinals cleanly into `parsedatetime/pdt_locales/base.py` (`locale_keys` + `ordinals`, `100%` tests passing), while `bottom_up` stayed in `__init__.py` (2/2 runs).
+  2. **Three concrete things pure `top_down` LOST (empirically proved):**
+     - **Silent leaf-contract loss via premature parent short-circuit (`gql #630`):** Pure `top_down` climbed up to `ParseResultVisitor.enter_field` and skipped descendants on `null`, silently **re-introducing upstream OSS's exact bug** (swallowing `GraphQLError` on `...UndefinedFragment`). Both `bottom_up` and `bidirectional` kept `_get_fragment()` before returning `{}` (`GraphQLError` preserved).
+     - **Silent leaf-bug blindness (`gql #633`):** Pure `top_down` removed leaf validation assuming `common/base.py` covered everything — dropping **all three** leaf catches (`Phoenix` `ref=true`, `ref=1.9`, and `100 KB` error truncation), because a trunk `except Exception` wrapper **cannot observe silent leaf coercions (`int(True) == 1`) that never raise an exception**.
+     - **ABI-breaking over-abstraction (`gql #633`, Run 1):** Pure `top_down` refactored `SubscriptionTransportBase._parse_answer` into a concrete Template Method with a new `@abstractmethod _parse_json_answer`, passing `100%` of internal tests while breaking every external subclass overriding `_parse_answer` (`TypeError`). Adding an explicit ABI-preservation rule cured this immediately.
+  3. **Bidirectional (`Top-Down + Bottom-Up`) proof on `gql #633`:** On the exact same cold candidate and modulator (`codex`), `bottom_up` scored `(Trunk=False, Leaf=True)`, `top_down` scored `(Trunk=False, Leaf=False)`, and **`bidirectional` scored `4/4` (`Trunk=True, Leaf=True`, $d_{\text{FR}} = 0.29$)**: ABI-safe `common/base.py` catch-all (`DummySub` `RuntimeError` → `TransportProtocolError`), `ref=true` rejected, `ref=1.9` rejected, and 100 KB error capped to `296` chars!
+  4. **Why *order* matters (remaining tension on `pdt #403`):** When both passes share ONE single prompt anchored to an already-working bottom-up cold diff, status-quo anchoring kept `bidirectional` in `__init__.py` on `pdt #403` while pure `top_down` relocated to `pdt_locales/base.py`. **Structural conclusion:** Top-down (trunk seam placement — *where* systemic invariants live for future code) and bottom-up (leaf guards — *what* silent non-raising anomalies hide at the edges) are mathematically orthogonal; the ideal sequence is **Top-Down seam selection FIRST (unanchored to a leaf diff), THEN Bottom-Up leaf audit** — matching Sean's Reverse-Prism architecture.
+
+---
+
+### H-21 — Membrane Configuration $(I_M, \partial M, E_M)$ & 20-Commit 4-Repo Scaled Membrane LWR Audit
+
+**Sean's insight (2026-12-29).** Directionality ("top-down vs. bottom-up") is only a 1D shadow of the real structure: nested subtrees separated by **Membranes** (APIs/contracts) that partition invariants into three exact sets:
+- **Interior ($I_M$):** Leaf behavior invisible across $M$ (silent `int(True)==1`, `...UndefinedFragment` on `null`, `elif offset==2`, `answer[:1000]`).
+- **Boundary ($\partial M$):** The API/ABI contract itself (`@abstractmethod` signatures, public wrappers like `wait_closed()`, `.ac` laws).
+- **Exterior ($E_M$):** Systemic guarantees across all current and future sibling subtrees sharing $M$ (`SubscriptionTransportBase._receive_data_loop`, `pdt_locales/base.py`, `pdtContext.update()`).
+
+**Controlled Proof & 20-Commit 4-Repo Scaled Membrane LWR Run ([`notes/lwr_membrane_proof_v2_3.json`](../notes/lwr_membrane_proof_v2_3.json), [`notes/tree_climb_membrane_20.jsonl`](../notes/tree_climb_membrane_20.jsonl)):**
+- **Controlled Proof (`lwr_mode="membrane"`, unprivileged reusable cold draft + Non-Suppression Rule + AST `@abstractmethod` $\partial M$ surfacing):**
+  - `gql #633` (`codex` on cold `gemini`, $d_{\text{FR}} = 0.20$): **4/4 (`E_M=True, ∂M=preserved, I_M=True`)** — `SubscriptionTransportBase._receive_data_loop` catch-all + `Phoenix ref=true` & `ref=1.9` rejected + 100 KB error capped to `296` chars.
+  - `gql #630` ($d_{\text{FR}} = 0.39$): **Non-Suppression Rule held (`I_M=True`)** — explicitly rejected premature `enter_field` short-circuiting so `_get_fragment` still raises `GraphQLError` on `null` objects.
+  - **Key Lost-Wax design lesson:** Withholding the cold draft *completely* caused a 240s re-inflation timeout on 4-file `gql #633` (`notes/lwr_membrane_proof_3.json`), whereas passing it as an *unprivileged reusable snippet draft* kept $O(1)$ speed while breaking file-placement anchoring.
+- **20-Commit 4-Repo Scaled Alternating-Family Climb (`prism`, `parsedatetime`, `guessit`, `gql` × 5 commits, `0` crashes):**
+  - **`gql` (5 brand-new commits `3bb7168a89 → 061629fc97`):** Cold `2/5` → **Membrane LWR `4/5` (`80%`)**, rescuing 2 consecutive cold failures (`#606 httpx2` + `#598` multipart empty `Content-Type`, $d_{\text{FR}} = 0.28\text{–}0.44$); on `#611`, Membrane independently derived the exact `(str, bytes, bytearray, memoryview, Mapping)` exclusion set matching `graphql.pyutils.is_iterable`.
+  - **`prism` (self-dogfooding `f2ce89d2ea → ae0d8eb160`):** Step 1 (`#72` `_safe_io.py`) `PASS` ($d_{\text{FR}} = 0.41$, cleanly partitioned `_mend_folder_arguments` $E_M$, signature $\partial M$, and POSIX-on-NT / UNC / `--` $I_M$ guards); Steps 2–5 hit transient `agy` cold empty blanks (now fixed via 1-retry guard in `_cold_one_shot_patch`) and missing `open_text` hydration (`#77`).
+  - **Two crucial honest failure/hygiene catches exposed by scaling:**
+    1. **Over-eager $E_M$ promotion regression (`parsedatetime 5/5`, `PR #401`):** Cold `gemini` passed with the exact 1-line regex token guard `(?!\w)` on `RE_RTIMEHMS2`; Membrane `codex` tried to hoist the lexical boundary into `Calendar.evalRanges` ($E_M$) and broke `TestIso8601` (`LWR_REGRESSED_COLD_PASS`) — proving lexical token boundaries belong at the grammar seam, not hoisted into caller loops.
+    2. **Hermetic blindness leak caught & sealed (`parsedatetime 3/5`, `PR #403`):** `claude-opus-5-6` escaped its empty `cold_dir`, read `/tmp/prism_tree_climb/parsedatetime` on disk, and self-reported *"Provenance: this is not a blind solution"* (disqualified from scoring!). Sealed permanently in `prism/spectrum_mod.py::invoke_cold_prompt()` by adding `--tools ""` for `claude` and `-c web_search="disabled"` for `codex`.
+
+---
+
+### H-22 — Zero-Overfit Held-Out Generalization Test (`pallets/click`, `pypa/packaging`, `pallets/jinja`)
+
+**Sean's challenge (2026-12-29).** *"the problem i have is, did we overfit? if we solve these problems and pass our scaling, can we pass on unrelated repos?"*
+
+**Overfit audit & scrub (enforced by unit test `test_zero_repo_specific_overfit_in_membrane_and_trunk_extractor`):**
+- Caught and scrubbed all repo-specific symbol hints (`_receive_data_loop`, `wait_closed`, `re_values`, `updateAccuracy`, `pdt_locales`, `_get_fragment`, `GraphQLError`, `evalRanges`, `int(True)`, `ACU_DAY`) from `extract_trunk_seams()` and `_prism_modulated_one_shot_patch()`. Replaced `extract_trunk_seams()` with **100% pure AST graph math** (inheritance edges, base→overridden-leaf call edges, `@abstractmethod` ABI list, and compact modules ranked purely by intra-repo import fan-in).
+- Also diagnosed and fixed 4 genuinely general scaling bugs (`ev.kind == "func"` missing from BM25 candidates, `[:60]` file truncation, skeletons sitting ahead of hydrated spans before `_cap_packet`, and `>300`-line on-demand file hydration returning `""` — lifting mechanical hydration recovery on the 12 prior failed commits from `0/12` → `12/12`).
+
+**Strictly Held-Out 15-Commit Hermetically Sealed Benchmark ([`notes/tree_climb_holdout_15.jsonl`](../notes/tree_climb_holdout_15.jsonl), 3 never-before-seen `src/`-layout repos × 5 commits, `--alternate-families`, `claude --tools ""`, `codex -c web_search="disabled"`, 0 debug retries):**
+- **Reliability generalized 100% cleanly on unseen repos:** `15/15` (`100%`) patches applied cleanly (`0` `APPLY_DRIFT`, `0` `RETRIEVAL_OR_EMPTY`, `0` `TIMEOUT`, `0` `REGRESSION_BREAK` across **67,308 total tests**), `15/15 FULL_SPECTRUM` (mean $d_{\text{FR}} = 0.36$, range `0.29–0.43`).
+- **Binary 1-shot zero-debug pass rates (honest apples-to-apples):**
+  - `pallets/jinja`: **4/5 (`80%`)** (Cold `4/5`, Membrane `4/5`).
+  - `pypa/packaging` (`64,198` tests): Cold `2/5` → **Membrane `3/5` (`60%`)** (rescued Step 2 `a6308d48` from Cold `RETRIEVAL_OR_EMPTY` to `64,199/64,199` passed; raw log flagged `NEW_AC_FAIL` only on `pytest` exit code 5 for deselected property tests — now fixed).
+  - `pallets/click` (`2,269` tests): **2/5 (`40%`)** raw (Cold `2/5`, Membrane `2/5`; Step 3 had `0` new full-suite failures across `2,604` tests, blocked only by mypy-only `tests/typing/*.py` scripts).
+  - **Combined held-out total:** Cold **`8/15` (`53.3%`)** → Scrubbed Membrane LWR **`9/15` (`60.0%`)** (1 clean rescue, 0 regressions).
+- **Two brand-new live upstream `HEAD` defects caught on completely unseen held-out repos:**
+  1. **`pallets/jinja` `HEAD` (`do_xmlattr`):** Upstream regressed non-`str` dict keys (`Environment().from_string("{{ d|xmlattr }}").render(d={123: "x"})` crashes live with `TypeError: expected string or bytes-like object, got 'int'`) and emits unbounded `100,041`-char `ValueError` messages on 100 KB bad keys; scrubbed Membrane LWR stringified keys before regex matching and bounded diagnostic output.
+  2. **`pallets/click` `HEAD` (`PR #3902`):** Upstream deleted `_truncate_visible` / `_handle_long_word` from `click._textwrap.TextWrapper` (live repro: `TextWrapper(width=6, break_long_words=True).wrap("\x1b[31mabcdefghij\x1b[0m")` breaks after 1 visible character `"\x1b[31ma"` by miscounting ANSI bytes); scrubbed Membrane LWR preserved `_truncate_visible` and fixed help wrapping in 1 edit at `formatting.wrap_text()`.
+- **Honest remaining misses on held-out repos:** Multi-PR branch merges (`click #3910`), sweeping major-version deprecation removals (`click #3929`), large multi-file index refactors exceeding the 1-shot packet (`packaging #1568`), and error-message-location mismatches (`packaging #1403`, where moving backslash rejection to `_tokenizer.py` passed `2,855/2,858` tests but failed 3 exact caret/message format assertions).
