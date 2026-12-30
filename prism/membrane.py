@@ -180,33 +180,240 @@ def _is_self_subscript_alias(target_name: str, value: ast.expr | None) -> bool:
     return isinstance(cur, ast.Name) and cur.id == target_name
 
 
-def _is_delegating_class_getitem(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Return True when `__class_getitem__` strictly delegates to `super().__class_getitem__`, `Generic.__class_getitem__`, or `GenericAlias`."""
-    returns: list[ast.Return] = []
+def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], set[str], int]:
+    """Scan module-scope bindings once (`O(stmts)`) for verified stdlib `types`/`typing` origins & shadowed names.
 
-    def _collect_returns(stmts: Sequence[ast.stmt]) -> None:
+    Returns `(verified_origins, mod_bound_names, last_star_top_idx)`:
+      - `verified_origins[local_name]` is one of `"types.GenericAlias"`, `"typing.Generic"`,
+        `"module.types"`, `"module.typing"` ONLY when bound exclusively by that stdlib import and
+        never rebound/deleted/overwritten anywhere else at module scope (and after any module star-import).
+      - `mod_bound_names` contains every name bound/deleted at module scope.
+    """
+    origins: dict[str, set[str]] = {}
+    imp_idx: dict[str, int] = {}
+    mod_bound: set[str] = set()
+    last_star_top_idx = -1
+
+    def _mark_other(name: str) -> None:
+        mod_bound.add(name)
+        origins.setdefault(name, set()).add("other")
+
+    def _collect_target_names(node: ast.AST) -> None:
+        if isinstance(node, ast.Name):
+            _mark_other(node.id)
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            _mark_other(node.value.id)
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            for elt in node.elts:
+                _collect_target_names(elt)
+        elif isinstance(node, ast.Starred):
+            _collect_target_names(node.value)
+
+    def _scan_expr_walrus(node: ast.AST) -> None:
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.NamedExpr) and isinstance(sub.target, ast.Name):
+                _mark_other(sub.target.id)
+
+    def _walk(stmts: Sequence[ast.stmt], top_idx: int) -> None:
+        nonlocal last_star_top_idx
         for st in stmts:
-            if isinstance(st, ast.Return):
-                returns.append(st)
+            if isinstance(st, ast.Import):
+                for a in st.names:
+                    local_name = a.asname or a.name.split(".", 1)[0]
+                    mod_bound.add(local_name)
+                    if a.name in ("types", "typing"):
+                        origins.setdefault(local_name, set()).add(f"module.{a.name}")
+                        imp_idx[local_name] = min(imp_idx.get(local_name, top_idx), top_idx)
+                    else:
+                        origins.setdefault(local_name, set()).add("other")
+                continue
+            if isinstance(st, ast.ImportFrom):
+                if st.level == 0 and st.module in ("types", "typing"):
+                    for a in st.names:
+                        if a.name == "*":
+                            last_star_top_idx = max(last_star_top_idx, top_idx)
+                            continue
+                        local_name = a.asname or a.name
+                        mod_bound.add(local_name)
+                        if (st.module == "types" and a.name == "GenericAlias") or (
+                            st.module == "typing" and a.name == "Generic"
+                        ):
+                            origins.setdefault(local_name, set()).add(f"{st.module}.{a.name}")
+                            imp_idx[local_name] = min(imp_idx.get(local_name, top_idx), top_idx)
+                        else:
+                            origins.setdefault(local_name, set()).add("other")
+                else:
+                    for a in st.names:
+                        if a.name == "*":
+                            last_star_top_idx = max(last_star_top_idx, top_idx)
+                        else:
+                            _mark_other(a.asname or a.name)
                 continue
             if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                _mark_other(st.name)
                 continue
+            if isinstance(st, ast.Assign):
+                for tgt in st.targets:
+                    _collect_target_names(tgt)
+                _scan_expr_walrus(st.value)
+                continue
+            if isinstance(st, ast.AnnAssign):
+                _collect_target_names(st.target)
+                if st.value is not None:
+                    _scan_expr_walrus(st.value)
+                continue
+            if isinstance(st, ast.AugAssign):
+                _collect_target_names(st.target)
+                _scan_expr_walrus(st.value)
+                continue
+            if isinstance(st, ast.Delete):
+                for tgt in st.targets:
+                    _collect_target_names(tgt)
+                continue
+            if isinstance(st, (ast.For, ast.AsyncFor)):
+                _collect_target_names(st.target)
+                _scan_expr_walrus(st.iter)
+            elif isinstance(st, (ast.With, ast.AsyncWith)):
+                for it in st.items:
+                    _scan_expr_walrus(it.context_expr)
+                    if it.optional_vars is not None:
+                        _collect_target_names(it.optional_vars)
+            elif isinstance(st, (ast.If, ast.While)):
+                _scan_expr_walrus(st.test)
+            elif isinstance(st, ast.Expr):
+                _scan_expr_walrus(st.value)
             for attr in ("body", "orelse", "finalbody"):
                 sub = getattr(st, attr, None)
                 if isinstance(sub, list):
-                    _collect_returns(sub)
+                    _walk(sub, top_idx)
             for h in getattr(st, "handlers", None) or ():
+                if getattr(h, "name", None):
+                    _mark_other(h.name)
                 if isinstance(getattr(h, "body", None), list):
-                    _collect_returns(h.body)
+                    _walk(h.body, top_idx)
             for c in getattr(st, "cases", None) or ():
+                pat = getattr(c, "pattern", None)
+                if pat is not None:
+                    for pnode in ast.walk(pat):
+                        if isinstance(pnode, (ast.MatchAs, ast.MatchStar)) and pnode.name:
+                            _mark_other(pnode.name)
+                        elif isinstance(pnode, ast.MatchMapping) and pnode.rest:
+                            _mark_other(pnode.rest)
                 if isinstance(getattr(c, "body", None), list):
-                    _collect_returns(c.body)
+                    _walk(c.body, top_idx)
 
-    _collect_returns(fn_node.body)
-    if not returns:
+    for top_idx, top_stmt in enumerate(tree.body):
+        _walk((top_stmt,), top_idx)
+
+    verified: dict[str, str] = {}
+    for nm, vals in origins.items():
+        if len(vals) == 1:
+            only = next(iter(vals))
+            if only != "other" and imp_idx.get(nm, -1) > last_star_top_idx:
+                verified[nm] = only
+    return verified, mod_bound, last_star_top_idx
+
+
+def _is_delegating_class_getitem(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    *,
+    class_name: str,
+    stdlib_origins: Mapping[str, str],
+    mod_bound: set[str],
+    last_star_top_idx: int,
+) -> bool:
+    """Return True iff `__class_getitem__` strictly delegates to verified stdlib generic machinery.
+
+    Rejects `async def`, generators, `@staticmethod` / non-`classmethod` decorators, local rebinding
+    of `cls` / `super` / stdlib symbols, unverified/shadowed `Generic`/`GenericAlias`/`types`/`typing`,
+    and non-standard `super(...)` / `GenericAlias(...)` arguments.
+    """
+    if not isinstance(fn_node, ast.FunctionDef):
         return False
+    for dec in fn_node.decorator_list:
+        if not (isinstance(dec, ast.Name) and dec.id == "classmethod" and "classmethod" not in mod_bound and last_star_top_idx == -1):
+            return False
+
     pos_args = list(fn_node.args.posonlyargs) + list(fn_node.args.args)
-    cls_param = pos_args[0].arg if pos_args else None
+    if not pos_args:
+        return False
+    cls_param = pos_args[0].arg
+
+    returns: list[ast.Return] = []
+    fn_bound: set[str] = set()
+    aborted = False
+
+    def _scan_expr(expr: ast.AST) -> None:
+        nonlocal aborted
+        for sub in ast.walk(expr):
+            if isinstance(sub, (ast.Yield, ast.YieldFrom)):
+                aborted = True
+                return
+            if isinstance(sub, ast.NamedExpr) and isinstance(sub.target, ast.Name):
+                fn_bound.add(sub.target.id)
+            elif isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                fn_bound.add(sub.id)
+
+    def _walk_body(stmts: Sequence[ast.stmt]) -> None:
+        nonlocal aborted
+        for st in stmts:
+            if aborted:
+                return
+            if isinstance(st, ast.Return):
+                returns.append(st)
+                if st.value is not None:
+                    _scan_expr(st.value)
+                continue
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                fn_bound.add(st.name)
+                continue
+            if isinstance(st, ast.Import):
+                for a in st.names:
+                    fn_bound.add(a.asname or a.name.split(".", 1)[0])
+                continue
+            if isinstance(st, ast.ImportFrom):
+                for a in st.names:
+                    if a.name == "*":
+                        aborted = True
+                        return
+                    fn_bound.add(a.asname or a.name)
+                continue
+            if isinstance(st, (ast.Global, ast.Nonlocal)):
+                fn_bound.update(st.names)
+                continue
+            for field_name, field_val in ast.iter_fields(st):
+                if field_name in ("body", "orelse", "finalbody", "handlers", "cases"):
+                    continue
+                if isinstance(field_val, ast.AST):
+                    _scan_expr(field_val)
+                elif isinstance(field_val, list):
+                    for item in field_val:
+                        if isinstance(item, ast.AST):
+                            _scan_expr(item)
+            for attr in ("body", "orelse", "finalbody"):
+                sub = getattr(st, attr, None)
+                if isinstance(sub, list):
+                    _walk_body(sub)
+            for h in getattr(st, "handlers", None) or ():
+                if getattr(h, "name", None):
+                    fn_bound.add(h.name)
+                if isinstance(getattr(h, "body", None), list):
+                    _walk_body(h.body)
+            for c in getattr(st, "cases", None) or ():
+                pat = getattr(c, "pattern", None)
+                if pat is not None:
+                    for pnode in ast.walk(pat):
+                        if isinstance(pnode, (ast.MatchAs, ast.MatchStar)) and pnode.name:
+                            fn_bound.add(pnode.name)
+                        elif isinstance(pnode, ast.MatchMapping) and pnode.rest:
+                            fn_bound.add(pnode.rest)
+                if isinstance(getattr(c, "body", None), list):
+                    _walk_body(c.body)
+
+    _walk_body(fn_node.body)
+    if aborted or not returns or cls_param in fn_bound:
+        return False
+
     for ret in returns:
         val = ret.value
         if val is None or not isinstance(val, ast.Call):
@@ -215,16 +422,41 @@ def _is_delegating_class_getitem(fn_node: ast.FunctionDef | ast.AsyncFunctionDef
         if isinstance(func, ast.Attribute) and func.attr == "__class_getitem__":
             recv = func.value
             if isinstance(recv, ast.Call) and isinstance(recv.func, ast.Name) and recv.func.id == "super":
-                continue
-            if isinstance(recv, ast.Name) and recv.id == "Generic":
-                continue
-            if isinstance(recv, ast.Attribute) and recv.attr == "Generic":
-                continue
+                if "super" in fn_bound or "super" in mod_bound or last_star_top_idx != -1 or recv.keywords:
+                    return False
+                if len(recv.args) == 0:
+                    continue
+                if (
+                    len(recv.args) == 2
+                    and isinstance(recv.args[0], ast.Name)
+                    and recv.args[0].id == class_name
+                    and class_name not in fn_bound
+                    and isinstance(recv.args[1], ast.Name)
+                    and recv.args[1].id == cls_param
+                ):
+                    continue
+                return False
+            if isinstance(recv, ast.Name):
+                if recv.id not in fn_bound and stdlib_origins.get(recv.id) == "typing.Generic":
+                    continue
+                return False
+            if isinstance(recv, ast.Attribute) and recv.attr == "Generic" and isinstance(recv.value, ast.Name):
+                if recv.value.id not in fn_bound and stdlib_origins.get(recv.value.id) == "module.typing":
+                    continue
+                return False
             return False
-        if (isinstance(func, ast.Name) and func.id == "GenericAlias") or (
-            isinstance(func, ast.Attribute) and func.attr == "GenericAlias"
-        ):
-            if cls_param is not None and val.args and isinstance(val.args[0], ast.Name) and val.args[0].id == cls_param:
+        is_verified_alias = False
+        if isinstance(func, ast.Name):
+            is_verified_alias = func.id not in fn_bound and stdlib_origins.get(func.id) == "types.GenericAlias"
+        elif isinstance(func, ast.Attribute) and func.attr == "GenericAlias" and isinstance(func.value, ast.Name):
+            is_verified_alias = func.value.id not in fn_bound and stdlib_origins.get(func.value.id) == "module.types"
+        if is_verified_alias:
+            if (
+                not val.keywords
+                and len(val.args) == 2
+                and isinstance(val.args[0], ast.Name)
+                and val.args[0].id == cls_param
+            ):
                 continue
             return False
         return False
@@ -384,6 +616,7 @@ def _parse_file_ast_summary(src: str) -> tuple[Any, ...] | None:
         ] = []
         funcs: list[tuple[str, bool, int, int]] = []
         defs: set[str] = set()
+        stdlib_origins, mod_bound_names, last_star_top_idx = _collect_module_stdlib_bindings(tree)
         # mod_assigns entries: `(top_idx, name, is_self_subscript)`
         mod_assigns: list[tuple[int, str, bool]] = []
         static_all: set[str] | None = None
@@ -403,7 +636,13 @@ def _parse_file_ast_summary(src: str) -> tuple[Any, ...] | None:
                         eline = getattr(item, "end_lineno", sline)
                         methods.append((item.name, sline, eline))
                         if item.name == "__class_getitem__":
-                            has_custom_cgi = not _is_delegating_class_getitem(item)
+                            has_custom_cgi = not _is_delegating_class_getitem(
+                                item,
+                                class_name=node.name,
+                                stdlib_origins=stdlib_origins,
+                                mod_bound=mod_bound_names,
+                                last_star_top_idx=last_star_top_idx,
+                            )
                         for dec in item.decorator_list:
                             dname = (
                                 dec.id
@@ -546,14 +785,17 @@ class _DemandASTIndex:
         self._symbols_cache: dict[str, list[dict[str, Any]]] = {}
         self._bases_cache: dict[tuple[str, str], list[tuple[str, str]]] = {}
         self._subclasses_by_base: dict[tuple[str, str], set[tuple[str, str]]] | None = None
-        # Persistent bounded LRU cache (`<= 8,192` entries) for cycle/depth-free module exports
-        self._mod_export_cache: OrderedDict[tuple[str, str], tuple[str, Any]] = OrderedDict()
-        self._local_self_sub_cache: OrderedDict[tuple[str, str, int], tuple[str, Any]] = OrderedDict()
+        # Persistent bounded LRU caches (`<= 8,192` entries) storing `(result, hop_dist)` so cache hits
+        # strictly enforce `depth + hop_dist <= _MAX_RESOLVE_DEPTH` regardless of query order!
+        self._mod_export_cache: OrderedDict[tuple[str, str], tuple[tuple[str, Any], int]] = OrderedDict()
+        self._local_self_sub_cache: OrderedDict[tuple[str, str, int], tuple[tuple[str, Any], int]] = OrderedDict()
+        self._star_interval_cache: OrderedDict[tuple[str, str, int, int], tuple[tuple[str, Any], int]] = OrderedDict()
         self._direct_export_files: dict[str, set[str]] | None = None
-        # Separated reverse star-import edges (zero BFS work on `__all__=[]` or un-imported sink modules!):
+        # Linear O(E + Σ|__all__|) reverse star-import maps (ZERO pos_map × exp_all cross-product!):
         self._rev_stars_wildcard: dict[str, set[str]] | None = None
-        self._rev_stars_explicit: dict[tuple[str, str], set[str]] | None = None
-        self._star_reexporters_cache: dict[str, tuple[list[int], list[str]]] = {}
+        self._rev_stars_expl_importers: dict[str, set[str]] | None = None
+        self._expl_sym_importers: dict[str, set[str]] | None = None
+        self._star_reexporters_cache: dict[str, tuple[list[int], list[str], frozenset[str]]] = {}
         # Bounded local forward-star subgraph cache (built lazily ONLY on global BFS cap overflow!):
         self._fwd_star_subgraphs: OrderedDict[str, tuple[set[str], dict[str, list[str]], bool] | None] = OrderedDict()
         self._local_star_reach_cache: OrderedDict[tuple[str, frozenset[str]], set[str]] = OrderedDict()
@@ -597,6 +839,7 @@ class _DemandASTIndex:
         star_rels: list[str] = []
         star_pos_map: dict[str, list[int]] = {}
         block_stars: dict[str, int] = {}
+        last_star_stmt_idx = -1
         ext_star_idxs: list[int] = []
         first_imp_pos: dict[str, int] = {}
         first_star_pos: dict[str, int] = {}
@@ -628,12 +871,8 @@ class _DemandASTIndex:
             else:
                 idxs, vals = bucket
                 if kind == "self_subscript" and vals and vals[-1][0] == "self_subscript":
-                    # Collapse redundant consecutive `Base = Base[T]` when no star-import intervened!
-                    last_star_idx = max(
-                        max(block_stars.values(), default=-1),
-                        star_idxs[-1] if star_idxs else -1,
-                    )
-                    if last_star_idx < idxs[-1]:
+                    # Collapse redundant consecutive `Base = Base[T]` in O(1) when no star-import intervened!
+                    if last_star_stmt_idx < idxs[-1]:
                         return
                 if idxs and idxs[-1] == stmt_idx:
                     vals[-1] = (kind, payload)
@@ -651,6 +890,7 @@ class _DemandASTIndex:
                 final_mod.pop(local_name, None)
 
         def _apply_imp(stmt_idx: int, spec: Any) -> None:
+            nonlocal last_star_stmt_idx
             if spec[0] == "import":
                 for full_name, asname in spec[1]:
                     local_name = asname or full_name
@@ -696,6 +936,8 @@ class _DemandASTIndex:
                             _rec_ev(stmt_idx, base_rel, True)
                             # Keep only latest stmt_idx per target_rel inside each inter-class block (O(1), dedups repeats!)
                             block_stars[base_rel] = stmt_idx
+                            if stmt_idx > last_star_stmt_idx:
+                                last_star_stmt_idx = stmt_idx
                             final_star_ord.pop(base_rel, None)
                             final_star_ord[base_rel] = None
                         elif base_rel is None:
@@ -829,19 +1071,25 @@ class _DemandASTIndex:
 
     def _ensure_export_graph(
         self,
-    ) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[tuple[str, str], set[str]]]:
-        """Build inverted direct-binding map & pruned reverse star-import edges once (`O(symbols + imports)`).
+    ) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, set[str]], dict[str, set[str]]]:
+        """Build linear `O(symbols + E + Σ|__all__|)` direct-binding & pruned reverse star-import maps once.
 
-        Separates static-`__all__` star-importers from wildcard star-importers (so `__all__ = []` and
-        non-matching `__all__` do ZERO BFS work!) and prunes un-imported sink modules (modules never
-        star-imported by anyone else) so downstream sinks never trigger BFS overflow.
+        Avoids any `pos_map × exp_all` cross-product by keeping `rev_expl_importers[target_rel]` and
+        `expl_sym_importers[sym]` separate and intersecting via the smaller set during BFS (0 work on
+        `__all__ = []`, unmatched `__all__`, or un-imported sink modules!).
         """
         if (
             self._direct_export_files is not None
             and self._rev_stars_wildcard is not None
-            and self._rev_stars_explicit is not None
+            and self._rev_stars_expl_importers is not None
+            and self._expl_sym_importers is not None
         ):
-            return self._direct_export_files, self._rev_stars_wildcard, self._rev_stars_explicit
+            return (
+                self._direct_export_files,
+                self._rev_stars_wildcard,
+                self._rev_stars_expl_importers,
+                self._expl_sym_importers,
+            )
 
         direct: dict[str, set[str]] = {}
         for rel, nh in self.file_name_history.items():
@@ -854,7 +1102,8 @@ class _DemandASTIndex:
             star_imported_targets.update(pos_map.keys())
 
         rev_wild: dict[str, set[str]] = {}
-        rev_expl: dict[tuple[str, str], set[str]] = {}
+        rev_expl_imp: dict[str, set[str]] = {}
+        expl_sym_imp: dict[str, set[str]] = {}
         for importer, pos_map in self.file_star_pos_by_rel.items():
             if not pos_map or importer not in star_imported_targets:
                 continue
@@ -864,25 +1113,33 @@ class _DemandASTIndex:
                     rev_wild.setdefault(target_rel, set()).add(importer)
             elif exp_all:
                 for target_rel in pos_map:
-                    for sym in exp_all:
-                        rev_expl.setdefault((target_rel, sym), set()).add(importer)
+                    rev_expl_imp.setdefault(target_rel, set()).add(importer)
+                for sym in exp_all:
+                    expl_sym_imp.setdefault(sym, set()).add(importer)
 
         self._direct_export_files = direct
         self._rev_stars_wildcard = rev_wild
-        self._rev_stars_explicit = rev_expl
-        return direct, rev_wild, rev_expl
+        self._rev_stars_expl_importers = rev_expl_imp
+        self._expl_sym_importers = expl_sym_imp
+        return direct, rev_wild, rev_expl_imp, expl_sym_imp
 
-    def _cache_mod_export(self, state: tuple[str, str], val: tuple[str, Any]) -> None:
-        self._mod_export_cache[state] = val
+    def _cache_mod_export(self, state: tuple[str, str], val: tuple[str, Any], hop_dist: int) -> None:
+        self._mod_export_cache[state] = (val, hop_dist)
         self._mod_export_cache.move_to_end(state)
         if len(self._mod_export_cache) > _MOD_EXPORT_CACHE_MAX:
             self._mod_export_cache.popitem(last=False)
 
-    def _cache_self_sub(self, key: tuple[str, str, int], val: tuple[str, Any]) -> None:
-        self._local_self_sub_cache[key] = val
+    def _cache_self_sub(self, key: tuple[str, str, int], val: tuple[str, Any], hop_dist: int) -> None:
+        self._local_self_sub_cache[key] = (val, hop_dist)
         self._local_self_sub_cache.move_to_end(key)
         if len(self._local_self_sub_cache) > _MOD_EXPORT_CACHE_MAX // 2:
             self._local_self_sub_cache.popitem(last=False)
+
+    def _cache_star_interval(self, key: tuple[str, str, int, int], val: tuple[str, Any], hop_dist: int) -> None:
+        self._star_interval_cache[key] = (val, hop_dist)
+        self._star_interval_cache.move_to_end(key)
+        if len(self._star_interval_cache) > _MOD_EXPORT_CACHE_MAX // 2:
+            self._star_interval_cache.popitem(last=False)
 
     def _get_fwd_star_subgraph(
         self, cur_rel: str
@@ -945,7 +1202,7 @@ class _DemandASTIndex:
         if sub is None:
             return None
         f_nodes, rev_local, has_expl = sub
-        direct, _, _ = self._ensure_export_graph()
+        direct, _, _, _ = self._ensure_export_graph()
         direct_syms = direct.get(sym_name)
         if not direct_syms:
             return set()
@@ -979,7 +1236,7 @@ class _DemandASTIndex:
                 self._local_star_reach_cache.popitem(last=False)
         return hits
 
-    def _star_reexporters_of(self, cur_rel: str) -> tuple[list[int], list[str]]:
+    def _star_reexporters_of(self, cur_rel: str) -> tuple[list[int], list[str], frozenset[str]]:
         """Lazily filter `file_star_history[cur_rel]` to ONLY targets that themselves have star-imports."""
         cached = self._star_reexporters_cache.get(cur_rel)
         if cached is not None:
@@ -991,18 +1248,19 @@ class _DemandASTIndex:
             if self.file_star_history.get(s_rel, ([], []))[0]:
                 r_idxs.append(s_idx)
                 r_rels.append(s_rel)
-        res = (r_idxs, r_rels)
+        res = (r_idxs, r_rels, frozenset(r_rels))
         self._star_reexporters_cache[cur_rel] = res
         return res
 
     def _small_star_exporters_for(self, sym_name: str, *, stop_at: str | None = None) -> set[str] | None:
-        """Bounded O(1)-memory reverse-BFS over pruned non-sink star-reexporters (`0` work on `__all__=[]` or sinks)."""
-        direct, rev_wild, rev_expl = self._ensure_export_graph()
+        """Bounded O(1)-memory reverse-BFS over linear non-sink star-reexporters (`0` work on `__all__=[]` or sinks)."""
+        direct, rev_wild, rev_expl_imp, expl_sym_imp = self._ensure_export_graph()
         seeds = direct.get(sym_name)
         if not seeds:
             return set()
         if len(seeds) > _STAR_EXPORTER_BFS_CAP:
             return None
+        sym_expl = expl_sym_imp.get(sym_name)
         inspected = 0
         reach: set[str] = set()
         q: deque[str] = deque()
@@ -1017,22 +1275,37 @@ class _DemandASTIndex:
         while q:
             u = q.popleft()
             wild_imps = rev_wild.get(u)
-            expl_imps = rev_expl.get((u, sym_name))
-            n_imps = (len(wild_imps) if wild_imps else 0) + (len(expl_imps) if expl_imps else 0)
-            if n_imps == 0:
+            u_expl = rev_expl_imp.get(u) if sym_expl else None
+            n_wild = len(wild_imps) if wild_imps else 0
+            if u_expl and sym_expl:
+                small_e, big_e = (u_expl, sym_expl) if len(u_expl) <= len(sym_expl) else (sym_expl, u_expl)
+                n_expl = len(small_e)
+            else:
+                small_e, big_e, n_expl = None, None, 0
+            if n_wild == 0 and n_expl == 0:
                 continue
-            if inspected + n_imps > _STAR_EXPORTER_WORK_CAP:
+            if inspected + n_wild + n_expl > _STAR_EXPORTER_WORK_CAP:
                 return None
-            for grp in (wild_imps, expl_imps):
-                if not grp:
-                    continue
-                for importer in grp:
+            if wild_imps:
+                for importer in wild_imps:
                     inspected += 1
                     if inspected > _STAR_EXPORTER_WORK_CAP:
                         return None
                     if importer == stop_at:
                         continue
                     if importer not in reach and self.is_star_exported(importer, sym_name):
+                        reach.add(importer)
+                        if len(reach) > _STAR_EXPORTER_BFS_CAP:
+                            return None
+                        q.append(importer)
+            if small_e and big_e is not None:
+                for importer in small_e:
+                    inspected += 1
+                    if inspected > _STAR_EXPORTER_WORK_CAP:
+                        return None
+                    if importer not in big_e or importer == stop_at:
+                        continue
+                    if importer not in reach:
                         reach.add(importer)
                         if len(reach) > _STAR_EXPORTER_BFS_CAP:
                             return None
@@ -1048,9 +1321,10 @@ class _DemandASTIndex:
     ) -> Iterator[str]:
         """Lazily yield star-imported files in `(exp_idx, at_idx)` capable of exporting *sym_name*, latest-first.
 
-        Even if the BFS work cap aborts on huge wildcard star graphs, fallback inspects ONLY
-        `(direct[sym_name] & star_pos_map) | star_reexporters[cur_rel]` — completely skipping
-        non-reexporting `empty_0..empty_N` modules so O(N^2) fallback scans cannot happen!
+        - Uses bounded global reverse-BFS first, falling back to `cur_rel`'s forward star-subgraph when needed.
+        - On common-name wildcard fallback (`len(direct_syms) > 16 and len(direct_syms) * 4 >= len(star_idxs)`),
+          uses a lazy reverse bisect walk over `star_idxs` (O(1) on first hit, zero eager list sort!).
+        - Otherwise merges ONLY `(direct[sym_name] & star_pos_map)` with `star_reexporters[cur_rel]`.
         """
         star_idxs, star_rels = self.file_star_history.get(cur_rel, ([], []))
         if not star_idxs:
@@ -1058,7 +1332,7 @@ class _DemandASTIndex:
         small_exporters = self._small_star_exporters_for(sym_name, stop_at=cur_rel)
         star_pos_map = self.file_star_pos_by_rel.get(cur_rel, {})
         if small_exporters is None:
-            reexp_idxs_chk, _ = self._star_reexporters_of(cur_rel)
+            reexp_idxs_chk, _, _ = self._star_reexporters_of(cur_rel)
             if len(reexp_idxs_chk) > 16:
                 small_exporters = self._local_star_exporters_for(cur_rel, sym_name)
         if small_exporters is not None:
@@ -1091,11 +1365,25 @@ class _DemandASTIndex:
             return
 
         # Work-cap fallback: restrict strictly to direct binders of `sym_name` + star-reexporters in `cur_rel`!
-        direct, _, _ = self._ensure_export_graph()
+        direct, _, _, _ = self._ensure_export_graph()
         direct_syms = direct.get(sym_name) or ()
-        reexp_idxs, reexp_rels = self._star_reexporters_of(cur_rel)
+        reexp_idxs, reexp_rels, reexp_set = self._star_reexporters_of(cur_rel)
 
-        # Merge direct matches (if any in `star_pos_map`) and `star_reexporters_of(cur_rel)` in exact descending order!
+        # Common-name wildcard fallback: lazy reverse bisect walk avoids O(N^2) eager `direct_hits` sort!
+        if len(direct_syms) > 16 and len(direct_syms) * 4 >= len(star_idxs):
+            pos = bisect_left(star_idxs, at_idx) - 1
+            seen_cmn: set[str] = set()
+            while pos >= 0 and star_idxs[pos] > exp_idx:
+                s_rel = star_rels[pos]
+                pos -= 1
+                if s_rel in seen_cmn:
+                    continue
+                if s_rel in direct_syms or s_rel in reexp_set:
+                    seen_cmn.add(s_rel)
+                    yield s_rel
+            return
+
+        # Sparse direct hits: merge direct matches and `star_reexporters_of(cur_rel)` in exact descending order!
         direct_hits: list[tuple[int, str]] = []
         if direct_syms:
             if len(direct_syms) <= len(star_pos_map):
@@ -1142,11 +1430,13 @@ class _DemandASTIndex:
         *,
         at_stmt_idx: int = 10**9,
         cache_root: bool = True,
-    ) -> tuple[tuple[str, Any], bool, bool]:
+    ) -> tuple[tuple[str, Any], bool, bool, int]:
         """Purely iterative (zero Python recursion) statement-ordered binding resolver.
 
-        - Supports arbitrary chain lengths up to `_MAX_RESOLVE_DEPTH = 512` (zero `RecursionError`!).
-        - Persistent bounded `_mod_export_cache` caches `(not hit_cycle) and (not hit_depth)` module exports.
+        - Enforces exact `_MAX_RESOLVE_DEPTH = 512` hops (`depth > _MAX_RESOLVE_DEPTH` rejected),
+          storing `(result, hop_dist)` in `_mod_export_cache`, `_local_self_sub_cache`, and
+          `_star_interval_cache` so cache hits enforce `depth + hop_dist <= _MAX_RESOLVE_DEPTH`
+          and produce 100% query-order-independent results across exact 512 vs 513 chains!
         - Per-query `local_failed` prunes cyclic misses in O(1); `local_depth_failed[state] = min_depth`
           prunes repeated depth-truncated diamond revisits at `depth >= min_depth` while NEVER poisoning
           strictly shorter valid paths (`depth < min_depth`)!
@@ -1156,35 +1446,45 @@ class _DemandASTIndex:
         local_depth_failed: dict[tuple[str, str], int] = {}
 
         # Frame layout (mutable list for minimal allocation overhead):
-        # [0:t_rel, 1:sym_name, 2:at_idx, 3:depth, 4:cache_mod, 5:stage, 6:exp_idx, 7:exp_entry, 8:star_iter, 9:hit_cyc, 10:hit_dep]
+        # [0:t_rel, 1:sym_name, 2:at_idx, 3:depth, 4:cache_mod, 5:stage, 6:exp_idx,
+        #  7:exp_entry, 8:star_iter, 9:hit_cyc, 10:hit_dep, 11:star_end]
         stack: list[list[Any]] = []
 
-        def _try_push(t_rel: str, sym_name: str, at_idx: int, depth: int, cache_mod: bool) -> tuple[tuple[str, Any], bool, bool] | None:
+        def _try_push(
+            t_rel: str, sym_name: str, at_idx: int, depth: int, cache_mod: bool
+        ) -> tuple[tuple[str, Any], bool, bool, int] | None:
             self.ensure_parsed(t_rel)
             if cache_mod:
+                if depth > _MAX_RESOLVE_DEPTH:
+                    return ("missing", None), False, True, 0
                 state = (t_rel, sym_name)
                 cached = self._mod_export_cache.get(state)
                 if cached is not None:
-                    self._mod_export_cache.move_to_end(state)
-                    return cached, False, False
+                    c_val, c_hops = cached
+                    if depth + c_hops <= _MAX_RESOLVE_DEPTH:
+                        self._mod_export_cache.move_to_end(state)
+                        return c_val, False, False, c_hops
+                    return ("missing", None), False, True, 0
                 if state in local_failed:
-                    return ("missing", None), True, False
+                    return ("missing", None), True, False, 0
                 min_d = local_depth_failed.get(state)
                 if min_d is not None and depth >= min_d:
-                    return ("missing", None), False, True
-                if depth >= _MAX_RESOLVE_DEPTH:
-                    return ("missing", None), False, True
+                    return ("missing", None), False, True, 0
                 if state in active:
-                    return ("missing", None), True, False
+                    return ("missing", None), True, False, 0
                 active.add(state)
-            stack.append([t_rel, sym_name, at_idx, depth, cache_mod, 0, -1, None, None, False, False])
+            stack.append([t_rel, sym_name, at_idx, depth, cache_mod, 0, -1, None, None, False, False, -1])
             return None
 
-        immediate = _try_push(root_rel, root_sym, at_stmt_idx, 0, cache_root)
+        # Local scope lookups (`cache_root=False`) start at depth=-1 so the first imported module enters at depth=0,
+        # making a 512-hop chain `d0 -> d1 -> ... -> d511 -> actual` reach `actual` at exact depth=512 (<= 512)
+        # and a 513-hop chain reach `actual` at depth=513 (> 512, rejected)!
+        init_depth = 0 if cache_root else -1
+        immediate = _try_push(root_rel, root_sym, at_stmt_idx, init_depth, cache_root)
         if immediate is not None:
             return immediate
 
-        delivered: tuple[tuple[str, Any], bool, bool] | None = None
+        delivered: tuple[tuple[str, Any], bool, bool, int] | None = None
 
         while stack:
             fr = stack[-1]
@@ -1192,36 +1492,42 @@ class _DemandASTIndex:
 
             # Receive result from a completed child frame, if any
             if delivered is not None:
-                c_res, c_cyc, c_dep = delivered
+                c_res, c_cyc, c_dep, c_hops = delivered
                 delivered = None
                 fr[9] = fr[9] or c_cyc
                 fr[10] = fr[10] or c_dep
                 if stage == 1:
                     if c_res[0] != "missing":
-                        finished = (c_res, fr[9], fr[10])
+                        tot_hops = c_hops + 1
+                        if fr[11] >= 0 and (not fr[9]) and (not fr[10]):
+                            self._cache_star_interval((t_rel, sym_name, fr[6], fr[11]), c_res, tot_hops)
+                        finished = (c_res, fr[9], fr[10], tot_hops)
                     else:
                         finished = None
                 elif stage == 3:
-                    # Resumed after `self_subscript` prior lookup
+                    # Resumed after `self_subscript` prior lookup (same module -> zero added import hop!)
                     if c_res[0] == "class" and not self._has_custom_class_getitem(c_res[1]):
                         ss_val = c_res
+                        ss_hops = c_hops
                     else:
                         ss_val = ("shadow", None)
+                        ss_hops = 0
                     if (not c_cyc) and (not c_dep):
-                        self._cache_self_sub((t_rel, sym_name, fr[6]), ss_val)
-                    finished = (ss_val, fr[9], fr[10])
+                        self._cache_self_sub((t_rel, sym_name, fr[6]), ss_val, ss_hops)
+                    finished = (ss_val, fr[9], fr[10], ss_hops)
                 else:
-                    # stage == 4: resumed after explicit `sym` lookup
-                    finished = (c_res, fr[9], fr[10])
+                    # stage == 4: resumed after explicit `sym` lookup (+1 import hop)
+                    tot_hops = (c_hops + 1) if c_res[0] != "missing" else 0
+                    finished = (c_res, fr[9], fr[10], tot_hops)
 
                 if finished is not None:
                     stack.pop()
-                    f_res, f_cyc, f_dep = finished
+                    f_res, f_cyc, f_dep, f_hops = finished
                     if cache_mod:
                         st_key = (t_rel, sym_name)
                         active.discard(st_key)
                         if (not f_cyc) and (not f_dep):
-                            self._cache_mod_export(st_key, f_res)
+                            self._cache_mod_export(st_key, f_res, f_hops)
                         elif f_res[0] == "missing":
                             if f_dep:
                                 prev_d = local_depth_failed.get(st_key)
@@ -1238,9 +1544,43 @@ class _DemandASTIndex:
                 exp_idx, exp_entry = self._lookup_name_before(t_rel, sym_name, at_idx)
                 fr[6] = exp_idx
                 fr[7] = exp_entry
-                fr[8] = self._iter_star_candidates_desc(t_rel, sym_name, exp_idx, at_idx)
-                fr[5] = 1
-                stage = 1
+                star_idxs, _ = self.file_star_history.get(t_rel, ([], []))
+                star_end = (bisect_left(star_idxs, at_idx) - 1) if star_idxs else -1
+                if star_end >= 0 and star_idxs[star_end] > exp_idx:
+                    fr[11] = star_end
+                    si_key = (t_rel, sym_name, exp_idx, star_end)
+                    si_cached = self._star_interval_cache.get(si_key)
+                    if si_cached is not None:
+                        si_val, si_hops = si_cached
+                        if depth + si_hops <= _MAX_RESOLVE_DEPTH:
+                            self._star_interval_cache.move_to_end(si_key)
+                            if si_val[0] != "missing":
+                                stack.pop()
+                                finished_si = (si_val, fr[9], fr[10], si_hops)
+                                if cache_mod:
+                                    st_key = (t_rel, sym_name)
+                                    active.discard(st_key)
+                                    if (not fr[9]) and (not fr[10]):
+                                        self._cache_mod_export(st_key, si_val, si_hops)
+                                if not stack:
+                                    return finished_si
+                                delivered = finished_si
+                                continue
+                            # Cached star-interval miss: skip straight to explicit binding stage 2!
+                            fr[5] = 2
+                            stage = 2
+                        else:
+                            fr[8] = self._iter_star_candidates_desc(t_rel, sym_name, exp_idx, at_idx)
+                            fr[5] = 1
+                            stage = 1
+                    else:
+                        fr[8] = self._iter_star_candidates_desc(t_rel, sym_name, exp_idx, at_idx)
+                        fr[5] = 1
+                        stage = 1
+                else:
+                    fr[11] = -1
+                    fr[5] = 2
+                    stage = 2
 
             if stage == 1:
                 star_it = fr[8]
@@ -1250,7 +1590,7 @@ class _DemandASTIndex:
                         continue
                     imm = _try_push(s_rel, sym_name, 10**9, depth + 1, True)
                     if imm is not None:
-                        c_res, c_cyc, c_dep = imm
+                        c_res, c_cyc, c_dep, c_hops = imm
                         fr[9] = fr[9] or c_cyc
                         fr[10] = fr[10] or c_dep
                         if c_res[0] != "missing":
@@ -1262,29 +1602,35 @@ class _DemandASTIndex:
                     break
                 if pushed_child:
                     continue
+                if fr[11] >= 0 and (not fr[9]) and (not fr[10]):
+                    self._cache_star_interval((t_rel, sym_name, fr[6], fr[11]), ("missing", None), 0)
                 fr[5] = 2
                 stage = 2
 
             if stage == 2:
                 exp_idx = fr[6]
                 exp_entry = fr[7]
-                finished_direct: tuple[tuple[str, Any], bool, bool] | None = None
+                finished_direct: tuple[tuple[str, Any], bool, bool, int] | None = None
                 if exp_entry is None:
-                    finished_direct = (("missing", None), fr[9], fr[10])
+                    finished_direct = (("missing", None), fr[9], fr[10], 0)
                 else:
                     kind, payload = exp_entry
                     if kind == "local_class":
-                        finished_direct = (("class", payload), fr[9], fr[10])
+                        finished_direct = (("class", payload), fr[9], fr[10], 0)
                     elif kind == "shadow":
-                        finished_direct = (("shadow", None), fr[9], fr[10])
+                        finished_direct = (("shadow", None), fr[9], fr[10], 0)
                     elif kind == "mod":
-                        finished_direct = (("mod", payload), fr[9], fr[10])
+                        finished_direct = (("mod", payload), fr[9], fr[10], 0)
                     elif kind == "self_subscript":
                         ss_key = (t_rel, sym_name, exp_idx)
                         cached_ss = self._local_self_sub_cache.get(ss_key)
                         if cached_ss is not None:
-                            self._local_self_sub_cache.move_to_end(ss_key)
-                            finished_direct = (cached_ss, fr[9], fr[10])
+                            ss_val, ss_hops = cached_ss
+                            if depth + ss_hops <= _MAX_RESOLVE_DEPTH:
+                                self._local_self_sub_cache.move_to_end(ss_key)
+                                finished_direct = (ss_val, fr[9], fr[10], ss_hops)
+                            else:
+                                finished_direct = (("shadow", None), fr[9], True, 0)
                         else:
                             fr[5] = 3
                             imm = _try_push(t_rel, sym_name, exp_idx, depth, False)
@@ -1298,16 +1644,16 @@ class _DemandASTIndex:
                             delivered = imm
                         continue
                     else:
-                        finished_direct = (("missing", None), fr[9], fr[10])
+                        finished_direct = (("missing", None), fr[9], fr[10], 0)
 
                 assert finished_direct is not None
                 stack.pop()
-                f_res, f_cyc, f_dep = finished_direct
+                f_res, f_cyc, f_dep, f_hops = finished_direct
                 if cache_mod:
                     st_key = (t_rel, sym_name)
                     active.discard(st_key)
                     if (not f_cyc) and (not f_dep):
-                        self._cache_mod_export(st_key, f_res)
+                        self._cache_mod_export(st_key, f_res, f_hops)
                     elif f_res[0] == "missing":
                         if f_dep:
                             prev_d = local_depth_failed.get(st_key)
@@ -1319,15 +1665,15 @@ class _DemandASTIndex:
                     return finished_direct
                 delivered = finished_direct
 
-        return ("missing", None), False, False
+        return ("missing", None), False, False, 0
 
     def _resolve_in_module(self, t_rel: str, sym_name: str) -> tuple[str, str] | None:
-        res, _, _ = self._resolve_binding_iter(t_rel, sym_name, at_stmt_idx=10**9, cache_root=True)
+        res, _, _, _ = self._resolve_binding_iter(t_rel, sym_name, at_stmt_idx=10**9, cache_root=True)
         return res[1] if res[0] == "class" else None
 
     def _resolve_name_as_module(self, cur_rel: str, name: str, at_stmt_idx: int) -> str | None:
         """Resolve *name* at *at_stmt_idx* inside *cur_rel* as a module (honoring statement order & star-imports)."""
-        res, _, _ = self._resolve_binding_iter(cur_rel, name, at_stmt_idx=at_stmt_idx, cache_root=False)
+        res, _, _, _ = self._resolve_binding_iter(cur_rel, name, at_stmt_idx=at_stmt_idx, cache_root=False)
         return res[1] if res[0] == "mod" else None
 
     def _resolve_qualified_module(self, cur_rel: str, qual: str, at_stmt_idx: int) -> str | None:
@@ -1351,7 +1697,7 @@ class _DemandASTIndex:
                     c_rel = head_rel
                     ok = True
                     for seg in tail_parts:
-                        sub_res, _, _ = self._resolve_binding_iter(c_rel, seg, at_stmt_idx=10**9, cache_root=True)
+                        sub_res, _, _, _ = self._resolve_binding_iter(c_rel, seg, at_stmt_idx=10**9, cache_root=True)
                         if sub_res[0] == "mod":
                             c_rel = sub_res[1]
                             continue
@@ -1384,10 +1730,10 @@ class _DemandASTIndex:
 
         # 1. Exact iterative statement-order lookup (handles explicit imports, star-imports, `Base = Base[int]`, and shadows!)
         _exp_idx, exp_entry = self._lookup_name_before(cur_rel, bname, at_idx)
-        res, _, _ = self._resolve_binding_iter(cur_rel, bname, at_stmt_idx=at_idx, cache_root=False)
+        res, _, hit_dep, _ = self._resolve_binding_iter(cur_rel, bname, at_stmt_idx=at_idx, cache_root=False)
         if res[0] == "class":
             return res[1]
-        if res[0] != "missing" or exp_entry is not None:
+        if res[0] != "missing" or exp_entry is not None or hit_dep:
             return None
 
         # 2. Fast skip for well-known builtins (zero wasted scans!)

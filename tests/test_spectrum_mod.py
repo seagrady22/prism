@@ -1466,3 +1466,59 @@ def test_v0261_spectrum_mod_round9_m4_bold_digits_vs_exponentiation() -> None:
     t1 = time.perf_counter()
     _ = _unwrap_inline_markdown("2**3 + " * 10000)
     assert (time.perf_counter() - t1) * 1000 < 150.0
+
+
+def test_v0261_spectrum_mod_round10_m4a_m4b_m4c_unicode_sci_and_bijective_nul() -> None:
+    import time
+    import tracemalloc
+    from prism.spectrum_mod import _is_basis_copy, _unwrap_inline_markdown
+
+    # M4a: Unicode identifiers (`α**2 + β**3`), scientific notation (`1e3**2 + 4e2**5`), signed/fractional
+    # identifier chains (`x**2**-3`, `x**2**.5`), and italic-wrapped exponentiation (`_x**2_`, `*α**2 + β**3*`).
+    for verbatim in (
+        "α**2 + β**3",
+        "1e3**2 + 4e2**5",
+        "1e-3**2 + 4e+2**5",
+        "2**3e2 + 4**5e-1",
+        "x**2**-3",
+        "x**2**.5",
+        "x**2**+3 + y**4**.5",
+        "_x**2 + _y**3",
+    ):
+        assert _unwrap_inline_markdown(verbatim) == verbatim, verbatim
+    assert _unwrap_inline_markdown("_x**2_") == "x**2"
+    assert _unwrap_inline_markdown("*α**2 + β**3*") == "α**2 + β**3"
+    # Documented disambiguation: `<ident>**<unsigned-int>**<unsigned-int>` (`Q**4**2026`) unwraps as CommonMark bold
+    assert _is_basis_copy("Require Q42026 rollout.", "Blue Science: Measure, verify, test: Require Q**4**2026 rollout.") is True
+    assert _is_basis_copy("Compute x2-3.", "Compute x**2**-3.") is False
+
+    # M4b: Crafted NUL-bearing sentinel forgeries MUST NEVER raise `IndexError` or silently corrupt text!
+    for crafted, expected in (
+        ("0\x00**\x001\x00**\x000 + 2**3", "0\x00\x001\x00\x000 + 2**3"),
+        ("0\x00**\x000\x00**\x000 + 2**3", "0\x00\x000\x00\x000 + 2**3"),
+        ("0\x00**M0;0** + 2**3", "0\x00M0;0 + 2**3"),
+        ("0\x00**M999;0** + 2**3", "0\x00M999;0 + 2**3"),
+        ("P\x00M0;0 + x**2", "P\x00M0;0 + x**2"),
+        ("\x000\x00M0;0 + 2**3", "\x000\x00M0;0 + 2**3"),
+        ("\x002**3", "\x002**3"),
+        ("0\x00*\x00*M0;0 + 2**3", "0\x00\x00M0;0 + 2**3"),
+    ):
+        assert _unwrap_inline_markdown(crafted) == expected, crafted
+    aud_nul = audit_modulated_spectrum(
+        "Check formula?",
+        "0\x00**\x001\x00**\x000 + 2**3",
+        stamp_text("Fail closed: enforce mandatory formula contract."),
+        extract_implicit_skeleton("Check formula?", basis_answer="0\x00**\x001\x00**\x000 + 2**3"),
+        {"science": "Measure empirical telemetry logs: 0\x00**\x001\x00**\x000 + 2**3"},
+    )
+    assert "alignment" in aud_nul
+
+    # M4c: Strictly O(N) time & memory on dense NUL + exponentiation inputs (was 3,815 ms / 61.71 MiB at N=4000!)
+    tracemalloc.start()
+    t0 = time.perf_counter()
+    big_nul = "\x00" * 4000 + "2**3 + " * 4000
+    assert _unwrap_inline_markdown(big_nul) == big_nul
+    dt_nul = (time.perf_counter() - t0) * 1000
+    _, peak_nul = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert dt_nul < 150.0 and peak_nul < 5_000_000, (dt_nul, peak_nul)

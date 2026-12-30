@@ -247,16 +247,32 @@ _INLINE_MD_EMPH_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!\w)_(?![\s_])([^_]+(?<!\s))_(?!\w)"),
 )
 _INLINE_BACKTICK_SPLIT_RX = re.compile(r"(`[^`]+`)")
-# Zero-backtrack O(N) detector for genuine infix exponentiation atoms (`10**-2`, `2**3**4`, `2**.5`, `x**2`,
-# `2**3` in `2**3+**bold**`): optional trailing `(\*\*)?` captures closing bold delimiters so bold numeric
-# wraps (`SHA**256**`, `Q**4**2026`, `2**56**`) are left unmasked with ZERO lookahead backtracking!
+# Zero-backtrack O(N) detector for genuine infix exponentiation atoms:
+# - Numeric & scientific-notation bases (`10**-2`, `2**3**4`, `2**.5`, `1e3**2`, `2*3**4`)
+# - Unicode & ASCII identifier bases (`x**2`, `α**2`, `β**3`, signed/fractional chains `x**2**-3`, `x**2**.5`)
+# - Optional trailing `(\*\*)?` leaves CommonMark intraword bold numeric wraps (`SHA**256**`, `Q**4**2026`, `2**56**`)
+#   unmasked with ZERO lookahead backtracking. Note: `<ident>**<unsigned-int>**<unsigned-int>` (like `Q**4**2026`)
+#   intentionally resolves as CommonMark intraword bold, whereas numeric chains (`2**3**4`) and signed/fractional
+#   identifier chains (`x**2**-3`, `x**2**.5`) stay verbatim math exponentiation.
+_EXP_NUM_RX = r"(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+_EXP_BASE_NUM_RX = r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _INLINE_EXP_PROTECT_RX = re.compile(
-    r"(?<!\*\*)\b(?:"
-    r"\d+(?:\.\d+)?(?:\*\*[+-]?(?:\d+(?:\.\d+)?|\.\d+))+"
-    r"|"
-    r"[A-Za-z_]\w*\*\*[+-]?(?:\d+(?:\.\d+)?|\.\d+)"
-    r")(\*\*)?"
+    r"(?<!\*\*)(?:\b|(?<=_))(?:"
+    + _EXP_BASE_NUM_RX
+    + r"(?:\*\*[+-]?"
+    + _EXP_NUM_RX
+    + r")+"
+    + r"|"
+    + r"[^\W\d_]\w*\*\*[+-]?"
+    + _EXP_NUM_RX
+    + r"(?:\*\*(?:[+-]"
+    + _EXP_NUM_RX
+    + r"|\.\d+(?:[eE][+-]?\d+)?))*"
+    + r")(\*\*)?"
 )
+# Bijective left-to-right O(N) restore: original `\x00` bytes are escaped as even `\x00\x00` pairs so
+# `[0P]\x00M(\d+);0` (odd single `\x00` followed by `M<idx>;0`) can NEVER collide or be forged!
+_INLINE_EXP_RESTORE_RX = re.compile(r"\x00\x00|[0P]\x00M(\d+);0")
 _INLINE_BACKTICK_UNWRAP_RX = re.compile(r"(?<!`)`(?![\s`])([^`]+(?<!\s))`(?!`)")
 _NO_LABEL_TAIL = (
     r"""["'\u201d\u2019]*\s*(?:—(?=\s|["'\u201c\u2018(\[]*[^\W\d_]|$)|[:.\-–](?=\s|[)\]]|$)|[)\]]|$)"""
@@ -1687,11 +1703,11 @@ def _unwrap_inline_markdown(text: str, *, unwrap_backticks: bool = False) -> str
         if not seg or not any(ch in seg for ch in ("*", "_", "~")):
             continue
         exp_masks: list[str] = []
-        exp_sep = ""
+        had_nul = False
         if "**" in seg:
-            exp_sep = "\x00"
-            while exp_sep in seg:
-                exp_sep += "\x00"
+            had_nul = "\x00" in seg
+            if had_nul:
+                seg = seg.replace("\x00", "\x00\x00")
 
             def _mask_exp(m: re.Match[str]) -> str:
                 if m.group(1):
@@ -1701,7 +1717,7 @@ def _unwrap_inline_markdown(text: str, *, unwrap_backticks: bool = False) -> str
                 idx_m = len(exp_masks)
                 exp_masks.append(orig)
                 lead = "0" if orig[0].isdigit() else "P"
-                return f"{lead}{exp_sep}{idx_m}{exp_sep}0"
+                return f"{lead}\x00M{idx_m};0"
 
             seg = _INLINE_EXP_PROTECT_RX.sub(_mask_exp, seg)
         for _ in range(4):
@@ -1713,8 +1729,12 @@ def _unwrap_inline_markdown(text: str, *, unwrap_backticks: bool = False) -> str
                 break
             seg = nxt
         if exp_masks:
-            esc = re.escape(exp_sep)
-            seg = re.sub(rf"[0P]{esc}(\d+){esc}0", lambda m: exp_masks[int(m.group(1))], seg)
+            seg = _INLINE_EXP_RESTORE_RX.sub(
+                lambda m: "\x00" if m.group(1) is None else exp_masks[int(m.group(1))],
+                seg,
+            )
+        elif had_nul:
+            seg = seg.replace("\x00\x00", "\x00")
         parts[idx] = seg
     if unwrap_backticks:
         for idx in range(1, len(parts), 2):

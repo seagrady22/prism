@@ -1240,3 +1240,168 @@ def test_v0261_membrane_round9_iterative_depth_bfs_diamonds_selfsub_and_delegati
     mem_m3 = extract_membrane(s_m3, evs_m3, ["app.py::A.f"])
     assert mem_m3["ancestors"][0]["base_path"] == "actual.py"
     assert mem_m3["abi_contracts"] == ["SuperDel.f"]
+
+
+def test_v0261_membrane_round10_exact_depth_barrel_mem_common_wildcards_index_and_cgi_origin() -> None:
+    import time
+    import tracemalloc
+
+    # 1. HIGH H1: Exact depth boundary 512 vs 513 MUST be query-order-independent (NO cache bypass!),
+    # verified in BOTH `(First, Second)` and `(Second, First)` orders, star-import variant, and `extract_membrane(First.f)`.
+    def _chain(n: int) -> dict[str, str]:
+        s = {"actual.py": "class Base:\n    def f(self):\n        return 1\n"}
+        for i in range(n):
+            nxt = f"d{i + 1}" if i + 1 < n else "actual"
+            s[f"d{i}.py"] = f"from {nxt} import Base\n"
+        s["app.py"] = (
+            "from d0 import Base as A\nfrom d511 import Base as B\n"
+            "class First(A):\n    def f(self): return 2\n"
+            "class Second(B):\n    def f(self): return 3\n"
+        )
+        return s
+
+    for n_hops, want_first in ((512, True), (513, False)):
+        for order in (("First", "Second"), ("Second", "First")):
+            s_c = _chain(n_hops)
+            idx_c = pm._DemandASTIndex(s_c)
+            got = {c: bool(idx_c.bases_of(("app.py", c))) for c in order}
+            assert got["First"] is want_first, (n_hops, order, got)
+            assert got["Second"] is True, (n_hops, order, got)
+        s_mem = _chain(n_hops)
+        evs_mem = [ev for r, s in s_mem.items() for ev in extract_file_skeleton(s, r)]
+        mem_only = extract_membrane(s_mem, evs_mem, ["app.py::First.f"])
+        assert any(a["base_path"] == "actual.py" for a in mem_only["ancestors"]) is want_first
+        s_star = _chain(n_hops)
+        s_star["app.py"] = "from d0 import *\nclass First(Base):\n    def f(self): return 2\n"
+        assert bool(pm._DemandASTIndex(s_star).bases_of(("app.py", "First"))) is want_first
+
+    # 2. HIGH H2a: Explicit `__all__` barrel (`N=512` star imports × `512` `__all__`) MUST stay O(N) memory (<< 15 MB, was 80 MB!)
+    n_bar = 512
+    s_bar: dict[str, str] = {f"m{i}.py": f"class B{i}:\n    pass\n" for i in range(n_bar)}
+    s_bar["bridge.py"] = (
+        "\n".join(f"from m{i} import *" for i in range(n_bar))
+        + "\n__all__ = ["
+        + ", ".join(f"'B{i}'" for i in range(n_bar))
+        + "]\n"
+    )
+    s_bar["app.py"] = "from bridge import *\nclass C(B0):\n    pass\n"
+    tracemalloc.start()
+    idx_bar = pm._DemandASTIndex(s_bar)
+    assert idx_bar.bases_of(("app.py", "C")) == [("m0.py", "B0")]
+    _, peak_bar = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak_bar < 15_000_000, peak_bar
+    del idx_bar
+
+    # 3. MEDIUM H2b: Common-name wildcard fallback (`N=1000` `class Base` + `1000` subclasses, both all-exported and 999 `__all__=[]`)
+    # MUST stay O(N) (`< 30 ms` query time, was `243 ms`!)
+    n_cmn = 1000
+    app_cmn = (
+        "\n".join(f"from m{i} import *" for i in range(n_cmn))
+        + "\n"
+        + "\n".join(f"class C{i}(Base):\n    pass" for i in range(n_cmn))
+    )
+    s_cmn1 = {f"m{i}.py": "class Base:\n    pass\n" for i in range(n_cmn)}
+    s_cmn1["app.py"] = app_cmn
+    idx_cmn1 = pm._DemandASTIndex(s_cmn1)
+    t_c1 = time.perf_counter()
+    assert all(idx_cmn1.bases_of(("app.py", f"C{i}")) == [(f"m{n_cmn - 1}.py", "Base")] for i in range(n_cmn))
+    assert (time.perf_counter() - t_c1) * 1000 < 30.0
+
+    s_cmn2 = {f"m{i}.py": "class Base:\n    pass\n__all__ = []\n" for i in range(1, n_cmn)}
+    s_cmn2["m0.py"] = "class Base:\n    pass\n"
+    s_cmn2["app.py"] = app_cmn
+    idx_cmn2 = pm._DemandASTIndex(s_cmn2)
+    t_c2 = time.perf_counter()
+    assert all(idx_cmn2.bases_of(("app.py", f"C{i}")) == [("m0.py", "Base")] for i in range(n_cmn))
+    assert (time.perf_counter() - t_c2) * 1000 < 30.0
+
+    # 4. MEDIUM M2a: Incremental `last_star_stmt_idx` avoids O(N^2) `_index_file` on N=2000 `from m{i} import *; Base = Base[int]`
+    n_m2a = 2000
+    s_m2a = {"actual.py": "class Base:\n    pass\n", **{f"m{i}.py": "Z = 1\n" for i in range(n_m2a)}}
+    s_m2a["app.py"] = (
+        "from actual import Base\n"
+        + "".join(f"from m{i} import *\nBase = Base[int]\n" for i in range(n_m2a))
+        + "class C(Base):\n    pass\n"
+    )
+    t_m2a = time.perf_counter()
+    idx_m2a = pm._DemandASTIndex(s_m2a)
+    assert idx_m2a.bases_of(("app.py", "C")) == [("actual.py", "Base")]
+    assert (time.perf_counter() - t_m2a) * 1000 < 250.0
+
+    # 5. MEDIUM M3a: `_is_delegating_class_getitem` rejects local rebinding, `@staticmethod`, `async def`,
+    # wrong `super(...)` args, non-stdlib/rebound/monkeypatched `GenericAlias`, while accepting verified stdlib aliases!
+    s_m3a = {
+        "actual.py": (
+            "from types import GenericAlias\n"
+            "import types as _t, typing as _tp\n"
+            "class GoodSuper:\n"
+            "    @classmethod\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return super(GoodSuper, cls).__class_getitem__(item)\n"
+            "    def f(self): pass\n"
+            "class GoodAlias:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return _t.GenericAlias(cls, item)\n"
+            "    def f(self): pass\n"
+            "class GoodGen:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return _tp.Generic.__class_getitem__(item)\n"
+            "    def f(self): pass\n"
+            "class BadRebind:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        cls = list\n"
+            "        return GenericAlias(cls, item)\n"
+            "    def f(self): pass\n"
+            "class BadStatic:\n"
+            "    @staticmethod\n"
+            "    def __class_getitem__(item, _):\n"
+            "        return GenericAlias(item, str)\n"
+            "    def f(self): pass\n"
+            "class BadLocalShadow:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        GenericAlias = lambda c, i: object\n"
+            "        return GenericAlias(cls, item)\n"
+            "    def f(self): pass\n"
+            "class BadSuperArg:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return super(GoodSuper, cls).__class_getitem__(item)\n"
+            "    def f(self): pass\n"
+            "class BadAsync:\n"
+            "    async def __class_getitem__(cls, item):\n"
+            "        return GenericAlias(cls, item)\n"
+            "    def f(self): pass\n"
+        ),
+        "mod_shadow.py": (
+            "from custom_mod import GenericAlias\n"
+            "class BadModShadow:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return GenericAlias(cls, item)\n"
+            "    def f(self): pass\n"
+        ),
+        "mod_patch.py": (
+            "import types\n"
+            "types.GenericAlias = lambda c, i: object\n"
+            "class BadPatch:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return types.GenericAlias(cls, item)\n"
+            "    def f(self): pass\n"
+        ),
+        "app.py": (
+            "from actual import GoodSuper, GoodAlias, GoodGen, BadRebind, BadStatic, BadLocalShadow, BadSuperArg, BadAsync\n"
+            "from mod_shadow import BadModShadow\n"
+            "from mod_patch import BadPatch\n"
+            "GoodSuper = GoodSuper[int]\nGoodAlias = GoodAlias[int]\nGoodGen = GoodGen[int]\n"
+            "BadRebind = BadRebind[int]\nBadStatic = BadStatic[int]\nBadLocalShadow = BadLocalShadow[int]\n"
+            "BadSuperArg = BadSuperArg[int]\nBadAsync = BadAsync[int]\nBadModShadow = BadModShadow[int]\nBadPatch = BadPatch[int]\n"
+            "class G1(GoodSuper): pass\nclass G2(GoodAlias): pass\nclass G3(GoodGen): pass\n"
+            "class B1(BadRebind): pass\nclass B2(BadStatic): pass\nclass B3(BadLocalShadow): pass\n"
+            "class B4(BadSuperArg): pass\nclass B5(BadAsync): pass\nclass B6(BadModShadow): pass\nclass B7(BadPatch): pass\n"
+        ),
+    }
+    idx_m3a = pm._DemandASTIndex(s_m3a)
+    assert idx_m3a.bases_of(("app.py", "G1")) == [("actual.py", "GoodSuper")]
+    assert idx_m3a.bases_of(("app.py", "G2")) == [("actual.py", "GoodAlias")]
+    assert idx_m3a.bases_of(("app.py", "G3")) == [("actual.py", "GoodGen")]
+    for bad in ("B1", "B2", "B3", "B4", "B5", "B6", "B7"):
+        assert idx_m3a.bases_of(("app.py", bad)) == [], bad
