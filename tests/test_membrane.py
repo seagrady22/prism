@@ -576,3 +576,75 @@ def test_v0261_membrane_round3_h2_h3_m3_m4a_m4b_m5_m6(tmp_path: Path) -> None:
     r_sn = recommend_scope("Update Leaf handlers", membrane=sn_mem)
     assert r_sn["scope"] == "wide"
     assert "wide:sibling_subclasses=2" in r_sn["signals"]
+
+
+def test_v0261_membrane_round4_h1_h2_m1_m2_m3_m4(tmp_path: Path) -> None:
+    import time
+    import tracemalloc
+
+    # H1: benign `root_context_path` MUST NOT bypass deny-list on sensitive `repo_root`!
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir()
+    (ssh_dir / "leak.py").write_text("SECRET_KEY = 'DO_NOT_READ'\n", encoding="utf-8")
+    res_h1 = extract_membrane_from_repo(ssh_dir, root_context_path=tmp_path / "safe_app")
+    assert res_h1["scanned_files"] == 0
+    assert "DO_NOT_READ" not in str(res_h1)
+
+    # H2: 2,000 imports + 2,000 classes stays O(imports + classes) memory (<< 20 MB; was 107 MB!)
+    big_src = (
+        "\n".join(f"from pkg.m{i} import C{i}" for i in range(2000))
+        + "\n"
+        + "\n".join(f"class K{i}(C{i}): pass" for i in range(2000))
+    )
+    tracemalloc.start()
+    _idx_big = pm._DemandASTIndex({"app.py": big_src})
+    cur_mem, _peak_mem = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert cur_mem < 20_000_000, f"Quadratic memory blowup: {cur_mem / 1e6:.2f} MB"
+    del _idx_big
+
+    # M1: statement-order resolution (`from z import Base; from a import *`, unresolved shadow blocks fallback,
+    # and later local `class B` never retroactively shadows an earlier `class First(B)`!)
+    m1_src = {
+        "a.py": "class Base:\n    def f(self):\n        return 1\n",
+        "z.py": "class Base:\n    def f(self):\n        return 2\n",
+        "u1.py": "from z import Base\nfrom a import *\nclass C1(Base):\n    def f(self):\n        return 3\n",
+        "u2.py": "from a import Base\nfrom abc import ABC as Base\nclass C2(Base):\n    def f(self):\n        return 4\n",
+        "u3.py": "from a import Base as B\nclass First(B):\n    def f(self):\n        return 5\nclass B:\n    pass\n",
+    }
+    m1_evs = [ev for r, s in m1_src.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(m1_src, m1_evs, ["u1.py::C1.f"])["ancestors"][0]["base_path"] == "a.py"
+    assert extract_membrane(m1_src, m1_evs, ["u2.py::C2.f"])["ancestors"] == []
+    assert extract_membrane(m1_src, m1_evs, ["u3.py::First.f"])["ancestors"][0]["base_path"] == "a.py"
+
+    # M2: reverse star imports honor static `__all__ = []` export restrictions
+    m2_src = {
+        "a.py": "class Base:\n    def f(self):\n        return 1\n",
+        "hidden.py": "__all__ = []\nclass Base:\n    def f(self):\n        return 2\n",
+        "u.py": "from a import *\nfrom hidden import *\nclass C(Base):\n    def f(self):\n        return 3\n",
+    }
+    m2_evs = [ev for r, s in m2_src.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(m2_src, m2_evs, ["u.py::C.f"])["ancestors"][0]["base_path"] == "a.py"
+
+    # M3: `best_depth` ensures a 14-hop branch hitting depth cap through `bridge` does NOT prune a valid 1-hop branch
+    m3_src = {
+        "root/__init__.py": "from short import *\nfrom long0 import *\n",
+        "short/__init__.py": "from bridge import Base\n",
+        "bridge/__init__.py": "from target import Base\n",
+        "target/__init__.py": "from .deep import Base\n",
+        "target/deep.py": "class Base:\n    def f(self):\n        return 1\n",
+        "app.py": "from root import Base\nclass C(Base):\n    def f(self):\n        return 2\n",
+    }
+    for i in range(14):
+        nxt = f"long{i+1}" if i < 13 else "bridge"
+        m3_src[f"long{i}/__init__.py"] = f"from {nxt} import Base\n"
+    m3_evs = [ev for r, s in m3_src.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(m3_src, m3_evs, ["app.py::C.f"])["ancestors"][0]["base_path"] == "target/deep.py"
+
+    # M4: memoized `bases_of` + lazy `subclasses_by_base` runs 200x reverse lookups in << 50 ms (was 499 ms!)
+    m4_src = {"mod.py": "\n".join(f"class C{i}(object):\n    def m(self):\n        return {i}\n" for i in range(200))}
+    idx4 = pm._DemandASTIndex(m4_src)
+    t0 = time.perf_counter()
+    for i in range(200):
+        assert idx4.is_subclassed(("mod.py", f"C{i}")) is False
+    assert (time.perf_counter() - t0) * 1000 < 50.0

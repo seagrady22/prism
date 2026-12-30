@@ -263,6 +263,32 @@ def test_v0261_jury_runner_prefixes_and_multidomain_glue_traps():
     assert prov_rep.candidate_vendors["openai:alpha-high"] == "openai"
     assert prov_rep.selected_vendor_counts == {"google": 1, "openai": 1}
 
+    # Round 4 M6: explicit provider colon prefixes (`openai:carbon-high`, `google:astra-high`) are authoritative
+    # provider vendors (matching slash precedence), while `agy:`/`agy-` still delegate to model family!
+    assert jury.infer_model_vendor("openai:carbon-high") == "openai"
+    assert jury.infer_model_vendor("google:astra-high") == "google"
+    assert jury.infer_model_vendor("anthropic:gpt-5.4") == "anthropic"
+    assert jury.infer_model_vendor("agy:claude-sonnet-4-6") == "anthropic"
+    assert jury.infer_model_vendor("agy-carbon-high") == "google"
+    assert jury.infer_model_vendor("openai:carbon-high", family_map={"openai:carbon-high": "claude-opus"}) == "anthropic"
+
+    cross_pool = [
+        ("openai:carbon-high", _mk_vd("SHIP_WITH_NOTE", "PERFORMANCE", "STATE_INVARIANT", "MAP_GRAPH", "HYDRATE_ENTRY")),
+        ("openai:alpha-high", _mk_vd("SHIP_WITH_NOTE", "STATE_INVARIANT", "PERFORMANCE", "GREP_SYMBOL", "HYDRATE_ENTRY")),
+        ("google:astra-high", _mk_vd("BLOCK", "SECURITY", "STATE_INVARIANT", "REPRO_TEST", "MAP_GRAPH")),
+    ]
+    cross_fps = [
+        jury.extract_juror_fingerprint(
+            jury.parse_voir_dire_response("A", raw, candidate_id=cid),
+            candidate_id=cid,
+        )
+        for cid, raw in cross_pool
+    ]
+    cross_rep = jury.select_orthogonal_jury(cross_fps, k=2, max_per_vendor=1)
+    assert cross_rep.candidate_vendors["openai:carbon-high"] == "openai"
+    assert cross_rep.candidate_vendors["google:astra-high"] == "google"
+    assert cross_rep.selected_vendor_counts == {"google": 1, "openai": 1}
+
     # M11: standalone single-domain contract colliding with split multi-domain key raises ValueError!
     with pytest.raises(ValueError, match="duplicate split contract key"):
         glue.traps({

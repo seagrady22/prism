@@ -231,18 +231,18 @@ _LENS_LABEL_WORDS: frozenset[str] = frozenset({
     "modulated", "modulation", "channel", "voice", "spectrum",
 })
 _INLINE_MD_EMPH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # Nested star delimiters (`**Require *approval***`, `*Require **approval***`, `***Require* approval**`, `***Require** approval*`)
-    re.compile(r"(?<!\*)\*\*(?![\s*])([^*]*?)(?<!\*)\*(?![\s*])([^*]+(?<!\s))\*\*\*(?!\*)"),
-    re.compile(r"(?<!\*)\*(?![\s*])([^*]*?)(?<!\*)\*\*(?![\s*])([^*]+(?<!\s))\*\*\*(?!\*)"),
-    re.compile(r"(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*(?!\*)([^*]*?(?<!\s))\*\*(?!\*)"),
-    re.compile(r"(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*\*(?!\*)([^*]*?(?<!\s))\*(?!\*)"),
-    # Standard & intraword star emphasis (`***x***`, `ap**prov**al`, `**approv**al`, `*x*`), leaving digit multiplication (`2*3*4`) & `1:* ` untouched
+    # Balanced inline Markdown emphasis outside backticks (<=4 fixed-point passes, strictly O(N) per pass):
+    # - Standalone `***...***`, `**...**`, `*...*` unwrap intraword (`ap**prov**al`) & label punctuation (`*No 1:*`)
+    # - Adjacent nested `**...**` / `*...*` unwrap `***Require* *approval***` & `***Require** **approval***`
+    #   while preserving `**No 1:* ...**`, `No 1:* `, `No 1.* `, `No 2*3*4`, and snake_case `_`!
     re.compile(r"(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*\*\*(?!\*)"),
     re.compile(r"(?<!\w)___(?![\s_])([^_]+(?<!\s))___(?!\w)"),
-    re.compile(r"(?<!\*)\*\*(?![\s*])([^*]+(?<!\s))\*\*(?!\*)"),
+    re.compile(r"(?<![:.\d])(?<!\*)\*\*(?![\s*])([^*]+(?<!\s))\*\*(?!\*)(?!\d)"),
+    re.compile(r"(?<![:.\d])\*\*(?![\s*])([^*]+(?<![:.\s]))\*\*(?!\d)"),
     re.compile(r"(?<!\w)__(?![\s_])([^_]+(?<!\s))__(?!\w)"),
     re.compile(r"(?<!~)~~(?![\s~])([^~]+(?<!\s))~~(?!~)"),
-    re.compile(r"(?<!\d)(?<!\*)\*(?![\s*])([^*]+(?<!\s))\*(?!\*)(?!\d)"),
+    re.compile(r"(?<![:.\d])(?<!\*)\*(?![\s*])([^*]+(?<!\s))\*(?!\*)(?!\d)"),
+    re.compile(r"(?<![:.\d])\*(?![\s*])([^*]+(?<![:.\s]))\*(?!\d)"),
     re.compile(r"(?<!\w)_(?![\s_])([^_]+(?<!\s))_(?!\w)"),
 )
 _INLINE_BACKTICK_SPLIT_RX = re.compile(r"(`[^`]+`)")

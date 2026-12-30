@@ -777,4 +777,32 @@ def test_v0261_mcp_prism_ac_membrane_and_modulate_prompt_scope(tmp_path: Path) -
     with pytest.raises(SecurityError):
         srv_claude.tool_prism_ac({"op": "membrane", "path": "projects"})
 
+    # 8. Round 4 H1: non-dir_fd fallback independently lstats matched_root & rejects root symlink swap!
+    swap_base = tmp_path / "swap_parent"
+    swap_base.mkdir()
+    real_target = swap_base / "real_root"
+    (real_target / "lib").mkdir(parents=True)
+    (real_target / "lib" / "ok.py").write_text("X = 1\n", encoding="utf-8")
+    outside_swap = tmp_path / "outside_swap"
+    (outside_swap / "lib").mkdir(parents=True)
+    (outside_swap / "lib" / "secret.py").write_text("LEAK = 'SWAP'\n", encoding="utf-8")
+    srv_fb = mcp_server.PrismMCPServer(allowed_roots=[str(real_target)], enable_ac_tool=True)
+    import os as _os
+    orig_supports = _os.supports_dir_fd
+    try:
+        # Simulate platform without dir_fd support (Windows fallback path) and swap root to symlink
+        _os.supports_dir_fd = set()
+        lbl_ok, r_ok, fd_ok = srv_fb._open_confined_dir_fd("lib", arg_name="path")
+        assert fd_ok is None and lbl_ok.endswith("lib") and r_ok.endswith("lib")
+        real_target.rename(swap_base / "real_root_moved")
+        real_target.symlink_to(outside_swap)
+        with pytest.raises(SecurityError):
+            srv_fb._open_confined_dir_fd("lib", arg_name="path")
+    finally:
+        _os.supports_dir_fd = orig_supports
+        if real_target.is_symlink():
+            real_target.unlink()
+        if (swap_base / "real_root_moved").exists():
+            (swap_base / "real_root_moved").rename(real_target)
+
 

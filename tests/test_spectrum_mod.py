@@ -1343,6 +1343,8 @@ def test_v0261_spectrum_mod_round2_m1_m2_m7_m9() -> None:
         "Blue Science: Measure, verify, test: Require **approv**al.",
         "Blue Science: Measure, verify, test: **Require *approval***.",
         "Blue Science: Measure, verify, test: ***Require* approval**.",
+        "Blue Science: Measure, verify, test: ***Require* *approval***.",
+        "Blue Science: Measure, verify, test: ***Require** **approval***.",
     ):
         assert _is_basis_copy("Require approval.", emph_mod) is True, emph_mod
     # While backtick code spans stay protected verbatim

@@ -1047,6 +1047,17 @@ def infer_model_vendor(
         if head == "google_deepmind":
             return "google"
 
+    # Explicit provider colon prefixes (`openai:carbon-high`, `google:astra-high`, `anthropic:...`)
+    # are authoritative provider vendors (matching slash-prefix precedence!), while multi-vendor
+    # runner prefixes (`agy:`, `agy-`) delegate cleanly to the underlying model family.
+    m_prov_colon = re.match(
+        r"^(anthropic|google|google_deepmind|openai|deepseek|meta|mistral|xai|alibaba):(.+)$",
+        raw,
+    )
+    if m_prov_colon and m_prov_colon.group(2).strip():
+        head = m_prov_colon.group(1)
+        return "google" if head == "google_deepmind" else head
+
     norm_raw, prefix_vendor_hint = _strip_runner_prefix(raw)
 
     if default_family is not None:

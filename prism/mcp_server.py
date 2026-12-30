@@ -7574,7 +7574,19 @@ class PrismMCPServer:
                         pass
             return label, real, leaf_fd
 
-        # Platform fallback when `dir_fd` / `O_DIRECTORY` is unavailable (e.g., Windows)
+        # Platform fallback when `dir_fd` / `O_DIRECTORY` is unavailable (e.g., Windows):
+        # independently lstat matched_root & every descendant, re-verifying realpath confinement and deny-lists!
+        try:
+            st_mr = os.lstat(matched_root)
+        except OSError as exc:
+            raise FileNotFoundError(f"Unable to inspect directory: {label}") from exc
+        if stat.S_ISLNK(st_mr.st_mode) or getattr(st_mr, "st_reparse_tag", 0) != 0:
+            raise SecurityError(f"Access denied: {arg_name} must not traverse or target a symlink: {label}")
+        if not stat.S_ISDIR(st_mr.st_mode):
+            raise ValueError(f"'{arg_name}' must be a directory: {label}")
+        if os.path.realpath(matched_root) != matched_root:
+            raise SecurityError(f"Access denied: {arg_name} must not traverse or target a symlink: {label}")
+
         cur = matched_root
         rel_stack_fb: list[str] = []
         root_prefix_fb = Path(matched_root).as_posix().rstrip("/")
@@ -7597,23 +7609,33 @@ class PrismMCPServer:
             ):
                 raise SecurityError(f"Access denied: {arg_name} targets a sensitive path: {label}")
             cur = os.path.join(cur, part)
-            rel_stack_fb.append(part)
             try:
                 st_c = os.lstat(cur)
             except OSError as exc:
                 raise FileNotFoundError(f"Unable to inspect directory: {label}") from exc
             if stat.S_ISLNK(st_c.st_mode) or getattr(st_c, "st_reparse_tag", 0) != 0:
                 raise SecurityError(f"Access denied: {arg_name} must not traverse or target a symlink: {label}")
+            cur_real = os.path.realpath(cur)
+            if not _is_within_root(cur_real, matched_root):
+                raise self._outside_roots_error()
+            if _matches_deny_list(cur_real) or _matches_deny_list(cur_real + "/_"):
+                raise SecurityError(f"Access denied: {arg_name} targets a sensitive path: {label}")
+            rel_stack_fb.append(part)
 
         try:
-            st_leaf = os.lstat(real)
+            st_leaf = os.lstat(cur)
         except OSError as exc:
             raise FileNotFoundError(f"Unable to inspect directory: {label}") from exc
         if stat.S_ISLNK(st_leaf.st_mode) or getattr(st_leaf, "st_reparse_tag", 0) != 0:
             raise SecurityError(f"Access denied: {arg_name} must not traverse or target a symlink: {label}")
         if not stat.S_ISDIR(st_leaf.st_mode):
             raise ValueError(f"'{arg_name}' must be a directory: {label}")
-        return label, real, None
+        leaf_real = os.path.realpath(cur)
+        if not _is_within_root(leaf_real, matched_root):
+            raise self._outside_roots_error()
+        if _matches_deny_list(leaf_real) or _matches_deny_list(leaf_real + "/_"):
+            raise SecurityError(f"Access denied: {arg_name} targets a sensitive path: {label}")
+        return label, leaf_real, None
 
     def _resolve_confined_dir(self, raw_path: str, *, arg_name: str = "path") -> tuple[str, str]:
         """Resolve a root-confined, symlink-free directory path for read-only MCP use."""
