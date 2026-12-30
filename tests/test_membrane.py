@@ -1048,3 +1048,195 @@ def test_v0261_membrane_round8_downstream_stars_all_cap_depth_and_class_getitem(
     }
     evs4 = [ev for r, s in s4.items() for ev in extract_file_skeleton(s, r)]
     assert extract_membrane(s4, evs4, ["app.py::Child.f"])["ancestors"] == []
+
+
+def test_v0261_membrane_round9_iterative_depth_bfs_diamonds_selfsub_and_delegating_cgi() -> None:
+    import time
+
+    # H1: Production `_MAX_RESOLVE_DEPTH = 512` (NO monkeypatching!) MUST NOT raise RecursionError
+    # on >= 500-hop chains in EITHER `(First, Second)` or `(Second, First)` query order!
+    h1_base: dict[str, str] = {
+        "actual.py": "class Base:\n    def f(self):\n        return 1\n",
+        "d512.py": "from actual import Base\n",
+        "d511.py": "from d512 import Base\n",
+        "short.py": "from d511 import Base\n",
+        "root_mod.py": "from short import *\nfrom long0 import *\n",
+    }
+    for i in range(510):
+        h1_base[f"long{i}.py"] = f"from long{i + 1} import Base\n"
+    h1_base["long510.py"] = "from d511 import Base\n"
+
+    for app_src, want_order in (
+        (
+            "from root_mod import Base as B1\nfrom short import Base as B2\n"
+            "class First(B1):\n    def f(self):\n        return 2\n"
+            "class Second(B2):\n    def f(self):\n        return 3\n",
+            ("First", "Second"),
+        ),
+        (
+            "from short import Base as B2\nfrom root_mod import Base as B1\n"
+            "class Second(B2):\n    def f(self):\n        return 3\n"
+            "class First(B1):\n    def f(self):\n        return 2\n",
+            ("Second", "First"),
+        ),
+    ):
+        s_h1 = dict(h1_base)
+        s_h1["app.py"] = app_src
+        idx_h1 = pm._DemandASTIndex(s_h1)
+        for cls_name in want_order:
+            assert idx_h1.bases_of(("app.py", cls_name)) == [("actual.py", "Base")]
+        evs_h1 = [ev for r, s in s_h1.items() for ev in extract_file_skeleton(s, r)]
+        mem_h1 = extract_membrane(s_h1, evs_h1, [f"app.py::{want_order[0]}.f", f"app.py::{want_order[1]}.f"])
+        assert any(a["base_path"] == "actual.py" for a in mem_h1["ancestors"])
+
+    # Chain strictly > 512 hops fails cleanly to [] without RecursionError
+    s_too_deep = dict(h1_base)
+    s_too_deep["app.py"] = "from long0 import Base\nclass TooDeep(Base):\n    pass\n"
+    assert pm._DemandASTIndex(s_too_deep).bases_of(("app.py", "TooDeep")) == []
+
+    # H2: N=500 `actual -> bridge` + 129 wildcard/explicit `other_j` + 500 `empty_k` (including `from leaf import *`)
+    # MUST NOT regress to O(N^2) when global BFS work-cap overflows (`< 60 ms` query time!)
+    n_h2 = 500
+    h2_base: dict[str, str] = {
+        "actual.py": "\n".join(f"class B{i}:\n    pass" for i in range(n_h2)) + "\n",
+        "bridge.py": "from actual import *\n",
+        "leaf.py": "Z = 1\n",
+        "a.py": (
+            "from bridge import *\n"
+            + "\n".join(f"from empty{k} import *" for k in range(n_h2))
+            + "\n"
+            + "\n".join(f"class C{i}(B{i}):\n    pass" for i in range(n_h2))
+        ),
+    }
+    for mode in ("empty_all", "real_non_sink_with_leaf_stars"):
+        s_h2 = dict(h2_base)
+        if mode == "empty_all":
+            for j in range(129):
+                s_h2[f"other{j}.py"] = "from bridge import *\n__all__ = []\n"
+            for k in range(n_h2):
+                s_h2[f"empty{k}.py"] = "X = 1\n"
+        else:
+            for j in range(129):
+                s_h2[f"other{j}.py"] = "from bridge import *\n"
+            s_h2["extra.py"] = "\n".join(f"from other{j} import *" for j in range(129)) + "\n"
+            for k in range(n_h2):
+                s_h2[f"empty{k}.py"] = "from leaf import *\n"
+        idx_h2 = pm._DemandASTIndex(s_h2)
+        t0 = time.perf_counter()
+        assert all(idx_h2.bases_of(("a.py", f"C{i}")) == [("actual.py", f"B{i}")] for i in range(n_h2))
+        assert (time.perf_counter() - t0) * 1000 < 60.0, mode
+
+    # M1: k=16 depth-truncated diamonds (pure depth AND hybrid cycle+depth) stay linear (< 25 ms),
+    # and a strictly shorter valid branch to the same diamond still resolves cleanly!
+    s_m1: dict[str, str] = {"actual.py": "class Base:\n    pass\n"}
+    for i in range(16):
+        if i < 15:
+            s_m1[f"d{i + 1}_a.py"] = f"from d{i + 1} import Base\n"
+            s_m1[f"d{i + 1}_b.py"] = f"from d{i + 1} import Base\n"
+            s_m1[f"d{i}.py"] = f"from d{i + 1}_a import *\nfrom d{i + 1}_b import *\n"
+        else:
+            s_m1[f"d{i}.py"] = "from actual import Base\n"
+    for i in range(485):
+        nxt = f"stem{i + 1}" if i < 484 else "d0"
+        s_m1[f"stem{i}.py"] = f"from {nxt} import Base\n"
+    s_m1["app.py"] = "from stem0 import Base\nclass Sub(Base):\n    pass\n"
+    idx_m1 = pm._DemandASTIndex(s_m1)
+    t_m1 = time.perf_counter()
+    assert idx_m1.bases_of(("app.py", "Sub")) == []
+    assert (time.perf_counter() - t_m1) * 1000 < 25.0
+
+    s_m1_cyc = dict(s_m1)
+    for i in range(15):
+        s_m1_cyc[f"d{i}.py"] = f"from d{i + 1}_a import *\nfrom d{i + 1}_b import *\nfrom d0 import *\n"
+    idx_m1c = pm._DemandASTIndex(s_m1_cyc)
+    t_m1c = time.perf_counter()
+    assert idx_m1c.bases_of(("app.py", "Sub")) == []
+    assert (time.perf_counter() - t_m1c) * 1000 < 25.0
+
+    s_m1_short = dict(s_m1)
+    s_m1_short["short.py"] = "from d0 import Base\n"
+    s_m1_short["mix.py"] = "from short import *\nfrom stem0 import *\n"
+    s_m1_short["app2.py"] = "from mix import Base\nclass Sub2(Base):\n    pass\n"
+    assert pm._DemandASTIndex(s_m1_short).bases_of(("app2.py", "Sub2")) == [("actual.py", "Base")]
+
+    # M2: N=1000 repeated `Base = Base[int]` (both consecutive AND star-interleaved) stay O(N) with zero RecursionError!
+    s_m2a = {
+        "actual.py": "class Base:\n    pass\n",
+        "app.py": "\n".join(
+            ["from actual import Base"] + [x for i in range(1000) for x in ("Base = Base[int]", f"class C{i}(Base): pass")]
+        ),
+    }
+    idx_m2a = pm._DemandASTIndex(s_m2a)
+    t_m2a = time.perf_counter()
+    assert all(idx_m2a.bases_of(("app.py", f"C{i}")) == [("actual.py", "Base")] for i in range(1000))
+    assert (time.perf_counter() - t_m2a) * 1000 < 40.0
+
+    s_m2b = {
+        "actual.py": "class Base:\n    pass\n",
+        "empty.py": "Z = 1\n",
+        "app.py": "\n".join(
+            ["from actual import Base"]
+            + [x for i in range(1000) for x in ("from empty import *", "Base = Base[int]", f"class C{i}(Base): pass")]
+        ),
+    }
+    idx_m2b = pm._DemandASTIndex(s_m2b)
+    t_m2b = time.perf_counter()
+    assert all(idx_m2b.bases_of(("app.py", f"C{i}")) == [("actual.py", "Base")] for i in range(999, -1, -1))
+    assert (time.perf_counter() - t_m2b) * 1000 < 40.0
+
+    # M3: Delegating `__class_getitem__` (`super()`, `Generic`, `GenericAlias(cls, ...)`) preserves ABI,
+    # while non-delegating / mixed / bare-return / other-class `GenericAlias` conservatively shadows!
+    s_m3 = {
+        "actual.py": (
+            "from abc import ABC, abstractmethod\n"
+            "from types import GenericAlias\n"
+            "from typing import Generic, TypeVar\n"
+            "T = TypeVar('T')\n"
+            "class SuperDel(ABC, Generic[T]):\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return super().__class_getitem__(item)\n"
+            "    @abstractmethod\n"
+            "    def f(self): pass\n"
+            "class GenDel(Generic[T]):\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return Generic.__class_getitem__(item)\n"
+            "    def f(self): pass\n"
+            "class AliasDel:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return GenericAlias(cls, item)\n"
+            "    def f(self): pass\n"
+            "class OtherAlias:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return GenericAlias(list, item)\n"
+            "    def f(self): pass\n"
+            "class MixedBad:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        if item is None:\n"
+            "            return\n"
+            "        return super().__class_getitem__(item)\n"
+            "    def f(self): pass\n"
+        ),
+        "app.py": (
+            "from actual import SuperDel, GenDel, AliasDel, OtherAlias, MixedBad\n"
+            "SuperDel = SuperDel[int]\n"
+            "GenDel = GenDel[int]\n"
+            "AliasDel = AliasDel[int]\n"
+            "OtherAlias = OtherAlias[int]\n"
+            "MixedBad = MixedBad[int]\n"
+            "class A(SuperDel):\n    def f(self): return 1\n"
+            "class B(GenDel):\n    def f(self): return 1\n"
+            "class C(AliasDel):\n    def f(self): return 1\n"
+            "class D(OtherAlias):\n    def f(self): return 1\n"
+            "class E(MixedBad):\n    def f(self): return 1\n"
+        ),
+    }
+    idx_m3 = pm._DemandASTIndex(s_m3)
+    assert idx_m3.bases_of(("app.py", "A")) == [("actual.py", "SuperDel")]
+    assert idx_m3.bases_of(("app.py", "B")) == [("actual.py", "GenDel")]
+    assert idx_m3.bases_of(("app.py", "C")) == [("actual.py", "AliasDel")]
+    assert idx_m3.bases_of(("app.py", "D")) == []
+    assert idx_m3.bases_of(("app.py", "E")) == []
+    evs_m3 = [ev for r, s in s_m3.items() for ev in extract_file_skeleton(s, r)]
+    mem_m3 = extract_membrane(s_m3, evs_m3, ["app.py::A.f"])
+    assert mem_m3["ancestors"][0]["base_path"] == "actual.py"
+    assert mem_m3["abi_contracts"] == ["SuperDel.f"]

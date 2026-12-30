@@ -231,22 +231,32 @@ _LENS_LABEL_WORDS: frozenset[str] = frozenset({
     "modulated", "modulation", "channel", "voice", "spectrum",
 })
 _INLINE_MD_EMPH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # Balanced inline Markdown emphasis outside backticks (<=4 fixed-point passes, strictly O(N) per pass):
-    # - `***...***` and `**...**` allow digit/colon/dot neighbors (`2**FA**`, `**HTTP**2`, `1:**1**`, `config.**json**`)
-    #   while never consuming numeric exponentiation (`10**-2 + 10**-3`, `2**3 + 4**5` where `\d\*\*[+-]?\d`)!
-    # - Single `*...*` keeps digit/colon/dot & exponentiation guards so `No 1:* `, `No 1.* `, `**No 1:* ...**`,
-    #   `2*3*4`, and `10**-2 + 10**-3` stay intact while `***Require* *approval***` unwraps cleanly!
+    # Balanced inline Markdown emphasis outside backticks & protected infix exponentiation atoms
+    # (<=4 fixed-point passes, strictly O(N) per pass):
+    # - `***...***` and `**...**` unwrap intraword (`SHA**256**`, `Q**4**2026`, `2**FA**`, `**HTTP**2`,
+    #   `1:**1**`, `config.**json**`, `ap**prov**al`) while protected exponentiation atoms stay verbatim!
+    # - Single `*...*` keeps digit/colon/dot guards so `No 1:* `, `No 1.* `, `**No 1:* ...**`, and `2*3*4` stay intact.
     re.compile(r"(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*\*\*(?!\*)"),
     re.compile(r"(?<!\w)___(?![\s_])([^_]+(?<!\s))___(?!\w)"),
-    re.compile(r"(?<!\*)(?:(?<!\w)\*\*|\*\*(?![+-]?(?:\d|\.\d)))(?![\s*])([^*]+(?<!\s))\*\*(?!\*)"),
-    re.compile(r"(?:(?<!\w)\*\*|\*\*(?![+-]?(?:\d|\.\d)))(?![\s*])([^*]+(?<![:.\s]))\*\*"),
+    re.compile(r"(?<!\*)\*\*(?![\s*])([^*]+(?<!\s))\*\*(?!\*)"),
+    re.compile(r"\*\*(?![\s*])([^*]+(?<![:.\s]))\*\*"),
     re.compile(r"(?<!\w)__(?![\s_])([^_]+(?<!\s))__(?!\w)"),
     re.compile(r"(?<!~)~~(?![\s~])([^~]+(?<!\s))~~(?!~)"),
     re.compile(r"(?<![:.\d])(?<!\*)\*(?![\s*])([^*]+(?<!\s))\*(?!\*)(?!\d)"),
-    re.compile(r"(?<![:.\d])(?:(?<!\w\*)\*|\*(?![+-]?(?:\d|\.\d)))(?![\s*])([^*]+(?<![:.\s]))(?:(?<!\w)\*|\*(?!\*[+-]?(?:\d|\.\d)))(?!\d)"),
+    re.compile(r"(?<![:.\d])\*(?![\s*])([^*]+(?<![:.\s]))\*(?!\d)"),
     re.compile(r"(?<!\w)_(?![\s_])([^_]+(?<!\s))_(?!\w)"),
 )
 _INLINE_BACKTICK_SPLIT_RX = re.compile(r"(`[^`]+`)")
+# Zero-backtrack O(N) detector for genuine infix exponentiation atoms (`10**-2`, `2**3**4`, `2**.5`, `x**2`,
+# `2**3` in `2**3+**bold**`): optional trailing `(\*\*)?` captures closing bold delimiters so bold numeric
+# wraps (`SHA**256**`, `Q**4**2026`, `2**56**`) are left unmasked with ZERO lookahead backtracking!
+_INLINE_EXP_PROTECT_RX = re.compile(
+    r"(?<!\*\*)\b(?:"
+    r"\d+(?:\.\d+)?(?:\*\*[+-]?(?:\d+(?:\.\d+)?|\.\d+))+"
+    r"|"
+    r"[A-Za-z_]\w*\*\*[+-]?(?:\d+(?:\.\d+)?|\.\d+)"
+    r")(\*\*)?"
+)
 _INLINE_BACKTICK_UNWRAP_RX = re.compile(r"(?<!`)`(?![\s`])([^`]+(?<!\s))`(?!`)")
 _NO_LABEL_TAIL = (
     r"""["'\u201d\u2019]*\s*(?:—(?=\s|["'\u201c\u2018(\[]*[^\W\d_]|$)|[:.\-–](?=\s|[)\]]|$)|[)\]]|$)"""
@@ -1667,7 +1677,7 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
 
 
 def _unwrap_inline_markdown(text: str, *, unwrap_backticks: bool = False) -> str:
-    """Unwrap balanced inline Markdown spans in O(N) time (`<= 4` fixed-point passes), protecting inline code spans."""
+    """Unwrap balanced inline Markdown spans in O(N) time (`<= 4` passes), protecting code spans & math exponentiation."""
     raw = str(text or "")
     if not any(ch in raw for ch in ("*", "_", "~", "`")):
         return raw
@@ -1676,6 +1686,24 @@ def _unwrap_inline_markdown(text: str, *, unwrap_backticks: bool = False) -> str
         seg = parts[idx]
         if not seg or not any(ch in seg for ch in ("*", "_", "~")):
             continue
+        exp_masks: list[str] = []
+        exp_sep = ""
+        if "**" in seg:
+            exp_sep = "\x00"
+            while exp_sep in seg:
+                exp_sep += "\x00"
+
+            def _mask_exp(m: re.Match[str]) -> str:
+                if m.group(1):
+                    # Immediately followed by `**` (e.g. `SHA**256**`, `Q**4**2026`, `2**56**`): leave unmasked for bold!
+                    return m.group(0)
+                orig = m.group(0)
+                idx_m = len(exp_masks)
+                exp_masks.append(orig)
+                lead = "0" if orig[0].isdigit() else "P"
+                return f"{lead}{exp_sep}{idx_m}{exp_sep}0"
+
+            seg = _INLINE_EXP_PROTECT_RX.sub(_mask_exp, seg)
         for _ in range(4):
             nxt = seg
             for pat in _INLINE_MD_EMPH_PATTERNS:
@@ -1684,6 +1712,9 @@ def _unwrap_inline_markdown(text: str, *, unwrap_backticks: bool = False) -> str
             if nxt == seg:
                 break
             seg = nxt
+        if exp_masks:
+            esc = re.escape(exp_sep)
+            seg = re.sub(rf"[0P]{esc}(\d+){esc}0", lambda m: exp_masks[int(m.group(1))], seg)
         parts[idx] = seg
     if unwrap_backticks:
         for idx in range(1, len(parts), 2):

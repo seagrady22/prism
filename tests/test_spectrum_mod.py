@@ -1422,3 +1422,47 @@ def test_v0261_spectrum_mod_round2_m1_m2_m7_m9() -> None:
     assert parsed["craft"] == "c2"
     assert parsed["membrane_partition"] == "E_M|dM|I_M"
     assert parsed["boundary_probes"] == ["probe1"]
+
+
+def test_v0261_spectrum_mod_round9_m4_bold_digits_vs_exponentiation() -> None:
+    import time
+    from prism.spectrum_mod import _is_basis_copy, _unwrap_inline_markdown
+
+    # Bold-wrapped digits inside/after identifiers & numbers MUST unwrap and be caught as cosmetic basis copies
+    for base_s, mod_s in (
+        ("Use SHA256 digest.", "Blue Science: Measure, verify, test: Use SHA**256** digest."),
+        ("Require Q42026 rollout.", "Blue Science: Measure, verify, test: Require Q**4**2026 rollout."),
+        ("Require Q42026 rollout.", "Blue Science: Measure, verify, test: Require **Q4**2026 rollout."),
+        ("Use SHA256 digest.", "Blue Science: Measure, verify, test: Use **SHA2**56 digest."),
+        ("Require 256 bits.", "Blue Science: Measure, verify, test: Require 2**56** bits."),
+        ("Compute 2**3+bold.", "Blue Science: Measure, verify, test: Compute 2**3+**bold**."),
+        ("Require (x**2) approval.", "Blue Science: Measure, verify, test: **Require (x**2) approval**."),
+        ("Compute 2**3 + 4**5.", "Blue Science: Measure, verify, test: *Compute 2**3 + 4**5*."),
+        ("Compute 2**3.", "Blue Science: Measure, verify, test: _Compute 2**3_."),
+    ):
+        assert _is_basis_copy(base_s, mod_s) is True, (base_s, mod_s)
+
+    # Genuine infix exponentiation (integers, negative exponents, fractional, chained, variable, sentence-end,
+    # multiplication+power) MUST stay verbatim and NEVER trigger false basis-copy flags!
+    for verbatim in (
+        "10**-2 + 10**-3",
+        "2**3 + 4**5",
+        "2**.5 + 4**5",
+        "x**2 + 4**5",
+        "2**3**4",
+        "2*3**4 + 5*6**7",
+        "Notice x**2. And y**3.",
+        "2**3_foo_",
+        "foo_x**2_bar",
+    ):
+        assert _unwrap_inline_markdown(verbatim) == verbatim, verbatim
+    assert _unwrap_inline_markdown("*2**3*") == "2**3"
+    assert _unwrap_inline_markdown("has \x00 NUL and 2**3 + **bold**") == "has \x00 NUL and 2**3 + bold"
+
+    # Zero-backtrack O(N) performance on dense `**` chains & 10,000 exponentiation atoms
+    t0 = time.perf_counter()
+    _ = _unwrap_inline_markdown("2**3**" * 5000)
+    assert (time.perf_counter() - t0) * 1000 < 80.0
+    t1 = time.perf_counter()
+    _ = _unwrap_inline_markdown("2**3 + " * 10000)
+    assert (time.perf_counter() - t1) * 1000 < 150.0
