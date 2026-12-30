@@ -627,3 +627,90 @@ def test_slice6_r4_m6_and_m9_regressions(tmp_path: Path) -> None:
         srv.tool_prism_ac({"op": "doctor", "path": "valid.ac", "limit": 0})
 
 
+def test_v0261_mcp_prism_ac_membrane_and_modulate_prompt_scope(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    pkg = repo / "codec"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "base.py").write_text(
+        "from abc import ABC, abstractmethod\n"
+        "class BaseCodec(ABC):\n"
+        "    @abstractmethod\n"
+        "    def _decode(self, payload):\n"
+        "        raise NotImplementedError\n"
+        "    def dispatch(self, payload):\n"
+        "        return self._decode(payload)\n",
+        encoding="utf-8",
+    )
+    (pkg / "leaf.py").write_text(
+        "from codec.base import BaseCodec\n"
+        "class LeafCodec(BaseCodec):\n"
+        "    def _decode(self, payload):\n"
+        "        return str(payload)\n",
+        encoding="utf-8",
+    )
+    outside = tmp_path / "outside_dir"
+    outside.mkdir()
+    (outside / "secret.py").write_text("SECRET = 1\n", encoding="utf-8")
+    (repo / "link_out").symlink_to(outside)
+
+    srv = mcp_server.PrismMCPServer(allowed_roots=[str(repo)], enable_ac_tool=True)
+
+    # 1. Default 7-tool CLM-02 ceiling stays strictly untouched at 3,903 B = 975.75 < 1,000 tok
+    default_bytes = len(json.dumps(mcp_server.TOOL_DEFINITIONS, separators=(",", ":")).encode("utf-8"))
+    assert len(mcp_server.TOOL_DEFINITIONS) == 7 and default_bytes == 3903
+
+    # 2. Opt-in `op="membrane"` works inside confined root and scrubs host absolute path
+    mres = srv.tool_prism_ac({
+        "op": "membrane",
+        "path": ".",
+        "task": "Fix LeafCodec._decode crash on None",
+        "scope": "auto",
+    })
+    assert mres["ok"] is True and mres["op"] == "membrane"
+    assert mres["membrane"]["abi_contracts"] == ["BaseCodec._decode"]
+    assert mres["scope"]["scope"] == "surgical"
+    assert str(repo) not in json.dumps(mres)
+
+    # 3. Symlink & outside-root escapes fail closed with SecurityError; regular file fails with ValueError
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({"op": "membrane", "path": "link_out"})
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({"op": "membrane", "path": "../outside_dir"})
+    with pytest.raises(ValueError, match="directory"):
+        srv.tool_prism_ac({"op": "membrane", "path": "codec/leaf.py"})
+
+    # 4. `op="modulate_prompt"` with confined `membrane_repo`, `scope`, `include_boundary_probes`, and audit
+    pres = srv.tool_prism_ac({
+        "op": "modulate_prompt",
+        "question": "Fix LeafCodec._decode crash on None",
+        "basis_answer": "Measure empirical failure rates and verify logs first.",
+        "membrane_repo": ".",
+        "scope": "surgical",
+        "include_boundary_probes": True,
+        "modulated_bands": {
+            "craft": "Ship a minimal reversible guard inside LeafCodec._decode right now.",
+            "law": "Fail closed: enforce BaseCodec._decode ABI contract invariants and reject None.",
+            "art": "Zoom out to unify null handling across sibling codecs in one mental model.",
+            "white_light": "Guard None inside LeafCodec._decode while preserving BaseCodec._decode ABI.",
+            "membrane_partition": "E_M: BaseCodec.dispatch | dM: BaseCodec._decode | I_M: LeafCodec._decode",
+            "boundary_probes": ["LeafCodec()._decode(None) rejects deterministically"],
+        },
+    })
+    assert pres["ok"] is True
+    assert pres["scope"]["scope"] == "surgical"
+    assert "ARCHITECTURAL MEMBRANE MAP" in pres["prompt"]
+    assert "boundary_probes" in pres["prompt"]
+    assert pres["membrane"]["abi_contracts"] == ["BaseCodec._decode"]
+    assert pres["audit"]["boundary_probes"] == ["LeafCodec()._decode(None) rejects deterministically"]
+    assert str(repo) not in json.dumps(pres)
+
+    with pytest.raises(SecurityError):
+        srv.tool_prism_ac({
+            "op": "modulate_prompt",
+            "question": "Q?",
+            "basis_answer": "A.",
+            "membrane_repo": "link_out",
+        })
+
+

@@ -162,3 +162,42 @@ def test_extract_branch_guards_opt_in_closures():
     labels = [lbl for _, lbl in closure_guards["pkg/hooks.py::wrap_optimizer"]]
     assert "if opt is None" in labels
     assert any(lbl == "_wrapped_step: if _disabled()" for lbl in labels)
+
+
+def test_v0261_jury_runner_prefixes_and_multidomain_glue_traps():
+    # Runner-prefixed model IDs resolve cleanly to their true vendor
+    assert jury.infer_model_vendor("agy:gemini-4-neon-medium") == "google"
+    assert jury.infer_model_vendor("agy-carbon-high") == "google"
+    assert jury.infer_model_vendor("codex:gpt-6.3-astra") == "openai"
+    assert jury.infer_model_vendor("claude:opus-5-5-high") == "anthropic"
+    assert jury.infer_model_vendor("openai:gpt-5.4") == "openai"
+    assert jury.infer_model_vendor("anthropic:claude-sonnet-4-6") == "anthropic"
+    assert jury.infer_model_vendor("google:gemini-4-hydrogen") == "google"
+
+    # Multi-domain glue.traps() accepts both raw multi-domain strings and dict-wrapped multi-domain files
+    dom_a = (
+        "domain auth_gate\n"
+        "law allow\n"
+        "  for active in [false, true]\n"
+        "  for admin in [false, true]\n"
+        "  expect granted = active and admin\n"
+    )
+    dom_b = (
+        "domain rate_gate\n"
+        "law throttle\n"
+        "  for burst in [false, true]\n"
+        "  for verified in [false, true]\n"
+        "  expect blocked = burst and not verified\n"
+    )
+    multi = dom_a + "\n" + dom_b
+    r_single = glue.traps({"family": "f", "revision": "1", "contracts": {"auth_gate": dom_a}})
+    assert r_single["summary"]["domains"] == 1
+    assert r_single["summary"]["verified_records"] == 4
+
+    r_raw = glue.traps({"family": "f", "revision": "1", "contracts": multi})
+    r_dict = glue.traps({"family": "f", "revision": "1", "contracts": {"bundle": multi}})
+    assert r_raw["summary"]["domains"] == 2
+    assert r_dict["summary"]["domains"] == 2
+    assert r_raw["summary"]["verified_records"] == 8
+    assert r_dict["summary"]["verified_records"] == 8
+    assert {t["domain"] for t in r_dict["traps"]} == {"auth_gate", "rate_gate"}

@@ -2506,16 +2506,23 @@ def compress_skeleton(
             if spec.ratio < 8.0 and tier_allowed and ev.kind in _NOVEL_FULL_KINDS and rem_eff >= full_c:
                 take(i, "full", "multiband_fit")
                 continue
+        is_synthetic_diag = ev.kind == "const" and (
+            ev.event_id.endswith("::ledger.summary")
+            or ev.signature.startswith(("# LEDGER CONSERVATION:", "[BALANCED]", "[ANOMALY:"))
+        )
         if rem_eff >= stub_c:
-            if full_c < stub_c or (
-                full_c == stub_c
-                and not task_terms
-                and ev.kind not in ("imports", "const", "block")
+            if (not is_synthetic_diag) and (
+                full_c < stub_c
+                or (
+                    full_c == stub_c
+                    and not task_terms
+                    and ev.kind not in ("imports", "const", "block")
+                )
             ):
                 take(i, "full", "full_cheaper_than_stub")
             else:
                 take(i, "stub", "multiband_limit")
-        elif full_c < stub_c and rem_eff >= full_c:
+        elif (not is_synthetic_diag) and full_c < stub_c and rem_eff >= full_c:
             take(i, "full", "full_cheaper_than_stub")
         else:
             take(i, "addr", "multiband_limit")

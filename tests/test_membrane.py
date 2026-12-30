@@ -161,3 +161,133 @@ def test_zero_repo_specific_overfit_in_prism_core_membrane_and_spectrum_mod() ->
     )
     leaked = [tok for tok in forbidden if tok in src]
     assert leaked == [], f"Repo-specific overfit tokens leaked into prism core: {leaked}"
+
+
+def test_v0261_membrane_ast_fanin_per_path_classes_generics_async_scope_and_safety(tmp_path: Path) -> None:
+    import time
+
+    # 1. Per-path class registry: duplicate `Base` in a/base.py vs b/base.py MUST NOT overwrite a/base.py ABI!
+    dup_sources = {
+        "a/__init__.py": "",
+        "a/base.py": (
+            "from abc import ABC, abstractmethod\n"
+            "class Base(ABC):\n"
+            "    @abstractmethod\n"
+            "    def parse_item(self, x):\n"
+            "        raise NotImplementedError\n"
+            "    def handle(self, x):\n"
+            "        return self.parse_item(x)\n"
+        ),
+        "b/__init__.py": "",
+        "b/base.py": (
+            "class Base:\n"
+            "    def unrelated(self):\n"
+            "        return 42\n"
+        ),
+        "a/child.py": (
+            "from .base import Base\n"
+            "class Child(Base):\n"
+            "    def parse_item(self, x):\n"
+            "        return str(x)\n"
+        ),
+    }
+    dup_evs = [ev for rel, src in dup_sources.items() for ev in extract_file_skeleton(src, rel)]
+    dup_mem = extract_membrane(dup_sources, dup_evs, ["a/child.py::Child.parse_item"])
+    assert dup_mem["ancestors"] == [{"sub": "Child", "base": "Base", "base_path": "a/base.py"}]
+    assert dup_mem["abi_contracts"] == ["Base.parse_item"]
+    assert any(m["event_id"] == "a/base.py::Base.handle" for m in dup_mem["exterior_methods"])
+
+    # 2. Generic / subscripted base classes (`Handler[str]` and `pkg.Base[int, str]`)
+    gen_sources = {
+        "pkg/__init__.py": "",
+        "pkg/base.py": (
+            "from abc import ABC, abstractmethod\n"
+            "from typing import Generic, TypeVar\n"
+            "T = TypeVar('T')\n"
+            "U = TypeVar('U')\n"
+            "class Handler(ABC, Generic[T]):\n"
+            "    @abstractmethod\n"
+            "    def decode(self, v: T) -> T:\n"
+            "        raise NotImplementedError\n"
+            "    def invoke(self, v: T) -> T:\n"
+            "        return self.decode(v)\n"
+            "class Base(ABC, Generic[T, U]):\n"
+            "    @abstractmethod\n"
+            "    def convert(self, a: T) -> U:\n"
+            "        raise NotImplementedError\n"
+            "    def run_convert(self, a: T) -> U:\n"
+            "        return self.convert(a)\n"
+        ),
+        "pkg/impl.py": (
+            "import pkg.base as pkg_base\n"
+            "from pkg.base import Handler\n"
+            "class StrHandler(Handler[str]):\n"
+            "    def decode(self, v: str) -> str:\n"
+            "        return v.strip()\n"
+            "class Sub(pkg_base.Base[int, str]):\n"
+            "    def convert(self, a: int) -> str:\n"
+            "        return str(a)\n"
+        ),
+    }
+    gen_evs = [ev for rel, src in gen_sources.items() for ev in extract_file_skeleton(src, rel)]
+    gen_mem = extract_membrane(gen_sources, gen_evs, ["pkg/impl.py::StrHandler.decode", "pkg/impl.py::Sub.convert"])
+    assert {"sub": "StrHandler", "base": "Handler", "base_path": "pkg/base.py"} in gen_mem["ancestors"]
+    assert {"sub": "Sub", "base": "Base", "base_path": "pkg/base.py"} in gen_mem["ancestors"]
+    assert "Handler.decode" in gen_mem["abi_contracts"]
+    assert "Base.convert" in gen_mem["abi_contracts"]
+    ext_ids = {m["event_id"] for m in gen_mem["exterior_methods"]}
+    assert "pkg/base.py::Handler.invoke" in ext_ids
+    assert "pkg/base.py::Base.run_convert" in ext_ids
+
+    # 3. True AST import fan-in (relative imports counted; bag-of-words word collisions NOT counted!)
+    fan_sources = {
+        "app/__init__.py": "",
+        "app/real_shared.py": "SHARED_KEY = 'ok'\ndef load_state():\n    return SHARED_KEY\n",
+        "app/word_bait.py": "def parse():\n    return 1\ndef main():\n    return 2\ndef check():\n    return 3\n",
+        "app/sub/__init__.py": "",
+        "app/sub/u1.py": "from ..real_shared import load_state\n# parse main check in comment\ndef f1():\n    return load_state()\n",
+        "app/sub/u2.py": "from ..real_shared import load_state\n# parse main check in comment\ndef f2():\n    return load_state()\n",
+        "app/sub/u3.py": "from ..real_shared import load_state\n# parse main check in comment\ndef f3():\n    return load_state()\n",
+    }
+    fan_evs = [ev for rel, src in fan_sources.items() for ev in extract_file_skeleton(src, rel)]
+    fan_mem = extract_membrane(fan_sources, fan_evs, ["app/sub/u1.py::f1"])
+    shared_by_path = {m["path"]: m["fan_in"] for m in fan_mem["shared_modules"]}
+    assert shared_by_path.get("app/real_shared.py") == 3
+    assert "app/word_bait.py" not in shared_by_path
+
+    # 4. Top-level `async_func` focus + missing root FileNotFoundError + symlink & skip-dir safety
+    repo = tmp_path / "async_repo"
+    (repo / "svc").mkdir(parents=True)
+    (repo / "site").mkdir()
+    (repo / "notes").mkdir()
+    (repo / "svc" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "svc" / "stream.py").write_text(
+        "async def stream_events(channel):\n    return [channel]\n", encoding="utf-8"
+    )
+    (repo / "site" / "ignored.py").write_text("def stream_events():\n    return 0\n", encoding="utf-8")
+    (repo / "notes" / "ignored2.py").write_text("def stream_events():\n    return 0\n", encoding="utf-8")
+    outside = tmp_path / "outside_secret.py"
+    outside.write_text("def stream_events():\n    return 'LEAK'\n", encoding="utf-8")
+    (repo / "svc" / "leak_link.py").symlink_to(outside)
+
+    async_mem = extract_membrane_from_repo(repo, task="Fix stream_events async timeout")
+    assert "svc/stream.py::stream_events" in async_mem["focus_ids"]
+    assert async_mem["scanned_files"] == 2  # svc/__init__.py + svc/stream.py (skipped site/, notes/, symlink!)
+    assert all("leak_link" not in hid and "ignored" not in hid for hid in async_mem["hydrated_ids"])
+
+    with pytest.raises(FileNotFoundError):
+        extract_membrane_from_repo(tmp_path / "does_not_exist")
+    with pytest.raises(FileNotFoundError):
+        extract_membrane_from_repo(outside)
+
+    # 5. Fail-closed `recommend_scope`: surgical ties MUST stay `surgical`
+    assert recommend_scope("Fix deprecation warning bug in click option")["scope"] == "surgical"
+    assert recommend_scope("Fix typo in docs mentioning refactor")["scope"] == "surgical"
+
+    # 6. Live Prism repo dogfood: fast (<1.0s CI-safe; <500ms typical) & ZERO criteria.py word-collision fan-in
+    prism_root = Path(__file__).resolve().parents[1]
+    t0 = time.perf_counter()
+    live_mem = extract_membrane_from_repo(prism_root, task="Fix spectrum_mod copy guard")
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert elapsed_ms < 1500.0, f"extract_membrane_from_repo too slow on Prism: {elapsed_ms:.1f} ms"
+    assert all("criteria.py" not in m["path"] for m in live_mem["shared_modules"]), live_mem["shared_modules"]

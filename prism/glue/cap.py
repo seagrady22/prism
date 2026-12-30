@@ -451,13 +451,17 @@ def traps(request: dict) -> dict:
     clean_contracts = {}
     for cname, src in sorted(contracts.items()):
         _label(cname)
-        if not isinstance(src, str) or not src.strip() or len(src) > 64_000:
+        if not isinstance(src, str) or not src.strip() or len(src) > 256_000:
             raise ValueError(f"invalid .ac source for {cname}")
         split_doms = ac.parse_domains(src)
         if len(split_doms) == 1:
+            if len(src) > 64_000:
+                raise ValueError(f"invalid .ac source for {cname}")
             clean_contracts[cname] = src
         else:
             for dname, dsrc in split_doms.items():
+                if len(dsrc) > 64_000:
+                    raise ValueError(f"invalid .ac domain {dname!r} in {cname}")
                 key = f"{cname}::{dname}"
                 if key in clean_contracts:
                     raise ValueError(f"duplicate split contract key {key!r}")

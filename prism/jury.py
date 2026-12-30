@@ -992,7 +992,29 @@ def infer_model_vendor(
         if head == "google_deepmind":
             return "google"
 
-    fam = infer_model_family(candidate_id, family_map, default_family=default_family)
+    # Strip known runner/vendor prefixes (e.g. 'agy:gemini-4-neon-medium', 'agy-carbon-high', 'codex:gpt-6.3-astra')
+    # so the underlying model family resolves to its true vendor cleanly.
+    prefix_vendor_hint: str | None = None
+    norm_id = candidate_id
+    m_colon = re.match(r"^(agy|claude|codex|gemini|openai|anthropic|google):(.+)$", raw)
+    if m_colon and m_colon.group(2).strip():
+        pfx, rest = m_colon.group(1), m_colon.group(2).strip()
+        norm_id = rest
+        if pfx in ("claude", "anthropic"):
+            prefix_vendor_hint = "anthropic"
+        elif pfx in ("codex", "openai"):
+            prefix_vendor_hint = "openai"
+        elif pfx in ("gemini", "google"):
+            prefix_vendor_hint = "google"
+    else:
+        m_dash = re.match(r"^(agy|openai|anthropic|google)-(.+)$", raw)
+        if m_dash and m_dash.group(2).strip():
+            pfx, rest = m_dash.group(1), m_dash.group(2).strip()
+            norm_id = rest
+            if pfx in ("openai", "anthropic", "google"):
+                prefix_vendor_hint = pfx
+
+    fam = infer_model_family(norm_id, family_map, default_family=default_family)
     if fam.startswith("claude") or fam in ("opus", "sonnet", "haiku"):
         return "anthropic"
     if fam.startswith("gemini") or fam.startswith("gemma") or fam in _GEMINI_ELEMENT_FAMILIES.values():
@@ -1009,6 +1031,8 @@ def infer_model_vendor(
         return "mistral"
     if fam.startswith("grok"):
         return "xai"
+    if prefix_vendor_hint is not None:
+        return prefix_vendor_hint
     return fam
 
 

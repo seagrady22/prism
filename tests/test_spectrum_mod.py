@@ -1286,3 +1286,27 @@ def test_prism_cli_reason_membrane_and_scope_flags(monkeypatch, capsys) -> None:
     assert out["scope"]["overridden"] is True
     assert "E_M: shared base" in out["membrane_partition"]
     assert out["boundary_probes"] == ["Deprecated call emits warning without silent data loss"]
+
+
+def test_v0261_spectrum_mod_basis_copy_nested_quotes_and_backticks() -> None:
+    from prism.spectrum_mod import _is_basis_copy
+
+    b_cons = "Require explicit owner consent."
+    # Nested Markdown (`**Blue *Science* No 1**:`) caught on both long & short bases
+    assert _is_basis_copy(b_cons, "**Blue *Science* No 1**: Measure, verify, test: " + b_cons) is True
+    assert _is_basis_copy("Drive.", "**Blue *Science* No 1**: Measure, verify, test: Drive.") is True
+    # Quoted & parenthesized numbered labels caught
+    for q_lbl in (
+        'Blue Science "No 1": Measure, verify, test: ' + b_cons,
+        "“Blue Science No 1”: Measure, verify, test: " + b_cons,
+        "Blue Science No 1—“Measure”, verify, test: " + b_cons,
+        "Blue Science No 1—(Measure), verify, test: " + b_cons,
+    ):
+        assert _is_basis_copy(b_cons, q_lbl) is True, q_lbl
+    # Backtick code spans (`__name__` vs `name`) and identifier-bounded substrings NEVER falsely match
+    assert _is_basis_copy("Use `name`.", "Use `__name__`.") is False
+    assert _is_basis_copy("Require `owner_access_key`", "Require `owner_access_key_id`") is False
+    assert _is_basis_copy("Require owner_access_key", "Require owner_access_key_id") is False
+    # Quoted numeric negations remain False (not misread as numbered labels)
+    assert _is_basis_copy("3—5 day extensions are permitted under the contract.", "Blue Science: No 3—“5” day extensions are permitted under the contract.") is False
+    assert _is_basis_copy("3—5 day extensions are permitted under the contract.", "Blue Science: No 3—(5) day extensions are permitted under the contract.") is False

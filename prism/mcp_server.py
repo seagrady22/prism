@@ -7456,6 +7456,68 @@ class PrismMCPServer:
     # Tool 8 (Opt-in): prism_ac (Read-Only Prism .ac Contract Toolchain)
     # -----------------------------------------------------------------------
 
+    def _resolve_confined_dir(self, raw_path: str, *, arg_name: str = "path") -> tuple[str, str]:
+        """Resolve a root-confined, symlink-free directory path for read-only MCP use."""
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            raise ValueError(f"'{arg_name}' must be a non-empty string without NUL bytes.")
+        label, real, matched_root = self._resolve_allowed_file_with_root(raw_path)
+
+        cleaned = _drive_path(raw_path.strip()).rstrip("/\\")
+        expanded = os.path.expanduser(cleaned)
+        if os.path.isabs(expanded):
+            p_obj = Path(expanded)
+            parts = list(p_obj.parts)
+            matched_idx: int | None = None
+            prefix = ""
+            for idx, part in enumerate(parts):
+                prefix = part if idx == 0 else os.path.join(prefix, part)
+                if os.path.realpath(prefix) == matched_root:
+                    matched_idx = idx
+                    break
+            if matched_idx is None:
+                raise self._outside_roots_error()
+            try:
+                st_rm = os.lstat(prefix)
+            except OSError as exc:
+                raise FileNotFoundError(f"Unable to inspect directory: {label}") from exc
+            if stat.S_ISLNK(st_rm.st_mode) or getattr(st_rm, "st_reparse_tag", 0) != 0:
+                raise SecurityError(f"Access denied: {arg_name} must not traverse or target a symlink: {label}")
+            rel_parts = [p for p in parts[matched_idx + 1 :] if p not in ("", ".")]
+        else:
+            norm_rel = cleaned.replace("\\", "/")
+            if len(self.allowed_roots) > 1:
+                alias = self._root_aliases[matched_root]
+                if norm_rel.startswith(alias + "/"):
+                    alt_rel = norm_rel[len(alias) + 1 :]
+                    if os.path.lexists(os.path.join(matched_root, alt_rel)):
+                        norm_rel = alt_rel
+            rel_parts = [p for p in norm_rel.split("/") if p not in ("", ".")]
+
+        cur = matched_root
+        for part in rel_parts:
+            if part == "..":
+                cur = os.path.dirname(cur)
+                if not _is_within_root(cur, matched_root):
+                    raise self._outside_roots_error()
+                continue
+            cur = os.path.join(cur, part)
+            try:
+                st_c = os.lstat(cur)
+            except OSError as exc:
+                raise FileNotFoundError(f"Unable to inspect directory: {label}") from exc
+            if stat.S_ISLNK(st_c.st_mode) or getattr(st_c, "st_reparse_tag", 0) != 0:
+                raise SecurityError(f"Access denied: {arg_name} must not traverse or target a symlink: {label}")
+
+        try:
+            st_leaf = os.lstat(real)
+        except OSError as exc:
+            raise FileNotFoundError(f"Unable to inspect directory: {label}") from exc
+        if stat.S_ISLNK(st_leaf.st_mode) or getattr(st_leaf, "st_reparse_tag", 0) != 0:
+            raise SecurityError(f"Access denied: {arg_name} must not traverse or target a symlink: {label}")
+        if not stat.S_ISDIR(st_leaf.st_mode):
+            raise ValueError(f"'{arg_name}' must be a directory: {label}")
+        return label, real
+
     def _resolve_confined_ac_ledger(self, raw_path: str) -> tuple[str, str]:
         """Resolve a root-confined, symlink-free regular ledger path for read-only MCP use."""
         if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
@@ -7729,6 +7791,12 @@ class PrismMCPServer:
             "basis_answer",
             "ac_path",
             "ac_source",
+            "task",
+            "focus_ids",
+            "max_chars",
+            "scope",
+            "membrane_repo",
+            "include_boundary_probes",
             "modulated_bands",
         })
         if not isinstance(arguments, dict):
@@ -7740,7 +7808,7 @@ class PrismMCPServer:
         op = arguments.get("op")
         valid_ops = (
             "advise", "doctor", "audit", "probe", "diff", "init",
-            "map", "explain", "stamp", "modulate_prompt",
+            "map", "explain", "stamp", "membrane", "modulate_prompt",
         )
         if not isinstance(op, str) or op not in valid_ops:
             raise ValueError(f"'op' must be one of: {', '.join(valid_ops)}.")
@@ -7755,7 +7823,11 @@ class PrismMCPServer:
             "map": frozenset({"op", "path", "source", "bin", "expand", "spotlight", "limit", "max_tokens"}),
             "explain": frozenset({"op", "term", "topic"}),
             "stamp": frozenset({"op", "text", "path"}),
-            "modulate_prompt": frozenset({"op", "question", "basis_answer", "ac_path", "ac_source", "modulated_bands"}),
+            "membrane": frozenset({"op", "path", "task", "focus_ids", "max_chars", "scope"}),
+            "modulate_prompt": frozenset({
+                "op", "question", "basis_answer", "ac_path", "ac_source",
+                "scope", "membrane_repo", "include_boundary_probes", "modulated_bands",
+            }),
         }
         bad_for_op = sorted(set(arguments) - op_allowed_keys[op])
         if bad_for_op:
@@ -8043,7 +8115,80 @@ class PrismMCPServer:
                 out["path"] = lbl
             return out
 
+        if op == "membrane":
+            from prism.membrane import (
+                SCOPE_CHOICES,
+                extract_membrane_from_repo,
+                recommend_scope,
+            )
+
+            raw_dir = arguments.get("path")
+            if raw_dir is None:
+                raise ValueError("'membrane' requires 'path' pointing to a confined repository directory.")
+            dir_lbl, real_dir = self._resolve_confined_dir(raw_dir, arg_name="path")
+
+            task_str = ""
+            if "task" in arguments:
+                raw_t = arguments["task"]
+                if type(raw_t) is not str or "\x00" in raw_t:
+                    raise ValueError("'task' must be a string without NUL bytes.")
+                if len(raw_t) > MAX_AC_INLINE_CHARS:
+                    raise ValueError(f"'task' exceeds {MAX_AC_INLINE_CHARS:,}-char limit.")
+                task_str = raw_t
+
+            focus_ids_arg: list[str] | None = None
+            if "focus_ids" in arguments:
+                raw_fids = arguments["focus_ids"]
+                if (
+                    not isinstance(raw_fids, list)
+                    or len(raw_fids) > 32
+                    or not all(type(x) is str and "\x00" not in x for x in raw_fids)
+                ):
+                    raise ValueError("'focus_ids' must be a list of <= 32 strings without NUL bytes.")
+                focus_ids_arg = raw_fids
+
+            max_chars_val = 4200
+            if "max_chars" in arguments:
+                raw_mc = arguments["max_chars"]
+                if type(raw_mc) is not int or not (256 <= raw_mc <= 16384):
+                    raise ValueError("'max_chars' must be an integer between 256 and 16384.")
+                max_chars_val = raw_mc
+
+            req_scope = "auto"
+            if "scope" in arguments:
+                raw_sc = arguments["scope"]
+                if type(raw_sc) is not str or raw_sc.strip().lower() not in SCOPE_CHOICES:
+                    raise ValueError(f"'scope' must be one of {SCOPE_CHOICES}.")
+                req_scope = raw_sc.strip().lower()
+
+            try:
+                mem = extract_membrane_from_repo(
+                    real_dir,
+                    focus_ids=focus_ids_arg,
+                    task=task_str,
+                    max_chars=max_chars_val,
+                )
+                mem["repo_root"] = dir_lbl
+                scope_info = recommend_scope(task_str, membrane=mem, requested_scope=req_scope)
+            except SecurityError:
+                raise
+            except (ValueError, FileNotFoundError, ArithmeticError, RecursionError) as exc:
+                raise _scrub_host_path(exc) from exc
+
+            return {
+                "ok": True,
+                "op": "membrane",
+                "path": dir_lbl,
+                "membrane": mem,
+                "scope": scope_info,
+            }
+
         if op == "modulate_prompt":
+            from prism.membrane import (
+                SCOPE_CHOICES,
+                extract_membrane_from_repo,
+                recommend_scope,
+            )
             from prism.spectrum_mod import (
                 _json_safe_result,
                 audit_modulated_spectrum,
@@ -8065,8 +8210,37 @@ class PrismMCPServer:
             if len(raw_b) > MAX_AC_INLINE_CHARS:
                 raise ValueError(f"'basis_answer' exceeds {MAX_AC_INLINE_CHARS:,}-char limit.")
 
+            req_scope = "auto"
+            if "scope" in arguments:
+                raw_sc = arguments["scope"]
+                if type(raw_sc) is not str or raw_sc.strip().lower() not in SCOPE_CHOICES:
+                    raise ValueError(f"'scope' must be one of {SCOPE_CHOICES}.")
+                req_scope = raw_sc.strip().lower()
+
+            inc_probes: bool | None = None
+            if "include_boundary_probes" in arguments:
+                raw_ip = arguments["include_boundary_probes"]
+                if type(raw_ip) is not bool:
+                    raise ValueError("'include_boundary_probes' must be a boolean.")
+                inc_probes = raw_ip
+
+            mem_obj: dict[str, Any] | None = None
+            mem_repo_lbl: str | None = None
+            if "membrane_repo" in arguments:
+                mem_repo_lbl, real_mem_dir = self._resolve_confined_dir(
+                    arguments["membrane_repo"], arg_name="membrane_repo"
+                )
+                try:
+                    mem_obj = extract_membrane_from_repo(real_mem_dir, task=raw_q)
+                    mem_obj["repo_root"] = mem_repo_lbl
+                except SecurityError:
+                    raise
+                except (ValueError, FileNotFoundError, ArithmeticError, RecursionError) as exc:
+                    raise _scrub_host_path(exc) from exc
+
             ac_txt, ac_lbl = _read_text_arg("ac_path", "ac_source", required=False)
             basis_fp = stamp_text(raw_b)
+            scope_info = recommend_scope(raw_q, membrane=mem_obj, requested_scope=req_scope)
             try:
                 if ac_txt is not None:
                     skel = extract_ac_skeleton(
@@ -8079,7 +8253,15 @@ class PrismMCPServer:
                         skel["source"] = ac_lbl
                 else:
                     skel = extract_implicit_skeleton(raw_q, basis_answer=raw_b)
-                prompt_text, missing_lenses = build_modulation_prompt(raw_q, raw_b, basis_fp, skel)
+                prompt_text, missing_lenses = build_modulation_prompt(
+                    raw_q,
+                    raw_b,
+                    basis_fp,
+                    skel,
+                    membrane=mem_obj,
+                    scope=scope_info["scope"],
+                    include_boundary_probes=inc_probes,
+                )
             except (ValueError, ArithmeticError, RecursionError) as exc:
                 raise _scrub_host_path(exc) from exc
 
@@ -8090,27 +8272,52 @@ class PrismMCPServer:
                 "basis_stamp": asdict(basis_fp),
                 "missing_lenses": missing_lenses,
                 "skeleton": skel,
+                "scope": scope_info,
                 "prompt": prompt_text,
             }
             if ac_lbl is not None:
                 out["ac_path"] = ac_lbl
+            if mem_obj is not None:
+                out["membrane"] = mem_obj
+                out["membrane_repo"] = mem_repo_lbl
 
             if "modulated_bands" in arguments:
                 raw_bands = arguments["modulated_bands"]
-                allowed_band_keys = frozenset({"science", "craft", "law", "art", "inferred_ac", "white_light"})
-                if (
-                    not isinstance(raw_bands, dict)
-                    or not all(
-                        type(k) is str and k in allowed_band_keys and type(v) is str and "\x00" not in v
-                        for k, v in raw_bands.items()
-                    )
-                ):
+                allowed_str_keys = frozenset({
+                    "science", "craft", "law", "art", "inferred_ac", "white_light", "membrane_partition",
+                })
+                if not isinstance(raw_bands, dict):
                     raise ValueError(
-                        "'modulated_bands' must be an object mapping lens/white_light/inferred_ac keys to strings."
+                        "'modulated_bands' must be an object mapping lens/white_light/inferred_ac/membrane_partition/boundary_probes keys."
                     )
-                if sum(len(v) for v in raw_bands.values()) > MAX_AC_INLINE_CHARS:
+                total_band_chars = 0
+                for k, v in raw_bands.items():
+                    if type(k) is not str:
+                        raise ValueError("'modulated_bands' keys must be strings.")
+                    if k in allowed_str_keys:
+                        if type(v) is not str or "\x00" in v:
+                            raise ValueError(f"'modulated_bands[{k!r}]' must be a string without NUL bytes.")
+                        total_band_chars += len(v)
+                    elif k == "boundary_probes":
+                        if type(v) is str and "\x00" not in v:
+                            total_band_chars += len(v)
+                        elif isinstance(v, list) and all(type(x) is str and "\x00" not in x for x in v):
+                            total_band_chars += sum(len(x) for x in v)
+                        else:
+                            raise ValueError("'modulated_bands.boundary_probes' must be a string or list of strings.")
+                    else:
+                        raise ValueError(f"Unsupported key in 'modulated_bands': {k!r}")
+                if total_band_chars > MAX_AC_INLINE_CHARS:
                     raise ValueError(f"'modulated_bands' total length exceeds {MAX_AC_INLINE_CHARS:,}-char limit.")
-                aud = audit_modulated_spectrum(raw_q, raw_b, basis_fp, skel, raw_bands)
+                aud = audit_modulated_spectrum(
+                    raw_q,
+                    raw_b,
+                    basis_fp,
+                    skel,
+                    raw_bands,
+                    membrane=mem_obj,
+                    scope_info=scope_info,
+                )
                 out["audit"] = _json_safe_result(aud)
                 out["alignment"] = aud["alignment"]
                 out["report_text"] = format_modulation_report(aud)
@@ -8616,7 +8823,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 # so default 7-tool tools/list stays strictly under the 1,000-token CLM-02 wire budget).
 AC_TOOL_DEFINITION: dict[str, Any] = {
     "name": "prism_ac",
-    "description": "Read-only .ac map, explain, advise, doctor, audit, probe, diff, init, stamp, modulate_prompt.",
+    "description": "Read-only .ac map, explain, advise, doctor, audit, probe, diff, init, stamp, membrane, modulate_prompt.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -8632,6 +8839,7 @@ AC_TOOL_DEFINITION: dict[str, Any] = {
                     "map",
                     "explain",
                     "stamp",
+                    "membrane",
                     "modulate_prompt",
                 ],
             },
@@ -8658,9 +8866,20 @@ AC_TOOL_DEFINITION: dict[str, Any] = {
             "basis_answer": {"type": "string"},
             "ac_path": {"type": "string"},
             "ac_source": {"type": "string"},
+            "task": {"type": "string"},
+            "focus_ids": {"type": "array", "items": {"type": "string"}},
+            "max_chars": {"type": "integer", "minimum": 256, "maximum": 16384},
+            "scope": {"type": "string", "enum": ["auto", "surgical", "wide"]},
+            "membrane_repo": {"type": "string"},
+            "include_boundary_probes": {"type": "boolean"},
             "modulated_bands": {
                 "type": "object",
-                "additionalProperties": {"type": "string"},
+                "additionalProperties": {
+                    "anyOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}},
+                    ]
+                },
             },
         },
         "required": ["op"],

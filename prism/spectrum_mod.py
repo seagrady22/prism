@@ -230,7 +230,7 @@ _LENS_LABEL_WORDS: frozenset[str] = frozenset({
     "prism", "lens", "lenses", "band", "bands", "perspective", "perspectives",
     "modulated", "modulation", "channel", "voice", "spectrum",
 })
-_INLINE_MD_PATTERNS: tuple[re.Pattern[str], ...] = (
+_INLINE_MD_EMPH_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<![^\W_])(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*\*\*(?![^\W_])(?!\*)"),
     re.compile(r"(?<!\w)___(?![\s_])([^_]+(?<!\s))___(?!\w)"),
     re.compile(r"(?<![^\W_])(?<!\*)\*\*(?![\s*])([^*]+(?<!\s))\*\*(?![^\W_])(?!\*)"),
@@ -238,9 +238,12 @@ _INLINE_MD_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<![^\W_])(?<!~)~~(?![\s~])([^~]+(?<!\s))~~(?![^\W_])(?!~)"),
     re.compile(r"(?<![^\W_])(?<!\*)\*(?![\s*])([^*]+(?<!\s))\*(?![^\W_])(?!\*)"),
     re.compile(r"(?<!\w)_(?![\s_])([^_]+(?<!\s))_(?!\w)"),
-    re.compile(r"(?<!`)`(?![\s`])([^`]+(?<!\s))`(?!`)"),
 )
-_NO_LABEL_TAIL = r"\s*(?:—(?=\s|[^\W\d_]|$)|[:.\-–](?=\s|[)\]]|$)|[)\]]|$)"
+_INLINE_BACKTICK_SPLIT_RX = re.compile(r"(`[^`]+`)")
+_INLINE_BACKTICK_UNWRAP_RX = re.compile(r"(?<!`)`(?![\s`])([^`]+(?<!\s))`(?!`)")
+_NO_LABEL_TAIL = (
+    r"""["'\u201d\u2019]*\s*(?:—(?=\s|["'\u201c\u2018(\[]*[^\W\d_]|$)|[:.\-–](?=\s|[)\]]|$)|[)\]]|$)"""
+)
 _POLARITY_NEGATOR_RE = re.compile(
     rf"\b(not|never|no(?!\.\s*\d|\s*#\s*\d|\s+\d+(?:st|nd|rd|th)?{_NO_LABEL_TAIL})|none|neither|nor|cannot|can't|won't|don't|doesn't|didn't|"
     r"shouldn't|mustn't|wouldn't|without|unless|avoid(?:s|ed|ing)?|"
@@ -1654,12 +1657,28 @@ def parse_modulation_json(raw_text: str, expected_lenses: Sequence[str]) -> dict
     return best
 
 
-def _unwrap_inline_markdown(text: str) -> str:
-    """Unwrap balanced inline Markdown spans (`***`, `___`, `**`, `__`, `~~`, `*`, `_`, `` ` ``) in O(N) time."""
-    out = str(text or "")
-    for pat in _INLINE_MD_PATTERNS:
-        out = pat.sub(r"\1", out)
-    return out
+def _unwrap_inline_markdown(text: str, *, unwrap_backticks: bool = False) -> str:
+    """Unwrap balanced inline Markdown spans in O(N) time (`<= 3` fixed-point passes), protecting inline code spans."""
+    raw = str(text or "")
+    if not any(ch in raw for ch in ("*", "_", "~", "`")):
+        return raw
+    parts = _INLINE_BACKTICK_SPLIT_RX.split(raw)
+    for idx in range(0, len(parts), 2):
+        seg = parts[idx]
+        if not seg or not any(ch in seg for ch in ("*", "_", "~")):
+            continue
+        for _ in range(3):
+            nxt = seg
+            for pat in _INLINE_MD_EMPH_PATTERNS:
+                nxt = pat.sub(r"\1", nxt)
+            if nxt == seg:
+                break
+            seg = nxt
+        parts[idx] = seg
+    if unwrap_backticks:
+        for idx in range(1, len(parts), 2):
+            parts[idx] = _INLINE_BACKTICK_UNWRAP_RX.sub(r"\1", parts[idx])
+    return "".join(parts)
 
 
 def _strip_edge_nonword(text: str) -> str:
@@ -1672,9 +1691,20 @@ def _strip_edge_nonword(text: str) -> str:
     return text[m_lo.start() : len(text) - m_hi.start()]
 
 
+def _contains_bounded(needle: str, haystack: str) -> bool:
+    """Substring containment enforcing word boundaries whenever *needle* starts or ends with a word char."""
+    if not needle or needle not in haystack:
+        return False
+    pre = r"(?<!\w)" if (needle[0].isalnum() or needle[0] == "_") else ""
+    post = r"(?!\w)" if (needle[-1].isalnum() or needle[-1] == "_") else ""
+    if not pre and not post:
+        return True
+    return re.search(rf"{pre}{re.escape(needle)}{post}", haystack) is not None
+
+
 def _residual_substantive_tokens(text: str) -> set[str]:
     """Strip balanced inline Markdown, numbering (`No. 1`), passive lens cues, and lens labels (incl. hyphenated)."""
-    rem = _LABEL_ORDINAL_RE.sub(" ", _unwrap_inline_markdown(text))
+    rem = _LABEL_ORDINAL_RE.sub(" ", _unwrap_inline_markdown(text, unwrap_backticks=True))
     for pat in _PASSIVE_LENS_PATTERNS.values():
         rem = pat.sub(" ", rem)
     rem_split = re.sub(r"[-_/]+", " ", rem)
@@ -1689,36 +1719,43 @@ def _is_basis_copy(basis_text: str, mod_text: str) -> bool:
     m_norm = " ".join(str(mod_text or "").lower().split())
     if not b_norm or not m_norm:
         return False
-    b_plain = _unwrap_inline_markdown(b_norm)
-    m_plain = _unwrap_inline_markdown(m_norm)
+    # Scope inline-Markdown unwrapping strictly to polarity & numbered-label analysis
+    # so backtick code spans (e.g. `` `__name__` `` vs `` `name` ``) are NEVER mutated into false matches!
+    b_lbl = _unwrap_inline_markdown(b_norm, unwrap_backticks=True)
+    m_lbl = _unwrap_inline_markdown(m_norm, unwrap_backticks=True)
     # True polarity/negation shift (adding or removing a negator/prohibitor) genuinely contradicts the basis:
     # return False IMMEDIATELY before substring, colon-prefix, or overlap copy checks!
-    b_negs = {w.lower() for w in _POLARITY_NEGATOR_RE.findall(b_plain)}
-    m_negs = {w.lower() for w in _POLARITY_NEGATOR_RE.findall(m_plain)}
+    b_negs = {w.lower() for w in _POLARITY_NEGATOR_RE.findall(b_lbl)}
+    m_negs = {w.lower() for w in _POLARITY_NEGATOR_RE.findall(m_lbl)}
     if b_negs != m_negs:
         return False
-    if len(b_norm) >= 24 and (b_norm in m_norm or (len(b_plain) >= 24 and b_plain in m_plain)):
+    if len(b_norm) >= 24 and _contains_bounded(b_norm, m_norm):
         return True
-    b_core = _strip_edge_nonword(b_plain)
-    m_core = _strip_edge_nonword(m_plain)
+    b_core = _strip_edge_nonword(b_norm)
+    m_core = _strip_edge_nonword(m_norm)
     if b_core and b_core == m_core:
         return True
-    if b_core and re.search(rf"(?<!\w){re.escape(b_core)}(?!\w)", m_plain):
-        if m_core.endswith(b_core):
-            before = m_core[: len(m_core) - len(b_core)].rstrip()
-            if before.endswith(":"):
-                prefix = before[:-1]
-                pfx_parts = _content_words(re.sub(r"[-_/]+", " ", prefix))
-                has_cue_or_label = bool(pfx_parts & _LENS_LABEL_WORDS) or any(
-                    pat.search(prefix) for pat in _PASSIVE_LENS_PATTERNS.values()
-                )
-                if has_cue_or_label and not _residual_substantive_tokens(prefix):
-                    return True
-        remainder = re.sub(rf"(?<!\w){re.escape(b_core)}(?!\w)", " ", m_plain)
+    if b_core and _contains_bounded(b_core, m_norm):
+        m_hi = re.search(r"\w", m_norm[::-1])
+        m_end = (len(m_norm) - m_hi.start()) if m_hi is not None else 0
+        if m_end >= len(b_core) and m_norm[:m_end].endswith(b_core):
+            start_pos = m_end - len(b_core)
+            if start_pos == 0 or not (m_norm[start_pos - 1].isalnum() or m_norm[start_pos - 1] == "_"):
+                before = m_norm[:start_pos].rstrip()
+                if before.endswith(":"):
+                    prefix = before[:-1]
+                    pfx_unw = _unwrap_inline_markdown(prefix, unwrap_backticks=True)
+                    pfx_parts = _content_words(re.sub(r"[-_/]+", " ", pfx_unw))
+                    has_cue_or_label = bool(pfx_parts & _LENS_LABEL_WORDS) or any(
+                        pat.search(pfx_unw) for pat in _PASSIVE_LENS_PATTERNS.values()
+                    )
+                    if has_cue_or_label and not _residual_substantive_tokens(prefix):
+                        return True
+        remainder = re.sub(rf"(?<!\w){re.escape(b_core)}(?!\w)", " ", m_norm)
         if not _residual_substantive_tokens(remainder):
             return True
-    b_toks = _content_words(b_plain)
-    m_toks = _content_words(m_plain)
+    b_toks = _content_words(b_norm)
+    m_toks = _content_words(m_norm)
     if len(b_toks) < 4 or not m_toks:
         return False
     overlap = len(b_toks & m_toks)
