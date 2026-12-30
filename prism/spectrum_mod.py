@@ -233,16 +233,17 @@ _LENS_LABEL_WORDS: frozenset[str] = frozenset({
 _INLINE_MD_EMPH_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Balanced inline Markdown emphasis outside backticks (<=4 fixed-point passes, strictly O(N) per pass):
     # - `***...***` and `**...**` allow digit/colon/dot neighbors (`2**FA**`, `**HTTP**2`, `1:**1**`, `config.**json**`)
-    # - Single `*...*` keeps digit/colon/dot guards so `No 1:* `, `No 1.* `, `**No 1:* ...**`, and `2*3*4` stay intact
-    # - Adjacent nested `**...**` / `*...*` unwrap `***Require* *approval***` & `***Require** **approval***`
+    #   while never consuming numeric exponentiation (`10**-2 + 10**-3`, `2**3 + 4**5` where `\d\*\*[+-]?\d`)!
+    # - Single `*...*` keeps digit/colon/dot & exponentiation guards so `No 1:* `, `No 1.* `, `**No 1:* ...**`,
+    #   `2*3*4`, and `10**-2 + 10**-3` stay intact while `***Require* *approval***` unwraps cleanly!
     re.compile(r"(?<!\*)\*\*\*(?![\s*])([^*]+(?<!\s))\*\*\*(?!\*)"),
     re.compile(r"(?<!\w)___(?![\s_])([^_]+(?<!\s))___(?!\w)"),
-    re.compile(r"(?<!\*)\*\*(?![\s*])([^*]+(?<!\s))\*\*(?!\*)"),
-    re.compile(r"\*\*(?![\s*])([^*]+(?<![:.\s]))\*\*"),
+    re.compile(r"(?<!\*)(?:(?<!\d)\*\*|\*\*(?![+-]?\d))(?![\s*])([^*]+(?<!\s))(?:(?<!\d)\*\*|\*\*(?![+-]?\d))(?!\*)"),
+    re.compile(r"(?:(?<!\d)\*\*|\*\*(?![+-]?\d))(?![\s*])([^*]+(?<![:.\s]))(?:(?<!\d)\*\*|\*\*(?![+-]?\d))"),
     re.compile(r"(?<!\w)__(?![\s_])([^_]+(?<!\s))__(?!\w)"),
     re.compile(r"(?<!~)~~(?![\s~])([^~]+(?<!\s))~~(?!~)"),
     re.compile(r"(?<![:.\d])(?<!\*)\*(?![\s*])([^*]+(?<!\s))\*(?!\*)(?!\d)"),
-    re.compile(r"(?<![:.\d])\*(?![\s*])([^*]+(?<![:.\s]))\*(?!\d)"),
+    re.compile(r"(?<![:.\d])(?:(?<!\d\*)\*|\*(?![+-]?\d))(?![\s*])([^*]+(?<![:.\s]))(?:(?<!\d)\*|\*(?!\*[+-]?\d))(?!\d)"),
     re.compile(r"(?<!\w)_(?![\s_])([^_]+(?<!\s))_(?!\w)"),
 )
 _INLINE_BACKTICK_SPLIT_RX = re.compile(r"(`[^`]+`)")

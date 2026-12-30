@@ -738,3 +738,124 @@ def test_v0261_membrane_round5_py_reexports_stmt_fallback_all_and_star_perf() ->
     assert star_idx2.bases_of(("sub.py", "Sub0")) == [("m0.py", "B0")]
     dt_star2 = (time.perf_counter() - t_s2) * 1000
     assert dt_star2 < 40.0, f"Star-import inheritance resolution too slow: {dt_star2:.2f} ms"
+
+
+def test_v0261_membrane_round6_h1_shared_hub_dag_and_m1_to_m6() -> None:
+    import time
+
+    # H1: shared-hub star re-export DAG (`N=96` leaves -> hub -> `N=96` modules -> app) MUST stay << 100 ms (was 619ms -> 4,958ms!)
+    n_hub = 96
+    hub_srcs: dict[str, str] = {"shared.py": "X = 1\n"}
+    for i in range(n_hub):
+        hub_srcs[f"leaf{i}.py"] = "from shared import *\n"
+    hub_srcs["hub.py"] = "\n".join(f"from leaf{i} import *" for i in range(n_hub)) + "\n"
+    for i in range(n_hub):
+        hub_srcs[f"m{i}.py"] = f"from hub import *\nclass B{i}:\n    def f(self):\n        return {i}\n"
+    hub_srcs["a.py"] = (
+        "\n".join(f"from m{i} import *" for i in range(n_hub))
+        + "\n"
+        + "\n".join(f"class C{i}(B{i}):\n    def f(self):\n        return {i}\n" for i in range(n_hub))
+    )
+    hub_idx = pm._DemandASTIndex(hub_srcs)
+    t0 = time.perf_counter()
+    assert hub_idx.is_subclassed(("m0.py", "B0")) is True
+    assert hub_idx.bases_of(("a.py", f"C{n_hub - 1}")) == [(f"m{n_hub - 1}.py", f"B{n_hub - 1}")]
+    dt_hub = (time.perf_counter() - t0) * 1000
+    assert dt_hub < 100.0, f"H1 shared-hub DAG too slow: {dt_hub:.2f} ms"
+
+    # M1: single `wrong.py` imported AFTER `class First(Mapping)` alongside external `from collections.abc import *` MUST NOT leak
+    m1_srcs = {
+        "wrong.py": "class Mapping:\n    pass\n",
+        "app.py": (
+            "from collections.abc import *\n"
+            "class First(Mapping):\n"
+            "    def f(self):\n"
+            "        return 1\n"
+            "import wrong\n"
+        ),
+    }
+    m1_evs = [ev for r, s in m1_srcs.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(m1_srcs, m1_evs, ["app.py::First.f"])["ancestors"] == []
+
+    # M2: unrelated explicit import `from hidden import Helper` does NOT defeat `__all__ = []` exclusion on `Mapping`
+    m2_srcs = {
+        "hidden.py": "__all__ = []\nHelper = 42\nclass Mapping:\n    pass\n",
+        "app.py": (
+            "from collections.abc import *\n"
+            "from hidden import *\n"
+            "from hidden import Helper\n"
+            "class First(Mapping):\n"
+            "    def f(self):\n"
+            "        return 1\n"
+        ),
+    }
+    m2_evs = [ev for r, s in m2_srcs.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(m2_srcs, m2_evs, ["app.py::First.f"])["ancestors"] == []
+
+    # M3: ordinary `.py` module defining local `Base` THEN importing `actual.Base` exports `actual.py::Base`
+    m3_srcs = {
+        "actual.py": "class Base:\n    def f(self):\n        return 1\n",
+        "mid.py": "class Base:\n    pass\nfrom actual import Base\n",
+        "facade.py": "from mid import Base\n",
+        "app.py": "from facade import Base\nclass First(Base):\n    def f(self):\n        return 2\n",
+    }
+    m3_evs = [ev for r, s in m3_srcs.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(m3_srcs, m3_evs, ["app.py::First.f"])["ancestors"][0]["base_path"] == "actual.py"
+
+    # M4: facade reassignment (`Base = object`) AND star-imported external shadow (`from alt import *`) shadow `actual.Base`
+    m4a_srcs = {
+        "actual.py": "class Base:\n    def f(self):\n        return 1\n",
+        "facade.py": "from actual import Base\nBase = object\n",
+        "app.py": "from facade import Base\nclass First(Base):\n    def f(self):\n        return 2\n",
+    }
+    m4a_evs = [ev for r, s in m4a_srcs.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(m4a_srcs, m4a_evs, ["app.py::First.f"])["ancestors"] == []
+
+    m4b_srcs = {
+        "actual.py": "class Base:\n    def f(self):\n        return 1\n",
+        "alt.py": "from abc import ABC as Base\n",
+        "facade.py": "from actual import Base\nfrom alt import *\n",
+        "app.py": "from facade import Base\nclass First(Base):\n    def f(self):\n        return 2\n",
+    }
+    m4b_evs = [ev for r, s in m4b_srcs.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(m4b_srcs, m4b_evs, ["app.py::First.f"])["ancestors"] == []
+
+    # M5: qualified re-exports honor later star-imported module bindings (`facade: import actual as ns; from alt import *`)
+    m5_srcs = {
+        "actual.py": "class Base:\n    def f(self):\n        return 1\n",
+        "other.py": "class Base:\n    def f(self):\n        return 2\n",
+        "alt.py": "import other as ns\n",
+        "facade.py": "import actual as ns\nfrom alt import *\n",
+        "app.py": "from facade import ns\nclass First(ns.Base):\n    def f(self):\n        return 3\n",
+    }
+    m5_evs = [ev for r, s in m5_srcs.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(m5_srcs, m5_evs, ["app.py::First.f"])["ancestors"][0]["base_path"] == "other.py"
+
+    # M6.1: duplicate star exports (`N=200` modules defining `Base` + `N=200` classes) stays O(N) (< 25 ms!)
+    s61 = {f"m{i}.py": "class Base:\n    pass\n" for i in range(200)}
+    s61["a.py"] = (
+        "\n".join(f"from m{i} import *" for i in range(200))
+        + "\n"
+        + "\n".join(f"class C{i}(Base):\n    pass" for i in range(200))
+    )
+    idx61 = pm._DemandASTIndex(s61)
+    t1 = time.perf_counter()
+    assert idx61.is_subclassed(("m199.py", "Base")) is True
+    assert (time.perf_counter() - t1) * 1000 < 25.0
+
+    # M6.2: repeated symbol imports from one module (`N=1000` symbols + `N=1000` classes) stays O(N) (< 25 ms!)
+    s62 = {
+        "helpers.py": "\n".join(f"x{i} = {i}" for i in range(1000)) + "\n",
+        "o1.py": "class Mapping:\n    pass\n",
+        "o2.py": "class Mapping:\n    pass\n",
+    }
+    s62["a.py"] = (
+        "from helpers import "
+        + ", ".join(f"x{i}" for i in range(1000))
+        + "\n"
+        + "\n".join(f"class C{i}(Mapping):\n    pass" for i in range(1000))
+    )
+    idx62 = pm._DemandASTIndex(s62)
+    t2 = time.perf_counter()
+    assert idx62.is_subclassed(("o1.py", "Mapping")) is False
+    assert (time.perf_counter() - t2) * 1000 < 25.0

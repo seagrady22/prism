@@ -1355,6 +1355,9 @@ def test_v0261_spectrum_mod_round2_m1_m2_m7_m9() -> None:
         ("Check config.json first.", "Blue Science: Measure, verify, test: Check config.**json** first."),
     ):
         assert _is_basis_copy(base_s, bold_mod) is True, (base_s, bold_mod)
+    # Round 6 M7: numeric exponentiation (`10**-2 + 10**-3`, `2**3 + 4**5`) MUST NOT be erased as bold emphasis!
+    assert _is_basis_copy("Enforce 10-2 + 10-3 seconds.", "Enforce 10**-2 + 10**-3 seconds.") is False
+    assert _is_basis_copy("Compute 23 + 45.", "Compute 2**3 + 4**5.") is False
     # While backtick code spans stay protected verbatim
     assert _is_basis_copy("Use `name`.", "Use `__name__`.") is False
     assert _is_basis_copy("Require `owner_access_key`", "Require `owner_access_key_id`") is False
