@@ -1549,3 +1549,18 @@ def test_v0261_spectrum_mod_round11_m4a_linear_underscore_identifiers() -> None:
     assert _unwrap_inline_markdown(txt4k) == txt4k
     dt4k = (time.perf_counter() - t0) * 1000
     assert dt4k < 25.0, dt4k
+
+    # Round 12 M6: Underscore digit separators (`1_000**2 + 2_000**2`, `1_000**2**3`), 4+ leading underscores
+    # (`____x**2**-3`), and strictly O(N) performance on `"_"*8000 + "x"` & `"1_"*4000 + "1"`!
+    for verbatim in (
+        "1_000**2 + 2_000**2",
+        "1_000**2**3",
+        "1_000.5_0**2_0 + 1e1_0**2",
+        "____x**2**-3",
+    ):
+        assert _unwrap_inline_markdown(verbatim) == verbatim, verbatim
+    assert _unwrap_inline_markdown("1_000**2_000**") == "1_0002_000"
+    for linear_s in ("_" * 8000 + "x + 2**3", "1_" * 4000 + "1 + 2**3"):
+        t_lin = time.perf_counter()
+        assert _unwrap_inline_markdown(linear_s) == linear_s
+        assert (time.perf_counter() - t_lin) * 1000 < 25.0

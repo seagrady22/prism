@@ -160,14 +160,17 @@ def _extract_static_str_seq(expr: ast.expr | None) -> list[str] | None:
 
 
 def _iter_assigned_names(target: ast.expr) -> Iterator[str]:
-    """Yield bare `ast.Name` identifiers bound by an assignment target (including tuple/list unpacking)."""
-    if isinstance(target, ast.Name):
-        yield target.id
-    elif isinstance(target, (ast.Tuple, ast.List)):
-        for elt in target.elts:
-            yield from _iter_assigned_names(elt)
-    elif isinstance(target, ast.Starred):
-        yield from _iter_assigned_names(target.value)
+    """Iteratively yield bare `ast.Name` identifiers bound by an assignment target (zero Python recursion)."""
+    work: list[ast.AST] = [target]
+    while work:
+        cur = work.pop()
+        if isinstance(cur, ast.Name):
+            yield cur.id
+        elif isinstance(cur, (ast.Tuple, ast.List)):
+            for elt in reversed(cur.elts):
+                work.append(elt)
+        elif isinstance(cur, ast.Starred):
+            work.append(cur.value)
 
 
 def _is_self_subscript_alias(target_name: str, value: ast.expr | None) -> bool:
@@ -180,18 +183,22 @@ def _is_self_subscript_alias(target_name: str, value: ast.expr | None) -> bool:
     return isinstance(cur, ast.Name) and cur.id == target_name
 
 
-def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], set[str], int]:
-    """Scan module-scope bindings once (`O(stmts)`) for verified stdlib `types`/`typing` origins & shadowed names.
+def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], set[str], int, set[str]]:
+    """Iteratively scan module-scope bindings once (`O(stmts)`, zero recursion) for stdlib `types`/`typing` origins.
 
-    Returns `(verified_origins, mod_bound_names, last_star_top_idx)`:
+    Returns `(verified_origins, mod_bound_names, last_star_top_idx, tainted_stdlib_mods)`:
       - `verified_origins[local_name]` is one of `"types.GenericAlias"`, `"typing.Generic"`,
-        `"module.types"`, `"module.typing"` ONLY when bound exclusively by that stdlib import and
-        never rebound/deleted/overwritten anywhere else at module scope (and after any module star-import).
+        `"module.types"`, `"module.typing"` ONLY when bound exclusively by that stdlib import,
+        never rebound/deleted/overwritten anywhere else at module scope, after any module star-import,
+        and not belonging to a monkeypatched (`tainted_stdlib_mods`) stdlib module.
       - `mod_bound_names` contains every name bound/deleted at module scope.
+      - `tainted_stdlib_mods` contains `"types"` / `"typing"` if any attribute of a `module.types` /
+        `module.typing` binding is assigned, augmented, or deleted in the module (blocks method-local re-imports too!).
     """
     origins: dict[str, set[str]] = {}
     imp_idx: dict[str, int] = {}
     mod_bound: set[str] = set()
+    attr_mutated: set[str] = set()
     last_star_top_idx = -1
 
     def _mark_other(name: str) -> None:
@@ -199,31 +206,41 @@ def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], s
         origins.setdefault(name, set()).add("other")
 
     def _collect_target_names(node: ast.AST) -> None:
-        if isinstance(node, ast.Name):
-            _mark_other(node.id)
-        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            _mark_other(node.value.id)
-        elif isinstance(node, (ast.Tuple, ast.List)):
-            for elt in node.elts:
-                _collect_target_names(elt)
-        elif isinstance(node, ast.Starred):
-            _collect_target_names(node.value)
+        t_stack: list[ast.AST] = [node]
+        while t_stack:
+            cur = t_stack.pop()
+            if isinstance(cur, ast.Name):
+                _mark_other(cur.id)
+            elif isinstance(cur, ast.Attribute):
+                if isinstance(cur.value, ast.Name):
+                    attr_mutated.add(cur.value.id)
+                    _mark_other(cur.value.id)
+                else:
+                    _scan_expr_walrus(cur.value)
+            elif isinstance(cur, (ast.Tuple, ast.List)):
+                t_stack.extend(cur.elts)
+            elif isinstance(cur, ast.Starred):
+                t_stack.append(cur.value)
+            else:
+                _scan_expr_walrus(cur)
 
-    def _scan_expr_walrus(node: ast.AST) -> None:
-        if isinstance(node, ast.Lambda):
-            for d in node.args.defaults:
-                _scan_expr_walrus(d)
-            for d in node.args.kw_defaults:
-                if d is not None:
-                    _scan_expr_walrus(d)
-            return
-        if isinstance(node, ast.NamedExpr):
-            if isinstance(node.target, ast.Name):
-                _mark_other(node.target.id)
-            _scan_expr_walrus(node.value)
-            return
-        for child in ast.iter_child_nodes(node):
-            _scan_expr_walrus(child)
+    def _scan_expr_walrus(root_node: ast.AST) -> None:
+        e_stack: list[ast.AST] = [root_node]
+        while e_stack:
+            cur = e_stack.pop()
+            if isinstance(cur, ast.Lambda):
+                for d in cur.args.defaults:
+                    e_stack.append(d)
+                for d in cur.args.kw_defaults:
+                    if d is not None:
+                        e_stack.append(d)
+                continue
+            if isinstance(cur, ast.NamedExpr):
+                if isinstance(cur.target, ast.Name):
+                    _mark_other(cur.target.id)
+                e_stack.append(cur.value)
+                continue
+            e_stack.extend(ast.iter_child_nodes(cur))
 
     def _scan_nested_def_header(st: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
         for dec in st.decorator_list:
@@ -249,123 +266,139 @@ def _collect_module_stdlib_bindings(tree: ast.Module) -> tuple[dict[str, str], s
             if st.args.kwarg is not None and st.args.kwarg.annotation is not None:
                 _scan_expr_walrus(st.args.kwarg.annotation)
 
-    def _walk(stmts: Sequence[ast.stmt], top_idx: int) -> None:
-        nonlocal last_star_top_idx
-        for st in stmts:
-            if isinstance(st, ast.Import):
+    stmt_stack: list[tuple[ast.stmt, int]] = [
+        (top_stmt, top_idx) for top_idx, top_stmt in reversed(list(enumerate(tree.body)))
+    ]
+    while stmt_stack:
+        st, top_idx = stmt_stack.pop()
+        if isinstance(st, ast.Import):
+            for a in st.names:
+                local_name = a.asname or a.name.split(".", 1)[0]
+                mod_bound.add(local_name)
+                if a.name in ("types", "typing"):
+                    origins.setdefault(local_name, set()).add(f"module.{a.name}")
+                    imp_idx[local_name] = min(imp_idx.get(local_name, top_idx), top_idx)
+                else:
+                    origins.setdefault(local_name, set()).add("other")
+            continue
+        if isinstance(st, ast.ImportFrom):
+            if st.level == 0 and st.module in ("types", "typing"):
                 for a in st.names:
-                    local_name = a.asname or a.name.split(".", 1)[0]
+                    if a.name == "*":
+                        last_star_top_idx = max(last_star_top_idx, top_idx)
+                        continue
+                    local_name = a.asname or a.name
                     mod_bound.add(local_name)
-                    if a.name in ("types", "typing"):
-                        origins.setdefault(local_name, set()).add(f"module.{a.name}")
+                    if (st.module == "types" and a.name == "GenericAlias") or (
+                        st.module == "typing" and a.name == "Generic"
+                    ):
+                        origins.setdefault(local_name, set()).add(f"{st.module}.{a.name}")
                         imp_idx[local_name] = min(imp_idx.get(local_name, top_idx), top_idx)
                     else:
                         origins.setdefault(local_name, set()).add("other")
-                continue
-            if isinstance(st, ast.ImportFrom):
-                if st.level == 0 and st.module in ("types", "typing"):
-                    for a in st.names:
-                        if a.name == "*":
-                            last_star_top_idx = max(last_star_top_idx, top_idx)
-                            continue
-                        local_name = a.asname or a.name
-                        mod_bound.add(local_name)
-                        if (st.module == "types" and a.name == "GenericAlias") or (
-                            st.module == "typing" and a.name == "Generic"
-                        ):
-                            origins.setdefault(local_name, set()).add(f"{st.module}.{a.name}")
-                            imp_idx[local_name] = min(imp_idx.get(local_name, top_idx), top_idx)
-                        else:
-                            origins.setdefault(local_name, set()).add("other")
-                else:
-                    for a in st.names:
-                        if a.name == "*":
-                            last_star_top_idx = max(last_star_top_idx, top_idx)
-                        else:
-                            _mark_other(a.asname or a.name)
-                continue
-            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                _mark_other(st.name)
-                _scan_nested_def_header(st)
-                continue
-            if isinstance(st, ast.Assign):
-                for tgt in st.targets:
-                    _collect_target_names(tgt)
+            else:
+                for a in st.names:
+                    if a.name == "*":
+                        last_star_top_idx = max(last_star_top_idx, top_idx)
+                    else:
+                        _mark_other(a.asname or a.name)
+            continue
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            _mark_other(st.name)
+            _scan_nested_def_header(st)
+            continue
+        if isinstance(st, ast.Assign):
+            for tgt in st.targets:
+                _collect_target_names(tgt)
+            _scan_expr_walrus(st.value)
+            continue
+        if isinstance(st, ast.AnnAssign):
+            _collect_target_names(st.target)
+            if st.annotation is not None:
+                _scan_expr_walrus(st.annotation)
+            if st.value is not None:
                 _scan_expr_walrus(st.value)
-                continue
-            if isinstance(st, ast.AnnAssign):
-                _collect_target_names(st.target)
-                if st.annotation is not None:
-                    _scan_expr_walrus(st.annotation)
-                if st.value is not None:
-                    _scan_expr_walrus(st.value)
-                continue
-            if isinstance(st, ast.AugAssign):
-                _collect_target_names(st.target)
-                _scan_expr_walrus(st.value)
-                continue
-            if isinstance(st, ast.Delete):
-                for tgt in st.targets:
-                    _collect_target_names(tgt)
-                continue
-            if isinstance(st, (ast.For, ast.AsyncFor)):
-                _collect_target_names(st.target)
-                _scan_expr_walrus(st.iter)
-            elif isinstance(st, (ast.With, ast.AsyncWith)):
-                for it in st.items:
-                    _scan_expr_walrus(it.context_expr)
-                    if it.optional_vars is not None:
-                        _collect_target_names(it.optional_vars)
-            elif isinstance(st, (ast.If, ast.While)):
-                _scan_expr_walrus(st.test)
-            elif isinstance(st, ast.Expr):
-                _scan_expr_walrus(st.value)
-            elif isinstance(st, ast.Assert):
-                _scan_expr_walrus(st.test)
-                if st.msg is not None:
-                    _scan_expr_walrus(st.msg)
-            elif isinstance(st, ast.Raise):
-                if st.exc is not None:
-                    _scan_expr_walrus(st.exc)
-                if st.cause is not None:
-                    _scan_expr_walrus(st.cause)
-            elif getattr(st, "subject", None) is not None:
-                _scan_expr_walrus(st.subject)
-            for attr in ("body", "orelse", "finalbody"):
-                sub = getattr(st, attr, None)
-                if isinstance(sub, list):
-                    _walk(sub, top_idx)
-            for h in getattr(st, "handlers", None) or ():
-                if getattr(h, "type", None) is not None:
-                    _scan_expr_walrus(h.type)
-                if getattr(h, "name", None):
-                    _mark_other(h.name)
-                if isinstance(getattr(h, "body", None), list):
-                    _walk(h.body, top_idx)
-            for c in getattr(st, "cases", None) or ():
-                pat = getattr(c, "pattern", None)
-                if pat is not None:
-                    for pnode in ast.walk(pat):
-                        if isinstance(pnode, (ast.MatchAs, ast.MatchStar)) and pnode.name:
-                            _mark_other(pnode.name)
-                        elif isinstance(pnode, ast.MatchMapping) and pnode.rest:
-                            _mark_other(pnode.rest)
-                guard = getattr(c, "guard", None)
-                if guard is not None:
-                    _scan_expr_walrus(guard)
-                if isinstance(getattr(c, "body", None), list):
-                    _walk(c.body, top_idx)
+            continue
+        if isinstance(st, ast.AugAssign):
+            _collect_target_names(st.target)
+            _scan_expr_walrus(st.value)
+            continue
+        if isinstance(st, ast.Delete):
+            for tgt in st.targets:
+                _collect_target_names(tgt)
+            continue
+        if isinstance(st, (ast.For, ast.AsyncFor)):
+            _collect_target_names(st.target)
+            _scan_expr_walrus(st.iter)
+        elif isinstance(st, (ast.With, ast.AsyncWith)):
+            for it in st.items:
+                _scan_expr_walrus(it.context_expr)
+                if it.optional_vars is not None:
+                    _collect_target_names(it.optional_vars)
+        elif isinstance(st, (ast.If, ast.While)):
+            _scan_expr_walrus(st.test)
+        elif isinstance(st, ast.Expr):
+            _scan_expr_walrus(st.value)
+        elif isinstance(st, ast.Assert):
+            _scan_expr_walrus(st.test)
+            if st.msg is not None:
+                _scan_expr_walrus(st.msg)
+        elif isinstance(st, ast.Raise):
+            if st.exc is not None:
+                _scan_expr_walrus(st.exc)
+            if st.cause is not None:
+                _scan_expr_walrus(st.cause)
+        elif getattr(st, "subject", None) is not None:
+            _scan_expr_walrus(st.subject)
+        for c in reversed(getattr(st, "cases", None) or ()):
+            pat = getattr(c, "pattern", None)
+            if pat is not None:
+                for pnode in ast.walk(pat):
+                    if isinstance(pnode, (ast.MatchAs, ast.MatchStar)) and pnode.name:
+                        _mark_other(pnode.name)
+                    elif isinstance(pnode, ast.MatchMapping) and pnode.rest:
+                        _mark_other(pnode.rest)
+            guard = getattr(c, "guard", None)
+            if guard is not None:
+                _scan_expr_walrus(guard)
+            cbody = getattr(c, "body", None)
+            if isinstance(cbody, list):
+                for child_st in reversed(cbody):
+                    stmt_stack.append((child_st, top_idx))
+        for h in reversed(getattr(st, "handlers", None) or ()):
+            if getattr(h, "type", None) is not None:
+                _scan_expr_walrus(h.type)
+            if getattr(h, "name", None):
+                _mark_other(h.name)
+            hbody = getattr(h, "body", None)
+            if isinstance(hbody, list):
+                for child_st in reversed(hbody):
+                    stmt_stack.append((child_st, top_idx))
+        for attr in ("finalbody", "orelse", "body"):
+            sub = getattr(st, attr, None)
+            if isinstance(sub, list):
+                for child_st in reversed(sub):
+                    stmt_stack.append((child_st, top_idx))
 
-    for top_idx, top_stmt in enumerate(tree.body):
-        _walk((top_stmt,), top_idx)
+    tainted_stdlib_mods: set[str] = set()
+    for nm in attr_mutated:
+        nm_origs = origins.get(nm, ())
+        if "module.types" in nm_origs:
+            tainted_stdlib_mods.add("types")
+        if "module.typing" in nm_origs:
+            tainted_stdlib_mods.add("typing")
 
     verified: dict[str, str] = {}
     for nm, vals in origins.items():
         if len(vals) == 1:
             only = next(iter(vals))
             if only != "other" and imp_idx.get(nm, -1) > last_star_top_idx:
+                if (only in ("types.GenericAlias", "module.types") and "types" in tainted_stdlib_mods) or (
+                    only in ("typing.Generic", "module.typing") and "typing" in tainted_stdlib_mods
+                ):
+                    continue
                 verified[nm] = only
-    return verified, mod_bound, last_star_top_idx
+    return verified, mod_bound, last_star_top_idx, tainted_stdlib_mods
 
 
 def _is_delegating_class_getitem(
@@ -375,14 +408,15 @@ def _is_delegating_class_getitem(
     stdlib_origins: Mapping[str, str],
     mod_bound: set[str],
     last_star_top_idx: int,
+    tainted_stdlib_mods: set[str],
 ) -> bool:
-    """Return True iff `__class_getitem__` strictly delegates to verified stdlib generic machinery.
+    """Iteratively check (zero recursion) whether `__class_getitem__` strictly delegates to verified stdlib generic machinery.
 
     Rejects `async def`, generators, `@staticmethod` / non-`classmethod` decorators, formal-parameter or
     local rebinding of `cls` / `super` / stdlib symbols (including `match` guards and nested def/class
-    enclosing-scope headers), unverified/shadowed `Generic`/`GenericAlias`/`types`/`typing`, and
-    non-standard `super(...)` / `GenericAlias(...)` arguments, while allowing verified method-local
-    stdlib imports and comprehension-scoped loop targets (`for cls in ...`).
+    enclosing-scope headers), unverified/shadowed/monkeypatched `Generic`/`GenericAlias`/`types`/`typing`,
+    and non-standard `super(...)` / `GenericAlias(...)` arguments, while allowing `cls.attr = ...`, verified
+    method-local stdlib imports, and comprehension-scoped loop targets (`for cls in ...`).
     """
     if not isinstance(fn_node, ast.FunctionDef):
         return False
@@ -398,6 +432,7 @@ def _is_delegating_class_getitem(
     returns: list[ast.Return] = []
     fn_bound: set[str] = set()
     local_origins: dict[str, set[str]] = {}
+    local_attr_mutated: set[str] = set()
     aborted = False
 
     def _mark_local_other(name: str) -> None:
@@ -412,55 +447,64 @@ def _is_delegating_class_getitem(
     if fn_node.args.kwarg is not None:
         _mark_local_other(fn_node.args.kwarg.arg)
 
-    def _scan_expr(expr: ast.AST, *, in_comp: bool = False) -> None:
+    def _scan_expr(root_expr: ast.AST, *, in_comp: bool = False) -> None:
         nonlocal aborted
         if aborted:
             return
-        if isinstance(expr, (ast.Yield, ast.YieldFrom)):
-            if not in_comp:
-                aborted = True
-            return
-        if isinstance(expr, ast.Lambda):
-            for d in expr.args.defaults:
-                _scan_expr(d, in_comp=in_comp)
-            for d in expr.args.kw_defaults:
-                if d is not None:
-                    _scan_expr(d, in_comp=in_comp)
-            return
-        if isinstance(expr, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            # Only the outermost generator's `iter` evaluates in the enclosing scope; comprehension targets stay local,
-            # while PEP 572 `NamedExpr` anywhere inside binds in the enclosing function scope!
-            gens = expr.generators
-            if gens:
-                _scan_expr(gens[0].iter, in_comp=in_comp)
-                for g_i, g in enumerate(gens):
-                    if g_i > 0:
-                        _scan_expr(g.iter, in_comp=True)
-                    _scan_expr(g.target, in_comp=True)
-                    for cond in g.ifs:
-                        _scan_expr(cond, in_comp=True)
-            if isinstance(expr, ast.DictComp):
-                _scan_expr(expr.key, in_comp=True)
-                _scan_expr(expr.value, in_comp=True)
-            else:
-                _scan_expr(expr.elt, in_comp=True)
-            return
-        if isinstance(expr, ast.NamedExpr):
-            if isinstance(expr.target, ast.Name):
-                _mark_local_other(expr.target.id)
-            _scan_expr(expr.value, in_comp=in_comp)
-            return
-        if not in_comp:
-            if isinstance(expr, ast.Name) and isinstance(expr.ctx, (ast.Store, ast.Del)):
-                _mark_local_other(expr.id)
-                return
-            if isinstance(expr, ast.Attribute) and isinstance(expr.ctx, (ast.Store, ast.Del)):
-                if isinstance(expr.value, ast.Name):
-                    _mark_local_other(expr.value.id)
-                _scan_expr(expr.value, in_comp=False)
-                return
-        for child in ast.iter_child_nodes(expr):
-            _scan_expr(child, in_comp=in_comp)
+        e_stack: list[tuple[ast.AST, bool]] = [(root_expr, in_comp)]
+        while e_stack:
+            expr, cur_comp = e_stack.pop()
+            if isinstance(expr, (ast.Yield, ast.YieldFrom)):
+                if not cur_comp:
+                    aborted = True
+                    return
+                continue
+            if isinstance(expr, ast.Lambda):
+                for d in expr.args.defaults:
+                    e_stack.append((d, cur_comp))
+                for d in expr.args.kw_defaults:
+                    if d is not None:
+                        e_stack.append((d, cur_comp))
+                continue
+            if isinstance(expr, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                # Only the outermost generator's `iter` evaluates in the enclosing scope; comprehension targets stay local,
+                # while PEP 572 `NamedExpr` anywhere inside binds in the enclosing function scope!
+                gens = expr.generators
+                if gens:
+                    e_stack.append((gens[0].iter, cur_comp))
+                    for g_i, g in enumerate(gens):
+                        if g_i > 0:
+                            e_stack.append((g.iter, True))
+                        e_stack.append((g.target, True))
+                        for cond in g.ifs:
+                            e_stack.append((cond, True))
+                if isinstance(expr, ast.DictComp):
+                    e_stack.append((expr.key, True))
+                    e_stack.append((expr.value, True))
+                else:
+                    e_stack.append((expr.elt, True))
+                continue
+            if isinstance(expr, ast.NamedExpr):
+                if isinstance(expr.target, ast.Name):
+                    _mark_local_other(expr.target.id)
+                e_stack.append((expr.value, cur_comp))
+                continue
+            if not cur_comp:
+                if isinstance(expr, ast.Name) and isinstance(expr.ctx, (ast.Store, ast.Del)):
+                    _mark_local_other(expr.id)
+                    continue
+                if isinstance(expr, ast.Attribute) and isinstance(expr.ctx, (ast.Store, ast.Del)):
+                    if isinstance(expr.value, ast.Name):
+                        # `cls.attr = ...` mutates an attribute on the class, NOT rebinding `cls`;
+                        # mutating `types.GenericAlias = ...` DOES taint `types`!
+                        if expr.value.id != cls_param:
+                            local_attr_mutated.add(expr.value.id)
+                            _mark_local_other(expr.value.id)
+                    else:
+                        e_stack.append((expr.value, False))
+                    continue
+            for child in ast.iter_child_nodes(expr):
+                e_stack.append((child, cur_comp))
 
     def _scan_nested_header(st: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
         for dec in st.decorator_list:
@@ -486,100 +530,120 @@ def _is_delegating_class_getitem(
             if st.args.kwarg is not None and st.args.kwarg.annotation is not None:
                 _scan_expr(st.args.kwarg.annotation)
 
-    def _walk_body(stmts: Sequence[ast.stmt]) -> None:
-        nonlocal aborted
-        for st in stmts:
-            if aborted:
-                return
-            if isinstance(st, ast.Return):
-                returns.append(st)
-                if st.value is not None:
-                    _scan_expr(st.value)
-                continue
-            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                _mark_local_other(st.name)
-                _scan_nested_header(st)
-                continue
-            if isinstance(st, ast.Import):
+    b_stack: list[ast.stmt] = list(reversed(fn_node.body))
+    while b_stack and not aborted:
+        st = b_stack.pop()
+        if isinstance(st, ast.Return):
+            returns.append(st)
+            if st.value is not None:
+                _scan_expr(st.value)
+            continue
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            _mark_local_other(st.name)
+            _scan_nested_header(st)
+            continue
+        if isinstance(st, ast.Import):
+            for a in st.names:
+                ln = a.asname or a.name.split(".", 1)[0]
+                fn_bound.add(ln)
+                if a.name in ("types", "typing"):
+                    local_origins.setdefault(ln, set()).add(f"module.{a.name}")
+                else:
+                    local_origins.setdefault(ln, set()).add("other")
+            continue
+        if isinstance(st, ast.ImportFrom):
+            if st.level == 0 and st.module in ("types", "typing"):
                 for a in st.names:
-                    ln = a.asname or a.name.split(".", 1)[0]
+                    if a.name == "*":
+                        aborted = True
+                        break
+                    ln = a.asname or a.name
                     fn_bound.add(ln)
-                    if a.name in ("types", "typing"):
-                        local_origins.setdefault(ln, set()).add(f"module.{a.name}")
+                    if (st.module == "types" and a.name == "GenericAlias") or (
+                        st.module == "typing" and a.name == "Generic"
+                    ):
+                        local_origins.setdefault(ln, set()).add(f"{st.module}.{a.name}")
                     else:
                         local_origins.setdefault(ln, set()).add("other")
+            else:
+                for a in st.names:
+                    if a.name == "*":
+                        aborted = True
+                        break
+                    _mark_local_other(a.asname or a.name)
+            continue
+        if isinstance(st, (ast.Global, ast.Nonlocal)):
+            for nm in st.names:
+                _mark_local_other(nm)
+            continue
+        for field_name, field_val in ast.iter_fields(st):
+            if field_name in ("body", "orelse", "finalbody", "handlers", "cases"):
                 continue
-            if isinstance(st, ast.ImportFrom):
-                if st.level == 0 and st.module in ("types", "typing"):
-                    for a in st.names:
-                        if a.name == "*":
-                            aborted = True
-                            return
-                        ln = a.asname or a.name
-                        fn_bound.add(ln)
-                        if (st.module == "types" and a.name == "GenericAlias") or (
-                            st.module == "typing" and a.name == "Generic"
-                        ):
-                            local_origins.setdefault(ln, set()).add(f"{st.module}.{a.name}")
-                        else:
-                            local_origins.setdefault(ln, set()).add("other")
-                else:
-                    for a in st.names:
-                        if a.name == "*":
-                            aborted = True
-                            return
-                        _mark_local_other(a.asname or a.name)
-                continue
-            if isinstance(st, (ast.Global, ast.Nonlocal)):
-                for nm in st.names:
-                    _mark_local_other(nm)
-                continue
-            for field_name, field_val in ast.iter_fields(st):
-                if field_name in ("body", "orelse", "finalbody", "handlers", "cases"):
-                    continue
-                if isinstance(field_val, ast.AST):
-                    _scan_expr(field_val)
-                elif isinstance(field_val, list):
-                    for item in field_val:
-                        if isinstance(item, ast.AST):
-                            _scan_expr(item)
-            for attr in ("body", "orelse", "finalbody"):
-                sub = getattr(st, attr, None)
-                if isinstance(sub, list):
-                    _walk_body(sub)
-            for h in getattr(st, "handlers", None) or ():
-                if getattr(h, "type", None) is not None:
-                    _scan_expr(h.type)
-                if getattr(h, "name", None):
-                    _mark_local_other(h.name)
-                if isinstance(getattr(h, "body", None), list):
-                    _walk_body(h.body)
-            for c in getattr(st, "cases", None) or ():
-                pat = getattr(c, "pattern", None)
-                if pat is not None:
-                    for pnode in ast.walk(pat):
-                        if isinstance(pnode, (ast.MatchAs, ast.MatchStar)) and pnode.name:
-                            _mark_local_other(pnode.name)
-                        elif isinstance(pnode, ast.MatchMapping) and pnode.rest:
-                            _mark_local_other(pnode.rest)
-                guard = getattr(c, "guard", None)
-                if guard is not None:
-                    _scan_expr(guard)
-                if isinstance(getattr(c, "body", None), list):
-                    _walk_body(c.body)
+            if isinstance(field_val, ast.AST):
+                _scan_expr(field_val)
+            elif isinstance(field_val, list):
+                for item in field_val:
+                    if isinstance(item, ast.AST):
+                        _scan_expr(item)
+            if aborted:
+                break
+        if aborted:
+            break
+        for c in reversed(getattr(st, "cases", None) or ()):
+            pat = getattr(c, "pattern", None)
+            if pat is not None:
+                for pnode in ast.walk(pat):
+                    if isinstance(pnode, (ast.MatchAs, ast.MatchStar)) and pnode.name:
+                        _mark_local_other(pnode.name)
+                    elif isinstance(pnode, ast.MatchMapping) and pnode.rest:
+                        _mark_local_other(pnode.rest)
+            guard = getattr(c, "guard", None)
+            if guard is not None:
+                _scan_expr(guard)
+            cbody = getattr(c, "body", None)
+            if isinstance(cbody, list):
+                b_stack.extend(reversed(cbody))
+        for h in reversed(getattr(st, "handlers", None) or ()):
+            if getattr(h, "type", None) is not None:
+                _scan_expr(h.type)
+            if getattr(h, "name", None):
+                _mark_local_other(h.name)
+            hbody = getattr(h, "body", None)
+            if isinstance(hbody, list):
+                b_stack.extend(reversed(hbody))
+        for attr in ("finalbody", "orelse", "body"):
+            sub = getattr(st, attr, None)
+            if isinstance(sub, list):
+                b_stack.extend(reversed(sub))
 
-    _walk_body(fn_node.body)
     if aborted or not returns or cls_param in fn_bound:
         return False
+
+    all_tainted = set(tainted_stdlib_mods)
+    for nm in local_attr_mutated:
+        nm_origs = local_origins.get(nm, ())
+        if "module.types" in nm_origs or stdlib_origins.get(nm) == "module.types":
+            all_tainted.add("types")
+        if "module.typing" in nm_origs or stdlib_origins.get(nm) == "module.typing":
+            all_tainted.add("typing")
 
     def _verified_origin(name: str) -> str | None:
         if name in fn_bound:
             vals = local_origins.get(name)
-            if vals and len(vals) == 1:
-                only = next(iter(vals))
-                return None if only == "other" else only
+            if not vals or len(vals) != 1:
+                return None
+            only = next(iter(vals))
+            if only == "other":
+                return None
+        else:
+            only = stdlib_origins.get(name)
+            if only is None:
+                return None
+        if (only in ("types.GenericAlias", "module.types") and "types" in all_tainted) or (
+            only in ("typing.Generic", "module.typing") and "typing" in all_tainted
+        ):
             return None
-        return stdlib_origins.get(name)
+        return only
 
     for ret in returns:
         val = ret.value
@@ -709,46 +773,50 @@ def _collect_import_specs_ordered(tree: ast.Module) -> tuple[tuple[tuple[int, An
     """
     mod_specs: list[tuple[int, Any]] = []
     all_specs: list[Any] = []
-
-    def _walk(stmts: Sequence[ast.stmt], *, top_idx: int, nested_scope: bool) -> None:
-        for node in stmts:
-            if isinstance(node, ast.Import):
-                spec = ("import", tuple((a.name, a.asname) for a in node.names))
-                all_specs.append(spec)
-                if not nested_scope:
-                    mod_specs.append((top_idx, spec))
-                continue
-            if isinstance(node, ast.ImportFrom):
-                spec = ("from", node.module, int(node.level or 0), tuple((a.name, a.asname) for a in node.names))
-                all_specs.append(spec)
-                if not nested_scope:
-                    mod_specs.append((top_idx, spec))
-                continue
-            child_nested = nested_scope or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            body = getattr(node, "body", None)
-            if isinstance(body, list):
-                _walk(body, top_idx=top_idx, nested_scope=child_nested)
-            handlers = getattr(node, "handlers", None)
-            if isinstance(handlers, list):
-                for h in handlers:
-                    hbody = getattr(h, "body", None)
-                    if isinstance(hbody, list):
-                        _walk(hbody, top_idx=top_idx, nested_scope=child_nested)
-            orelse = getattr(node, "orelse", None)
-            if isinstance(orelse, list):
-                _walk(orelse, top_idx=top_idx, nested_scope=child_nested)
-            finalbody = getattr(node, "finalbody", None)
-            if isinstance(finalbody, list):
-                _walk(finalbody, top_idx=top_idx, nested_scope=child_nested)
-            cases = getattr(node, "cases", None)
-            if isinstance(cases, list):
-                for c in cases:
-                    cbody = getattr(c, "body", None)
-                    if isinstance(cbody, list):
-                        _walk(cbody, top_idx=top_idx, nested_scope=child_nested)
-
-    for top_idx, top_stmt in enumerate(tree.body):
-        _walk((top_stmt,), top_idx=top_idx, nested_scope=False)
+    work: list[tuple[ast.stmt, int, bool]] = [
+        (top_stmt, top_idx, False) for top_idx, top_stmt in reversed(list(enumerate(tree.body)))
+    ]
+    while work:
+        node, top_idx, nested_scope = work.pop()
+        if isinstance(node, ast.Import):
+            spec = ("import", tuple((a.name, a.asname) for a in node.names))
+            all_specs.append(spec)
+            if not nested_scope:
+                mod_specs.append((top_idx, spec))
+            continue
+        if isinstance(node, ast.ImportFrom):
+            spec = ("from", node.module, int(node.level or 0), tuple((a.name, a.asname) for a in node.names))
+            all_specs.append(spec)
+            if not nested_scope:
+                mod_specs.append((top_idx, spec))
+            continue
+        child_nested = nested_scope or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        cases = getattr(node, "cases", None)
+        if isinstance(cases, list):
+            for c in reversed(cases):
+                cbody = getattr(c, "body", None)
+                if isinstance(cbody, list):
+                    for ch in reversed(cbody):
+                        work.append((ch, top_idx, child_nested))
+        finalbody = getattr(node, "finalbody", None)
+        if isinstance(finalbody, list):
+            for ch in reversed(finalbody):
+                work.append((ch, top_idx, child_nested))
+        orelse = getattr(node, "orelse", None)
+        if isinstance(orelse, list):
+            for ch in reversed(orelse):
+                work.append((ch, top_idx, child_nested))
+        handlers = getattr(node, "handlers", None)
+        if isinstance(handlers, list):
+            for h in reversed(handlers):
+                hbody = getattr(h, "body", None)
+                if isinstance(hbody, list):
+                    for ch in reversed(hbody):
+                        work.append((ch, top_idx, child_nested))
+        body = getattr(node, "body", None)
+        if isinstance(body, list):
+            for ch in reversed(body):
+                work.append((ch, top_idx, child_nested))
     return tuple(mod_specs), tuple(all_specs)
 
 
@@ -783,7 +851,7 @@ def _parse_file_ast_summary(src: str) -> tuple[Any, ...] | None:
         ] = []
         funcs: list[tuple[str, bool, int, int]] = []
         defs: set[str] = set()
-        stdlib_origins, mod_bound_names, last_star_top_idx = _collect_module_stdlib_bindings(tree)
+        stdlib_origins, mod_bound_names, last_star_top_idx, tainted_stdlib_mods = _collect_module_stdlib_bindings(tree)
         # mod_assigns entries: `(top_idx, name, is_self_subscript)`
         mod_assigns: list[tuple[int, str, bool]] = []
         static_all: set[str] | None = None
@@ -809,6 +877,7 @@ def _parse_file_ast_summary(src: str) -> tuple[Any, ...] | None:
                                 stdlib_origins=stdlib_origins,
                                 mod_bound=mod_bound_names,
                                 last_star_top_idx=last_star_top_idx,
+                                tainted_stdlib_mods=tainted_stdlib_mods,
                             )
                         for dec in item.decorator_list:
                             dname = (
@@ -955,6 +1024,8 @@ class _DemandASTIndex:
         # Persistent bounded LRU caches (`<= 8,192` entries) storing `(result, hop_dist)` so cache hits
         # strictly enforce `depth + hop_dist <= _MAX_RESOLVE_DEPTH` regardless of query order!
         self._mod_export_cache: OrderedDict[tuple[str, str], tuple[tuple[str, Any], int]] = OrderedDict()
+        # Persistent bounded LRU storing min failed depth for pure non-cyclic depth-truncated misses (O(1) repeat pruning!)
+        self._mod_depth_failed: OrderedDict[tuple[str, str], int] = OrderedDict()
         self._local_self_sub_cache: OrderedDict[tuple[str, str, int], tuple[tuple[str, Any], int]] = OrderedDict()
         self._star_interval_cache: OrderedDict[tuple[str, str, int, int], tuple[tuple[str, Any], int]] = OrderedDict()
         self._direct_export_files: dict[str, set[str]] | None = None
@@ -963,9 +1034,9 @@ class _DemandASTIndex:
         self._rev_stars_expl_importers: dict[str, set[str]] | None = None
         self._expl_sym_importers: dict[str, set[str]] | None = None
         self._star_reexporters_cache: dict[str, tuple[list[int], list[str], frozenset[str]]] = {}
-        # Bounded local forward-star subgraph cache (built lazily ONLY on global BFS cap overflow!):
+        # Bounded local forward-star subgraph cache (reuses global `expl_sym_importers`, ZERO duplicated __all__ dicts!):
         self._fwd_star_subgraphs: OrderedDict[
-            str, tuple[set[str], dict[str, list[str]], dict[str, set[str]], dict[str, set[str]]] | None
+            str, tuple[set[str], dict[str, list[str]], dict[str, set[str]]] | None
         ] = OrderedDict()
         self._local_star_reach_cache: OrderedDict[tuple[str, frozenset[str]], set[str]] = OrderedDict()
 
@@ -1298,6 +1369,14 @@ class _DemandASTIndex:
         if len(self._mod_export_cache) > _MOD_EXPORT_CACHE_MAX:
             self._mod_export_cache.popitem(last=False)
 
+    def _cache_mod_depth_failed(self, state: tuple[str, str], depth: int) -> None:
+        prev = self._mod_depth_failed.get(state)
+        if prev is None or depth < prev:
+            self._mod_depth_failed[state] = depth
+        self._mod_depth_failed.move_to_end(state)
+        if len(self._mod_depth_failed) > _MOD_EXPORT_CACHE_MAX:
+            self._mod_depth_failed.popitem(last=False)
+
     def _cache_self_sub(self, key: tuple[str, str, int], val: tuple[str, Any], hop_dist: int) -> None:
         self._local_self_sub_cache[key] = (val, hop_dist)
         self._local_self_sub_cache.move_to_end(key)
@@ -1312,11 +1391,11 @@ class _DemandASTIndex:
 
     def _get_fwd_star_subgraph(
         self, cur_rel: str
-    ) -> tuple[set[str], dict[str, list[str]], dict[str, set[str]], dict[str, set[str]]] | None:
+    ) -> tuple[set[str], dict[str, list[str]], dict[str, set[str]]] | None:
         """Lazily build `cur_rel`'s forward star-reachable subgraph (bounded LRU, <= 16,384 edges).
 
-        Splits `rev_local_wild` (wildcard re-exporters) from `rev_local_expl` + `local_expl_sym` (static `__all__`
-        re-exporters) so unmatched `__all__` barriers do ZERO work and wildcard closures stay O(1)-cached!
+        Splits `rev_local_wild` from `rev_local_expl` and reuses the single global `expl_sym_importers`
+        map in `_local_star_exporters_for` (zero duplicated per-app `__all__` tables and zero 65,536 cap!).
         """
         if cur_rel in self._fwd_star_subgraphs:
             val = self._fwd_star_subgraphs[cur_rel]
@@ -1326,7 +1405,6 @@ class _DemandASTIndex:
         f_nodes: set[str] = set()
         rev_local_wild: dict[str, list[str]] = {}
         rev_local_expl: dict[str, set[str]] = {}
-        local_expl_sym: dict[str, set[str]] = {}
         q: deque[str] = deque()
         for t_rel in star_pos_map:
             if t_rel == cur_rel or t_rel in f_nodes:
@@ -1334,7 +1412,6 @@ class _DemandASTIndex:
             f_nodes.add(t_rel)
             q.append(t_rel)
         edge_count = 0
-        sym_entries = 0
         while q:
             u = q.popleft()
             exp_all = self.file_export_all.get(u)
@@ -1343,7 +1420,6 @@ class _DemandASTIndex:
             u_stars = self.file_star_pos_by_rel.get(u)
             if not u_stars:
                 continue
-            added_edge_u = False
             for v in u_stars:
                 if v == cur_rel:
                     continue
@@ -1354,7 +1430,6 @@ class _DemandASTIndex:
                     if len(self._fwd_star_subgraphs) > 32:
                         self._fwd_star_subgraphs.popitem(last=False)
                     return None
-                added_edge_u = True
                 if exp_all is None:
                     rev_local_wild.setdefault(v, []).append(u)
                 else:
@@ -1362,17 +1437,7 @@ class _DemandASTIndex:
                 if v not in f_nodes:
                     f_nodes.add(v)
                     q.append(v)
-            if added_edge_u and exp_all:
-                sym_entries += len(exp_all)
-                if sym_entries > 65536:
-                    self._fwd_star_subgraphs[cur_rel] = None
-                    self._fwd_star_subgraphs.move_to_end(cur_rel)
-                    if len(self._fwd_star_subgraphs) > 32:
-                        self._fwd_star_subgraphs.popitem(last=False)
-                    return None
-                for sym in exp_all:
-                    local_expl_sym.setdefault(sym, set()).add(u)
-        res = (f_nodes, rev_local_wild, rev_local_expl, local_expl_sym)
+        res = (f_nodes, rev_local_wild, rev_local_expl)
         self._fwd_star_subgraphs[cur_rel] = res
         self._fwd_star_subgraphs.move_to_end(cur_rel)
         if len(self._fwd_star_subgraphs) > 32:
@@ -1380,12 +1445,12 @@ class _DemandASTIndex:
         return res
 
     def _local_star_exporters_for(self, cur_rel: str, sym_name: str) -> set[str] | None:
-        """Reverse-BFS restricted to `cur_rel`'s forward star-subgraph, skipping unmatched `__all__` barriers in O(1)."""
+        """Reverse-BFS restricted to `cur_rel`'s forward star-subgraph, reusing global `expl_sym_importers`."""
         sub = self._get_fwd_star_subgraph(cur_rel)
         if sub is None:
             return None
-        f_nodes, rev_local_wild, rev_local_expl, local_expl_sym = sub
-        direct, _, _, _ = self._ensure_export_graph()
+        f_nodes, rev_local_wild, rev_local_expl = sub
+        direct, _, _, expl_sym_imp = self._ensure_export_graph()
         direct_syms = direct.get(sym_name)
         if not direct_syms:
             return set()
@@ -1396,18 +1461,18 @@ class _DemandASTIndex:
         if not seeds:
             return set()
         star_pos_map = self.file_star_pos_by_rel.get(cur_rel, {})
-        sym_expl_local = local_expl_sym.get(sym_name)
+        sym_expl_global = expl_sym_imp.get(sym_name) if rev_local_expl else None
         cache_key: tuple[str, frozenset[str]] | None = None
-        if not sym_expl_local and len(seeds) <= 32:
+        if not sym_expl_global and len(seeds) <= 32:
             cache_key = (cur_rel, frozenset(seeds))
             cached = self._local_star_reach_cache.get(cache_key)
             if cached is not None:
                 self._local_star_reach_cache.move_to_end(cache_key)
                 return cached
         reach: set[str] = set(seeds)
-        rem_expl_local: set[str] | None = (
-            (set(sym_expl_local) - reach)
-            if (sym_expl_local and len(sym_expl_local) <= _STAR_EXPORTER_WORK_CAP)
+        rem_expl: set[str] | None = (
+            {m for m in sym_expl_global if m in f_nodes and m not in reach}
+            if (sym_expl_global and len(sym_expl_global) <= _STAR_EXPORTER_WORK_CAP)
             else None
         )
         q: deque[str] = deque(seeds)
@@ -1416,20 +1481,21 @@ class _DemandASTIndex:
             for imp in rev_local_wild.get(u, ()):
                 if imp not in reach:
                     reach.add(imp)
+                    if rem_expl is not None:
+                        rem_expl.discard(imp)
                     q.append(imp)
-            active_expl = rem_expl_local if rem_expl_local is not None else sym_expl_local
+            active_expl = rem_expl if rem_expl is not None else sym_expl_global
             if active_expl:
                 u_expl = rev_local_expl.get(u)
                 if u_expl:
                     small_e, big_e = (
                         (u_expl, active_expl) if len(u_expl) <= len(active_expl) else (active_expl, u_expl)
                     )
-                    # Snapshot when iterating `rem_expl_local` since we discard reached importers!
                     to_add = [imp for imp in small_e if imp in big_e and imp not in reach]
                     for imp in to_add:
                         reach.add(imp)
-                        if rem_expl_local is not None:
-                            rem_expl_local.discard(imp)
+                        if rem_expl is not None:
+                            rem_expl.discard(imp)
                         q.append(imp)
         hits = {f for f in reach if f in star_pos_map}
         if cache_key is not None:
@@ -1686,6 +1752,10 @@ class _DemandASTIndex:
                     # alternative star-imports (e.g. `from actual import *`) are still tried!
                 if state in local_failed:
                     return ("missing", None), True, False, 0
+                p_min_d = self._mod_depth_failed.get(state)
+                if p_min_d is not None and depth >= p_min_d:
+                    self._mod_depth_failed.move_to_end(state)
+                    return ("missing", None), False, True, 0
                 min_d = local_depth_failed.get(state)
                 if min_d is not None and depth >= min_d:
                     return ("missing", None), False, True, 0
@@ -1724,13 +1794,12 @@ class _DemandASTIndex:
                     else:
                         finished = None
                 elif stage == 3:
-                    # Resumed after `self_subscript` prior lookup (same module -> zero added import hop!)
+                    # Resumed after `self_subscript` prior lookup (same module -> preserve exact `c_hops`!)
                     if c_res[0] == "class" and not self._has_custom_class_getitem(c_res[1]):
                         ss_val = c_res
-                        ss_hops = c_hops
                     else:
                         ss_val = ("shadow", None)
-                        ss_hops = 0
+                    ss_hops = c_hops
                     if (not c_cyc) and (not c_dep):
                         self._cache_self_sub((t_rel, sym_name, fr[6]), ss_val, ss_hops)
                     finished = (ss_val, fr[9], fr[10], ss_hops)
@@ -1752,6 +1821,8 @@ class _DemandASTIndex:
                                 prev_d = local_depth_failed.get(st_key)
                                 if prev_d is None or depth < prev_d:
                                     local_depth_failed[st_key] = depth
+                                if not f_cyc:
+                                    self._cache_mod_depth_failed(st_key, depth)
                             elif f_cyc:
                                 local_failed.add(st_key)
                     if not stack:
@@ -1875,6 +1946,8 @@ class _DemandASTIndex:
                             prev_d = local_depth_failed.get(st_key)
                             if prev_d is None or depth < prev_d:
                                 local_depth_failed[st_key] = depth
+                            if not f_cyc:
+                                self._cache_mod_depth_failed(st_key, depth)
                         elif f_cyc:
                             local_failed.add(st_key)
                 if not stack:

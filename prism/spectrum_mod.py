@@ -254,10 +254,11 @@ _INLINE_BACKTICK_SPLIT_RX = re.compile(r"(`[^`]+`)")
 #   unmasked with ZERO lookahead backtracking. Note: `<ident>**<unsigned-int>**<unsigned-int>` (like `Q**4**2026`)
 #   intentionally resolves as CommonMark intraword bold, whereas numeric chains (`2**3**4`) and signed/fractional
 #   identifier chains (`x**2**-3`, `x**2**.5`) stay verbatim math exponentiation.
-_EXP_NUM_RX = r"(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
-_EXP_BASE_NUM_RX = r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+_EXP_DIGITS_RX = r"\d+(?:_\d+)*"
+_EXP_NUM_RX = rf"(?:{_EXP_DIGITS_RX}(?:\.{_EXP_DIGITS_RX})?|\.{_EXP_DIGITS_RX})(?:[eE][+-]?{_EXP_DIGITS_RX})?"
+_EXP_BASE_NUM_RX = rf"{_EXP_DIGITS_RX}(?:\.{_EXP_DIGITS_RX})?(?:[eE][+-]?{_EXP_DIGITS_RX})?"
 _INLINE_EXP_PROTECT_RX = re.compile(
-    r"(?<!\w)(?:(_{1,3})(?=[^\W\d_]|\d)|(?<!\*\*))(?:"
+    r"(?<!\w)(?:(_+)(?=[^\W\d_]|\d)|(?<!\*\*))(?:"
     + _EXP_BASE_NUM_RX
     + r"(?:\*\*[+-]?"
     + _EXP_NUM_RX
@@ -267,7 +268,7 @@ _INLINE_EXP_PROTECT_RX = re.compile(
     + _EXP_NUM_RX
     + r"(?:\*\*(?:[+-]"
     + _EXP_NUM_RX
-    + r"|\.\d+(?:[eE][+-]?\d+)?))*"
+    + rf"|\.{_EXP_DIGITS_RX}(?:[eE][+-]?{_EXP_DIGITS_RX})?))*"
     + r")(\*\*)?"
 )
 # Bijective left-to-right O(N) restore: original `\x00` bytes are escaped as even `\x00\x00` pairs so

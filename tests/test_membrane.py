@@ -1437,7 +1437,8 @@ def test_v0261_membrane_round11_overbudget_fallthrough_unmatched_all_and_cgi_sco
         s_mem = _make_bridge(with_ss)
         evs_mem = [ev for r, s in s_mem.items() for ev in extract_file_skeleton(s, r)]
         mem_b = extract_membrane(s_mem, evs_mem, ["app.py::Second.f", "app.py::First.f"])
-        assert any(a["base_path"] == "actual.py" for a in mem_b["ancestors"])
+        anc_pairs = {(a["sub"], a["base_path"], a["base"]) for a in mem_b["ancestors"]}
+        assert ("First", "actual.py", "Base") in anc_pairs and ("Second", "actual.py", "Base") in anc_pairs
 
     # 2. MEDIUM H2a: Unmatched static `__all__` barriers (`m0..m11` + `bar0..bar{N-1}` with `__all__=['Z']`)
     # MUST NOT pre-charge reached modules or regress to O(N^2) (including forced global BFS overflow!)
@@ -1573,3 +1574,140 @@ def test_v0261_membrane_round11_overbudget_fallthrough_unmatched_all_and_cgi_sco
         ("GoodLocalMod", "local_imp.py"),
     ):
         assert idx_m3.bases_of(("app.py", f"C_{good}")) == [(mod_f, good)], good
+
+
+def test_v0261_membrane_round12_shadow_hops_iterative_ast_shared_expl_depth_lru_and_taint() -> None:
+    import time
+    import tracemalloc
+
+    # 1. HIGH H1: Cached `self_subscript` shadow MUST preserve `c_hops` so a warmed 511-hop custom-__class_getitem__
+    # shadow NEVER suppresses a shorter `actual.py::Base` fallback in `(Second, First)` query order!
+    def _make_shadow_bridge() -> dict[str, str]:
+        s = {
+            "actual.py": "class Base:\n    def f(self): return 1\n",
+            "other.py": "class Base:\n    def __class_getitem__(cls, x):\n        return object\n    def f(self): return 9\n",
+        }
+        for i in range(511):
+            nxt = f"d{i + 1}" if i < 510 else "other"
+            s[f"d{i}.py"] = f"from {nxt} import Base\n"
+        s["bridge.py"] = "from actual import *\nfrom d0 import *\nBase = Base[int]\n"
+        s["mid.py"] = "from bridge import Base\n"
+        s["app.py"] = (
+            "from mid import Base as A\nfrom bridge import Base as B\n"
+            "class First(A):\n    def f(self): return 2\n"
+            "class Second(B):\n    def f(self): return 3\n"
+        )
+        return s
+
+    for order in (("First", "Second"), ("Second", "First")):
+        idx_sh = pm._DemandASTIndex(_make_shadow_bridge())
+        got = {c: idx_sh.bases_of(("app.py", c)) for c in order}
+        assert got["First"] == [("actual.py", "Base")], (order, got)
+        assert got["Second"] == [], (order, got)
+
+    # 2. HIGH H2: Deeply nested valid Python expressions (`"1+"*1400 + "1"`) MUST NOT raise RecursionError!
+    deep_expr = "1+" * 1400 + "1"
+    s_deep = {
+        "actual.py": (
+            "from types import GenericAlias\n"
+            f"VALUE = {deep_expr}\n"
+            "class Base:\n"
+            "    def __class_getitem__(cls, item):\n"
+            f"        _x = {deep_expr}\n"
+            "        return GenericAlias(cls, item)\n"
+            "    def f(self): return 1\n"
+        ),
+        "app.py": "from actual import Base\nBase = Base[int]\nclass Child(Base):\n    def f(self): return 2\n",
+    }
+    evs_deep = [ev for r, s in s_deep.items() for ev in extract_file_skeleton(s, r)]
+    mem_deep = extract_membrane(s_deep, evs_deep, ["app.py::Child.f"])
+    assert any(a["sub"] == "Child" and a["base_path"] == "actual.py" for a in mem_deep["ancestors"])
+
+    # 3. MEDIUM M1 + M2: 28 barrels × 2,500 `__all__` (> 65,536 total) across 8 apps reuses global `expl_sym_importers`
+    # without duplicating memory or hitting an abort cap!
+    n_sym = 2500
+    all_2500 = "[" + ", ".join(f"'B{i}'" for i in range(n_sym)) + "]"
+    s_bar = {
+        "actual.py": "\n".join(f"class B{i}:\n    pass" for i in range(n_sym)) + "\n",
+        "bridge.py": "from actual import *\n",
+        "extra.py": "\n".join(f"from other{j} import *" for j in range(129)) + "\n",
+        **{f"other{j}.py": "from bridge import *\n" for j in range(129)},
+        **{f"bar{b}.py": f"from bridge import *\n__all__ = {all_2500}\n" for b in range(28)},
+        **{f"app{a}.py": "\n".join(f"from bar{b} import *" for b in range(28)) + "\nclass C(B0):\n    pass\n" for a in range(8)},
+    }
+    tracemalloc.start()
+    idx_bar = pm._DemandASTIndex(s_bar)
+    t_b = time.perf_counter()
+    for a in range(8):
+        assert idx_bar.bases_of((f"app{a}.py", "C")) == [("actual.py", "B0")]
+    dt_b = (time.perf_counter() - t_b) * 1000
+    _, peak_b = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert dt_b < 150.0 and peak_b < 30_000_000, (dt_b, peak_b)
+    del idx_bar
+
+    # 4. MEDIUM M3: Persistent `_mod_depth_failed` LRU prevents retraversing exhausted `chain(513)` across 2,400 subclasses!
+    s_m3 = {"actual.py": "class Base:\n    pass\n"}
+    for i in range(513):
+        nxt = f"d{i + 1}" if i < 512 else "actual"
+        s_m3[f"d{i}.py"] = f"from {nxt} import Base\n"
+    s_m3["app.py"] = (
+        "from d0 import Base as A\nfrom d511 import Base as B\n"
+        "class Earlier(B): pass\n"
+        + "\n".join(f"class C{i}(A): pass" for i in range(2400))
+    )
+    idx_m3 = pm._DemandASTIndex(s_m3)
+    t_m3 = time.perf_counter()
+    assert idx_m3.bases_of(("app.py", "Earlier")) == [("actual.py", "Base")]
+    assert all(idx_m3.bases_of(("app.py", f"C{i}")) == [] for i in range(2400))
+    assert (time.perf_counter() - t_m3) * 1000 < 80.0
+
+    # 5. MEDIUM M4: `cls.last_item = item` preserves ABI (`cls` is NOT rebound)!
+    s_m4 = {
+        "actual.py": (
+            "from abc import ABC, abstractmethod\n"
+            "from types import GenericAlias\n"
+            "class Base(ABC):\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        cls.last_item = item\n"
+            "        return GenericAlias(cls, item)\n"
+            "    @abstractmethod\n"
+            "    def f(self): pass\n"
+        ),
+        "app.py": "from actual import Base\nBase = Base[int]\nclass Child(Base):\n    def f(self): return 1\n",
+    }
+    evs_m4 = [ev for r, s in s_m4.items() for ev in extract_file_skeleton(s, r)]
+    mem_m4 = extract_membrane(s_m4, evs_m4, ["app.py::Child.f"])
+    assert mem_m4["ancestors"][0]["base_path"] == "actual.py" and mem_m4["abi_contracts"] == ["Base.f"]
+
+    # 6. MEDIUM M5: Module-level & method-local stdlib monkeypatching taints `types` across local re-imports!
+    s_m5 = {
+        "patched1.py": (
+            "import types\n"
+            "types.GenericAlias = lambda c, i: list\n"
+            "class Bad1:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        from types import GenericAlias\n"
+            "        return GenericAlias(cls, item)\n"
+            "class Bad2:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        import types as t\n"
+            "        return t.GenericAlias(cls, item)\n"
+        ),
+        "patched2.py": (
+            "class BadLocalPatch:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        import types as t\n"
+            "        t.GenericAlias = lambda c, i: list\n"
+            "        from types import GenericAlias\n"
+            "        return GenericAlias(cls, item)\n"
+        ),
+        "app.py": (
+            "from patched1 import Bad1, Bad2\nfrom patched2 import BadLocalPatch\n"
+            "Bad1 = Bad1[int]\nBad2 = Bad2[int]\nBadLocalPatch = BadLocalPatch[int]\n"
+            "class C1(Bad1): pass\nclass C2(Bad2): pass\nclass C3(BadLocalPatch): pass\n"
+        ),
+    }
+    idx_m5 = pm._DemandASTIndex(s_m5)
+    for cname in ("C1", "C2", "C3"):
+        assert idx_m5.bases_of(("app.py", cname)) == [], cname
