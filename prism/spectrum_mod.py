@@ -257,7 +257,7 @@ _INLINE_BACKTICK_SPLIT_RX = re.compile(r"(`[^`]+`)")
 _EXP_NUM_RX = r"(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
 _EXP_BASE_NUM_RX = r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _INLINE_EXP_PROTECT_RX = re.compile(
-    r"(?<!\*\*)(?:\b|(?<=_))(?:"
+    r"(?<!\w)(?:(_{1,3})(?=[^\W\d_]|\d)|(?<!\*\*))(?:"
     + _EXP_BASE_NUM_RX
     + r"(?:\*\*[+-]?"
     + _EXP_NUM_RX
@@ -1710,14 +1710,15 @@ def _unwrap_inline_markdown(text: str, *, unwrap_backticks: bool = False) -> str
                 seg = seg.replace("\x00", "\x00\x00")
 
             def _mask_exp(m: re.Match[str]) -> str:
-                if m.group(1):
+                if m.group(2):
                     # Immediately followed by `**` (e.g. `SHA**256**`, `Q**4**2026`, `2**56**`): leave unmasked for bold!
                     return m.group(0)
-                orig = m.group(0)
+                lead_u = m.group(1) or ""
+                orig = m.group(0)[len(lead_u):]
                 idx_m = len(exp_masks)
                 exp_masks.append(orig)
                 lead = "0" if orig[0].isdigit() else "P"
-                return f"{lead}\x00M{idx_m};0"
+                return f"{lead_u}{lead}\x00M{idx_m};0"
 
             seg = _INLINE_EXP_PROTECT_RX.sub(_mask_exp, seg)
         for _ in range(4):

@@ -1522,3 +1522,30 @@ def test_v0261_spectrum_mod_round10_m4a_m4b_m4c_unicode_sci_and_bijective_nul() 
     _, peak_nul = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     assert dt_nul < 150.0 and peak_nul < 5_000_000, (dt_nul, peak_nul)
+
+
+def test_v0261_spectrum_mod_round11_m4a_linear_underscore_identifiers() -> None:
+    import time
+    from prism.spectrum_mod import _unwrap_inline_markdown
+
+    # Leading Markdown emphasis underscores unwrap cleanly while internal underscores stay verbatim
+    for inp, exp in (
+        ("_x**2_", "x**2"),
+        ("__x**2__", "x**2"),
+        ("___x**2___", "x**2"),
+        ("_2**3_", "2**3"),
+        ("**_x**2_**", "x**2"),
+        ("_SHA**256**_", "SHA256"),
+        ("foo_x**2_bar", "foo_x**2_bar"),
+        ("2**3_foo_", "2**3_foo_"),
+        ("_x**2 + _y**3", "_x**2 + _y**3"),
+        ("**x**2", "x2"),
+    ):
+        assert _unwrap_inline_markdown(inp) == exp, inp
+
+    # Strictly O(N) on underscore-heavy identifiers (`"a_"*4000 + "a + 2**3"`, was 72.7 ms at N=4000 / 281.5 ms at N=8000!)
+    txt4k = "a_" * 4000 + "a + 2**3"
+    t0 = time.perf_counter()
+    assert _unwrap_inline_markdown(txt4k) == txt4k
+    dt4k = (time.perf_counter() - t0) * 1000
+    assert dt4k < 25.0, dt4k

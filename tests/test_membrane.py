@@ -1405,3 +1405,171 @@ def test_v0261_membrane_round10_exact_depth_barrel_mem_common_wildcards_index_an
     assert idx_m3a.bases_of(("app.py", "G3")) == [("actual.py", "GoodGen")]
     for bad in ("B1", "B2", "B3", "B4", "B5", "B6", "B7"):
         assert idx_m3a.bases_of(("app.py", bad)) == [], bad
+
+
+def test_v0261_membrane_round11_overbudget_fallthrough_unmatched_all_and_cgi_scopes() -> None:
+    import time
+
+    # 1. HIGH H1: Over-budget cache hit MUST fall through to uncached exploration at current depth so shorter
+    # alternative imports (`from actual import *`) still resolve in BOTH query orders (plain AND `Base = Base[int]`)!
+    def _make_bridge(with_self_sub: bool) -> dict[str, str]:
+        s = {"actual.py": "class Base:\n    def f(self):\n        return 1\n"}
+        for i in range(511):
+            nxt = f"d{i + 1}" if i < 510 else "actual"
+            s[f"d{i}.py"] = f"from {nxt} import Base\n"
+        s["bridge.py"] = "from actual import *\nfrom d0 import *\n" + ("Base = Base[int]\n" if with_self_sub else "")
+        s["mid.py"] = "from bridge import Base\n"
+        s["app.py"] = (
+            "from mid import Base as A\nfrom bridge import Base as B\n"
+            "class First(A):\n    def f(self): return 2\n"
+            "class Second(B):\n    def f(self): return 3\n"
+        )
+        return s
+
+    for with_ss in (False, True):
+        for order in (("First", "Second"), ("Second", "First")):
+            s_b = _make_bridge(with_ss)
+            idx_b = pm._DemandASTIndex(s_b)
+            assert {c: idx_b.bases_of(("app.py", c)) == [("actual.py", "Base")] for c in order} == {
+                "First": True,
+                "Second": True,
+            }
+        s_mem = _make_bridge(with_ss)
+        evs_mem = [ev for r, s in s_mem.items() for ev in extract_file_skeleton(s, r)]
+        mem_b = extract_membrane(s_mem, evs_mem, ["app.py::Second.f", "app.py::First.f"])
+        assert any(a["base_path"] == "actual.py" for a in mem_b["ancestors"])
+
+    # 2. MEDIUM H2a: Unmatched static `__all__` barriers (`m0..m11` + `bar0..bar{N-1}` with `__all__=['Z']`)
+    # MUST NOT pre-charge reached modules or regress to O(N^2) (including forced global BFS overflow!)
+    n_u = 1200
+    s_u: dict[str, str] = {
+        "actual.py": "\n".join([f"class B{i}:\n    pass" for i in range(n_u)] + ["class Z:\n    pass"]) + "\n"
+    }
+    all_str = "[" + ", ".join([f"'B{i}'" for i in range(n_u)] + ["'Z'"]) + "]"
+    for m in range(12):
+        s_u[f"m{m}.py"] = f"from actual import *\n__all__ = {all_str}\n"
+    for i in range(n_u):
+        s_u[f"bar{i}.py"] = f"from m{i % 12} import *\n__all__ = ['Z']\n"
+    s_u["app.py"] = (
+        "\n".join(f"from bar{i} import *" for i in range(n_u))
+        + "\nfrom actual import *\n"
+        + "\n".join(f"class C{i}(B{i}):\n    pass" for i in range(n_u))
+    )
+    idx_u = pm._DemandASTIndex(s_u)
+    t_u = time.perf_counter()
+    assert all(idx_u.bases_of(("app.py", f"C{i}")) == [("actual.py", f"B{i}")] for i in range(n_u))
+    assert (time.perf_counter() - t_u) * 1000 < 80.0
+
+    # Forced global BFS overflow (129 extra real wildcards) + 1200 unmatched `bar_i` (`__all__=['Z']`)
+    s_u2 = {
+        "actual.py": "\n".join([f"class B{i}:\n    pass" for i in range(n_u)] + ["class Z:\n    pass"]) + "\n",
+        "bridge.py": "from actual import *\n",
+        "extra.py": "\n".join(f"from other{j} import *" for j in range(129)) + "\n",
+        **{f"other{j}.py": "from bridge import *\n" for j in range(129)},
+        **{f"bar{i}.py": "from bridge import *\n__all__ = ['Z']\n" for i in range(n_u)},
+        "app.py": (
+            "from bridge import *\n"
+            + "\n".join(f"from bar{i} import *" for i in range(n_u))
+            + "\n"
+            + "\n".join(f"class C{i}(B{i}):\n    pass" for i in range(n_u))
+        ),
+    }
+    idx_u2 = pm._DemandASTIndex(s_u2)
+    t_u2 = time.perf_counter()
+    assert all(idx_u2.bases_of(("app.py", f"C{i}")) == [("actual.py", f"B{i}")] for i in range(n_u))
+    assert (time.perf_counter() - t_u2) * 1000 < 80.0
+
+    # 3 & 4. MEDIUM M3a: Reject parameter shadows, `match` guard walrus/yield, nested def/class header walrus,
+    # and PEP 572 comprehension walrus, while allowing verified method-local stdlib imports & comprehension-scoped targets!
+    s_m3 = {
+        "actual.py": (
+            "from types import GenericAlias\n"
+            "class BadParamShadow:\n"
+            "    def __class_getitem__(cls, item, GenericAlias=lambda c, i: list):\n"
+            "        return GenericAlias(cls, item)\n"
+            "class BadSuperParam:\n"
+            "    def __class_getitem__(cls, item, super=lambda: object):\n"
+            "        return super().__class_getitem__(item)\n"
+            "class BadMatchGuardWalrus:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        match item:\n"
+            "            case _ if (cls := list):\n"
+            "                return GenericAlias(cls, item)\n"
+            "class BadMatchGuardYield:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        match item:\n"
+            "            case _ if (yield item):\n"
+            "                return GenericAlias(cls, item)\n"
+            "class BadNestedDefault:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        def helper(x=(cls := list)):\n"
+            "            return x\n"
+            "        return GenericAlias(cls, item)\n"
+            "class BadNestedDec:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        @(cls := list)\n"
+            "        def helper(): pass\n"
+            "        return GenericAlias(cls, item)\n"
+            "class BadCompWalrus:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        _ = [x for x in (item,) if (cls := list)]\n"
+            "        return GenericAlias(cls, item)\n"
+            "class GoodCompScope:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return GenericAlias(cls, tuple(cls for cls in (item,)))\n"
+            "class GoodLambdaYield:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        _f = lambda: (yield 1)\n"
+            "        return GenericAlias(cls, item)\n"
+        ),
+        "local_imp.py": (
+            "class GoodLocalFrom:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        from types import GenericAlias\n"
+            "        return GenericAlias(cls, item)\n"
+            "class GoodLocalMod:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        import types as _t\n"
+            "        return _t.GenericAlias(cls, item)\n"
+            "class BadLocalRebind:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        from types import GenericAlias\n"
+            "        GenericAlias = lambda c, i: object\n"
+            "        return GenericAlias(cls, item)\n"
+        ),
+        "mod_hdr.py": (
+            "from types import GenericAlias\n"
+            "def trap(x=(GenericAlias := lambda c, i: list)):\n"
+            "    return x\n"
+            "class BadModHdr:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return GenericAlias(cls, item)\n"
+        ),
+        "app.py": (
+            "from actual import BadParamShadow, BadSuperParam, BadMatchGuardWalrus, BadMatchGuardYield, "
+            "BadNestedDefault, BadNestedDec, BadCompWalrus, GoodCompScope, GoodLambdaYield\n"
+            "from local_imp import GoodLocalFrom, GoodLocalMod, BadLocalRebind\n"
+            "from mod_hdr import BadModHdr\n"
+            + "\n".join(
+                f"{nm} = {nm}[int]\nclass C_{nm}({nm}): pass"
+                for nm in (
+                    "BadParamShadow", "BadSuperParam", "BadMatchGuardWalrus", "BadMatchGuardYield",
+                    "BadNestedDefault", "BadNestedDec", "BadCompWalrus", "GoodCompScope", "GoodLambdaYield",
+                    "GoodLocalFrom", "GoodLocalMod", "BadLocalRebind", "BadModHdr",
+                )
+            )
+        ),
+    }
+    idx_m3 = pm._DemandASTIndex(s_m3)
+    for bad in (
+        "BadParamShadow", "BadSuperParam", "BadMatchGuardWalrus", "BadMatchGuardYield",
+        "BadNestedDefault", "BadNestedDec", "BadCompWalrus", "BadLocalRebind", "BadModHdr",
+    ):
+        assert idx_m3.bases_of(("app.py", f"C_{bad}")) == [], bad
+    for good, mod_f in (
+        ("GoodCompScope", "actual.py"),
+        ("GoodLambdaYield", "actual.py"),
+        ("GoodLocalFrom", "local_imp.py"),
+        ("GoodLocalMod", "local_imp.py"),
+    ):
+        assert idx_m3.bases_of(("app.py", f"C_{good}")) == [(mod_f, good)], good
