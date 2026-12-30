@@ -648,3 +648,93 @@ def test_v0261_membrane_round4_h1_h2_m1_m2_m3_m4(tmp_path: Path) -> None:
     for i in range(200):
         assert idx4.is_subclassed(("mod.py", f"C{i}")) is False
     assert (time.perf_counter() - t0) * 1000 < 50.0
+
+
+def test_v0261_membrane_round5_py_reexports_stmt_fallback_all_and_star_perf() -> None:
+    import time
+
+    # 1. Ordinary `.py` module re-exports (`actual.py -> facade.py -> app.py`)
+    re_src = {
+        "actual.py": (
+            "from abc import ABC, abstractmethod\n"
+            "class Base(ABC):\n"
+            "    @abstractmethod\n"
+            "    def act(self):\n"
+            "        raise NotImplementedError\n"
+            "    def run(self):\n"
+            "        return self.act()\n"
+        ),
+        "facade.py": "from actual import Base\n",
+        "app.py": (
+            "from facade import Base\n"
+            "class First(Base):\n"
+            "    def act(self):\n"
+            "        return 1\n"
+        ),
+    }
+    re_evs = [ev for r, s in re_src.items() for ev in extract_file_skeleton(s, r)]
+    re_mem = extract_membrane(re_src, re_evs, ["app.py::First.act"])
+    assert re_mem["ancestors"] == [
+        {"sub": "First", "sub_path": "app.py", "base": "Base", "base_path": "actual.py"}
+    ]
+    assert re_mem["abi_contracts"] == ["Base.act"]
+
+    # 2. Imported-file fallback strictly respects statement order (`import wrong` AFTER `class First(Mapping)`)
+    fb_src = {
+        "wrong.py": "class Mapping:\n    pass\n",
+        "other.py": "class Mapping:\n    pass\n",
+        "app.py": (
+            "from collections.abc import *\n"
+            "class First(Mapping):\n"
+            "    def get(self):\n"
+            "        return 1\n"
+            "import wrong\n"
+        ),
+    }
+    fb_evs = [ev for r, s in fb_src.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(fb_src, fb_evs, ["app.py::First.get"])["ancestors"] == []
+
+    # 3. Static `__all__ = []` exclusion holds for both star lookup AND fallback (incl. `.py` re-export in `a.py`)
+    all_src = {
+        "actual.py": "class Base:\n    def f(self):\n        return 1\n",
+        "a.py": "from actual import Base\n",
+        "hidden.py": "__all__ = []\nclass Base:\n    def f(self):\n        return 2\n",
+        "app.py": "from a import *\nfrom hidden import *\nclass First(Base):\n    def f(self):\n        return 3\n",
+    }
+    all_evs = [ev for r, s in all_src.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(all_src, all_evs, ["app.py::First.f"])["ancestors"][0]["base_path"] == "actual.py"
+
+    # Also when `hidden.py` is the SOLE definer of `SecretBase` with `__all__ = []`, `from hidden import *` must NOT leak it!
+    sole_src = {
+        "hidden.py": "__all__ = []\nclass SecretBase:\n    pass\n",
+        "app.py": "from hidden import *\nclass Child(SecretBase):\n    def f(self):\n        return 1\n",
+    }
+    sole_evs = [ev for r, s in sole_src.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(sole_src, sole_evs, ["app.py::Child.f"])["ancestors"] == []
+
+    # 4. O(N) reverse-subclass initial build on `N=200` star-imports x `N=200` classes (`<< 25 ms`!)
+    star_sources: dict[str, str] = {f"m{i}.py": f"class B{i}:\n    pass\n" for i in range(200)}
+    star_sources["a.py"] = (
+        "\n".join(f"from m{i} import *" for i in range(200))
+        + "\n"
+        + "\n".join(f"class C{i}(object):\n    def f(self):\n        return {i}\n" for i in range(200))
+    )
+    star_idx = pm._DemandASTIndex(star_sources)
+    t_s = time.perf_counter()
+    for i in range(200):
+        assert star_idx.is_subclassed(("a.py", f"C{i}")) is False
+    dt_star = (time.perf_counter() - t_s) * 1000
+    assert dt_star < 25.0, f"Star-import reverse subclass build too slow: {dt_star:.2f} ms"
+
+    # Also verify `N=200` classes inheriting `B0..B199` via `N=200` star-imports stay strictly linear!
+    star_sources["sub.py"] = (
+        "\n".join(f"from m{i} import *" for i in range(200))
+        + "\n"
+        + "\n".join(f"class Sub{i}(B{i}):\n    pass\n" for i in range(200))
+    )
+    star_idx2 = pm._DemandASTIndex(star_sources)
+    t_s2 = time.perf_counter()
+    assert star_idx2.is_subclassed(("m199.py", "B199")) is True
+    assert star_idx2.bases_of(("sub.py", "Sub0")) == [("m0.py", "B0")]
+    dt_star2 = (time.perf_counter() - t_s2) * 1000
+    assert dt_star2 < 40.0, f"Star-import inheritance resolution too slow: {dt_star2:.2f} ms"

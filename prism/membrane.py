@@ -429,6 +429,10 @@ class _DemandASTIndex:
         self.file_name_history: dict[str, dict[str, tuple[list[int], list[tuple[str, Any]]]]] = {}
         # star_history[rel] = [(stmt_idx, target_rel), ...] in source order
         self.file_star_history: dict[str, list[tuple[int, str]]] = {}
+        # star_pos_by_rel[rel][target_rel] = sorted list of star stmt_idxs (enables O(1) star lookup!)
+        self.file_star_pos_by_rel: dict[str, dict[str, list[int]]] = {}
+        # mod_import_events[rel] = [(stmt_idx, target_rel, is_star), ...] in source order (for statement-ordered fallback)
+        self.file_mod_import_events: dict[str, list[tuple[int, str, bool]]] = {}
         self.file_symbol_imports: dict[str, dict[str, tuple[str, str]]] = {}
         self.file_mod_imports: dict[str, dict[str, str]] = {}
         self.file_star_imports: dict[str, list[str]] = {}
@@ -436,6 +440,9 @@ class _DemandASTIndex:
         self._symbols_cache: dict[str, list[dict[str, Any]]] = {}
         self._bases_cache: dict[tuple[str, str], list[tuple[str, str]]] = {}
         self._subclasses_by_base: dict[tuple[str, str], set[tuple[str, str]]] | None = None
+        # Inverted export index (built once lazily) for O(1) star-import candidate filtering:
+        self._symbol_export_files: dict[str, set[str]] | None = None
+        self._star_chain_files: set[str] | None = None
 
         for rel, src in sources.items():
             self._index_file(rel, src)
@@ -457,6 +464,8 @@ class _DemandASTIndex:
             self.file_mod_import_files[rel] = set()
             self.file_name_history[rel] = {}
             self.file_star_history[rel] = []
+            self.file_star_pos_by_rel[rel] = {}
+            self.file_mod_import_events[rel] = []
             self.file_symbol_imports[rel] = {}
             self.file_mod_imports[rel] = {}
             self.file_star_imports[rel] = []
@@ -469,6 +478,8 @@ class _DemandASTIndex:
 
         name_hist: dict[str, tuple[list[int], list[tuple[str, Any]]]] = {}
         star_hist: list[tuple[int, str]] = []
+        star_pos_map: dict[str, list[int]] = {}
+        mod_imp_events: list[tuple[int, str, bool]] = []
         mod_imp_files: set[str] = set()
         final_sym: dict[str, tuple[str, str]] = {}
         final_mod: dict[str, str] = {}
@@ -503,6 +514,7 @@ class _DemandASTIndex:
                     target_rel = self.mod_to_rel.get(full_name)
                     if target_rel is not None and target_rel != rel:
                         mod_imp_files.add(target_rel)
+                        mod_imp_events.append((stmt_idx, target_rel, False))
                         _rec(local_name, stmt_idx, "mod", target_rel)
                         if asname is None and "." in full_name:
                             _rec(full_name, stmt_idx, "mod", target_rel)
@@ -519,6 +531,7 @@ class _DemandASTIndex:
                             t_rel = self.mod_to_rel.get(pref)
                             if t_rel is not None and t_rel != rel:
                                 mod_imp_files.add(t_rel)
+                                mod_imp_events.append((stmt_idx, t_rel, False))
                                 if asname is None:
                                     _rec(pref, stmt_idx, "mod", t_rel)
                                 matched_prefix = True
@@ -536,7 +549,9 @@ class _DemandASTIndex:
                     if aname == "*":
                         if base_rel is not None and base_rel != rel:
                             mod_imp_files.add(base_rel)
+                            mod_imp_events.append((stmt_idx, base_rel, True))
                             star_hist.append((stmt_idx, base_rel))
+                            star_pos_map.setdefault(base_rel, []).append(stmt_idx)
                             if base_rel in final_star:
                                 final_star.remove(base_rel)
                             final_star.append(base_rel)
@@ -545,9 +560,11 @@ class _DemandASTIndex:
                     sub_rel = self.mod_to_rel.get(sub_mod)
                     if sub_rel is not None and sub_rel != rel:
                         mod_imp_files.add(sub_rel)
+                        mod_imp_events.append((stmt_idx, sub_rel, False))
                         _rec(local_name, stmt_idx, "mod", sub_rel)
                     elif base_rel is not None and base_rel != rel:
                         mod_imp_files.add(base_rel)
+                        mod_imp_events.append((stmt_idx, base_rel, False))
                         _rec(local_name, stmt_idx, "sym", (base_rel, aname))
                     else:
                         _rec(local_name, stmt_idx, "shadow", None)
@@ -582,6 +599,8 @@ class _DemandASTIndex:
         self.file_mod_import_files[rel] = mod_imp_files
         self.file_name_history[rel] = name_hist
         self.file_star_history[rel] = star_hist
+        self.file_star_pos_by_rel[rel] = star_pos_map
+        self.file_mod_import_events[rel] = mod_imp_events
         self.file_symbol_imports[rel] = final_sym
         self.file_mod_imports[rel] = final_mod
         self.file_star_imports[rel] = final_star
@@ -646,6 +665,64 @@ class _DemandASTIndex:
             return -1, None
         return idxs[pos], vals[pos]
 
+    def _ensure_export_index(self) -> tuple[dict[str, set[str]], set[str]]:
+        """Build inverted symbol -> defining/re-exporting files map once for strict O(1) star filtering."""
+        if self._symbol_export_files is not None and self._star_chain_files is not None:
+            return self._symbol_export_files, self._star_chain_files
+        exp_map: dict[str, set[str]] = {}
+        for cname, files in self.classes_by_name_files.items():
+            exp_map.setdefault(cname, set()).update(files)
+        for rel, nh in self.file_name_history.items():
+            for lname, (_idxs, vals) in nh.items():
+                if any(k == "sym" for k, _ in vals):
+                    exp_map.setdefault(lname, set()).add(rel)
+        chain_files = {rel for rel, stars in self.file_star_history.items() if stars}
+        self._symbol_export_files = exp_map
+        self._star_chain_files = chain_files
+        return exp_map, chain_files
+
+    def _iter_star_candidates_desc(
+        self,
+        cur_rel: str,
+        sym_name: str,
+        exp_idx: int,
+        at_idx: int,
+    ) -> list[str]:
+        """Return star-imported files between `(exp_idx, at_idx)` that can export *sym_name*, latest-first, in O(1) typical."""
+        star_pos_map = self.file_star_pos_by_rel.get(cur_rel)
+        if not star_pos_map:
+            return []
+        exp_map, chain_files = self._ensure_export_index()
+        sym_files = exp_map.get(sym_name)
+        if not sym_files:
+            # No module in the entire repo defines or re-exports `sym_name` (e.g. `object`, `ABC`, `Exception`)!
+            return []
+
+        hits: list[tuple[int, str]] = []
+        if len(star_pos_map) <= len(sym_files) + len(chain_files):
+            for s_rel, pos_list in star_pos_map.items():
+                if s_rel not in sym_files and s_rel not in chain_files:
+                    continue
+                p = bisect_left(pos_list, at_idx) - 1
+                if p >= 0 and pos_list[p] > exp_idx:
+                    hits.append((pos_list[p], s_rel))
+        else:
+            seen_s: set[str] = set()
+            for cand_set in (sym_files, chain_files):
+                for s_rel in cand_set:
+                    if s_rel in seen_s:
+                        continue
+                    pos_list = star_pos_map.get(s_rel)
+                    if pos_list is None:
+                        continue
+                    seen_s.add(s_rel)
+                    p = bisect_left(pos_list, at_idx) - 1
+                    if p >= 0 and pos_list[p] > exp_idx:
+                        hits.append((pos_list[p], s_rel))
+        if len(hits) > 1:
+            hits.sort(reverse=True)
+        return [s_rel for _, s_rel in hits]
+
     def _resolve_in_module(
         self,
         t_rel: str,
@@ -654,11 +731,11 @@ class _DemandASTIndex:
         depth: int = 0,
         best_depth: dict[tuple[str, str], int] | None = None,
     ) -> tuple[str, str] | None:
-        """Resolve *sym_name* inside *t_rel* (depth <= 16), using `best_depth` so shorter branches are never pruned."""
+        """Resolve *sym_name* inside ANY `.py` module (depth <= 16), using `best_depth` so shorter branches are never pruned."""
         self.ensure_parsed(t_rel)
         if (t_rel, sym_name) in self.class_info:
             return (t_rel, sym_name)
-        if depth >= _REEXPORT_MAX_DEPTH or Path(t_rel).name != "__init__.py":
+        if depth >= _REEXPORT_MAX_DEPTH:
             return None
         seen_depths = best_depth if best_depth is not None else {}
         state = (t_rel, sym_name)
@@ -667,11 +744,7 @@ class _DemandASTIndex:
         seen_depths[state] = depth
 
         exp_idx, exp_entry = self._lookup_name_before(t_rel, sym_name, 10**9)
-        stars = self.file_star_history.get(t_rel, ())
-        # Check star-imports declared AFTER the explicit binding first (reverse order: later wins!)
-        for s_idx, s_rel in reversed(stars):
-            if s_idx <= exp_idx:
-                break
+        for s_rel in self._iter_star_candidates_desc(t_rel, sym_name, exp_idx, 10**9):
             if not self.is_star_exported(s_rel, sym_name):
                 continue
             hit = self._resolve_in_module(s_rel, sym_name, depth=depth + 1, best_depth=seen_depths)
@@ -691,7 +764,7 @@ class _DemandASTIndex:
 
     def _resolve_qualified_module(self, cur_rel: str, qual: str, at_stmt_idx: int) -> str | None:
         """Resolve a dotted qualifier like `x` or `x.sub` at *at_stmt_idx*."""
-        exp_idx, exp_entry = self._lookup_name_before(cur_rel, qual, at_stmt_idx)
+        _exp_idx, exp_entry = self._lookup_name_before(cur_rel, qual, at_stmt_idx)
         if exp_entry is not None:
             kind, payload = exp_entry
             if kind == "shadow":
@@ -700,10 +773,9 @@ class _DemandASTIndex:
                 return payload
             if kind == "sym":
                 s_rel, orig = payload
-                if Path(s_rel).name == "__init__.py":
-                    sub_rel = self.file_mod_imports.get(s_rel, {}).get(orig)
-                    if sub_rel is not None:
-                        return sub_rel
+                sub_rel = self.file_mod_imports.get(s_rel, {}).get(orig)
+                if sub_rel is not None:
+                    return sub_rel
                 return s_rel
             return None
 
@@ -723,11 +795,10 @@ class _DemandASTIndex:
                     c_rel = head_rel
                     ok = True
                     for seg in tail_parts:
-                        if Path(c_rel).name == "__init__.py":
-                            nxt = self.file_mod_imports.get(c_rel, {}).get(seg)
-                            if nxt is not None:
-                                c_rel = nxt
-                                continue
+                        nxt = self.file_mod_imports.get(c_rel, {}).get(seg)
+                        if nxt is not None:
+                            c_rel = nxt
+                            continue
                         ok = False
                         break
                     if ok:
@@ -760,13 +831,8 @@ class _DemandASTIndex:
         # 1. Exact statement-order lookup: latest explicit/local binding strictly BEFORE `at_idx`
         exp_idx, exp_entry = self._lookup_name_before(cur_rel, bname, at_idx)
 
-        # 2. Any `from ... import *` occurring AFTER `exp_idx` and BEFORE `at_idx` overrides earlier bindings (reverse order!)
-        stars = self.file_star_history.get(cur_rel, ())
-        for s_idx, s_rel in reversed(stars):
-            if s_idx >= at_idx:
-                continue
-            if s_idx <= exp_idx:
-                break
+        # 2. Star-imports between `(exp_idx, at_idx)` override earlier bindings (O(1) filtered, reverse order!)
+        for s_rel in self._iter_star_candidates_desc(cur_rel, bname, exp_idx, at_idx):
             if not self.is_star_exported(s_rel, bname):
                 continue
             hit = self._resolve_in_module(s_rel, bname)
@@ -789,22 +855,32 @@ class _DemandASTIndex:
             return None
 
         # 5. Fallback ONLY when no explicit/local/shadow binding exists for `bname`:
-        #    (a) local file definition (for forward-referenced / unindexed calls),
-        #    (b) unique module-level imported-file definition,
-        #    (c) unambiguous global fallback (ONLY when exactly one file defines `bname`).
+        #    (a) local file definition (for unindexed calls without class_key),
+        #    (b) unique module-level imported-file definition occurring BEFORE `at_idx` (excluding star-blocked `__all__` files!),
+        #    (c) unambiguous global fallback (ONLY when exactly one file defines `bname` and it is not star-blocked).
         if at_idx == 10**9 and (cur_rel, bname) in self.class_info:
             return (cur_rel, bname)
-        imp_hits: list[tuple[str, str]] = []
-        for t_rel in self.file_mod_import_files.get(cur_rel, ()):
-            if t_rel in self.classes_by_name_files.get(bname, ()):
-                if (t_rel, bname) in self.class_info:
-                    imp_hits.append((t_rel, bname))
+        cand_files = self.classes_by_name_files.get(bname, ())
+        if not cand_files:
+            return None
+        cand_set = set(cand_files)
+        explicit_imp_before: set[str] = set()
+        star_imp_before: set[str] = set()
+        for s_idx, t_rel, is_star in self.file_mod_import_events.get(cur_rel, ()):
+            if s_idx >= at_idx:
+                break
+            if is_star:
+                star_imp_before.add(t_rel)
+            else:
+                explicit_imp_before.add(t_rel)
+        blocked_star = {t for t in star_imp_before if t not in explicit_imp_before and not self.is_star_exported(t, bname)}
+        allowed_imp_before = explicit_imp_before | (star_imp_before - blocked_star)
+        imp_hits = [(t_rel, bname) for t_rel in allowed_imp_before if t_rel in cand_set and (t_rel, bname) in self.class_info]
         if len(imp_hits) == 1:
             return imp_hits[0]
-        cand_files = self.classes_by_name_files.get(bname, ())
         if len(cand_files) == 1:
             only_rel = cand_files[0]
-            if (only_rel, bname) in self.class_info:
+            if only_rel not in blocked_star and (only_rel, bname) in self.class_info:
                 return (only_rel, bname)
         return None
 

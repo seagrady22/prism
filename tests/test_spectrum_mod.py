@@ -1347,6 +1347,14 @@ def test_v0261_spectrum_mod_round2_m1_m2_m7_m9() -> None:
         "Blue Science: Measure, verify, test: ***Require** **approval***.",
     ):
         assert _is_basis_copy("Require approval.", emph_mod) is True, emph_mod
+    # Round 5 M5: balanced `**...**` adjacent to digits, colons, and dots IS caught as cosmetic copy!
+    for base_s, bold_mod in (
+        ("Require 2FA.", "Blue Science: Measure, verify, test: Require 2**FA**."),
+        ("Use HTTP2.", "Blue Science: Measure, verify, test: Use **HTTP**2."),
+        ("Keep 1:1 meetings.", "Blue Science: Measure, verify, test: Keep 1:**1** meetings."),
+        ("Check config.json first.", "Blue Science: Measure, verify, test: Check config.**json** first."),
+    ):
+        assert _is_basis_copy(base_s, bold_mod) is True, (base_s, bold_mod)
     # While backtick code spans stay protected verbatim
     assert _is_basis_copy("Use `name`.", "Use `__name__`.") is False
     assert _is_basis_copy("Require `owner_access_key`", "Require `owner_access_key_id`") is False
