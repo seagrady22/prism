@@ -79,6 +79,8 @@ _TRUNC_SUFFIX = "\n... [truncated]"
 _AST_CACHE_MAX_ENTRIES = 1024
 _READ_CHUNK_BYTES = 65536
 _STAR_EXPORTER_BFS_CAP = 64
+_STAR_EXPORTER_WORK_CAP = 128
+_MOD_EXPORT_CACHE_MAX = 8192
 _MAX_RESOLVE_DEPTH = 512
 # Compact per-content AST summary cache: keyed by `(len(src), blake2b16)` with ZERO pre-concatenated `rel::...` strings!
 _AST_SUMMARY_CACHE: OrderedDict[tuple[int, bytes], tuple[Any, ...] | None] = OrderedDict()
@@ -330,7 +332,8 @@ def _parse_file_ast_summary(src: str) -> tuple[Any, ...] | None:
         ] = []
         funcs: list[tuple[str, bool, int, int]] = []
         defs: set[str] = set()
-        mod_assigns: list[tuple[int, str]] = []
+        # mod_assigns entries: `(top_idx, name, is_self_subscript)`
+        mod_assigns: list[tuple[int, str, bool]] = []
         static_all: set[str] | None = None
         for top_idx, node in enumerate(tree.body):
             if isinstance(node, ast.ClassDef):
@@ -369,10 +372,11 @@ def _parse_file_ast_summary(src: str) -> tuple[Any, ...] | None:
                 if not node.name.startswith("_"):
                     defs.add(node.name)
                 funcs.append((node.name, is_async, node.lineno, getattr(node, "end_lineno", node.lineno)))
-                mod_assigns.append((top_idx, node.name))
+                mod_assigns.append((top_idx, node.name, False))
             elif isinstance(node, ast.Assign):
                 for tgt in node.targets:
                     if isinstance(tgt, ast.Name) and _is_self_subscript_alias(tgt.id, node.value):
+                        mod_assigns.append((top_idx, tgt.id, True))
                         if len(tgt.id) >= 4:
                             defs.add(tgt.id)
                         continue
@@ -381,7 +385,7 @@ def _parse_file_ast_summary(src: str) -> tuple[Any, ...] | None:
                             seq = _extract_static_str_seq(node.value)
                             static_all = set(seq) if seq is not None else None
                         else:
-                            mod_assigns.append((top_idx, bname))
+                            mod_assigns.append((top_idx, bname, False))
                             if len(bname) >= 4:
                                 defs.add(bname)
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
@@ -390,8 +394,8 @@ def _parse_file_ast_summary(src: str) -> tuple[Any, ...] | None:
                     seq = _extract_static_str_seq(node.value)
                     static_all = set(seq) if seq is not None else None
                 else:
-                    if node.value is not None and not _is_self_subscript_alias(bname, node.value):
-                        mod_assigns.append((top_idx, bname))
+                    if node.value is not None:
+                        mod_assigns.append((top_idx, bname, _is_self_subscript_alias(bname, node.value)))
                     if len(bname) >= 4:
                         defs.add(bname)
             elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == "__all__":
@@ -486,8 +490,8 @@ class _DemandASTIndex:
         self._symbols_cache: dict[str, list[dict[str, Any]]] = {}
         self._bases_cache: dict[tuple[str, str], list[tuple[str, str]]] = {}
         self._subclasses_by_base: dict[tuple[str, str], set[tuple[str, str]]] | None = None
-        # Persistent flat O(V) cache for cycle-free module symbol/namespace exports (ZERO per-symbol exporter sets!)
-        self._mod_export_cache: dict[tuple[str, str], tuple[str, Any]] = {}
+        # Persistent bounded LRU cache (`<= 8,192` entries) for cycle/depth-free module exports
+        self._mod_export_cache: OrderedDict[tuple[str, str], tuple[str, Any]] = OrderedDict()
         self._direct_export_files: dict[str, set[str]] | None = None
         self._rev_star_edges: dict[str, set[str]] | None = None
 
@@ -656,7 +660,8 @@ class _DemandASTIndex:
                     _apply_imp(next_imp, mod_imp_specs[imp_ptr][1])
                     imp_ptr += 1
                 else:
-                    _rec(mod_assigns[asgn_ptr][1], next_asgn, "shadow", None)
+                    _a_idx, a_name, is_self_sub = mod_assigns[asgn_ptr]
+                    _rec(a_name, next_asgn, "self_subscript" if is_self_sub else "shadow", None)
                     asgn_ptr += 1
 
         for cname, cls_stmt_idx, _sline, _eline, base_refs, methods, abstract_methods in classes:
@@ -766,14 +771,19 @@ class _DemandASTIndex:
         self._rev_star_edges = rev_stars
         return direct, rev_stars
 
-    def _small_star_exporters_for(self, sym_name: str) -> set[str] | None:
-        """Bounded O(1)-memory reverse-BFS from direct binders of *sym_name* (returns `None` if fan-out exceeds cap).
+    def _cache_mod_export(self, state: tuple[str, str], val: tuple[str, Any]) -> None:
+        self._mod_export_cache[state] = val
+        self._mod_export_cache.move_to_end(state)
+        if len(self._mod_export_cache) > _MOD_EXPORT_CACHE_MAX:
+            self._mod_export_cache.popitem(last=False)
 
-        - Returns empty `set()` in O(1) when NO module in the repo binds *sym_name* (e.g. `object`, `ABC`).
-        - Returns exact tiny exporter set (`<= 64` nodes, uncached -> ZERO quadratic memory!) for rare/leaf
-          symbols (solving shared-hub `N=192` DAGs in `<1 ms`!).
-        - Returns `None` immediately when fan-out exceeds `_STAR_EXPORTER_BFS_CAP` (e.g. `shared.py` imported by
-          2,000 modules), letting caller fall back to lazy reverse star-walk which hits on step 1!
+    def _small_star_exporters_for(self, sym_name: str, *, stop_at: str | None = None) -> set[str] | None:
+        """Bounded O(1)-memory reverse-BFS from direct binders of *sym_name* (returns `None` if work exceeds cap).
+
+        - Stops expanding reverse edges at `stop_at` (`cur_rel`) so downstream importers of `cur_rel`
+          (e.g. `u_0..u_64` doing `from a import *`) NEVER trigger BFS overflow or cache blowup!
+        - Counts EVERY inspected edge (accepted OR rejected by `__all__`) against `_STAR_EXPORTER_WORK_CAP`
+          so 2,000 `__all__ = []` star-importers abort in O(1)!
         """
         direct, rev_stars = self._ensure_export_graph()
         seeds = direct.get(sym_name)
@@ -781,22 +791,30 @@ class _DemandASTIndex:
             return set()
         if len(seeds) > _STAR_EXPORTER_BFS_CAP:
             return None
-        # O(1) fan-out pre-check before touching BFS queue
-        est_fan = 0
-        for f in seeds:
-            if self.is_star_exported(f, sym_name):
-                est_fan += len(rev_stars.get(f, ()))
-                if est_fan > _STAR_EXPORTER_BFS_CAP:
-                    return None
+        inspected = 0
         reach: set[str] = set()
         q: deque[str] = deque()
         for f in seeds:
+            inspected += 1
+            if inspected > _STAR_EXPORTER_WORK_CAP:
+                return None
             if self.is_star_exported(f, sym_name) and f not in reach:
                 reach.add(f)
-                q.append(f)
+                if f != stop_at:
+                    q.append(f)
         while q:
             u = q.popleft()
-            for importer in rev_stars.get(u, ()):
+            importers = rev_stars.get(u)
+            if not importers:
+                continue
+            if inspected + len(importers) > _STAR_EXPORTER_WORK_CAP:
+                return None
+            for importer in importers:
+                inspected += 1
+                if inspected > _STAR_EXPORTER_WORK_CAP:
+                    return None
+                if importer == stop_at:
+                    continue
                 if importer not in reach and self.is_star_exported(importer, sym_name):
                     reach.add(importer)
                     if len(reach) > _STAR_EXPORTER_BFS_CAP:
@@ -815,7 +833,7 @@ class _DemandASTIndex:
         star_idxs, star_rels = self.file_star_history.get(cur_rel, ([], []))
         if not star_idxs:
             return
-        small_exporters = self._small_star_exporters_for(sym_name)
+        small_exporters = self._small_star_exporters_for(sym_name, stop_at=cur_rel)
         if small_exporters is not None:
             if not small_exporters:
                 return
@@ -847,6 +865,64 @@ class _DemandASTIndex:
             seen_s.add(s_rel)
             yield s_rel
 
+    def _has_custom_class_getitem(self, cls_key: tuple[str, str]) -> bool:
+        cinfo = self.class_info.get(cls_key)
+        return bool(cinfo and "__class_getitem__" in cinfo["methods"])
+
+    def _resolve_in_module_at(
+        self,
+        t_rel: str,
+        sym_name: str,
+        at_stmt_idx: int,
+        *,
+        depth: int,
+        active: set[tuple[str, str]],
+        local_failed: set[tuple[str, str]],
+    ) -> tuple[tuple[str, Any], bool, bool]:
+        """Resolve *sym_name* in *t_rel* strictly before *at_stmt_idx* (`returns (res, hit_cycle, hit_depth)`)."""
+        exp_idx, exp_entry = self._lookup_name_before(t_rel, sym_name, at_stmt_idx)
+        any_cycle = False
+        any_depth = False
+
+        for s_rel in self._iter_star_candidates_desc(t_rel, sym_name, exp_idx, at_stmt_idx):
+            if not self.is_star_exported(s_rel, sym_name):
+                continue
+            sub_res, sub_cyc, sub_dep = self._resolve_module_binding(
+                s_rel, sym_name, depth=depth + 1, active=active, local_failed=local_failed
+            )
+            any_cycle = any_cycle or sub_cyc
+            any_depth = any_depth or sub_dep
+            if sub_res[0] != "missing":
+                return sub_res, any_cycle, any_depth
+
+        if exp_entry is not None:
+            kind, payload = exp_entry
+            if kind == "local_class":
+                return ("class", payload), any_cycle, any_depth
+            if kind == "shadow":
+                return ("shadow", None), any_cycle, any_depth
+            if kind == "mod":
+                return ("mod", payload), any_cycle, any_depth
+            if kind == "self_subscript":
+                # Preserve `Base = Base[int]` ONLY when the underlying class does NOT define a custom `__class_getitem__`!
+                prior_res, p_cyc, p_dep = self._resolve_in_module_at(
+                    t_rel, sym_name, exp_idx, depth=depth, active=active, local_failed=local_failed
+                )
+                any_cycle = any_cycle or p_cyc
+                any_depth = any_depth or p_dep
+                if prior_res[0] == "class" and not self._has_custom_class_getitem(prior_res[1]):
+                    return prior_res, any_cycle, any_depth
+                return ("shadow", None), any_cycle, any_depth
+            if kind == "sym":
+                sub_res, sub_cyc, sub_dep = self._resolve_module_binding(
+                    payload[0], payload[1], depth=depth + 1, active=active, local_failed=local_failed
+                )
+                any_cycle = any_cycle or sub_cyc
+                any_depth = any_depth or sub_dep
+                return sub_res, any_cycle, any_depth
+
+        return ("missing", None), any_cycle, any_depth
+
     def _resolve_module_binding(
         self,
         t_rel: str,
@@ -855,110 +931,52 @@ class _DemandASTIndex:
         depth: int = 0,
         active: set[tuple[str, str]] | None = None,
         local_failed: set[tuple[str, str]] | None = None,
-    ) -> tuple[tuple[str, Any], bool]:
+    ) -> tuple[tuple[str, Any], bool, bool]:
         """Resolve final binding of *sym_name* in ANY `.py` module in `O(V + E)` on BOTH DAGs & cycles.
 
-        - Persistent `_mod_export_cache` stores all cycle-free results (no artificial 16-hop depth cliff!).
-        - Per-top-level-query `local_failed` deduplicates failed cyclic nodes so even cyclic star graphs
-          visit every `(mod, sym)` at most ONCE per query without poisoning `_mod_export_cache`.
+        Returns `(result, hit_cycle, hit_depth)`:
+        - Persistent bounded `_mod_export_cache` stores only `(not hit_cycle) and (not hit_depth)` results.
+        - Per-top-level-query `local_failed` records failed cyclic nodes ONLY when `not hit_depth` so a
+          depth-truncated branch can NEVER poison a valid shorter path!
         """
         self.ensure_parsed(t_rel)
         state = (t_rel, sym_name)
         cached = self._mod_export_cache.get(state)
         if cached is not None:
-            return cached, True
+            self._mod_export_cache.move_to_end(state)
+            return cached, False, False
         if local_failed is not None and state in local_failed:
-            return ("missing", None), False
+            return ("missing", None), True, False
         if depth >= _MAX_RESOLVE_DEPTH:
-            return ("missing", None), False
+            return ("missing", None), False, True
         act = active if active is not None else set()
         if state in act:
-            return ("missing", None), False
+            return ("missing", None), True, False
         lfail = local_failed if local_failed is not None else set()
 
         act.add(state)
-        all_cacheable = True
         try:
-            exp_idx, exp_entry = self._lookup_name_before(t_rel, sym_name, 10**9)
-
-            for s_rel in self._iter_star_candidates_desc(t_rel, sym_name, exp_idx, 10**9):
-                if not self.is_star_exported(s_rel, sym_name):
-                    continue
-                sub_res, sub_ok = self._resolve_module_binding(
-                    s_rel, sym_name, depth=depth + 1, active=act, local_failed=lfail
-                )
-                if not sub_ok:
-                    all_cacheable = False
-                if sub_res[0] != "missing":
-                    if all_cacheable:
-                        self._mod_export_cache[state] = sub_res
-                    return sub_res, all_cacheable
-
-            if exp_entry is not None:
-                kind, payload = exp_entry
-                if kind == "local_class":
-                    res = ("class", payload)
-                    if all_cacheable:
-                        self._mod_export_cache[state] = res
-                    return res, all_cacheable
-                if kind == "shadow":
-                    res = ("shadow", None)
-                    if all_cacheable:
-                        self._mod_export_cache[state] = res
-                    return res, all_cacheable
-                if kind == "mod":
-                    res = ("mod", payload)
-                    if all_cacheable:
-                        self._mod_export_cache[state] = res
-                    return res, all_cacheable
-                if kind == "sym":
-                    sub_res, sub_ok = self._resolve_module_binding(
-                        payload[0], payload[1], depth=depth + 1, active=act, local_failed=lfail
-                    )
-                    if not sub_ok:
-                        all_cacheable = False
-                    if sub_res[0] == "missing" and not all_cacheable:
-                        lfail.add(state)
-                    elif all_cacheable:
-                        self._mod_export_cache[state] = sub_res
-                    return sub_res, all_cacheable
-
-            res = ("missing", None)
-            if all_cacheable:
-                self._mod_export_cache[state] = res
-            else:
+            res, hit_cycle, hit_depth = self._resolve_in_module_at(
+                t_rel, sym_name, 10**9, depth=depth, active=act, local_failed=lfail
+            )
+            if (not hit_cycle) and (not hit_depth):
+                self._cache_mod_export(state, res)
+            elif res[0] == "missing" and hit_cycle and (not hit_depth):
                 lfail.add(state)
-            return res, all_cacheable
+            return res, hit_cycle, hit_depth
         finally:
             act.discard(state)
 
     def _resolve_in_module(self, t_rel: str, sym_name: str) -> tuple[str, str] | None:
-        res, _ = self._resolve_module_binding(t_rel, sym_name)
+        res, _, _ = self._resolve_module_binding(t_rel, sym_name)
         return res[1] if res[0] == "class" else None
 
     def _resolve_name_as_module(self, cur_rel: str, name: str, at_stmt_idx: int) -> str | None:
         """Resolve *name* at *at_stmt_idx* inside *cur_rel* as a module (honoring statement order & star-imports)."""
-        exp_idx, exp_entry = self._lookup_name_before(cur_rel, name, at_stmt_idx)
-        lfail: set[tuple[str, str]] = set()
-        for s_rel in self._iter_star_candidates_desc(cur_rel, name, exp_idx, at_stmt_idx):
-            if not self.is_star_exported(s_rel, name):
-                continue
-            sub_res, _ = self._resolve_module_binding(s_rel, name, local_failed=lfail)
-            if sub_res[0] == "mod":
-                return sub_res[1]
-            if sub_res[0] != "missing":
-                return None
-        if exp_entry is not None:
-            kind, payload = exp_entry
-            if kind == "mod":
-                return payload
-            if kind == "sym":
-                sub_res, _ = self._resolve_module_binding(payload[0], payload[1], local_failed=lfail)
-                if sub_res[0] == "mod":
-                    return sub_res[1]
-                return None
-            return None
-        return None
+        res, _, _ = self._resolve_in_module_at(
+            cur_rel, name, at_stmt_idx, depth=0, active=set(), local_failed=set()
+        )
+        return res[1] if res[0] == "mod" else None
 
     def _resolve_qualified_module(self, cur_rel: str, qual: str, at_stmt_idx: int) -> str | None:
         """Resolve a dotted qualifier like `x` or `x.sub` at *at_stmt_idx* (following re-exports & star-imports)."""
@@ -981,7 +999,7 @@ class _DemandASTIndex:
                     c_rel = head_rel
                     ok = True
                     for seg in tail_parts:
-                        sub_res, _ = self._resolve_module_binding(c_rel, seg)
+                        sub_res, _, _ = self._resolve_module_binding(c_rel, seg)
                         if sub_res[0] == "mod":
                             c_rel = sub_res[1]
                             continue
@@ -1012,34 +1030,17 @@ class _DemandASTIndex:
                 return self._resolve_in_module(t_rel, bname)
             return None
 
-        # 1. Exact statement-order lookup: latest explicit/local/shadow binding strictly BEFORE `at_idx`
-        exp_idx, exp_entry = self._lookup_name_before(cur_rel, bname, at_idx)
-
-        # 2. Star-imports between `(exp_idx, at_idx)` override earlier bindings (sharing per-query `local_failed`!)
-        lfail: set[tuple[str, str]] = set()
-        for s_rel in self._iter_star_candidates_desc(cur_rel, bname, exp_idx, at_idx):
-            if not self.is_star_exported(s_rel, bname):
-                continue
-            sub_res, _ = self._resolve_module_binding(s_rel, bname, local_failed=lfail)
-            if sub_res[0] == "class":
-                return sub_res[1]
-            if sub_res[0] != "missing":
-                # Star-imported shadow or module binding overrides earlier bindings -> stop immediately!
-                return None
-
-        # 3. Apply latest explicit/local binding (if any): unresolved `shadow` stops immediately (NO fallback!)
-        if exp_entry is not None:
-            kind, payload = exp_entry
-            if kind == "shadow":
-                return None
-            if kind == "local_class":
-                return payload
-            if kind == "sym":
-                sub_res, _ = self._resolve_module_binding(payload[0], payload[1], local_failed=lfail)
-                return sub_res[1] if sub_res[0] == "class" else None
+        # 1. Exact statement-order lookup (handles explicit imports, star-imports, `Base = Base[int]`, and shadows!)
+        _exp_idx, exp_entry = self._lookup_name_before(cur_rel, bname, at_idx)
+        res, _, _ = self._resolve_in_module_at(
+            cur_rel, bname, at_idx, depth=0, active=set(), local_failed=set()
+        )
+        if res[0] == "class":
+            return res[1]
+        if res[0] != "missing" or exp_entry is not None:
             return None
 
-        # 4. Fast skip for well-known builtins (zero wasted scans!)
+        # 2. Fast skip for well-known builtins (zero wasted scans!)
         if bname in _BUILTIN_BASES:
             return None
 

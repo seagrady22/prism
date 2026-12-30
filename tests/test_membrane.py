@@ -974,3 +974,77 @@ def test_v0261_membrane_round7_h1_h2_m1_m2_m3_m4() -> None:
     m4_mem = extract_membrane(m4_srcs, m4_evs, ["app.py::Child.f"])
     assert m4_mem["ancestors"][0]["base_path"] == "actual.py"
     assert m4_mem["abi_contracts"] == ["Base.f"]
+
+
+def test_v0261_membrane_round8_downstream_stars_all_cap_depth_and_class_getitem() -> None:
+    import time
+    import tracemalloc
+
+    # 1. HIGH: N=500 `m_i -> a.py -> u_0..u_64` downstream stars MUST NOT overflow BFS cap or cache misses!
+    n_ds = 500
+    s1: dict[str, str] = {f"m{i}.py": f"class B{i}:\n    pass\n" for i in range(n_ds)}
+    s1["a.py"] = (
+        "\n".join(f"from m{i} import *" for i in range(n_ds))
+        + "\n"
+        + "\n".join(f"class C{i}(B{i}):\n    pass" for i in range(n_ds))
+    )
+    for k in range(65):
+        s1[f"u{k}.py"] = "from a import *\n"
+    tracemalloc.start()
+    idx1 = pm._DemandASTIndex(s1)
+    t1 = time.perf_counter()
+    assert idx1.is_subclassed(("m0.py", "B0")) is True
+    assert idx1.bases_of(("a.py", f"C{n_ds - 1}")) == [(f"m{n_ds - 1}.py", f"B{n_ds - 1}")]
+    dt1 = (time.perf_counter() - t1) * 1000
+    cur1, _ = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert dt1 < 50.0 and len(idx1._mod_export_cache) <= pm._MOD_EXPORT_CACHE_MAX and cur1 < 20_000_000
+    assert len(idx1._mod_export_cache) <= n_ds * 2
+    del idx1
+
+    # 2. MEDIUM: 2,000 rejected `__all__ = []` star-importers count toward BFS work cap (`< 50 ms`!)
+    s2: dict[str, str] = {
+        "actual.py": "class Base:\n    pass\n",
+        "bridge.py": "from actual import *\n",
+        "a.py": "from bridge import *\n" + "\n".join(f"class C{i}(Base):\n    pass" for i in range(2000)),
+    }
+    for i in range(2000):
+        s2[f"other{i}.py"] = "__all__ = []\nfrom bridge import *\n"
+    idx2 = pm._DemandASTIndex(s2)
+    t2 = time.perf_counter()
+    assert idx2.is_subclassed(("actual.py", "Base")) is True
+    assert (time.perf_counter() - t2) * 1000 < 50.0
+
+    # 3. MEDIUM: depth exhaustion on a long branch MUST NOT poison `local_failed` for a shorter valid branch!
+    orig_max = pm._MAX_RESOLVE_DEPTH
+    pm._MAX_RESOLVE_DEPTH = 16
+    try:
+        s3: dict[str, str] = {
+            "root.py": "from short import *\nfrom long0 import *\n",
+            "short.py": "from d15 import Base\n",
+            "d15.py": "from d16 import Base\n",
+            "d16.py": "from actual import Base\n",
+            "actual.py": "class Base:\n    pass\n",
+            "app.py": "from root import Base\nclass C(Base):\n    pass\n",
+        }
+        for i in range(15):
+            nxt = f"long{i + 1}" if i < 14 else "d15"
+            s3[f"long{i}.py"] = f"from {nxt} import Base\n"
+        assert pm._DemandASTIndex(s3).bases_of(("app.py", "C")) == [("actual.py", "Base")]
+    finally:
+        pm._MAX_RESOLVE_DEPTH = orig_max
+
+    # 4. MEDIUM: custom `__class_getitem__` on non-generic `Base["plain"]` records shadow (not preserved as Base)!
+    s4 = {
+        "actual.py": (
+            "class Base:\n"
+            "    def __class_getitem__(cls, item):\n"
+            "        return object\n"
+            "    def f(self):\n"
+            "        return 1\n"
+        ),
+        "facade.py": "from actual import Base\nBase = Base['plain']\n",
+        "app.py": "from facade import Base\nclass Child(Base):\n    def f(self):\n        return 2\n",
+    }
+    evs4 = [ev for r, s in s4.items() for ev in extract_file_skeleton(s, r)]
+    assert extract_membrane(s4, evs4, ["app.py::Child.f"])["ancestors"] == []
