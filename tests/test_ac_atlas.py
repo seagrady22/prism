@@ -273,7 +273,7 @@ def test_ac_cli_map_explain_and_spotlight_flags(tmp_path: Path, capsys) -> None:
 def test_mcp_prism_ac_slice6_ops_clm02_and_confinement(tmp_path: Path) -> None:
     # CLM-02 default 7-tool budget strictly intact
     wire = json.dumps(mcp_server.TOOL_DEFINITIONS, separators=(",", ":")).encode("utf-8")
-    assert mcp_server.SERVER_VERSION == "0.26.0"
+    assert mcp_server.SERVER_VERSION == "0.26.1"
     assert len(mcp_server.TOOL_DEFINITIONS) == 7
     assert len(wire) / 4.0 < 1000.0
 

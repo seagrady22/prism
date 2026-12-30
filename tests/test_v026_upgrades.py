@@ -10,7 +10,7 @@ from prism.skeleton import extract_branch_guards, extract_skeleton
 
 
 def test_version_is_026():
-    assert prism.__version__ == "0.26.0"
+    assert prism.__version__ == "0.26.1"
 
 
 def test_ac_parse_multi_domain_gives_clear_hint():
